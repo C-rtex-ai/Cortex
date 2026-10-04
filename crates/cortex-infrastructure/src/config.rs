@@ -1,0 +1,398 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::ids::{CorrelationId, RuntimeId};
+use cortex_domain::ports::{LogLevel, StoragePort};
+use serde::{Deserialize, Serialize};
+
+use crate::storage;
+
+/// Storage key of the configuration record (`config.json` in the data directory).
+pub const CONFIG_RECORD: &str = "config";
+const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
+const MAX_FILES_RANGE: (u32, u32) = (1, 20);
+
+/// Cortex configuration (Plan §6.6). Every field has a conservative default;
+/// unknown fields are rejected so that typos are reported instead of ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CortexConfig {
+    pub logging: LoggingConfig,
+    /// How to reach each runtime on this machine, by runtime id. Runtime
+    /// configuration, distinct from the per-Agent `config`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtimes: BTreeMap<String, RuntimeConfig>,
+}
+
+impl CortexConfig {
+    /// The executable configured for `runtime_id`, if any.
+    pub fn runtime_executable(&self, runtime_id: &str) -> Option<&Path> {
+        self.runtimes.get(runtime_id)?.executable.as_deref()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeConfig {
+    /// Absolute path of the runtime's executable, used instead of a lookup
+    /// in `PATH`, which a desktop app may see differently (Plan §47.4).
+    pub executable: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    /// Least severe level written to the log.
+    pub level: LogLevel,
+    /// Size at which `cortex.log` is rotated.
+    pub max_file_bytes: u64,
+    /// Log files kept, including the active one.
+    pub max_files: u32,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: LogLevel::Info,
+            max_file_bytes: 5 * 1024 * 1024,
+            max_files: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigSource {
+    File,
+    CreatedWithDefaults,
+}
+
+impl ConfigSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::CreatedWithDefaults => "created_with_defaults",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct LoadedConfig {
+    pub config: CortexConfig,
+    pub source: ConfigSource,
+}
+
+/// Loads and validates the configuration record. When it does not exist, the
+/// defaults are persisted so the operator has a file to edit. Every failure is
+/// a `config.invalid` error naming the offending field and how to fix it.
+pub fn load_or_create(
+    storage: &dyn StoragePort,
+    config_file: &Path,
+    correlation_id: &CorrelationId,
+) -> Result<LoadedConfig, CortexError> {
+    let fields = match storage.read_record(CONFIG_RECORD, CONFIG_SCHEMA_VERSION, correlation_id) {
+        Ok(Some(fields)) => fields,
+        Ok(None) => {
+            let config = CortexConfig::default();
+            let fields = serde_json::to_value(&config).map_err(|error| {
+                CortexError::new(
+                    "config.serialize_failed",
+                    ErrorCategory::Internal,
+                    "The default configuration could not be serialized",
+                    correlation_id,
+                )
+                .with_cause(error)
+            })?;
+            storage.write_record(
+                CONFIG_RECORD,
+                CONFIG_SCHEMA_VERSION,
+                &fields,
+                correlation_id,
+            )?;
+            return Ok(LoadedConfig {
+                config,
+                source: ConfigSource::CreatedWithDefaults,
+            });
+        }
+        Err(error)
+            if error.code() == storage::CORRUPT_RECORD
+                || error.code() == storage::UNSUPPORTED_SCHEMA_VERSION =>
+        {
+            let reason = error.message().to_owned();
+            return Err(invalid(config_file, &reason, None, correlation_id).with_cause(error));
+        }
+        Err(error) => return Err(error),
+    };
+    let config: CortexConfig = serde_path_to_error::deserialize(fields).map_err(|error| {
+        let field = error.path().to_string();
+        let reason = error.inner().to_string();
+        let field = (field != ".").then_some(field);
+        invalid(config_file, &reason, field.as_deref(), correlation_id).with_cause(error)
+    })?;
+    validate(&config, config_file, correlation_id)?;
+    Ok(LoadedConfig {
+        config,
+        source: ConfigSource::File,
+    })
+}
+
+fn validate(
+    config: &CortexConfig,
+    config_file: &Path,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let logging = &config.logging;
+    check_range(
+        "logging.max_file_bytes",
+        logging.max_file_bytes,
+        MAX_FILE_BYTES_RANGE,
+        config_file,
+        correlation_id,
+    )?;
+    check_range(
+        "logging.max_files",
+        logging.max_files,
+        MAX_FILES_RANGE,
+        config_file,
+        correlation_id,
+    )?;
+    for (runtime_id, runtime) in &config.runtimes {
+        if let Err(rule) = RuntimeId::try_from(runtime_id.clone()) {
+            let field = format!("runtimes.{runtime_id}");
+            let reason = format!("a runtime id {rule}");
+            return Err(invalid(config_file, &reason, Some(&field), correlation_id));
+        }
+        if runtime
+            .executable
+            .as_deref()
+            .is_some_and(|executable| !executable.is_absolute())
+        {
+            let field = format!("runtimes.{runtime_id}.executable");
+            return Err(invalid(
+                config_file,
+                "must be an absolute path",
+                Some(&field),
+                correlation_id,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_range<T: PartialOrd + std::fmt::Display>(
+    field: &str,
+    value: T,
+    (min, max): (T, T),
+    config_file: &Path,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    if value < min || value > max {
+        let reason = format!("must be between {min} and {max} (found {value})");
+        return Err(invalid(config_file, &reason, Some(field), correlation_id));
+    }
+    Ok(())
+}
+
+fn invalid(
+    config_file: &Path,
+    reason: &str,
+    field: Option<&str>,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    let file = config_file.display();
+    let (message, remediation) = match field {
+        Some(field) => (
+            format!("Invalid configuration in {file}: `{field}`: {reason}"),
+            format!("Correct `{field}` in {file}, or remove it to use its default value."),
+        ),
+        None => (
+            format!("Invalid configuration in {file}: {reason}"),
+            format!(
+                "Correct {file}, or delete it so that Cortex recreates it with default values."
+            ),
+        ),
+    };
+    CortexError::new(
+        "config.invalid",
+        ErrorCategory::User,
+        message,
+        correlation_id,
+    )
+    .with_remediation(remediation)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::fs;
+    use std::sync::Arc;
+
+    use cortex_domain::ports::IdPort;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::filesystem::LocalFilesystem;
+    use crate::storage::FileStorage;
+
+    struct FixedId;
+
+    impl IdPort for FixedId {
+        fn new_id(&self) -> String {
+            "corr-config".to_owned()
+        }
+    }
+
+    fn load(dir: &Path) -> Result<LoadedConfig, CortexError> {
+        let storage = FileStorage::new(dir.to_path_buf(), Arc::new(LocalFilesystem));
+        let config_file = storage.record_path(CONFIG_RECORD);
+        load_or_create(&storage, &config_file, &CorrelationId::generate(&FixedId))
+    }
+
+    fn write_config(dir: &Path, contents: Value) {
+        fs::write(dir.join("config.json"), contents.to_string()).unwrap();
+    }
+
+    #[test]
+    fn missing_config_uses_and_persists_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let loaded = load(dir.path()).unwrap();
+
+        assert_eq!(loaded.source, ConfigSource::CreatedWithDefaults);
+        assert_eq!(loaded.config, CortexConfig::default());
+        let on_disk: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+        assert_eq!(
+            on_disk,
+            json!({
+                "schema_version": 1,
+                "logging": {"level": "info", "max_file_bytes": 5_242_880, "max_files": 3}
+            })
+        );
+        assert_eq!(load(dir.path()).unwrap().source, ConfigSource::File);
+    }
+
+    #[test]
+    fn valid_config_is_loaded_and_missing_fields_take_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "logging": {"level": "debug"}}),
+        );
+
+        let loaded = load(dir.path()).unwrap();
+
+        assert_eq!(loaded.source, ConfigSource::File);
+        assert_eq!(loaded.config.logging.level, LogLevel::Debug);
+        assert_eq!(loaded.config.logging.max_files, 3);
+    }
+
+    #[test]
+    fn invalid_value_names_the_field_and_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "logging": {"level": "verbose"}}),
+        );
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert_eq!(error.code(), "config.invalid");
+        assert_eq!(error.category(), ErrorCategory::User);
+        assert!(
+            error.message().contains("`logging.level`"),
+            "{}",
+            error.message()
+        );
+        assert!(error.message().contains("verbose"));
+        assert!(error.remediation().unwrap().contains("`logging.level`"));
+        assert!(error.source().is_some());
+    }
+
+    #[test]
+    fn out_of_range_value_names_the_field_and_the_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "logging": {"max_files": 0}}),
+        );
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert_eq!(error.code(), "config.invalid");
+        assert!(error.message().contains("`logging.max_files`"));
+        assert!(error.message().contains("between 1 and 20 (found 0)"));
+    }
+
+    #[test]
+    fn unknown_field_is_reported_instead_of_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "logging": {"levle": "debug"}}),
+        );
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert_eq!(error.code(), "config.invalid");
+        assert!(error.message().contains("levle"), "{}", error.message());
+    }
+
+    #[test]
+    fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("Tools").join("runtime.exe");
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "runtimes": {"test-runtime": {"executable": executable}}}),
+        );
+
+        let config = load(dir.path()).unwrap().config;
+        assert_eq!(
+            config.runtime_executable("test-runtime"),
+            Some(executable.as_path())
+        );
+        assert_eq!(config.runtime_executable("other"), None);
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "runtimes": {"test-runtime": {"executable": "runtime.exe"}}}),
+        );
+        let relative = load(dir.path()).unwrap_err();
+        assert!(
+            relative
+                .message()
+                .contains("`runtimes.test-runtime.executable`")
+        );
+        assert!(relative.message().contains("absolute"));
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "runtimes": {"Bad Id": {}}}),
+        );
+        let bad_id = load(dir.path()).unwrap_err();
+        assert!(
+            bad_id.message().contains("`runtimes.Bad Id`"),
+            "{}",
+            bad_id.message()
+        );
+    }
+
+    #[test]
+    fn malformed_file_is_a_config_error_with_the_storage_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert_eq!(error.code(), "config.invalid");
+        assert!(error.remediation().unwrap().contains("delete it"));
+        let cause = error
+            .source()
+            .and_then(|source| source.downcast_ref::<CortexError>())
+            .unwrap();
+        assert_eq!(cause.code(), storage::CORRUPT_RECORD);
+    }
+}

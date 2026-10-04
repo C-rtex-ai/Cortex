@@ -1,0 +1,365 @@
+//! Agents on their runtime through the real composition root: real files,
+//! Event Bus and Cortex API. The runtime is the fake one, except in the
+//! `#[ignore]`d tests that drive the installed Claude Code:
+//! `cargo test -p cortex-bootstrap --test runtime -- --ignored`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cortex_application::{
+    Agent, AgentState, CortexError, CreateAgentRequest, Event, OutputStream, Project, Subscription,
+};
+use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
+use cortex_domain::runtime::AgentRuntime;
+use cortex_domain::testing::{FakeRuntime, FakeStart};
+use serde_json::json;
+
+const RUNTIME: &str = "test-runtime";
+
+struct Setup {
+    root: tempfile::TempDir,
+}
+
+impl Setup {
+    fn new() -> Self {
+        Self {
+            root: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn options(&self) -> BootOptions {
+        BootOptions {
+            data_dir: Some(self.root.path().join("Cortex Data")),
+        }
+    }
+
+    fn project_dir(&self) -> PathBuf {
+        let dir = self.root.path().join("My Project");
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn boot_with(&self, fake: &Arc<FakeRuntime>) -> RunningCore {
+        let fake = Arc::clone(fake);
+        start_with(self.options(), move |_| vec![fake as Arc<dyn AgentRuntime>]).unwrap()
+    }
+}
+
+fn create_agent(
+    core: &RunningCore,
+    project: &Project,
+    runtime_id: &str,
+    config: &[(&str, &str)],
+) -> Agent {
+    core.api()
+        .create_agent(CreateAgentRequest {
+            display_name: "Coder".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: runtime_id.to_owned(),
+            config: config
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+        })
+        .unwrap()
+}
+
+#[test]
+fn closing_cortex_stops_its_running_agents_and_the_next_start_sees_them_stopped() {
+    let setup = Setup::new();
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    let core = setup.boot_with(&fake);
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    let agent = create_agent(&core, &project, RUNTIME, &[]);
+    core.api().start_agent(agent.agent_id()).unwrap();
+
+    core.shutdown().unwrap();
+
+    assert_eq!(fake.running(), 0, "no runtime outlives the Core");
+    let restarted = setup.boot_with(&fake);
+    let after = restarted.api().get_agent(agent.agent_id()).unwrap();
+    assert_eq!(after.state(), AgentState::Stopped);
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn the_cause_of_a_failed_start_survives_a_restart() {
+    let setup = Setup::new();
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    fake.set_start(FakeStart::ExitDuringStartup);
+    let core = setup.boot_with(&fake);
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    let agent = create_agent(&core, &project, RUNTIME, &[]);
+
+    let error = core.api().start_agent(agent.agent_id()).unwrap_err();
+    core.shutdown().unwrap();
+
+    let restarted = setup.boot_with(&fake);
+    let failed = restarted.api().get_agent(agent.agent_id()).unwrap();
+    assert_eq!(failed.state(), AgentState::Failed);
+    let failure = failed.last_failure().unwrap();
+    assert_eq!(failure.code(), error.code());
+    assert_eq!(failure.message(), error.message());
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn starting_an_agent_whose_project_folder_is_gone_is_refused_and_changes_nothing() {
+    let setup = Setup::new();
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    let core = setup.boot_with(&fake);
+    let project_dir = setup.project_dir();
+    let project = core.api().create_project("Demo", &project_dir).unwrap();
+    let agent = create_agent(&core, &project, RUNTIME, &[]);
+    fs::remove_dir(&project_dir).unwrap();
+
+    let error = core.api().start_agent(agent.agent_id()).unwrap_err();
+
+    assert_eq!(error.code(), "project.invalid_root");
+    assert_eq!(core.api().get_agent(agent.agent_id()).unwrap(), agent);
+    assert!(fake.sessions().is_empty());
+    core.shutdown().unwrap();
+}
+
+/// The process ends between the session opening and the Agent becoming
+/// `READY` (here, from a subscriber of `session.opened`, delivered in that
+/// very window): the crash is not lost and the Agent never claims `READY`.
+#[test]
+fn a_runtime_that_ends_right_after_its_session_opens_crashes_the_agent() {
+    let setup = Setup::new();
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    let core = setup.boot_with(&fake);
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    let agent = create_agent(&core, &project, RUNTIME, &[]);
+    let crasher = Arc::clone(&fake);
+    let subscription =
+        core.api()
+            .subscribe_events(Arc::new(move |event: &Event| -> Result<(), CortexError> {
+                if event.event_type == "session.opened" {
+                    crasher.sessions().last().unwrap().exit_by_itself(1);
+                }
+                Ok(())
+            }));
+
+    let error = core.api().start_agent(agent.agent_id()).unwrap_err();
+    drop(subscription);
+
+    assert_eq!(error.code(), "runtime.exited_unexpectedly");
+    let crashed = core.api().get_agent(agent.agent_id()).unwrap();
+    assert_eq!(crashed.state(), AgentState::Crashed);
+    assert_eq!(
+        crashed.last_failure().unwrap().code(),
+        "runtime.exited_unexpectedly"
+    );
+    assert_eq!(fake.running(), 0);
+    assert_eq!(
+        core.api().start_agent(agent.agent_id()).unwrap().state(),
+        AgentState::Ready,
+        "no session was left behind"
+    );
+    core.shutdown().unwrap();
+}
+
+/// The production wiring reads the runtime's path from config.json; a path
+/// that does not exist fails the start, not the Core, and says how to fix it.
+#[test]
+fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediation() {
+    let setup = Setup::new();
+    let data_dir = setup.options().data_dir.unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    let missing = setup.root.path().join("No Such Dir").join("claude.exe");
+    fs::write(
+        data_dir.join("config.json"),
+        json!({"schema_version": 1, "runtimes": {"claude-code": {"executable": missing}}})
+            .to_string(),
+    )
+    .unwrap();
+    let core = start(setup.options()).unwrap();
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    let agent = create_agent(&core, &project, "claude-code", &[]);
+
+    let error = core.api().start_agent(agent.agent_id()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.not_installed");
+    assert!(error.message().contains("No Such Dir"));
+    assert!(
+        error
+            .remediation()
+            .unwrap()
+            .contains("runtimes.claude-code.executable")
+    );
+    let failed = core.api().get_agent(agent.agent_id()).unwrap();
+    assert_eq!(failed.state(), AgentState::Failed);
+    assert_eq!(
+        failed.last_failure().unwrap().code(),
+        "runtime.not_installed"
+    );
+    core.shutdown().unwrap();
+}
+
+// ---- The installed Claude Code (opt-in) ----
+
+const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let subscription =
+        core.api()
+            .subscribe_events(Arc::new(move |event: &Event| -> Result<(), CortexError> {
+                sink.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(event.clone());
+                Ok(())
+            }));
+    (events, subscription)
+}
+
+fn types(events: &Mutex<Vec<Event>>) -> Vec<&'static str> {
+    events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|event| event.event_type)
+        .collect()
+}
+
+fn started_pid(events: &Mutex<Vec<Event>>) -> u32 {
+    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    let started = events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == "process.started")
+        .expect("process.started was published");
+    u32::try_from(started.payload["pid"].as_u64().unwrap()).unwrap()
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + CLI_TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether a process with this PID runs, asked of the OS without Cortex.
+fn pid_is_running(pid: u32) -> bool {
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ 'running' }}"),
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains("running")
+}
+
+fn boot_production(setup: &Setup) -> (RunningCore, Project) {
+    let core = start(setup.options()).unwrap();
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    (core, project)
+}
+
+/// Create → start (handshake, no model call) → one cheap turn → stop.
+/// Asserts the lifecycle and that some output arrived, never its content.
+#[test]
+#[ignore = "drives the installed and logged-in Claude Code CLI; run with --ignored"]
+fn real_claude_code_starts_answers_one_input_and_stops_without_leftovers() {
+    let setup = Setup::new();
+    let (core, project) = boot_production(&setup);
+    let (events, _subscription) = record_events(&core);
+    let agent = create_agent(&core, &project, "claude-code", &[("model", "haiku")]);
+    let id = agent.agent_id();
+
+    let ready = core.api().start_agent(id).unwrap();
+    assert_eq!(ready.state(), AgentState::Ready);
+    let pid = started_pid(&events);
+    assert!(pid_is_running(pid));
+
+    core.api()
+        .send_to_agent(id, "Reply with exactly the word OK and nothing else.")
+        .unwrap();
+    wait_until("output from Claude Code", || {
+        core.api()
+            .agent_output(id, None)
+            .unwrap()
+            .lines
+            .iter()
+            .any(|line| line.stream == OutputStream::Stdout && !line.text.trim().is_empty())
+    });
+
+    let stopped = core.api().stop_agent(id).unwrap();
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    assert!(!pid_is_running(pid), "claude.exe outlived its session");
+    let types = types(&events);
+    assert!(types.contains(&"session.opened") && types.contains(&"session.closed"));
+    assert!(
+        types.contains(&"process.exited"),
+        "closing stdin ends Claude Code gracefully: {types:?}"
+    );
+    core.shutdown().unwrap();
+}
+
+/// Killing the CLI from outside Cortex is a crash: Process `CRASHED`, Session
+/// `LOST`, Agent `CRASHED` with its cause, in that order.
+#[test]
+#[ignore = "drives the installed and logged-in Claude Code CLI; run with --ignored"]
+fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause() {
+    let setup = Setup::new();
+    let (core, project) = boot_production(&setup);
+    let (events, _subscription) = record_events(&core);
+    let agent = create_agent(&core, &project, "claude-code", &[("model", "haiku")]);
+    let id = agent.agent_id();
+    core.api().start_agent(id).unwrap();
+    let pid = started_pid(&events);
+
+    let killed = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .output()
+        .unwrap();
+    assert!(killed.status.success());
+    wait_until("the crash to reach the agent", || {
+        core.api().get_agent(id).unwrap().state() == AgentState::Crashed
+    });
+
+    let crashed = core.api().get_agent(id).unwrap();
+    assert_eq!(
+        crashed.last_failure().unwrap().code(),
+        "runtime.exited_unexpectedly"
+    );
+    let types = types(&events);
+    let position = |event_type| types.iter().position(|seen| *seen == event_type).unwrap();
+    assert!(position("process.crashed") < position("session.lost"));
+    assert!(position("session.lost") < position("agent.crashed"));
+    // A crashed Agent starts again with a new session.
+    assert_eq!(
+        core.api().start_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+    core.shutdown().unwrap();
+    assert!(
+        !pid_is_running(started_pid(&events)),
+        "shutdown left claude.exe running"
+    );
+}

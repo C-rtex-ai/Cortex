@@ -1,0 +1,22 @@
+[package]
+name = "cortex-infrastructure"
+description = "Cortex Infrastructure layer: OS, filesystem, storage, configuration and logging adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cortex-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+cortex-domain = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

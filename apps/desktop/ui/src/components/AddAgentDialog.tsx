@@ -1,0 +1,275 @@
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+
+import { toErrorDto } from "../api/errors";
+import type { ErrorDto } from "../api/types";
+import { DEFAULT_RUNTIME_ID, runtimeLabel, runtimeModelHint } from "../runtimes";
+import { useAgents } from "../state/AgentsProvider";
+import { Button } from "./Button";
+import { ErrorNotice } from "./ErrorNotice";
+import styles from "./AddAgentDialog.module.css";
+
+const NEW_PROJECT_VALUE = "";
+const FOCUSABLE = "button, input, select, textarea";
+
+interface FieldControlProps {
+  id: string;
+  "aria-describedby": string | undefined;
+  "aria-invalid": true | undefined;
+}
+
+function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  error?: string;
+  children: (control: FieldControlProps) => ReactNode;
+}) {
+  const id = useId();
+  const noteId = `${id}-note`;
+  const note = error ?? hint;
+  return (
+    <div className={styles.field}>
+      <label className={styles.label} htmlFor={id}>
+        {label}
+      </label>
+      {children({
+        id,
+        "aria-describedby": note ? noteId : undefined,
+        "aria-invalid": error ? true : undefined,
+      })}
+      {note ? (
+        <p id={noteId} className={error ? styles.error : styles.hint}>
+          {note}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function AddAgentDialog({ onClose }: { onClose: () => void }) {
+  const { state, createProject, createAgent } = useAgents();
+  const { projects } = state;
+  const titleId = useId();
+  const dialog = useRef<HTMLFormElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const projectNameInput = useRef<HTMLInputElement>(null);
+  const rootPathInput = useRef<HTMLInputElement>(null);
+
+  const [name, setName] = useState("");
+  /** The chosen Project's id, or `null` for a new one. */
+  const [projectId, setProjectId] = useState<string | null>(projects[0]?.project_id ?? null);
+  const [projectName, setProjectName] = useState("");
+  const [rootPath, setRootPath] = useState("");
+  const [model, setModel] = useState("");
+  const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
+  const [error, setError] = useState<ErrorDto | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const opener = document.activeElement;
+    nameInput.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) onClose();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [submitting, onClose]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (submitting) return;
+    const found = {
+      name: name.trim() === "" ? "Name is required." : undefined,
+      projectName: projectId === null && projectName.trim() === "" ? "Project name is required." : undefined,
+      rootPath: projectId === null && rootPath.trim() === "" ? "Folder path is required." : undefined,
+    };
+    setProblems(found);
+    const firstInvalid = found.name
+      ? nameInput.current
+      : found.projectName
+        ? projectNameInput.current
+        : found.rootPath
+          ? rootPathInput.current
+          : null;
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      let targetId = projectId;
+      if (targetId === null) {
+        const project = await createProject({ name: projectName.trim(), root_path: rootPath.trim() });
+        targetId = project.project_id;
+        // If creating the Agent fails, a retry must reuse this Project, not create another.
+        setProjectId(targetId);
+      }
+      await createAgent({
+        display_name: name.trim(),
+        project_id: targetId,
+        runtime_id: DEFAULT_RUNTIME_ID,
+        config: model.trim() === "" ? {} : { model: model.trim() },
+      });
+      onClose();
+    } catch (reason) {
+      setError(toErrorDto(reason));
+      setSubmitting(false);
+    }
+  };
+
+  const trapFocus = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key === "Tab" && dialog.current) {
+      const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (element) => !(element as HTMLButtonElement).disabled,
+      );
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+  };
+
+  return (
+    <div className={styles.backdrop}>
+      <form
+        ref={dialog}
+        className={styles.dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        noValidate
+        onSubmit={submit}
+        onKeyDown={trapFocus}
+      >
+        <h2 id={titleId} className={styles.title}>
+          Add agent
+        </h2>
+
+        <Field label="Name" error={problems.name}>
+          {(control) => (
+            <input
+              {...control}
+              ref={nameInput}
+              className={styles.input}
+              type="text"
+              autoComplete="off"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          )}
+        </Field>
+
+        {projects.length > 0 ? (
+          <Field label="Project">
+            {(control) => (
+              <select
+                {...control}
+                className={styles.input}
+                value={projectId ?? NEW_PROJECT_VALUE}
+                onChange={(event) => setProjectId(event.target.value === NEW_PROJECT_VALUE ? null : event.target.value)}
+              >
+                {projects.map((project) => (
+                  <option key={project.project_id} value={project.project_id}>
+                    {project.name} — {project.root_path}
+                  </option>
+                ))}
+                <option value={NEW_PROJECT_VALUE}>New project…</option>
+              </select>
+            )}
+          </Field>
+        ) : null}
+
+        {projectId === null ? (
+          <>
+            <Field label="Project name" error={problems.projectName}>
+              {(control) => (
+                <input
+                  {...control}
+                  ref={projectNameInput}
+                  className={styles.input}
+                  type="text"
+                  autoComplete="off"
+                  value={projectName}
+                  onChange={(event) => setProjectName(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field
+              label="Folder path"
+              hint="Absolute path of the folder the agent works in."
+              error={problems.rootPath}
+            >
+              {(control) => (
+                <input
+                  {...control}
+                  ref={rootPathInput}
+                  className={`${styles.input} ${styles.mono}`}
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={rootPath}
+                  onChange={(event) => setRootPath(event.target.value)}
+                />
+              )}
+            </Field>
+          </>
+        ) : null}
+
+        <Field label="Runtime">
+          {(control) => (
+            <input
+              {...control}
+              className={`${styles.input} ${styles.readonly}`}
+              type="text"
+              readOnly
+              value={runtimeLabel(DEFAULT_RUNTIME_ID)}
+            />
+          )}
+        </Field>
+
+        <Field label="Model" hint={runtimeModelHint(DEFAULT_RUNTIME_ID)}>
+          {(control) => (
+            <input
+              {...control}
+              className={`${styles.input} ${styles.mono}`}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="default"
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+            />
+          )}
+        </Field>
+
+        {error ? <ErrorNotice error={error} /> : null}
+
+        <div className={styles.buttons}>
+          <Button onClick={onClose} disabled={submitting}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={submitting}>
+            {submitting ? "Creating…" : "Create agent"}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}

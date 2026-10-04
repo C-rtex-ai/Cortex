@@ -1,0 +1,44 @@
+.indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.healthy {
+  background: var(--healthy);
+  border-color: var(--healthy);
+}
+
+.idle {
+  background: var(--text-disabled);
+  border-color: var(--text-disabled);
+}
+
+.failure {
+  background: var(--failure);
+  border-color: var(--failure);
+}
+
+.transitionHealthy {
+  border-color: var(--healthy);
+}
+
+.transition {
+  border-color: var(--text-secondary);
+}
+
+.label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}

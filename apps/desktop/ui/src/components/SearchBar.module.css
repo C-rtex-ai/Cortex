@@ -1,0 +1,22 @@
+.bar {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.input {
+  width: 100%;
+  min-width: 120px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--primary-hover);
+}

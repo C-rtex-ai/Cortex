@@ -1,0 +1,76 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { App } from "../App";
+import { FakeCore, errorDto, makeAgent } from "./fakeCore";
+
+describe("Core startup", () => {
+  it("replaces the loader bar with the operational message when the Core failed to start", async () => {
+    const core = new FakeCore();
+    core.status = {
+      version: "0.1.0",
+      phase: null,
+      startup_error: errorDto("core.startup_failed", "The Agent registry could not be opened", {
+        category: "internal",
+        remediation: "Check the data directory permissions.",
+        causes: ["agents.json: access denied"],
+        correlation_id: "corr-boot",
+      }),
+    };
+    render(<App client={core} />);
+
+    const notice = await screen.findByRole("alert");
+    expect(screen.getByText("Cortex Core could not start")).toBeInTheDocument();
+    expect(notice).toHaveTextContent("The Agent registry could not be opened");
+    expect(notice).toHaveTextContent("Check the data directory permissions.");
+    expect(notice).toHaveTextContent("core.startup_failed");
+    expect(notice).toHaveTextContent("corr-boot");
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
+    expect(core.callsTo("listAgents")).toEqual([]);
+  });
+
+  it("reports a failure to even reach the Core as an ipc.failed communication error", async () => {
+    const core = new FakeCore();
+    core.coreStatus = () => Promise.reject("ipc is not available");
+    render(<App client={core} />);
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("ipc is not available");
+    expect(notice).toHaveTextContent("ipc.failed");
+  });
+
+  it("waits for the Core to be READY before loading anything", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
+    const answers = [
+      { version: "0.1.0", phase: "STARTING", startup_error: null },
+      { version: "0.1.0", phase: "READY", startup_error: null },
+    ] as const;
+    let statusCalls = 0;
+    core.coreStatus = async () => answers[Math.min(statusCalls++, 1)];
+    render(<App client={core} />);
+
+    expect(await screen.findByText("Core is starting")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
+    expect(core.callsTo("listAgents")).toEqual([]);
+    expect(await screen.findByRole("heading", { name: "Agents" }, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "alpha" })).toBeInTheDocument();
+  });
+
+  it("fades the loader out once the Core is ready", async () => {
+    const core = new FakeCore();
+    render(<App client={core} />);
+    await screen.findByRole("heading", { name: "Agents" });
+
+    const overlay = screen.getByAltText("Cortex").parentElement;
+    await waitFor(() => expect(overlay).toHaveAttribute("aria-hidden", "true"), { timeout: 2000 });
+  });
+
+  it("shows the Core phase and version in the sidebar", async () => {
+    const core = new FakeCore();
+    render(<App client={core} />);
+    await screen.findByRole("heading", { name: "Agents" });
+    expect(screen.getByText("ready")).toBeInTheDocument();
+    expect(screen.getByText("v0.1.0")).toBeInTheDocument();
+  });
+});

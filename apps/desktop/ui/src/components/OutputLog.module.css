@@ -1,0 +1,46 @@
+.log {
+  flex: 1;
+  min-height: 0;
+  margin: 8px 14px 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.dropped {
+  margin: 0 0 4px;
+  color: var(--text-secondary);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-disabled);
+}
+
+.line {
+  display: flex;
+  gap: 8px;
+}
+
+.text {
+  min-width: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stderr {
+  margin-left: -10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--failure);
+}
+
+.tag {
+  flex: none;
+  color: var(--failure);
+}

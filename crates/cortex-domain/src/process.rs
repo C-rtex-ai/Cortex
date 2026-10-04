@@ -1,0 +1,181 @@
+//! The OS process as the Core sees it (Plan §4.1, §9.5, §12): its lifecycle
+//! and what is needed to launch one. Processes are launched and ended only by
+//! the Process Manager, behind [`crate::ports::ProcessPort`].
+
+use std::path::PathBuf;
+
+use crate::error::InvalidStateTransition;
+use crate::ids::{AgentId, SessionId};
+
+/// Lifecycle of an OS process (Plan §9.5), owned by the Process Manager. The
+/// states are OS facts, not business intent.
+///
+/// ```text
+/// CREATED → STARTING → RUNNING → STOPPING → EXITED | KILLED | CRASHED
+/// CREATED → KILLED     STARTING → CRASHED
+///                      RUNNING → EXITED | CRASHED | KILLED | LOST
+///                      LOST → EXITED | KILLED | CRASHED  (Recovery, S5)
+/// ```
+///
+/// `EXITED` is an exit that was requested or normal (code 0), `CRASHED` one
+/// that was neither, `KILLED` the forced end of the tree by Cortex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Created,
+    Starting,
+    Running,
+    Stopping,
+    Exited,
+    Crashed,
+    Killed,
+    Lost,
+}
+
+impl ProcessState {
+    pub const MACHINE: &'static str = "process_lifecycle";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "CREATED",
+            Self::Starting => "STARTING",
+            Self::Running => "RUNNING",
+            Self::Stopping => "STOPPING",
+            Self::Exited => "EXITED",
+            Self::Crashed => "CRASHED",
+            Self::Killed => "KILLED",
+            Self::Lost => "LOST",
+        }
+    }
+
+    /// Validates `self → next`; anything not drawn above, including leaving a
+    /// terminal state, is invalid.
+    pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition> {
+        match (self, next) {
+            (Self::Created, Self::Starting | Self::Killed)
+            | (Self::Starting, Self::Running | Self::Crashed)
+            | (
+                Self::Running,
+                Self::Stopping | Self::Exited | Self::Crashed | Self::Killed | Self::Lost,
+            )
+            | (Self::Stopping, Self::Exited | Self::Killed | Self::Crashed)
+            | (Self::Lost, Self::Exited | Self::Killed | Self::Crashed) => Ok(next),
+            _ => Err(InvalidStateTransition {
+                machine: Self::MACHINE,
+                from: self.as_str(),
+                to: next.as_str(),
+            }),
+        }
+    }
+}
+
+/// How a process ended, as observed by the Process Manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessExit {
+    /// `EXITED`, `CRASHED` or `KILLED`.
+    pub state: ProcessState,
+    /// `None` when the OS reported none.
+    pub exit_code: Option<i32>,
+}
+
+/// Standard stream a line of output was read from; they are never merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+impl OutputStream {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+/// The logical owner of a process (Plan §12.4): exactly one Session, and so
+/// one Agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessOwner {
+    pub session_id: SessionId,
+    pub agent_id: AgentId,
+}
+
+/// What to launch. The executable is already resolved; it is started
+/// directly, never through a shell (Plan §47.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessSpec {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub working_dir: PathBuf,
+    pub owner: ProcessOwner,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [ProcessState; 8] = [
+        ProcessState::Created,
+        ProcessState::Starting,
+        ProcessState::Running,
+        ProcessState::Stopping,
+        ProcessState::Exited,
+        ProcessState::Crashed,
+        ProcessState::Killed,
+        ProcessState::Lost,
+    ];
+
+    const VALID: [(ProcessState, ProcessState); 15] = [
+        (ProcessState::Created, ProcessState::Starting),
+        (ProcessState::Created, ProcessState::Killed),
+        (ProcessState::Starting, ProcessState::Running),
+        (ProcessState::Starting, ProcessState::Crashed),
+        (ProcessState::Running, ProcessState::Stopping),
+        (ProcessState::Running, ProcessState::Exited),
+        (ProcessState::Running, ProcessState::Crashed),
+        (ProcessState::Running, ProcessState::Killed),
+        (ProcessState::Running, ProcessState::Lost),
+        (ProcessState::Stopping, ProcessState::Exited),
+        (ProcessState::Stopping, ProcessState::Killed),
+        (ProcessState::Stopping, ProcessState::Crashed),
+        (ProcessState::Lost, ProcessState::Exited),
+        (ProcessState::Lost, ProcessState::Killed),
+        (ProcessState::Lost, ProcessState::Crashed),
+    ];
+
+    #[test]
+    fn accepts_exactly_the_documented_transitions() {
+        for from in ALL {
+            for to in ALL {
+                let result = from.transition_to(to);
+                if VALID.contains(&(from, to)) {
+                    assert_eq!(result, Ok(to), "{from:?} -> {to:?} must be valid");
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(InvalidStateTransition {
+                            machine: ProcessState::MACHINE,
+                            from: from.as_str(),
+                            to: to.as_str(),
+                        }),
+                        "{from:?} -> {to:?} must be rejected"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_ended_process_never_runs_again() {
+        for ended in [
+            ProcessState::Exited,
+            ProcessState::Crashed,
+            ProcessState::Killed,
+        ] {
+            for next in ALL {
+                assert!(ended.transition_to(next).is_err(), "{ended:?} -> {next:?}");
+            }
+        }
+    }
+}

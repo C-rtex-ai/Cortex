@@ -1,0 +1,16 @@
+[package]
+name = "cortex-domain"
+description = "Cortex Domain layer: entities, state machines, structured errors and ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Shared test doubles (`cortex_domain::testing`) for the tests of other crates.
+testing = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

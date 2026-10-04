@@ -1,0 +1,471 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CortexError, ErrorCategory};
+use crate::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
+use crate::lifecycle::AgentState;
+use crate::name::DisplayName;
+use crate::time::Timestamp;
+
+const MAX_ENTRIES: usize = 32;
+const MAX_KEY_CHARS: usize = 64;
+const MAX_VALUE_CHARS: usize = 1024;
+
+/// Settings of an Agent that only its runtime adapter interprets; the Core
+/// treats them as opaque. It is persisted and logged as is, so it must NEVER
+/// hold secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, String>")]
+pub struct AgentConfig(BTreeMap<String, String>);
+
+impl AgentConfig {
+    pub fn parse(
+        entries: BTreeMap<String, String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        Self::try_from(entries).map_err(|problem| {
+            CortexError::new(
+                "validation.invalid_config",
+                ErrorCategory::User,
+                format!("Invalid agent config: {problem}"),
+                correlation_id,
+            )
+            .with_remediation(format!(
+                "Use at most {MAX_ENTRIES} entries, with keys of 1 to {MAX_KEY_CHARS} characters \
+                 from a-z, 0-9, '_', '.' and '-', and values of at most {MAX_VALUE_CHARS} \
+                 characters. Do not store secrets in the config."
+            ))
+        })
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl TryFrom<BTreeMap<String, String>> for AgentConfig {
+    type Error = String;
+
+    fn try_from(entries: BTreeMap<String, String>) -> Result<Self, String> {
+        if entries.len() > MAX_ENTRIES {
+            return Err(format!(
+                "{} entries given, at most {MAX_ENTRIES} are allowed",
+                entries.len()
+            ));
+        }
+        for (key, value) in &entries {
+            let key_is_valid = (1..=MAX_KEY_CHARS).contains(&key.len())
+                && key.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'.' | b'-')
+                });
+            if !key_is_valid {
+                return Err(format!(
+                    "key {key:?} must have 1 to {MAX_KEY_CHARS} characters from a-z, 0-9, '_', '.' and '-'"
+                ));
+            }
+            if value.chars().count() > MAX_VALUE_CHARS || value.contains('\0') {
+                return Err(format!(
+                    "value of {key:?} must have at most {MAX_VALUE_CHARS} characters and no NUL"
+                ));
+            }
+        }
+        Ok(Self(entries))
+    }
+}
+
+/// Whether an Agent outlives the process that created it. `Ephemeral` arrives
+/// with the Agent spawning of S23; until then every Agent is persistent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LifecyclePolicy {
+    #[default]
+    Persistent,
+}
+
+/// Who created an Agent. `Spawned` arrives with S23; until then only users
+/// create Agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentOrigin {
+    #[default]
+    User,
+}
+
+/// Why an Agent entered `FAILED` or `CRASHED`: the stable code and the
+/// operator message of the error that caused it, bounded, never an output
+/// dump. Kept until the next start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFailure {
+    code: String,
+    message: String,
+}
+
+impl AgentFailure {
+    const MAX_MESSAGE_CHARS: usize = 1024;
+
+    pub fn from_error(error: &CortexError) -> Self {
+        Self {
+            code: error.code().to_owned(),
+            message: error
+                .message()
+                .chars()
+                .take(Self::MAX_MESSAGE_CHARS)
+                .collect(),
+        }
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Validated input of an Agent creation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDraft {
+    pub display_name: DisplayName,
+    pub project_id: ProjectId,
+    pub runtime_id: RuntimeId,
+    pub config: AgentConfig,
+}
+
+/// Immutable snapshot of an Agent. Holders cannot change it: the next state or
+/// definition is a new value produced only inside this crate, by
+/// `AgentManager`, which owns Agent state (Plan §9.1.1). `agent_id` and
+/// `runtime_id` never change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    agent_id: AgentId,
+    display_name: DisplayName,
+    project_id: ProjectId,
+    runtime_id: RuntimeId,
+    config: AgentConfig,
+    state: AgentState,
+    lifecycle_policy: LifecyclePolicy,
+    origin: AgentOrigin,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    /// Set exactly while the Agent is `FAILED` or `CRASHED`. Absent in
+    /// records written before it existed, so `schema_version` is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_failure: Option<AgentFailure>,
+}
+
+impl Agent {
+    pub fn create(agent_id: AgentId, draft: AgentDraft, now: Timestamp) -> Self {
+        Self {
+            agent_id,
+            display_name: draft.display_name,
+            project_id: draft.project_id,
+            runtime_id: draft.runtime_id,
+            config: draft.config,
+            state: AgentState::Created,
+            lifecycle_policy: LifecyclePolicy::default(),
+            origin: AgentOrigin::default(),
+            created_at: now,
+            updated_at: now,
+            last_failure: None,
+        }
+    }
+
+    /// The error every layer reports for an id that names no stored Agent.
+    pub fn not_found_error(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            "agent.not_found",
+            ErrorCategory::User,
+            format!("Agent {agent_id} does not exist"),
+            correlation_id,
+        )
+        .with_remediation("Refresh the agent list; the agent may have been removed.")
+    }
+
+    pub fn agent_id(&self) -> &AgentId {
+        &self.agent_id
+    }
+
+    pub fn display_name(&self) -> &DisplayName {
+        &self.display_name
+    }
+
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+
+    pub fn runtime_id(&self) -> &RuntimeId {
+        &self.runtime_id
+    }
+
+    pub fn config(&self) -> &AgentConfig {
+        &self.config
+    }
+
+    pub fn state(&self) -> AgentState {
+        self.state
+    }
+
+    pub fn lifecycle_policy(&self) -> LifecyclePolicy {
+        self.lifecycle_policy
+    }
+
+    pub fn origin(&self) -> AgentOrigin {
+        self.origin
+    }
+
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+
+    /// Why the Agent is `FAILED` or `CRASHED`; `None` in every other state.
+    pub fn last_failure(&self) -> Option<&AgentFailure> {
+        self.last_failure.as_ref()
+    }
+
+    /// The caller must have validated the transition with
+    /// [`AgentState::transition_to`] and give a failure exactly when `state`
+    /// is `FAILED` or `CRASHED`.
+    pub(crate) fn with_state(
+        &self,
+        state: AgentState,
+        failure: Option<AgentFailure>,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            state,
+            updated_at: now,
+            last_failure: failure,
+            ..self.clone()
+        }
+    }
+
+    /// Replaces the given parts of the definition; `None` keeps the current one.
+    pub(crate) fn with_definition(
+        &self,
+        display_name: Option<DisplayName>,
+        config: Option<AgentConfig>,
+        now: Timestamp,
+    ) -> Self {
+        let mut next = self.clone();
+        if let Some(display_name) = display_name {
+            next.display_name = display_name;
+        }
+        if let Some(config) = config {
+            next.config = config;
+        }
+        next.updated_at = now;
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::IdPort;
+
+    struct FixedId;
+
+    impl IdPort for FixedId {
+        fn new_id(&self) -> String {
+            "corr-1".to_owned()
+        }
+    }
+
+    fn correlation_id() -> CorrelationId {
+        CorrelationId::generate(&FixedId)
+    }
+
+    fn entries<const N: usize>(pairs: [(&str, &str); N]) -> BTreeMap<String, String> {
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    fn name(raw: &str) -> DisplayName {
+        DisplayName::try_from(raw.to_owned()).unwrap()
+    }
+
+    fn draft() -> AgentDraft {
+        AgentDraft {
+            display_name: name("Reviewer"),
+            project_id: ProjectId::from_string("project-1"),
+            runtime_id: RuntimeId::parse("test-runtime", &correlation_id()).unwrap(),
+            config: AgentConfig::parse(entries([("model", "fast")]), &correlation_id()).unwrap(),
+        }
+    }
+
+    fn agent() -> Agent {
+        Agent::create(
+            AgentId::from_string("agent-1"),
+            draft(),
+            Timestamp::from_unix_millis(1_000),
+        )
+    }
+
+    fn config_error(config: BTreeMap<String, String>) -> CortexError {
+        AgentConfig::parse(config, &correlation_id()).expect_err("config must be rejected")
+    }
+
+    #[test]
+    fn a_new_agent_is_created_persistent_user_owned_and_not_started() {
+        let agent = agent();
+
+        assert_eq!(agent.agent_id().as_str(), "agent-1");
+        assert_eq!(agent.state(), AgentState::Created);
+        assert_eq!(agent.lifecycle_policy(), LifecyclePolicy::Persistent);
+        assert_eq!(agent.origin(), AgentOrigin::User);
+        assert_eq!(agent.created_at(), Timestamp::from_unix_millis(1_000));
+        assert_eq!(agent.updated_at(), agent.created_at());
+        assert_eq!(agent.config().get("model"), Some("fast"));
+    }
+
+    #[test]
+    fn the_not_found_error_is_a_user_error_that_names_the_agent_and_says_how_to_recover() {
+        let error = Agent::not_found_error(&AgentId::from_string("agent-9"), &correlation_id());
+
+        assert_eq!(error.code(), "agent.not_found");
+        assert_eq!(error.category(), ErrorCategory::User);
+        assert_eq!(error.message(), "Agent agent-9 does not exist");
+        assert_eq!(
+            error.remediation(),
+            Some("Refresh the agent list; the agent may have been removed.")
+        );
+        assert_eq!(error.correlation_id().as_str(), "corr-1");
+    }
+
+    #[test]
+    fn changing_the_state_returns_a_new_snapshot_and_keeps_the_old_one() {
+        let before = agent();
+        let after = before.with_state(
+            AgentState::Starting,
+            None,
+            Timestamp::from_unix_millis(2_000),
+        );
+
+        assert_eq!(before, agent());
+        assert_eq!(after.state(), AgentState::Starting);
+        assert_eq!(after.updated_at(), Timestamp::from_unix_millis(2_000));
+        assert_eq!(after.created_at(), before.created_at());
+        assert_eq!(after.agent_id(), before.agent_id());
+    }
+
+    #[test]
+    fn renaming_keeps_the_identity_and_the_previous_snapshot_is_unchanged() {
+        let before = agent();
+        let after = before.with_definition(
+            Some(name("Renamed")),
+            None,
+            Timestamp::from_unix_millis(3_000),
+        );
+
+        assert_eq!(before.display_name().as_str(), "Reviewer");
+        assert_eq!(after.display_name().as_str(), "Renamed");
+        assert_eq!(after.agent_id(), before.agent_id());
+        assert_eq!(after.runtime_id(), before.runtime_id());
+        assert_eq!(after.config(), before.config());
+        assert_eq!(after.updated_at(), Timestamp::from_unix_millis(3_000));
+    }
+
+    #[test]
+    fn replacing_only_the_config_keeps_the_name() {
+        let config = AgentConfig::parse(entries([("model", "deep")]), &correlation_id()).unwrap();
+
+        let after = agent().with_definition(None, Some(config), Timestamp::from_unix_millis(3_000));
+
+        assert_eq!(after.display_name().as_str(), "Reviewer");
+        assert_eq!(after.config().get("model"), Some("deep"));
+    }
+
+    #[test]
+    fn round_trips_through_json_with_every_field() {
+        let agent = agent().with_state(
+            AgentState::Starting,
+            None,
+            Timestamp::from_unix_millis(2_000),
+        );
+
+        let json = serde_json::to_value(&agent).unwrap();
+        assert_eq!(json["state"], "STARTING");
+        assert_eq!(json["lifecycle_policy"], "persistent");
+        assert_eq!(json["origin"], "user");
+        assert_eq!(json["config"]["model"], "fast");
+
+        assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), agent);
+    }
+
+    #[test]
+    fn config_accepts_the_documented_limits() {
+        let at_limit: BTreeMap<_, _> = (0..32)
+            .map(|index| (format!("key.{index}"), "é".repeat(1024)))
+            .collect();
+
+        let config = AgentConfig::parse(at_limit, &correlation_id()).unwrap();
+
+        assert_eq!(config.iter().count(), 32);
+        assert!(!config.is_empty());
+        assert!(AgentConfig::default().is_empty());
+        assert!(AgentConfig::parse(entries([("a-b_c.d9", "")]), &correlation_id()).is_ok());
+    }
+
+    #[test]
+    fn config_rejects_bad_entries_naming_the_offending_key() {
+        let too_many: BTreeMap<_, _> = (0..33).map(|i| (format!("k{i}"), String::new())).collect();
+        let cases = [
+            (too_many, "33 entries"),
+            (entries([("Model", "x")]), "\"Model\""),
+            (entries([("", "x")]), "\"\""),
+            (entries([("has space", "x")]), "\"has space\""),
+            (entries([(&"k".repeat(65), "x")]), "1 to 64 characters"),
+            (
+                entries([("model", &"v".repeat(1025))]),
+                "value of \"model\"",
+            ),
+            (entries([("model", "a\0b")]), "value of \"model\""),
+        ];
+        for (config, expected) in cases {
+            let error = config_error(config);
+            assert_eq!(error.code(), "validation.invalid_config");
+            assert_eq!(error.category(), ErrorCategory::User);
+            assert!(error.message().contains(expected), "{}", error.message());
+            assert!(error.remediation().is_some());
+            assert_eq!(error.correlation_id().as_str(), "corr-1");
+        }
+    }
+
+    #[test]
+    fn config_is_validated_when_deserialized() {
+        let config: AgentConfig = serde_json::from_str(r#"{"model":"fast"}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&config).unwrap(),
+            r#"{"model":"fast"}"#
+        );
+
+        let error = serde_json::from_str::<AgentConfig>(r#"{"Bad Key":"x"}"#).unwrap_err();
+        assert!(error.to_string().contains("\"Bad Key\""), "{error}");
+    }
+
+    #[test]
+    fn policy_and_origin_reject_unknown_values() {
+        assert!(serde_json::from_str::<LifecyclePolicy>(r#""ephemeral""#).is_err());
+        assert!(serde_json::from_str::<AgentOrigin>(r#""spawned""#).is_err());
+    }
+}

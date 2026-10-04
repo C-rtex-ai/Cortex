@@ -1,0 +1,80 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  transition: opacity 0.35s ease, visibility 0s linear 0.35s;
+}
+
+.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.logo {
+  width: 112px;
+  height: auto;
+  display: block;
+}
+
+.track {
+  width: 112px;
+  height: 2px;
+  margin-top: 36px;
+  background: var(--elevated);
+  overflow: hidden;
+}
+
+.barBase {
+  height: 2px;
+  background: var(--primary-hover);
+}
+
+.bar {
+  width: 0;
+}
+
+.barLoading {
+  width: 85%;
+  transition: width 0.6s cubic-bezier(0.3, 0.1, 0.3, 1);
+}
+
+.barReady {
+  width: 100%;
+  transition: width 0.15s ease-out;
+}
+
+.note {
+  margin: 12px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.failure {
+  width: min(480px, calc(100vw - 32px));
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.failureTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .barLoading,
+  .barReady {
+    transition: none;
+  }
+}

@@ -1,0 +1,191 @@
+//! Composition root of Cortex (Plan §6.6): the only place that knows every
+//! layer. It builds the dependency graph and drives the Core lifecycle
+//! `startup → ready → drain → stop`. Every surface (desktop app, future CLI)
+//! starts the Core through [`start`] or [`start_with`]; there is no second
+//! bootstrap path.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use cortex_application::{ApiDependencies, CortexApi};
+use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::error::CortexError;
+use cortex_domain::ids::CorrelationId;
+use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::ports::{
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
+};
+use cortex_domain::runtime::AgentRuntime;
+use cortex_domain::session::SessionRegistry;
+use cortex_infrastructure::clock::SystemClock;
+use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig};
+use cortex_infrastructure::dirs::CortexDirs;
+use cortex_infrastructure::event_bus::InMemoryEventBus;
+use cortex_infrastructure::filesystem::LocalFilesystem;
+use cortex_infrastructure::ids::UuidV7Ids;
+use cortex_infrastructure::instance_lock::InstanceLock;
+use cortex_infrastructure::logger::FileLogger;
+use cortex_infrastructure::processes::LocalProcesses;
+use cortex_infrastructure::repositories::{FileAgentRepository, FileProjectRepository};
+use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
+use cortex_infrastructure::storage::FileStorage;
+use cortex_runtime_claude_code::ClaudeCodeRuntime;
+
+const MODULE: &str = "bootstrap";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Default)]
+pub struct BootOptions {
+    /// Data directory to use instead of `CORTEX_DATA_DIR` or the default.
+    pub data_dir: Option<PathBuf>,
+}
+
+/// What runtime adapters are built from.
+pub struct RuntimeContext<'a> {
+    pub processes: Arc<dyn ProcessPort>,
+    pub config: &'a CortexConfig,
+}
+
+/// Starts the Core with the production runtimes: Claude Code (ADR 0003).
+pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
+    start_with(options, production_runtimes)
+}
+
+/// The adapters production registers. A runtime that is not installed is
+/// still registered: it fails when an Agent starts, never the Core (I-L5).
+pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>> {
+    let claude_code = ClaudeCodeRuntime::new(
+        Arc::clone(&context.processes),
+        context
+            .config
+            .runtime_executable(cortex_runtime_claude_code::RUNTIME_ID)
+            .map(Path::to_path_buf),
+    );
+    vec![Arc::new(claude_code)]
+}
+
+/// Starts the Core: resolves the data directory, takes the single-instance
+/// lock, loads and validates the configuration, opens the log, wires the
+/// Agent management stack with the adapters `runtimes` builds and moves the
+/// lifecycle to `READY`. Anything acquired before a failure is released
+/// before the error is returned.
+pub fn start_with(
+    options: BootOptions,
+    runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+) -> Result<RunningCore, CortexError> {
+    let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
+    let ids: Arc<dyn IdPort> = Arc::new(UuidV7Ids);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    let correlation_id = CorrelationId::generate(ids.as_ref());
+
+    let dirs = CortexDirs::discover(options.data_dir, &correlation_id)?;
+    filesystem.create_dir_all(dirs.data_dir(), &correlation_id)?;
+    let instance_lock = InstanceLock::acquire(dirs.data_dir(), &correlation_id)?;
+
+    let storage = Arc::new(FileStorage::new(
+        dirs.data_dir().to_path_buf(),
+        filesystem.clone(),
+    ));
+    let loaded = config::load_or_create(
+        storage.as_ref(),
+        &storage.record_path(CONFIG_RECORD),
+        &correlation_id,
+    )?;
+
+    filesystem.create_dir_all(&dirs.logs_dir(), &correlation_id)?;
+    let log: Arc<dyn LogPort> = Arc::new(FileLogger::open(
+        &dirs.logs_dir(),
+        &loaded.config.logging,
+        clock.clone(),
+        &correlation_id,
+    )?);
+    log.log(
+        LogRecord::new(LogLevel::Info, MODULE, "core.starting", &correlation_id)
+            .field("version", VERSION)
+            .field("pid", std::process::id())
+            .field("data_dir", dirs.data_dir().display().to_string()),
+    );
+    log.log(
+        LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
+            .field("source", loaded.source.as_str()),
+    );
+
+    let events: Arc<dyn EventBusPort> = Arc::new(InMemoryEventBus::new(log.clone()));
+    let agents = Arc::new(AgentManager::new(
+        Arc::new(FileAgentRepository::new(storage.clone())),
+        events.clone(),
+        clock.clone(),
+        ids.clone(),
+    ));
+    let sessions = Arc::new(SessionRegistry::new(
+        events.clone(),
+        clock.clone(),
+        ids.clone(),
+    ));
+    let processes: Arc<dyn ProcessPort> = Arc::new(LocalProcesses::new(
+        events.clone(),
+        ids.clone(),
+        clock.clone(),
+        log.clone(),
+    ));
+    let runtimes = StaticRuntimeRegistry::new(runtimes(&RuntimeContext {
+        processes,
+        config: &loaded.config,
+    }));
+    let api = Arc::new(CortexApi::new(ApiDependencies {
+        log,
+        ids: ids.clone(),
+        clock,
+        filesystem,
+        projects: Arc::new(FileProjectRepository::new(storage)),
+        agents,
+        sessions,
+        runtimes: Arc::new(runtimes),
+        events,
+    }));
+    api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
+    Ok(RunningCore {
+        api,
+        ids,
+        instance_lock: Mutex::new(Some(instance_lock)),
+    })
+}
+
+/// A Core that reached `READY`. It owns the data directory until
+/// [`RunningCore::shutdown`].
+pub struct RunningCore {
+    api: Arc<CortexApi>,
+    ids: Arc<dyn IdPort>,
+    instance_lock: Mutex<Option<InstanceLock>>,
+}
+
+impl RunningCore {
+    pub fn api(&self) -> &CortexApi {
+        &self.api
+    }
+
+    /// Drains and stops the Core, then releases the data directory. From the
+    /// drain on, new commands are refused and every running Agent is stopped,
+    /// so no runtime process outlives the Core (I-L2); use cases already
+    /// admitted finish; once stopped, every call is refused. Never call it
+    /// from an event subscriber: it would wait for the use case delivering
+    /// the event. Idempotent: calls after the first one return `Ok` without
+    /// effects.
+    pub fn shutdown(&self) -> Result<(), CortexError> {
+        let mut instance_lock = self
+            .instance_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(lock) = instance_lock.take() else {
+            return Ok(());
+        };
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.api
+            .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
+        self.api.stop_running_agents(&correlation_id);
+        self.api
+            .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;
+        drop(lock);
+        Ok(())
+    }
+}

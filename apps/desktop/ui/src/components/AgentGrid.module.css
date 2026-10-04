@@ -1,0 +1,28 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.sync {
+  margin-bottom: 12px;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 480px;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-disabled);
+}

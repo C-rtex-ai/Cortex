@@ -1,0 +1,21 @@
+//! Cortex Domain layer (Plan §6.3): structured errors, state machines, value
+//! types and the ports the Core requires from infrastructure. It depends on no
+//! other Cortex layer; infrastructure implements the ports defined here.
+
+pub mod agent;
+pub mod agent_manager;
+pub mod error;
+pub mod event;
+pub mod ids;
+pub mod lifecycle;
+pub mod name;
+pub mod output;
+pub mod ports;
+pub mod process;
+pub mod project;
+pub mod runtime;
+pub mod secret;
+pub mod session;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+pub mod time;

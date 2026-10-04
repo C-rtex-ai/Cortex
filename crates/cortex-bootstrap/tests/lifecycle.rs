@@ -1,0 +1,146 @@
+//! Starts and stops the real Core (real filesystem, lock, config and log) in
+//! temporary data directories.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use cortex_bootstrap::{BootOptions, RunningCore, start};
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::lifecycle::CorePhase;
+use serde_json::Value;
+
+fn data_dir(root: &tempfile::TempDir) -> PathBuf {
+    // Spaces in paths are the norm on Windows (Plan §47.3).
+    root.path().join("Cortex Data")
+}
+
+fn boot(data_dir: &Path) -> Result<RunningCore, CortexError> {
+    start(BootOptions {
+        data_dir: Some(data_dir.to_path_buf()),
+    })
+}
+
+fn logged(data_dir: &Path) -> Vec<Value> {
+    fs::read_to_string(data_dir.join("logs").join("cortex.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn events(records: &[Value]) -> Vec<&str> {
+    records
+        .iter()
+        .map(|record| record["event"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn starts_ready_then_drains_and_stops_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+
+    let core = boot(&data_dir).expect("core starts");
+    assert_eq!(core.api().phase(), CorePhase::Ready);
+    assert!(data_dir.join("config.json").is_file());
+
+    core.shutdown().unwrap();
+    assert_eq!(core.api().phase(), CorePhase::Stopped);
+
+    let records = logged(&data_dir);
+    assert_eq!(
+        events(&records),
+        [
+            "core.starting",
+            "config.loaded",
+            "core.ready",
+            "core.draining",
+            "core.stopped"
+        ]
+    );
+    let startup_id = &records[0]["correlation_id"];
+    let shutdown_id = &records[3]["correlation_id"];
+    assert!(
+        records[..3]
+            .iter()
+            .all(|record| &record["correlation_id"] == startup_id)
+    );
+    assert!(
+        records[3..]
+            .iter()
+            .all(|record| &record["correlation_id"] == shutdown_id)
+    );
+    assert_ne!(startup_id, shutdown_id);
+    assert_eq!(records[1]["fields"]["source"], "created_with_defaults");
+}
+
+#[test]
+fn shutdown_is_idempotent_even_when_called_concurrently() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let core = boot(&data_dir).unwrap();
+
+    thread::scope(|scope| {
+        let first = scope.spawn(|| core.shutdown());
+        let second = scope.spawn(|| core.shutdown());
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+    });
+    core.shutdown().unwrap();
+
+    assert_eq!(core.api().phase(), CorePhase::Stopped);
+    let stopped = events(&logged(&data_dir))
+        .into_iter()
+        .filter(|event| *event == "core.stopped")
+        .count();
+    assert_eq!(stopped, 1);
+}
+
+#[test]
+fn second_instance_on_the_same_data_dir_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let first = boot(&data_dir).unwrap();
+
+    let error = boot(&data_dir).err().expect("second instance is refused");
+
+    assert_eq!(error.code(), "instance.already_running");
+    assert_eq!(error.category(), ErrorCategory::User);
+    assert!(error.message().contains(&data_dir.display().to_string()));
+    assert_eq!(first.api().phase(), CorePhase::Ready);
+
+    first.shutdown().unwrap();
+    let restarted = boot(&data_dir).expect("data dir is free after shutdown");
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn invalid_config_fails_startup_with_an_actionable_error_and_releases_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    fs::create_dir_all(&data_dir).unwrap();
+    let config_file = data_dir.join("config.json");
+    fs::write(
+        &config_file,
+        r#"{"schema_version": 1, "logging": {"level": "verbose"}}"#,
+    )
+    .unwrap();
+
+    let error = boot(&data_dir).err().expect("invalid config is rejected");
+
+    assert_eq!(error.code(), "config.invalid");
+    assert_eq!(error.category(), ErrorCategory::User);
+    assert!(error.message().contains("`logging.level`"));
+    assert!(error.message().contains(&config_file.display().to_string()));
+    assert!(error.remediation().unwrap().contains("`logging.level`"));
+
+    fs::write(
+        &config_file,
+        r#"{"schema_version": 1, "logging": {"level": "debug"}}"#,
+    )
+    .unwrap();
+    let core = boot(&data_dir).expect("starts once the config is fixed");
+    assert_eq!(logged(&data_dir)[1]["fields"]["source"], "file");
+    core.shutdown().unwrap();
+}

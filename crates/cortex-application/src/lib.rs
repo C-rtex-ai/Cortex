@@ -1,0 +1,526 @@
+//! Cortex Application layer (Plan §6.2): the Cortex API, single entry point of
+//! every surface (desktop UI, CLI, MCP). It depends only on the Domain.
+
+use std::error::Error as _;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::ids::CorrelationId;
+use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::ports::{
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
+    ProjectRepository, RuntimeRegistryPort,
+};
+use cortex_domain::session::SessionRegistry;
+
+mod agent;
+#[cfg(test)]
+mod fixture;
+mod project;
+mod runtime;
+
+pub use agent::{CreateAgentRequest, UpdateAgentRequest};
+pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure};
+pub use cortex_domain::error::{CortexError, ErrorCategory};
+pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
+pub use cortex_domain::ids::{AgentId, ProjectId};
+pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::output::{OutputLine, OutputSlice};
+pub use cortex_domain::process::OutputStream;
+pub use cortex_domain::project::Project;
+
+const LIFECYCLE_MODULE: &str = "application.lifecycle";
+const API_MODULE: &str = "application.api";
+
+/// Whether a use case changes persisted state; only those wait for `READY`.
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+}
+
+/// What the Cortex API is built over; the composition root provides it.
+pub struct ApiDependencies {
+    pub log: Arc<dyn LogPort>,
+    pub ids: Arc<dyn IdPort>,
+    pub clock: Arc<dyn ClockPort>,
+    pub filesystem: Arc<dyn FilesystemPort>,
+    pub projects: Arc<dyn ProjectRepository>,
+    pub agents: Arc<AgentManager>,
+    pub sessions: Arc<SessionRegistry>,
+    pub runtimes: Arc<dyn RuntimeRegistryPort>,
+    pub events: Arc<dyn EventBusPort>,
+}
+
+/// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
+/// and runtime use cases. Every use case runs under its own correlation id.
+pub struct CortexApi {
+    admission: Mutex<Admission>,
+    /// Notified when the last use case in flight finishes.
+    idle: Condvar,
+    log: Arc<dyn LogPort>,
+    ids: Arc<dyn IdPort>,
+    clock: Arc<dyn ClockPort>,
+    filesystem: Arc<dyn FilesystemPort>,
+    projects: Arc<dyn ProjectRepository>,
+    agents: Arc<AgentManager>,
+    sessions: Arc<SessionRegistry>,
+    runtimes: Arc<dyn RuntimeRegistryPort>,
+    events: Arc<dyn EventBusPort>,
+}
+
+impl CortexApi {
+    /// Creates the API in `STARTING`; the composition root advances it.
+    pub fn new(deps: ApiDependencies) -> Self {
+        Self {
+            admission: Mutex::new(Admission {
+                phase: CorePhase::Starting,
+                in_flight: 0,
+            }),
+            idle: Condvar::new(),
+            log: deps.log,
+            ids: deps.ids,
+            clock: deps.clock,
+            filesystem: deps.filesystem,
+            projects: deps.projects,
+            agents: deps.agents,
+            sessions: deps.sessions,
+            runtimes: deps.runtimes,
+            events: deps.events,
+        }
+    }
+
+    pub fn phase(&self) -> CorePhase {
+        self.admission().phase
+    }
+
+    /// Moves the Core lifecycle to `next` and logs the transition. An invalid
+    /// transition is rejected and leaves the phase unchanged.
+    ///
+    /// `DRAINING → STOPPED` first waits for every use case already admitted,
+    /// so none of them runs after the composition root releases the data
+    /// directory (I-L3). Calling it from inside a use case or an event
+    /// subscriber therefore never returns.
+    pub fn advance_lifecycle(
+        &self,
+        next: CorePhase,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut admission = self.admission();
+        if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
+            admission = self
+                .idle
+                .wait_while(admission, |admission| admission.in_flight > 0)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let previous = admission.phase;
+        admission.phase = previous
+            .transition_to(next)
+            .map_err(|transition| transition.into_internal_error(correlation_id))?;
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                LIFECYCLE_MODULE,
+                phase_event(next),
+                correlation_id,
+            )
+            .field("from", previous.as_str())
+            .field("to", next.as_str()),
+        );
+        Ok(())
+    }
+
+    /// Surfaces cannot import the Domain, so this is how they listen to
+    /// events. Dropping the returned handle stops the delivery of events
+    /// published afterwards; one whose delivery already started on another
+    /// thread may still reach the subscriber. A subscriber runs inside the
+    /// command that published the event: it must not stop the Agent whose
+    /// start is publishing (the stop would wait for that start) nor shut the
+    /// Core down.
+    pub fn subscribe_events(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription {
+        self.events.subscribe(subscriber)
+    }
+
+    /// Runs one use case under a fresh correlation id (Plan §18.8) and logs
+    /// its failure once, here at the boundary: `Warn` for errors the user can
+    /// fix, `Error` for the rest. A `Write` use case is refused with
+    /// `core.not_ready` unless the Core is `READY` (Plan §6.6); once it is
+    /// `STOPPED` every use case is refused, without logging, because the data
+    /// directory may already belong to another instance.
+    fn run_use_case<T>(
+        &self,
+        operation: &'static str,
+        access: Access,
+        body: impl FnOnce(&CorrelationId) -> Result<T, CortexError>,
+    ) -> Result<T, CortexError> {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let (_in_flight, phase) = self.enter(&correlation_id)?;
+        let admitted = match (access, phase) {
+            (Access::Read, _) | (Access::Write, CorePhase::Ready) => Ok(()),
+            (Access::Write, phase) => Err(not_ready(phase, &correlation_id)),
+        };
+        admitted
+            .and_then(|()| body(&correlation_id))
+            .inspect_err(|error| self.log_failure(operation, error))
+    }
+
+    /// Counts the caller as a use case in flight, which keeps the Core from
+    /// reaching `STOPPED` until the returned guard is dropped, and returns the
+    /// phase it was admitted in.
+    fn enter(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<(InFlight<'_>, CorePhase), CortexError> {
+        let mut admission = self.admission();
+        if admission.phase == CorePhase::Stopped {
+            return Err(not_ready(CorePhase::Stopped, correlation_id));
+        }
+        admission.in_flight += 1;
+        Ok((InFlight(self), admission.phase))
+    }
+
+    fn log_failure(&self, operation: &'static str, error: &CortexError) {
+        let level = match error.category() {
+            ErrorCategory::User => LogLevel::Warn,
+            ErrorCategory::Integration | ErrorCategory::Internal => LogLevel::Error,
+        };
+        let mut record = LogRecord::new(
+            level,
+            API_MODULE,
+            "api.command_failed",
+            error.correlation_id(),
+        )
+        .field("operation", operation)
+        .field("code", error.code())
+        .field("message", error.message());
+        let mut causes = Vec::new();
+        let mut cause = error.source();
+        while let Some(current) = cause {
+            causes.push(current.to_string());
+            cause = current.source();
+        }
+        if !causes.is_empty() {
+            record = record.field("cause", causes.join(": "));
+        }
+        self.log.log(record);
+    }
+
+    fn admission(&self) -> MutexGuard<'_, Admission> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The Core phase and how many use cases were admitted and have not finished.
+struct Admission {
+    phase: CorePhase,
+    in_flight: usize,
+}
+
+/// A use case in flight; dropping it, also while unwinding, counts it out.
+struct InFlight<'a>(&'a CortexApi);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let mut admission = self.0.admission();
+        admission.in_flight -= 1;
+        if admission.in_flight == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "core.not_ready",
+        ErrorCategory::User,
+        format!(
+            "The Core is {} and does not accept commands",
+            phase.as_str()
+        ),
+        correlation_id,
+    )
+    .with_remediation("The Core is starting or shutting down; retry once it is running.")
+}
+
+fn phase_event(phase: CorePhase) -> &'static str {
+    match phase {
+        CorePhase::Starting => "core.starting",
+        CorePhase::Ready => "core.ready",
+        CorePhase::Draining => "core.draining",
+        CorePhase::Stopped => "core.stopped",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use cortex_domain::agent::AgentDraft;
+    use cortex_domain::error::InvalidStateTransition;
+    use cortex_domain::ids::RuntimeId;
+    use cortex_domain::name::DisplayName;
+    use cortex_domain::ports::LogValue;
+    use cortex_domain::testing::SequentialIds;
+    use cortex_domain::time::Timestamp;
+
+    use super::fixture::{Fixture, RUNTIME};
+    use super::*;
+
+    struct FixedId(&'static str);
+
+    impl IdPort for FixedId {
+        fn new_id(&self) -> String {
+            self.0.to_owned()
+        }
+    }
+
+    #[test]
+    fn walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id() {
+        let Fixture { api, log, .. } = Fixture::starting();
+        let startup = CorrelationId::generate(&FixedId("startup"));
+        let shutdown = CorrelationId::generate(&FixedId("shutdown"));
+
+        assert_eq!(api.phase(), CorePhase::Starting);
+        api.advance_lifecycle(CorePhase::Ready, &startup).unwrap();
+        api.advance_lifecycle(CorePhase::Draining, &shutdown)
+            .unwrap();
+        api.advance_lifecycle(CorePhase::Stopped, &shutdown)
+            .unwrap();
+        assert_eq!(api.phase(), CorePhase::Stopped);
+
+        let records = log.records();
+        let logged: Vec<_> = records
+            .iter()
+            .map(|record| (record.event, record.correlation_id.as_str()))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                ("core.ready", "startup"),
+                ("core.draining", "shutdown"),
+                ("core.stopped", "shutdown"),
+            ]
+        );
+        assert_eq!(
+            records[0].fields,
+            [
+                ("from", LogValue::from("STARTING")),
+                ("to", LogValue::from("READY")),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_an_invalid_transition_without_changing_the_phase() {
+        let Fixture { api, log, .. } = Fixture::starting();
+        let correlation_id = CorrelationId::generate(&FixedId("startup"));
+
+        let error = api
+            .advance_lifecycle(CorePhase::Stopped, &correlation_id)
+            .unwrap_err();
+
+        assert_eq!(error.code(), InvalidStateTransition::CODE);
+        assert_eq!(error.correlation_id(), &correlation_id);
+        assert_eq!(api.phase(), CorePhase::Starting);
+        assert!(log.records().is_empty());
+    }
+
+    #[test]
+    fn logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id() {
+        let fixture = Fixture::new();
+
+        let error = fixture
+            .api
+            .get_agent(&AgentId::from_string("missing"))
+            .unwrap_err();
+
+        let records = fixture.log.failures();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.level, LogLevel::Warn);
+        assert_eq!(record.module, "application.api");
+        assert_eq!(record.event, "api.command_failed");
+        assert_eq!(&record.correlation_id, error.correlation_id());
+        assert_eq!(
+            record.fields,
+            [
+                ("operation", LogValue::from("get_agent")),
+                ("code", LogValue::from("agent.not_found")),
+                ("message", LogValue::from(error.message())),
+            ]
+        );
+    }
+
+    /// The log is the only place an operator finds what an integration
+    /// failure was, so the cause chain goes with it.
+    #[test]
+    fn logs_a_failure_the_user_cannot_fix_at_error_with_its_cause() {
+        let fixture = Fixture::new();
+        fixture.projects.fail_writes(true);
+
+        let error = fixture
+            .api
+            .create_project("Cortex", &fixture.root)
+            .unwrap_err();
+
+        assert_eq!(error.category(), ErrorCategory::Integration);
+        let records = fixture.log.failures();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].level, LogLevel::Error);
+        assert_eq!(
+            records[0].fields,
+            [
+                ("operation", LogValue::from("create_project")),
+                ("code", LogValue::from(error.code())),
+                ("message", LogValue::from(error.message())),
+                ("cause", LogValue::from("disk full")),
+            ]
+        );
+    }
+
+    /// Phases only move forward, so a Core outside `READY` is seeded through
+    /// the managers, which do not check the phase.
+    fn seeded_fixture_in(phase: CorePhase) -> (Fixture, Project, Agent) {
+        let fixture = Fixture::starting();
+        let correlation_id = CorrelationId::generate(&SequentialIds::new("seed"));
+        let project = Project::new(
+            ProjectId::from_string("seed-project"),
+            DisplayName::parse("Seed", "name", &correlation_id).unwrap(),
+            fixture.root.clone(),
+            Timestamp::from_unix_millis(1_000),
+        );
+        fixture.projects.insert(&project, &correlation_id).unwrap();
+        let agent = fixture
+            .agents
+            .create(
+                AgentDraft {
+                    display_name: DisplayName::parse("Seed", "display_name", &correlation_id)
+                        .unwrap(),
+                    project_id: project.project_id().clone(),
+                    runtime_id: RuntimeId::parse(RUNTIME, &correlation_id).unwrap(),
+                    config: AgentConfig::default(),
+                },
+                &correlation_id,
+            )
+            .unwrap();
+        for next in [CorePhase::Ready, CorePhase::Draining, CorePhase::Stopped] {
+            if fixture.api.phase() == phase {
+                break;
+            }
+            fixture
+                .api
+                .advance_lifecycle(next, &correlation_id)
+                .unwrap();
+        }
+        assert_eq!(fixture.api.phase(), phase);
+        (fixture, project, agent)
+    }
+
+    #[test]
+    fn commands_are_refused_unless_the_core_is_ready_and_reads_keep_working() {
+        for phase in [CorePhase::Starting, CorePhase::Draining] {
+            let (fixture, project, agent) = seeded_fixture_in(phase);
+            let published = fixture.bus.published().len();
+
+            let refused = [
+                (
+                    "create_project",
+                    fixture.api.create_project("Other", &fixture.root).map(drop),
+                ),
+                (
+                    "create_agent",
+                    fixture
+                        .api
+                        .create_agent(CreateAgentRequest {
+                            display_name: "Other".to_owned(),
+                            project_id: project.project_id().clone(),
+                            runtime_id: RUNTIME.to_owned(),
+                            config: BTreeMap::new(),
+                        })
+                        .map(drop),
+                ),
+                (
+                    "update_agent_config",
+                    fixture
+                        .api
+                        .update_agent_config(
+                            agent.agent_id(),
+                            UpdateAgentRequest {
+                                display_name: Some("Renamed".to_owned()),
+                                config: None,
+                            },
+                        )
+                        .map(drop),
+                ),
+                ("remove_agent", fixture.api.remove_agent(agent.agent_id())),
+            ];
+
+            let failures = fixture.log.failures();
+            assert_eq!(failures.len(), refused.len(), "{phase:?}");
+            for ((operation, result), record) in refused.into_iter().zip(&failures) {
+                let error = result.unwrap_err();
+                assert_eq!(error.code(), "core.not_ready", "{operation} in {phase:?}");
+                assert_eq!(error.category(), ErrorCategory::User);
+                assert!(error.message().contains(phase.as_str()));
+                assert_eq!(
+                    error.remediation(),
+                    Some("The Core is starting or shutting down; retry once it is running.")
+                );
+                assert_eq!(record.level, LogLevel::Warn);
+                assert_eq!(&record.correlation_id, error.correlation_id());
+                assert_eq!(
+                    record.fields,
+                    [
+                        ("operation", LogValue::from(operation)),
+                        ("code", LogValue::from("core.not_ready")),
+                        ("message", LogValue::from(error.message())),
+                    ]
+                );
+            }
+            assert_eq!(fixture.api.list_projects().unwrap(), [project]);
+            assert_eq!(
+                fixture.api.list_agents().unwrap(),
+                std::slice::from_ref(&agent)
+            );
+            assert_eq!(fixture.api.get_agent(agent.agent_id()).unwrap(), agent);
+            assert_eq!(
+                fixture.bus.published().len(),
+                published,
+                "a refused command publishes nothing"
+            );
+        }
+    }
+
+    /// A stopped Core may no longer own its data directory or its log file.
+    #[test]
+    fn a_stopped_core_refuses_reads_too_without_logging() {
+        let (fixture, project, agent) = seeded_fixture_in(CorePhase::Stopped);
+        let logged = fixture.log.records().len();
+
+        let refused = [
+            fixture.api.list_projects().map(drop).unwrap_err(),
+            fixture.api.list_agents().map(drop).unwrap_err(),
+            fixture
+                .api
+                .get_agent(agent.agent_id())
+                .map(drop)
+                .unwrap_err(),
+            fixture
+                .api
+                .create_project("Other", &fixture.root)
+                .map(drop)
+                .unwrap_err(),
+            fixture.api.remove_agent(agent.agent_id()).unwrap_err(),
+        ];
+
+        for error in refused {
+            assert_eq!(error.code(), "core.not_ready");
+            assert!(error.message().contains("STOPPED"));
+        }
+        assert_eq!(fixture.log.records().len(), logged);
+        let check = CorrelationId::generate(&SequentialIds::new("check"));
+        assert_eq!(fixture.projects.list(&check).unwrap(), [project]);
+    }
+}

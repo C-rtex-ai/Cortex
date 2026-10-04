@@ -1,0 +1,26 @@
+:root {
+  --bg: #0D0F0E;
+  --surface: #151816;
+  --elevated: #1C201D;
+  --border: #2A2E2B;
+  --text: #F2F3F2;
+  --text-secondary: #A5AAA6;
+  --text-disabled: #686D69;
+  --primary: #315C46;
+  --primary-hover: #3B7055;
+  --primary-text: #F3F6F4;
+  --healthy: #5E9E7A;
+  --failure: #CF7B73;
+
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+}

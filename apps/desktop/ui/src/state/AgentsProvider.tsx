@@ -1,0 +1,214 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  type ReactNode,
+} from "react";
+
+import type { CortexClient } from "../api/client";
+import { toErrorDto } from "../api/errors";
+import type {
+  AgentDto,
+  CortexEventDto,
+  CreateAgentRequest,
+  CreateProjectRequest,
+  ProjectDto,
+} from "../api/types";
+import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
+
+interface AgentsApi {
+  state: AgentsState;
+  selectAgent(agentId: string | null): void;
+  startAgent(agentId: string): Promise<void>;
+  stopAgent(agentId: string): Promise<void>;
+  /** Resolves `true` once the Core accepted the instruction. */
+  sendInstruction(agentId: string, input: string): Promise<boolean>;
+  /** Reject with an `ErrorDto`. */
+  createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  createAgent(request: CreateAgentRequest): Promise<AgentDto>;
+  dismissCommandError(agentId: string): void;
+  dismissSyncError(): void;
+  /** Reads the output after the Agent's cursor and accumulates it. */
+  readOutput(agentId: string): Promise<void>;
+  reload(): void;
+}
+
+const AgentsContext = createContext<AgentsApi | null>(null);
+
+export function useAgents(): AgentsApi {
+  const api = useContext(AgentsContext);
+  if (!api) throw new Error("useAgents must be used inside <AgentsProvider>");
+  return api;
+}
+
+export function AgentsProvider({ client, children }: { client: CortexClient; children: ReactNode }) {
+  const [state, dispatch] = useReducer(agentsReducer, initialAgentsState);
+  const stateRef = useRef(state);
+  const inFlight = useRef(new Map<string, Set<CommandKind>>());
+  const reads = useRef(new Map<string, { again: boolean }>());
+
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  });
+
+  /** An Agent that vanished meanwhile is not a sync failure. */
+  const reportSyncFailure = useCallback((reason: unknown) => {
+    const error = toErrorDto(reason);
+    if (error.code !== "agent.not_found") dispatch({ type: "syncFailed", error });
+  }, []);
+
+  /** Pulls the Core's current snapshot of one Agent. */
+  const refreshAgent = useCallback(
+    async (agentId: string) => {
+      try {
+        dispatch({ type: "agentUpserted", agent: await client.getAgent(agentId) });
+      } catch (reason) {
+        reportSyncFailure(reason);
+      }
+    },
+    [client, reportSyncFailure],
+  );
+
+  const load = useCallback(async () => {
+    dispatch({ type: "loadStarted" });
+    try {
+      const [projects, agents] = await Promise.all([client.listProjects(), client.listAgents()]);
+      dispatch({ type: "loaded", projects, agents });
+    } catch (reason) {
+      dispatch({ type: "loadFailed", error: toErrorDto(reason) });
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const handle = (event: CortexEventDto) => {
+      const agentId = event.payload.agent_id;
+      if (typeof agentId !== "string") return;
+      if (event.event_type === "agent.removed") {
+        dispatch({ type: "agentRemoved", agentId });
+      } else if (event.event_type === "agent.created" || event.event_type === "agent.state_changed") {
+        void refreshAgent(agentId);
+      }
+    };
+    client.onEvent(handle).then(
+      (cancel) => {
+        // Under StrictMode the cleanup can run before the subscription resolves.
+        if (disposed) cancel();
+        else unlisten = cancel;
+      },
+      (reason) => {
+        if (!disposed) reportSyncFailure(reason);
+      },
+    );
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [client, refreshAgent, reportSyncFailure]);
+
+  /**
+   * Runs one command for an Agent; the Core's answer is the only source of state.
+   * A command waits for the one in flight, except `stop`, which also runs while a
+   * `start` is in flight: it is how a start that hangs is cancelled (ADR 0003).
+   */
+  const runCommand = useCallback(
+    async <T,>(
+      agentId: string,
+      kind: CommandKind,
+      command: () => Promise<T>,
+      snapshot: (result: T) => AgentDto | undefined,
+    ) => {
+      const running = inFlight.current.get(agentId) ?? new Set<CommandKind>();
+      if (kind === "stop" ? running.has(kind) : running.size > 0) return false;
+      running.add(kind);
+      inFlight.current.set(agentId, running);
+      dispatch({ type: "commandStarted", agentId, command: kind });
+      try {
+        const result = await command();
+        dispatch({ type: "commandFinished", agentId, command: kind, agent: snapshot(result) });
+        return true;
+      } catch (reason) {
+        dispatch({ type: "commandFinished", agentId, command: kind, error: toErrorDto(reason) });
+        // A refused command may still have moved the Agent (e.g. to FAILED).
+        await refreshAgent(agentId);
+        return false;
+      } finally {
+        running.delete(kind);
+        if (running.size === 0) inFlight.current.delete(agentId);
+      }
+    },
+    [refreshAgent],
+  );
+
+  const actions = useMemo<Omit<AgentsApi, "state">>(
+    () => ({
+      selectAgent: (agentId) => dispatch({ type: "selected", agentId }),
+      startAgent: async (agentId) => {
+        await runCommand(agentId, "start", () => client.startAgent(agentId), (agent) => agent);
+      },
+      stopAgent: async (agentId) => {
+        await runCommand(agentId, "stop", () => client.stopAgent(agentId), (agent) => agent);
+      },
+      sendInstruction: (agentId, input) =>
+        runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),
+      createProject: async (request) => {
+        try {
+          const project = await client.createProject(request);
+          dispatch({ type: "projectAdded", project });
+          return project;
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
+      },
+      createAgent: async (request) => {
+        try {
+          const agent = await client.createAgent(request);
+          dispatch({ type: "agentUpserted", agent });
+          dispatch({ type: "selected", agentId: agent.agent_id });
+          return agent;
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
+      },
+      dismissCommandError: (agentId) => dispatch({ type: "commandErrorDismissed", agentId }),
+      dismissSyncError: () => dispatch({ type: "syncErrorDismissed" }),
+      readOutput: async (agentId) => {
+        // Reads of one Agent never overlap: a request made meanwhile coalesces into one more read.
+        const running = reads.current.get(agentId);
+        if (running) {
+          running.again = true;
+          return;
+        }
+        const read = { again: false };
+        reads.current.set(agentId, read);
+        try {
+          do {
+            read.again = false;
+            const cursor = stateRef.current.output[agentId]?.cursor ?? null;
+            dispatch({ type: "outputRead", agentId, slice: await client.agentOutput(agentId, cursor) });
+          } while (read.again);
+        } catch (reason) {
+          reportSyncFailure(reason);
+        } finally {
+          reads.current.delete(agentId);
+        }
+      },
+      reload: () => void load(),
+    }),
+    [client, runCommand, load, reportSyncFailure],
+  );
+  // `actions` keeps its identity across state changes so effects can depend on it.
+  const api = useMemo<AgentsApi>(() => ({ state, ...actions }), [state, actions]);
+
+  return <AgentsContext.Provider value={api}>{children}</AgentsContext.Provider>;
+}

@@ -1,0 +1,93 @@
+Vamos continuar a implementação do Cortex em uma nova sessão.
+
+Antes de fazer qualquer alteração:
+
+1. Leia o `Plan.md` e revise as partes relacionadas ao estado atual do projeto.
+2. Leia o `TODO.md`.
+3. Determine qual é a **próxima seção/tarefa ainda não concluída**.
+4. Não escolha a próxima tarefa apenas pela ordem textual do TODO. Considere:
+   - dependências;
+   - arquitetura;
+   - trabalho já implementado;
+   - decisões tomadas anteriormente;
+   - estado real do código.
+5. Revise as skills relevantes antes de implementar.
+6. Inspecione o código existente relacionado à tarefa.
+7. Leia somente os trechos dos arquivos que forem relevantes para a tarefa. Comece por buscas direcionadas e abra o contexto necessário; não leia arquivos inteiros ou diretórios completos sem justificativa.
+
+### Regra principal
+
+**Implemente a próxima unidade lógica de trabalho, e somente ela.**
+
+Não tente "adiantar" funcionalidades de sessões futuras.
+
+Se a próxima seção depender de algo que ainda não existe, determine se essa dependência faz parte desta sessão ou se deve permanecer para uma sessão posterior. Não crie uma implementação improvisada apenas para contornar a ordem do plano.
+
+### Durante a implementação
+
+Siga rigorosamente:
+
+- arquitetura do `Plan.md`;
+- regras do `TODO.md`;
+- `cortex:architecture`;
+- `cortex:code-quality`;
+- `cortex:interface`, quando houver interface;
+- `cortex:agent-runtime`, quando houver runtime;
+- demais skills específicas quando aplicáveis.
+
+Evite:
+
+- overengineering;
+- abstrações prematuras;
+- arquivos desnecessários;
+- componentes desnecessários;
+- dependências novas sem justificativa;
+- refatorações fora do escopo;
+- reescrita de arquivos inteiros;
+- funcionalidades não previstas;
+- código temporário que provavelmente ficará permanente.
+
+### Testes e validação
+
+- Use **Sonnet 5.5** para implementar e executar os testes relacionados à tarefa.
+- Escolha os testes mais específicos que validem a alteração; amplie a execução somente se os resultados indicarem necessidade.
+- Informe quais testes foram executados e seus resultados. Não declare uma verificação como aprovada se ela não foi executada ou falhou.
+
+### Revisão obrigatória
+
+Antes de finalizar a sessão:
+
+**Plan.md**
+- A implementação está de acordo com o plano?
+- Alguma decisão do código contradiz o plano?
+- Alguma parte do plano ficou ambígua ou desatualizada?
+
+**TODO.md**
+- A tarefa realmente foi concluída?
+- Há subtarefas que continuam pendentes?
+- O TODO ainda representa corretamente o estado do projeto?
+- A próxima tarefa está clara?
+
+**Código**
+- Há duplicação desnecessária?
+- Há abstrações prematuras?
+- Há responsabilidades misturadas?
+- Há erros silenciosos?
+- Há código morto?
+- Alguma alteração não relacionada entrou no escopo?
+
+Se encontrar um problema importante, corrija-o antes de encerrar a sessão quando ele estiver diretamente relacionado ao trabalho realizado.
+
+Se encontrar uma inconsistência arquitetural maior, não esconda o problema: registre claramente a inconsistência e não invente uma solução incompatível com o `Plan.md`.
+
+Ao finalizar, informe:
+
+- seção implementada;
+- arquivos modificados;
+- verificações executadas;
+- decisões importantes;
+- problemas encontrados;
+- próxima seção pendente.
+
+**Não faça commit.**
+**Não implemente a próxima seção nesta mesma sessão.**

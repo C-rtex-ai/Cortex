@@ -1,0 +1,86 @@
+import type { CoreStatusDto } from "../api/types";
+import logoUrl from "../assets/logo.png";
+import styles from "./Sidebar.module.css";
+
+const ICONS: Record<string, string> = {
+  Agents: "M8 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM3 13.5c0-3 2-4.5 5-4.5s5 1.5 5 4.5",
+  Tasks: "M4.5 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM5.5 8l2 2l3-4",
+  Context: "M2.5 4h11M2.5 8h11M2.5 12h7",
+  Processes:
+    "M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3zM5 7l2 1.5L5 10M8.5 10.5h2.5",
+  Resources: "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z",
+  Events: "M6.5 4h7M6.5 8h7M6.5 12h7M2.5 4h.01M2.5 8h.01M2.5 12h.01",
+  MCP: "M4 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM12 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM6 8h4",
+  Tools:
+    "M2.5 5h11M2.5 11h11M6 3.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2zM10 9.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2z",
+  Skills: "M9 2.5L4 9h4l-1 4.5L12 7H8z",
+  Hooks: "M6 3v6a3 3 0 1 0 6 0V8M4.5 3h3",
+  Behaviours:
+    "M4 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM4 6v4M4 10a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 6c0 3-4 2-8 4",
+};
+
+const SECTIONS: { label: string; items: string[] }[] = [
+  { label: "CORE", items: ["Agents", "Tasks", "Context"] },
+  { label: "SYSTEM", items: ["Processes", "Resources", "Events"] },
+  { label: "EXTENSIONS", items: ["MCP", "Tools"] },
+  { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
+];
+
+/** Only Agents has a screen; the other items are placeholders until their Core part exists. */
+const AVAILABLE = "Agents";
+
+export function Sidebar({ core }: { core: CoreStatusDto }) {
+  const ready = core.phase === "READY";
+  return (
+    <nav className={styles.sidebar} aria-label="Primary">
+      <div className={styles.brand}>
+        <img className={styles.mark} src={logoUrl} alt="" />
+        <span className={styles.wordmark}>CORTEX</span>
+      </div>
+      <div className={styles.sections}>
+        {SECTIONS.map((section) => (
+          <div key={section.label}>
+            <div className={styles.sectionLabel}>{section.label}</div>
+            {section.items.map((name) => {
+              const available = name === AVAILABLE;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className={`${styles.item} ${available ? styles.selected : styles.unavailable}`}
+                  aria-current={available ? "page" : undefined}
+                  aria-disabled={available ? undefined : true}
+                  title={available ? undefined : "Not available yet"}
+                >
+                  <svg
+                    className={styles.icon}
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d={ICONS[name]} />
+                  </svg>
+                  <span>{name}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <div className={styles.footer}>
+        <span className={styles.footerLabel}>CORE</span>
+        <span className={styles.status}>
+          <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
+          <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
+          <span className={styles.version}>v{core.version}</span>
+        </span>
+      </div>
+    </nav>
+  );
+}

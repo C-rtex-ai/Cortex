@@ -1,0 +1,288 @@
+//! Ports the Core requires from infrastructure (Plan §7.4). Only ports with a
+//! consumer in the current version are defined here.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::agent::Agent;
+use crate::error::CortexError;
+use crate::event::{Event, EventSubscriber, Subscription};
+use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
+use crate::process::{OutputStream, ProcessExit, ProcessSpec};
+use crate::project::Project;
+use crate::runtime::AgentRuntime;
+use crate::secret::Secret;
+use crate::time::Timestamp;
+
+/// Source of wall-clock time, injected so the Core is deterministic in tests.
+pub trait ClockPort: Send + Sync {
+    fn now(&self) -> Timestamp;
+}
+
+/// Source of unique, opaque, stable identifiers, injected so the Core is
+/// deterministic in tests.
+pub trait IdPort: Send + Sync {
+    fn new_id(&self) -> String;
+}
+
+/// Severity of a log record, from most to least severe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+/// Value of a structured log field. A [`Secret`] becomes `Redacted` when the
+/// record is built, so its content never reaches a log sink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogValue {
+    Text(String),
+    Integer(i64),
+    Redacted,
+}
+
+impl From<&str> for LogValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for LogValue {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<u32> for LogValue {
+    fn from(value: u32) -> Self {
+        Self::Integer(i64::from(value))
+    }
+}
+
+impl From<&Secret> for LogValue {
+    fn from(_: &Secret) -> Self {
+        Self::Redacted
+    }
+}
+
+/// One structured log record: level, module, stable event name, correlation id
+/// and fields.
+#[derive(Debug, Clone)]
+pub struct LogRecord {
+    pub level: LogLevel,
+    pub module: &'static str,
+    pub event: &'static str,
+    pub correlation_id: CorrelationId,
+    pub fields: Vec<(&'static str, LogValue)>,
+}
+
+impl LogRecord {
+    pub fn new(
+        level: LogLevel,
+        module: &'static str,
+        event: &'static str,
+        correlation_id: &CorrelationId,
+    ) -> Self {
+        Self {
+            level,
+            module,
+            event,
+            correlation_id: correlation_id.clone(),
+            fields: Vec::new(),
+        }
+    }
+
+    pub fn field(mut self, name: &'static str, value: impl Into<LogValue>) -> Self {
+        self.fields.push((name, value.into()));
+        self
+    }
+}
+
+/// Central structured logger. Logging never fails the caller: a sink that
+/// cannot write reports the problem through its own fallback.
+pub trait LogPort: Send + Sync {
+    fn log(&self, record: LogRecord);
+}
+
+/// Filesystem operations the Core needs. Paths are always `Path` values, never
+/// strings built by concatenation (Plan §47.3).
+pub trait FilesystemPort: Send + Sync {
+    fn create_dir_all(
+        &self,
+        path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+
+    /// Returns `Ok(false)` when the path does not exist or is not a directory;
+    /// `Err` only for unexpected I/O failures.
+    fn is_directory(
+        &self,
+        path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError>;
+
+    /// Returns `Ok(None)` when the file does not exist.
+    fn read_file(
+        &self,
+        path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Vec<u8>>, CortexError>;
+
+    /// Replaces the file so that readers observe either the previous or the
+    /// new content, never a partial write.
+    fn write_file_atomic(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// Durable store of versioned records (Plan §30). Every record is a JSON
+/// object persisted atomically together with its `schema_version`; reading a
+/// record whose version differs from the one the caller understands fails with
+/// a structured error instead of returning data of unknown shape.
+pub trait StoragePort: Send + Sync {
+    /// Returns the record's fields without `schema_version`, or `Ok(None)` if
+    /// the record does not exist.
+    fn read_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Value>, CortexError>;
+
+    /// `fields` must be a JSON object that does not define `schema_version`.
+    fn write_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        fields: &Value,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// Publishes events to subscribers (Plan §18). `publish` never fails or
+/// panics the caller, and a subscriber that fails is isolated from the
+/// others.
+pub trait EventBusPort: Send + Sync {
+    fn publish(&self, event: Event);
+
+    /// Dropping the returned handle stops the delivery of events published
+    /// afterwards; one whose delivery already started on another thread may
+    /// still reach the subscriber.
+    fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription;
+}
+
+/// Durable store of Projects. `list` returns them in creation order.
+pub trait ProjectRepository: Send + Sync {
+    /// Fails with `project.duplicate_id` if the id is already stored.
+    fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    fn get(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Project>, CortexError>;
+
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>;
+}
+
+/// Durable store of Agents. `list` returns them in creation order. Only the
+/// Agent Manager calls the writing operations.
+pub trait AgentRepository: Send + Sync {
+    /// Fails with `agent.duplicate_id` if the id is already stored.
+    fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// Replaces the stored Agent with the same id; `agent.not_found` if none.
+    fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// `agent.not_found` if the id is not stored.
+    fn remove(&self, agent_id: &AgentId, correlation_id: &CorrelationId)
+    -> Result<(), CortexError>;
+
+    fn get(
+        &self,
+        agent_id: &AgentId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Agent>, CortexError>;
+
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>;
+}
+
+/// Runtimes (agent adapters) Agents can be created for and started with. It
+/// only resolves `runtime_id → adapter`; sessions and processes are owned
+/// elsewhere.
+pub trait RuntimeRegistryPort: Send + Sync {
+    /// The adapter registered as `runtime_id`.
+    fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>>;
+
+    fn is_registered(&self, runtime_id: &RuntimeId) -> bool {
+        self.runtime(runtime_id).is_some()
+    }
+}
+
+/// Process Manager (Plan §12): the only component that launches and ends OS
+/// processes. A process is launched with stdin, stdout and stderr piped and
+/// its whole tree grouped, so that it is ended as one unit and does not
+/// outlive Cortex.
+pub trait ProcessPort: Send + Sync {
+    /// Launches `spec` and returns once the process runs. stdout and stderr
+    /// are read continuously and separately: each line reaches `observer` in
+    /// order per stream, and the exit after the last line, on Process Manager
+    /// threads. A failure leaves no process behind.
+    fn spawn(
+        &self,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError>;
+}
+
+/// The single owner's handle on a launched process. Dropping it while the
+/// process runs ends the whole tree at once.
+pub trait ProcessHandle: Send + Sync {
+    fn process_id(&self) -> &ProcessId;
+
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// Two-phase stop (Plan §12.6): closes stdin, waits up to `grace` for the
+    /// process to exit, then ends its whole tree. Returns once no process of
+    /// the tree is left and the observer received the exit; called from that
+    /// report itself (the observer, or a subscriber of the `process.*`
+    /// event), it returns the exit at once. Idempotent: once ended, it returns
+    /// the same exit.
+    fn stop(
+        &self,
+        grace: Duration,
+        correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError>;
+}
+
+/// Receives what a process produces, on Process Manager threads. Lines may
+/// not call `stop` on the same process, which waits for every line to be
+/// delivered; the exit may.
+pub trait ProcessObserver: Send + Sync {
+    fn on_output(&self, stream: OutputStream, line: &str);
+    fn on_exit(&self, exit: &ProcessExit);
+}

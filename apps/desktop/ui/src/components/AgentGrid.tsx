@@ -1,0 +1,72 @@
+import type { AgentDto } from "../api/types";
+import { runtimeLabel } from "../runtimes";
+import { useAgents } from "../state/AgentsProvider";
+import { AgentCard } from "./AgentCard";
+import { Button } from "./Button";
+import { ErrorNotice } from "./ErrorNotice";
+import styles from "./AgentGrid.module.css";
+
+function matches(agent: AgentDto, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return true;
+  return [agent.display_name, agent.agent_id, agent.runtime_id, runtimeLabel(agent.runtime_id)].some((field) =>
+    field.toLowerCase().includes(needle),
+  );
+}
+
+export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }) {
+  const { state, selectAgent, dismissSyncError, reload } = useAgents();
+  const visible = state.agents.filter((agent) => matches(agent, query));
+
+  let content;
+  if (state.loadError) {
+    content = (
+      <div className={styles.message}>
+        <ErrorNotice error={state.loadError} />
+        <div>
+          <Button onClick={reload}>Retry</Button>
+        </div>
+      </div>
+    );
+  } else if (!state.loaded) {
+    content = <p className={styles.empty}>Loading agents…</p>;
+  } else if (state.agents.length === 0) {
+    content = (
+      <div className={styles.message}>
+        <p className={styles.empty}>No agents yet.</p>
+        <div>
+          <Button variant="primary" onClick={onAdd}>
+            Add agent
+          </Button>
+        </div>
+      </div>
+    );
+  } else if (visible.length === 0) {
+    content = <p className={styles.empty}>No agents match the filter.</p>;
+  } else {
+    content = (
+      <div className={styles.grid}>
+        {visible.map((agent) => (
+          <AgentCard
+            key={agent.agent_id}
+            agent={agent}
+            project={state.projects.find((project) => project.project_id === agent.project_id)}
+            selected={state.selectedId === agent.agent_id}
+            onSelect={() => selectAgent(agent.agent_id)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.area}>
+      {state.syncError ? (
+        <div className={styles.sync}>
+          <ErrorNotice error={state.syncError} onDismiss={dismissSyncError} />
+        </div>
+      ) : null}
+      {content}
+    </div>
+  );
+}

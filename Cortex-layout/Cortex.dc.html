@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html,body{scrollbar-color:#2A2E2B #0D0F0E;margin:0;background:#0D0F0E;color:#F2F3F2;font-family:'Inter',system-ui,sans-serif;font-size:12px;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}
+a{color:#A5AAA6;text-decoration:none}a:hover{color:#F2F3F2}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:#0D0F0E}::-webkit-scrollbar-thumb{background:#2A2E2B;border:3px solid #0D0F0E;border-radius:6px}
+::placeholder{color:#686D69}
+</style>
+</helmet>
+<div style="height:100vh;display:flex;background:#0D0F0E;color:#F2F3F2;overflow:hidden">
+
+  <div style="{{ loaderStyle }}">
+    <img src="assets/logo.png" alt="Cortex" style="width:112px;height:auto;display:block">
+    <div style="width:112px;height:2px;background:#1C201D;margin-top:36px;overflow:hidden"><div style="{{ loaderBar }}"></div></div>
+  </div>
+  <!-- Sidebar -->
+  <nav style="width:200px;flex:none;border-right:1px solid #2A2E2B;display:flex;flex-direction:column;padding:12px 0 10px">
+    <div style="padding:0 14px 16px;display:flex;align-items:center;gap:9px"><img src="assets/logo.png" alt="" style="height:18px;width:auto;display:block"><span style="font-size:12px;font-weight:600;letter-spacing:0.16em">CORTEX</span></div>
+    <div style="flex:1;overflow:auto;display:flex;flex-direction:column;gap:14px">
+      <sc-for list="{{ navSections }}" as="sec" hint-placeholder-count="3">
+        <div>
+          <div style="padding:0 14px 4px;font-size:10px;font-weight:500;letter-spacing:0.1em;color:#686D69">{{ sec.label }}</div>
+          <sc-for list="{{ sec.items }}" as="it" hint-placeholder-count="3">
+            <div onClick="{{ it.click }}" title="{{ it.title }}" style="{{ it.style }}">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{{ it.mark }}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="{{ it.icon }}"></path></svg>
+              <span>{{ it.name }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </sc-for>
+    </div>
+    <div style="border-top:1px solid #2A2E2B;padding:10px 8px 0;display:flex;flex-direction:column;gap:8px;position:relative">
+      <sc-if value="{{ accountOpen }}" hint-placeholder-val="{{ false }}">
+        <div style="position:absolute;left:8px;right:8px;bottom:58px;background:#1C201D;border:1px solid #2A2E2B;border-radius:8px;padding:4px;display:flex;flex-direction:column;z-index:5">
+          <sc-for list="{{ accountMenu }}" as="m" hint-placeholder-count="3"><div style="height:26px;display:flex;align-items:center;padding:0 8px;border-radius:5px;color:#A5AAA6;cursor:pointer" style-hover="background:#2A2E2B;color:#F2F3F2">{{ m }}</div></sc-for>
+        </div>
+      </sc-if>
+      <div style="padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <span style="font-size:10px;letter-spacing:0.1em;color:#686D69;font-weight:500">WORKSPACE</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#A5AAA6">~/cortex/default</span>
+      </div>
+      <div onClick="{{ toggleAccount }}" style="display:flex;align-items:center;gap:10px;height:40px;padding:0 6px;border-radius:8px;cursor:pointer" style-hover="background:#151816">
+        <span style="width:24px;height:24px;border-radius:50%;background:#315C46;color:#F3F6F4;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;flex:none">OP</span>
+        <span style="display:flex;flex-direction:column;min-width:0;flex:1"><span style="font-weight:500;line-height:1.2">operator</span><span style="font-size:10px;color:#686D69;font-family:'JetBrains Mono',monospace;line-height:1.3">local / admin</span></span>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#686D69" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4l4 4"></path></svg>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Main -->
+  <main style="flex:1;min-width:0;display:flex;flex-direction:column">
+    <div style="height:40px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #2A2E2B">
+      <h1 style="margin:0;font-size:13px;font-weight:600">{{ screenTitle }}</h1>
+      <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#686D69">{{ screenCount }}</span>
+      <div style="margin-left:auto;display:flex;gap:8px">
+        <button onClick="{{ toggleChat }}" style="height:24px;padding:0 10px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:12px;cursor:pointer" style-hover="background:#151816;color:#F2F3F2">{{ chatLabel }}</button>
+        <button style="height:24px;padding:0 10px;background:#315C46;color:#F3F6F4;border:1px solid #315C46;border-radius:6px;font:inherit;font-size:12px;font-weight:500;cursor:pointer" style-hover="background:#3B7055;border-color:#3B7055">{{ primaryLabel }}</button>
+      </div>
+    </div>
+
+    <!-- Search + overall progress -->
+    <div style="flex:none;border-bottom:1px solid #2A2E2B">
+      <div style="display:flex;align-items:center;gap:14px;padding:8px 16px 8px">
+        <input value="{{ query }}" onInput="{{ onQuery }}" placeholder="{{ searchPlaceholder }}" style="flex:1;min-width:120px;height:26px;background:#151816;border:1px solid #2A2E2B;border-radius:6px;color:#F2F3F2;padding:0 8px;font:inherit;font-size:12px;outline:none" style-focus="border-color:#3B7055">
+        <sc-if value="{{ isAgents }}" hint-placeholder-val="{{ true }}">
+          <span style="flex:none;white-space:nowrap;font-family:'JetBrains Mono',monospace;font-size:11px;color:#A5AAA6">{{ overallLabel }}</span>
+        </sc-if>
+      </div>
+      <sc-if value="{{ isAgents }}" hint-placeholder-val="{{ true }}">
+        <div style="height:3px;background:#1C201D"><div style="height:3px;background:#3B7055;width:{{ overallPct }}"></div></div>
+      </sc-if>
+    </div>
+
+    <!-- Agents cards -->
+    <sc-if value="{{ isAgents }}" hint-placeholder-val="{{ true }}">
+      <div style="flex:1;min-height:0;overflow:auto;padding:16px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px">
+          <sc-for list="{{ cards }}" as="c" hint-placeholder-count="6">
+            <div style="height:300px;perspective:1400px">
+              <div style="{{ c.innerStyle }}">
+                <div style="{{ c.frontStyle }}" onClick="{{ c.select }}">
+                  <div style="height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;border-bottom:1px solid #2A2E2B">
+                    <span style="width:6px;height:6px;border-radius:50%;background:#5E9E7A;flex:none"></span>
+                    <span style="font-weight:600;white-space:nowrap">{{ c.name }}</span>
+                    <span style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#686D69;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ c.id }}</span>
+                    <button onClick="{{ c.flip }}" style="margin-left:auto;height:20px;padding:0 8px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:11px;cursor:pointer" style-hover="background:#1C201D;color:#F2F3F2">Stats</button>
+                  </div>
+                  <div style="padding:8px 12px 0;color:#A5AAA6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ c.task }}</div>
+                  <div style="flex:1;min-height:0;margin:8px 12px 0;background:#0D0F0E;border:1px solid #2A2E2B;border-radius:6px;padding:8px 10px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.55">
+                    <sc-for list="{{ c.lines }}" as="l" hint-placeholder-count="6">
+                      <div style="display:flex;gap:8px;white-space:nowrap;overflow:hidden"><span style="color:#686D69;flex:none">{{ l.t }}</span><span style="color:{{ l.color }};overflow:hidden;text-overflow:ellipsis">{{ l.text }}</span></div>
+                    </sc-for>
+                    <div style="display:flex;gap:6px;align-items:center;color:#686D69"><span>$</span><span style="width:6px;height:12px;background:#3B7055"></span></div>
+                  </div>
+                  <div style="flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px">
+                    <span style="flex:1;height:3px;background:#2A2E2B"><span style="display:block;height:3px;background:#3B7055;width:{{ c.pct }}"></span></span>
+                    <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#A5AAA6;white-space:nowrap">{{ c.stepLabel }}</span>
+                  </div>
+                </div>
+                <div style="{{ c.backStyle }}" onClick="{{ c.select }}">
+                  <div style="height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;border-bottom:1px solid #2A2E2B">
+                    <span style="font-weight:600;white-space:nowrap">{{ c.name }}</span>
+                    <span style="font-size:11px;color:#686D69">Stats</span>
+                    <button onClick="{{ c.flip }}" style="margin-left:auto;height:20px;padding:0 8px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:11px;cursor:pointer" style-hover="background:#1C201D;color:#F2F3F2">Terminal</button>
+                  </div>
+                  <div style="flex:1;min-height:0;overflow:auto;padding:6px 12px;font-size:12px">
+                    <sc-for list="{{ c.stats }}" as="s" hint-placeholder-count="9">
+                      <div style="display:grid;grid-template-columns:110px 1fr;gap:10px;padding:2px 0;border-bottom:1px solid #1C201D"><span style="color:#686D69">{{ s.k }}</span><span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#F2F3F2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.v }}</span></div>
+                    </sc-for>
+                  </div>
+                  <div style="flex:none;display:flex;gap:6px;padding:10px 12px;border-top:1px solid #2A2E2B">
+                    <button style="height:20px;padding:0 8px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:11px;cursor:pointer" style-hover="background:#1C201D;color:#F2F3F2">Pause</button>
+                    <button style="height:20px;padding:0 8px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:11px;cursor:pointer" style-hover="background:#1C201D;color:#F2F3F2">Stop</button>
+                    <button style="height:20px;padding:0 8px;background:transparent;color:#A5AAA6;border:1px solid #2A2E2B;border-radius:6px;font:inherit;font-size:11px;cursor:pointer" style-hover="background:#1C201D;color:#F2F3F2">Edit</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+        <sc-if value="{{ noRows }}" hint-placeholder-val="{{ false }}"><div style="padding:24px 0;color:#686D69">No agents match the filter.</div></sc-if>
+      </div>
+    </sc-if>
+
+    <!-- Processes table -->
+    <sc-if value="{{ isProcesses }}" hint-placeholder-val="{{ false }}">
+      <div style="flex:1;min-height:0;overflow:auto">
+        <div style="display:grid;grid-template-columns:64px 64px minmax(150px,1fr) 150px 90px 90px 80px;column-gap:12px;align-items:center;min-width:780px;height:26px;padding:0 16px;position:sticky;top:0;background:#0D0F0E;border-bottom:1px solid #2A2E2B;font-size:11px;color:#686D69;font-weight:500;z-index:1">
+          <span>PID</span><span>PPID</span><span>Command</span><span>Owner</span><span>Kind</span><span>Started</span><span>Memory</span>
+        </div>
+        <sc-for list="{{ procRows }}" as="p" hint-placeholder-count="8">
+          <div style="display:grid;grid-template-columns:64px 64px minmax(150px,1fr) 150px 90px 90px 80px;column-gap:12px;align-items:center;min-width:780px;height:28px;padding:0 16px;border-bottom:1px solid #151816;font-family:'JetBrains Mono',monospace;font-size:11px;color:#A5AAA6">
+            <span style="color:#F2F3F2">{{ p.pid }}</span><span style="color:#686D69">{{ p.ppid }}</span><span style="color:#F2F3F2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ p.cmd }}</span><span style="font-family:'Inter',sans-serif;font-size:12px">{{ p.owner }}</span><span>{{ p.kind }}</span><span>{{ p.started }}</span><span>{{ p.mem }}</span>
+          </div>
+        </sc-for>
+        <sc-if value="{{ noProcRows }}" hint-placeholder-val="{{ false }}"><div style="padding:24px 16px;color:#686D69">No processes match the filter.</div></sc-if>
+      </div>
+    </sc-if>
+  </main>
+
+  <!-- Orchestrator -->
+  <sc-if value="{{ chatOpen }}" hint-placeholder-val="{{ true }}">
+    <aside style="width:clamp(280px,26vw,360px);flex:none;background:#151816;border-left:1px solid #2A2E2B;display:flex;flex-direction:column;min-height:0">
+      <div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid #2A2E2B">
+        <span style="font-size:13px;font-weight:600">Orchestrator</span>
+        <span style="margin-left:auto;display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#A5AAA6"><span style="width:6px;height:6px;border-radius:50%;background:#5E9E7A"></span>ready</span>
+      </div>
+      <div id="chat-scroll" style="flex:1;min-height:0;overflow:auto">
+        <sc-for list="{{ messages }}" as="m" hint-placeholder-count="4">
+          <div style="padding:10px 14px;border-bottom:1px solid #1C201D;display:flex;flex-direction:column;gap:4px">
+            <div style="display:flex;gap:8px;font-family:'JetBrains Mono',monospace;font-size:10px"><span style="color:{{ m.roleColor }};font-weight:500">{{ m.who }}</span><span style="color:#686D69">{{ m.t }}</span></div>
+            <div style="line-height:1.5;color:#F2F3F2;white-space:pre-wrap">{{ m.text }}</div>
+          </div>
+        </sc-for>
+      </div>
+      <div style="flex:none;border-top:1px solid #2A2E2B;padding:10px 14px;display:flex;flex-direction:column;gap:8px">
+        <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#686D69">context: {{ contextLabel }}</div>
+        <textarea value="{{ draft }}" onInput="{{ onDraft }}" onKeyDown="{{ onKey }}" rows="3" placeholder="Instruct the orchestrator" style="resize:none;width:100%;background:#0D0F0E;border:1px solid #2A2E2B;border-radius:6px;color:#F2F3F2;padding:8px;font:inherit;font-size:12px;line-height:1.5;outline:none" style-focus="border-color:#3B7055"></textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#686D69">Enter to send</span>
+          <button onClick="{{ send }}" style="height:24px;padding:0 12px;background:#315C46;color:#F3F6F4;border:1px solid #315C46;border-radius:6px;font:inherit;font-size:12px;font-weight:500;cursor:pointer" style-hover="background:#3B7055;border-color:#3B7055">Send</button>
+        </div>
+      </div>
+    </aside>
+  </sc-if>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { phase:0, accountOpen:false, flipped:{}, screen:'agents', sel:'agt_7f3a21', tab:'events', query:'', chat:true, draft:'', messages:[
+    { who:'orchestrator', t:'14:01:58', text:'6 agents running. Overall progress 31 of 62 steps.' },
+    { who:'you', t:'14:02:30', text:'Pause docs-indexer after its current step.' },
+    { who:'orchestrator', t:'14:02:31', text:'Queued. docs-indexer will pause after step 4 of 9 completes.' } ] };
+  agents = [
+    { id:'agt_7f3a21', name:'repo-triage', task:'Label and assign open pull requests', step:7, of:12, elapsed:'04:12', pid:41872, tools:[['github.issues','mcp:github'],['github.pulls','mcp:github'],['fs.read','builtin'],['shell.exec','builtin']], model:'claude-sonnet-4', temp:'0.2', dir:'~/src/cortex',
+      events:[['14:02:11','agent.start','pid=41872'],['14:02:12','tool.call','github.issues list state=open'],['14:02:13','tool.result','12 items 184ms'],['14:02:19','tool.call','github.pulls get #318'],['14:02:21','label.apply','#318 area/runtime'],['14:02:24','tool.call','github.pulls get #321']] },
+    { id:'agt_2c9e04', name:'docs-indexer', task:'Rebuild search index for docs/', step:4, of:9, elapsed:'02:48', pid:41880, tools:[['fs.read','builtin'],['fs.watch','builtin']], model:'claude-haiku-4', temp:'0.0', dir:'~/src/cortex/docs',
+      events:[['14:03:40','agent.start','pid=41880'],['14:03:41','fs.watch','change docs/api.md'],['14:04:02','index.write','214 files'],['14:05:10','pause.queued','after step 4']] },
+    { id:'agt_91b6d8', name:'release-notes', task:'Summarize merged PRs since v0.9.2', step:3, of:8, elapsed:'03:30', pid:41891, tools:[['github.pulls','mcp:github'],['fs.write','builtin']], model:'claude-sonnet-4', temp:'0.4', dir:'~/src/cortex',
+      events:[['14:03:00','agent.start','pid=41891'],['14:03:02','tool.call','github.pulls list merged tag=v0.9.2..HEAD'],['14:03:05','tool.result','47 items 312ms'],['14:04:11','tool.call','github.pulls get #301']] },
+    { id:'agt_c40f5e', name:'infra-watch', task:'Check migrations against staging', step:9, of:10, elapsed:'06:03', pid:41790, tools:[['postgres.query','mcp:postgres'],['http.get','builtin'],['fs.write','builtin']], model:'claude-sonnet-4', temp:'0.1', dir:'~/ops',
+      events:[['14:00:58','agent.start','pid=41790'],['14:01:10','tool.call','postgres.query SELECT version()'],['14:05:02','tool.call','postgres.query SELECT * FROM schema_migrations'],['14:05:03','tool.result','38 rows 21ms'],['14:05:30','http.get','staging/healthz 200']] },
+    { id:'agt_5d17b3', name:'test-runner', task:'Run unit suite for packages/runtime', step:5, of:7, elapsed:'01:55', pid:41902, tools:[['shell.exec','builtin'],['fs.read','builtin']], model:'claude-haiku-4', temp:'0.0', dir:'~/src/cortex',
+      events:[['14:04:20','agent.start','pid=41902'],['14:04:21','shell.exec','npm test -w packages/runtime'],['14:05:44','shell.output','418 passed, 2 skipped']] },
+    { id:'agt_e83a90', name:'dep-auditor', task:'Review lockfile changes for advisories', step:3, of:16, elapsed:'00:47', pid:41915, tools:[['fs.read','builtin'],['http.get','builtin']], model:'claude-sonnet-4', temp:'0.0', dir:'~/src/cortex',
+      events:[['14:05:40','agent.start','pid=41915'],['14:05:41','fs.read','package-lock.json'],['14:05:52','http.get','advisories.example/api/v1/query']] }
+  ];
+  procs = [
+    [41790,1204,'cortex-agent --id agt_c40f5e','infra-watch','agent','14:00:58','188 MB'],
+    [41791,41790,'mcp-postgres --dsn $DB_URL','infra-watch','mcp','14:00:59','64 MB'],
+    [41872,1204,'cortex-agent --id agt_7f3a21','repo-triage','agent','14:02:11','212 MB'],
+    [41873,41872,'mcp-github --token-env GH_TOKEN','repo-triage','mcp','14:02:11','71 MB'],
+    [41880,1204,'cortex-agent --id agt_2c9e04','docs-indexer','agent','14:03:40','146 MB'],
+    [41891,1204,'cortex-agent --id agt_91b6d8','release-notes','agent','14:03:00','174 MB'],
+    [41892,41891,'mcp-github --token-env GH_TOKEN','release-notes','mcp','14:03:00','70 MB'],
+    [41902,1204,'cortex-agent --id agt_5d17b3','test-runner','agent','14:04:20','139 MB'],
+    [41903,41902,'npm test -w packages/runtime','test-runner','shell','14:04:21','305 MB'],
+    [41915,1204,'cortex-agent --id agt_e83a90','dep-auditor','agent','14:05:40','121 MB'],
+    [1204,1,'cortex-runtime --workspace default','runtime','daemon','13:58:02','96 MB']
+  ];
+  send = () => {
+    const text = this.state.draft.trim(); if (!text) return;
+    const now = new Date().toTimeString().slice(0,8);
+    this.setState(s => ({ draft:'', messages:[...s.messages, { who:'you', t:now, text }] }), this.scrollChat);
+    setTimeout(() => this.setState(s => ({ messages:[...s.messages, { who:'orchestrator', t:new Date().toTimeString().slice(0,8), text:'Instruction logged. Dispatch to agents is not enabled in this build.' }] }), this.scrollChat), 500);
+  };
+  scrollChat = () => { const el = document.getElementById('chat-scroll'); if (el) el.scrollTop = el.scrollHeight; };
+  componentDidMount() { this.scrollChat(); this.t1 = setTimeout(() => this.setState({ phase:1 }), 60); this.t2 = setTimeout(() => this.setState({ phase:2 }), 3000); }
+  componentWillUnmount() { clearTimeout(this.t1); clearTimeout(this.t2); }
+  renderVals() {
+    const s = this.state, q = s.query.trim().toLowerCase();
+    const nav = [['CORE',['Agents','Tasks','Context']],['SYSTEM',['Processes','Resources','Events']],['EXTENSIONS',['MCP','Tools']],['GLOBALS',['Skills','Hooks','Behaviours']]];
+    const icons = { Skills:'M9 2.5L4 9h4l-1 4.5L12 7H8z', Hooks:'M6 3v6a3 3 0 1 0 6 0V8M4.5 3h3', Behaviours:'M4 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM4 6v4M4 10a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 6c0 3-4 2-8 4', Agents:'M8 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM3 13.5c0-3 2-4.5 5-4.5s5 1.5 5 4.5', Tasks:'M4.5 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM5.5 8l2 2l3-4', Context:'M2.5 4h11M2.5 8h11M2.5 12h7', Processes:'M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3zM5 7l2 1.5L5 10M8.5 10.5h2.5', Resources:'M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z', Events:'M6.5 4h7M6.5 8h7M6.5 12h7M2.5 4h.01M2.5 8h.01M2.5 12h.01', MCP:'M4 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM12 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM6 8h4', Tools:'M2.5 5h11M2.5 11h11M6 3.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2zM10 9.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2z' };
+    const live = { Agents:'agents', Processes:'processes' };
+    const navSections = nav.map(([label,items]) => ({ label, items: items.map(name => {
+      const k = live[name], on = k && s.screen === k, avail = !!k;
+      return { name, icon: icons[name], title: avail ? '' : 'Not available yet', mark: on ? '#5E9E7A' : avail ? '#A5AAA6' : '#686D69', click: () => { if (k) this.setState({ screen:k, query:'' }); },
+        style: { display:'flex', alignItems:'center', gap:'10px', height:'28px', margin:'0 6px', padding:'0 8px', borderRadius:'6px', fontSize:'12px', cursor: avail ? 'pointer' : 'default', color: on ? '#F2F3F2' : avail ? '#A5AAA6' : '#686D69', background: on ? '#1C201D' : 'transparent', fontWeight: on ? 500 : 400 } };
+    }) }));
+    const isAgents = s.screen === 'agents';
+    const vis = this.agents.filter(a => !q || a.name.includes(q) || a.id.includes(q) || a.task.toLowerCase().includes(q));
+    const rows = vis.map(a => ({ ...a, stepLabel: a.step + '/' + a.of, pct: Math.round(a.step/a.of*100) + '%', pid: a.pid, select: () => this.setState({ sel:a.id }),
+      style: { display:'grid', gridTemplateColumns:'130px minmax(120px,1fr) 48px 120px 52px 52px', columnGap:'10px', alignItems:'center', minWidth:'600px', height:'28px', padding:'0 16px', borderBottom:'1px solid #151816', cursor:'pointer', background: s.sel===a.id ? '#1C201D' : 'transparent', boxShadow: s.sel===a.id ? 'inset 0 0 0 1px #315C46' : 'none' } }));
+    const kc = { 'tool.result':'#A5AAA6','tool.call':'#A5AAA6','agent.start':'#5E9E7A','pause.queued':'#F2F3F2' };
+    const face = (sel, flip, shown) => ({ visibility: shown ? 'visible' : 'hidden', transition:'visibility 0s linear 0.25s', position:'absolute', inset:0, backfaceVisibility:'hidden', WebkitBackfaceVisibility:'hidden', background:'#151816', border:'1px solid ' + (sel ? '#315C46' : '#2A2E2B'), boxShadow: sel ? 'inset 0 0 0 1px #315C46' : 'none', borderRadius:'8px', display:'flex', flexDirection:'column', overflow:'hidden', cursor:'default', transform: flip ? 'rotateY(180deg)' : 'none' });
+    const cards = vis.map(a => { const fl = !!s.flipped[a.id], sl = s.sel === a.id;
+      return { id:a.id, name:a.name, task:a.task, pct: Math.round(a.step/a.of*100) + '%', stepLabel:'step ' + a.step + '/' + a.of,
+        select: () => this.setState({ sel:a.id }), flip: e => { e.stopPropagation(); this.setState(st => ({ flipped:{ ...st.flipped, [a.id]: !st.flipped[a.id] } })); },
+        innerStyle:{ position:'relative', width:'100%', height:'100%', transformStyle:'preserve-3d', transition:'transform 0.5s cubic-bezier(0.4,0,0.2,1)', transform: fl ? 'rotateY(180deg)' : 'none' },
+        frontStyle: face(sl, false, !fl), backStyle: face(sl, true, fl),
+        lines: [['', '$ cortex run ' + a.name + ' --id ' + a.id, '#F2F3F2'], ...a.events.map(([t,k,m]) => [t, k + '  ' + m, kc[k] || '#F2F3F2'])].slice(-9).map(([t,text,color]) => ({ t, text, color })),
+        stats: [['state','running'],['step', a.step + ' of ' + a.of],['elapsed', a.elapsed],['pid', String(a.pid)],['model', a.model],['temperature', a.temp],['tool calls', String(a.events.filter(e => e[1].startsWith('tool.call')).length)],['tools', a.tools.map(t => t[0]).join(', ')],['workdir', a.dir]].map(([k,v]) => ({ k, v })) }; });
+    const done = this.agents.reduce((n,a) => n + a.step, 0), total = this.agents.reduce((n,a) => n + a.of, 0);
+    const a = this.agents.find(x => x.id === s.sel);
+    const sel = a ? { id:a.id, name:a.name, events:a.events.map(([t,k,m]) => ({t,k,m})), tools:a.tools.map(([name,src]) => ({name,src})),
+      config:[['model',a.model],['temperature',a.temp],['workdir',a.dir],['pid',String(a.pid)],['restart','on-failure']].map(([k,v]) => ({k,v})) } : null;
+    const tabs = [['events','Events'],['config','Config'],['tools','Tools']].map(([k,label]) => ({ label, click: () => this.setState({ tab:k }),
+      style: { display:'flex', alignItems:'center', fontSize:'12px', cursor:'pointer', color: s.tab===k ? '#F2F3F2' : '#A5AAA6', boxShadow: s.tab===k ? 'inset 0 -2px 0 #3B7055' : 'none' } }));
+    const procRows = this.procs.filter(p => !q || p[2].toLowerCase().includes(q) || p[3].includes(q) || String(p[0]).includes(q)).map(([pid,ppid,cmd,owner,kind,started,mem]) => ({ pid,ppid,cmd,owner,kind,started,mem }));
+    const messages = s.messages.map(m => ({ ...m, roleColor: m.who==='you' ? '#A5AAA6' : '#5E9E7A' }));
+    return { loaderStyle: { position:'fixed', inset:0, zIndex:100, background:'#0D0F0E', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', opacity: s.phase===2 ? 0 : 1, visibility: s.phase===2 ? 'hidden' : 'visible', pointerEvents: s.phase===2 ? 'none' : 'auto', transition:'opacity 0.35s ease, visibility 0s linear 0.35s' }, loaderBar: { height:'2px', background:'#3B7055', width: s.phase===0 ? '0%' : '100%', transition:'width 2.9s cubic-bezier(0.3,0.1,0.3,1)' }, accountOpen:s.accountOpen, accountMenu:['Account settings','Switch account','Sign out'], toggleAccount: () => this.setState(st => ({ accountOpen:!st.accountOpen })), navSections, isAgents, isProcesses: !isAgents, query:s.query, onQuery: e => this.setState({ query:e.target.value }),
+      screenTitle: isAgents ? 'Agents' : 'Processes', screenCount: isAgents ? this.agents.length + ' running' : this.procs.length,
+      primaryLabel: isAgents ? 'New agent' : 'Refresh', searchPlaceholder: isAgents ? 'Search agents by name, ID or task' : 'Search processes by PID, command or owner',
+      overallLabel: done + ' / ' + total + ' steps', overallPct: Math.round(done/total*100) + '%',
+      cards, noRows: vis.length===0, procRows, noProcRows: procRows.length===0,
+      sel, tabs, tabEvents: s.tab==='events', tabConfig: s.tab==='config', tabTools: s.tab==='tools',
+      chatOpen: s.chat, chatLabel: s.chat ? 'Hide orchestrator' : 'Show orchestrator', toggleChat: () => this.setState(st => ({ chat:!st.chat })),
+      messages, draft:s.draft, onDraft: e => this.setState({ draft:e.target.value }),
+      onKey: e => { if (e.key==='Enter' && !e.shiftKey) { e.preventDefault(); this.send(); } },
+      send: this.send, contextLabel: a ? a.name + ' (' + a.id + ')' : 'workspace' };
+  }
+}
+</script>
+</body>
+</html>

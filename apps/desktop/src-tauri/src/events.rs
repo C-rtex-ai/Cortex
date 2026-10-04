@@ -1,0 +1,80 @@
+//! Bridge from the Core's Event Bus to the window (ADR 0004 §"Evento").
+
+use std::sync::Arc;
+
+use cortex_application::{
+    CortexApi, CortexError, ErrorCategory, Event, EventSubscriber, Subscription,
+};
+use tauri::{AppHandle, Emitter, Runtime};
+
+use crate::dto::CortexEventDto;
+
+/// Tauri event the UI listens to.
+pub const EVENT_NAME: &str = "cortex://event";
+
+/// The events the UI needs. The per-state events (`agent.ready`, ...) repeat
+/// `agent.state_changed`, and session and process events are not UI state.
+pub fn is_forwarded(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "agent.created" | "agent.state_changed" | "agent.removed"
+    )
+}
+
+pub fn subscribe<R: Runtime>(api: &CortexApi, app: AppHandle<R>) -> Subscription {
+    api.subscribe_events(Arc::new(Bridge { app }))
+}
+
+/// Runs inside the command that published the event, so it only emits: it
+/// never calls the Core (which would wait for that command).
+struct Bridge<R: Runtime> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime> EventSubscriber for Bridge<R> {
+    fn on_event(&self, event: &Event) -> Result<(), CortexError> {
+        if !is_forwarded(event.event_type) {
+            return Ok(());
+        }
+        self.app
+            .emit(EVENT_NAME, CortexEventDto::from(event))
+            .map_err(|error| {
+                CortexError::new(
+                    "ipc.event_not_delivered",
+                    ErrorCategory::Integration,
+                    format!(
+                        "Event {} could not be delivered to the window",
+                        event.event_type
+                    ),
+                    &event.correlation_id,
+                )
+                .with_cause(error)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwards_only_the_events_that_carry_ui_state() {
+        for forwarded in ["agent.created", "agent.state_changed", "agent.removed"] {
+            assert!(is_forwarded(forwarded), "{forwarded}");
+        }
+        for ignored in [
+            "agent.starting",
+            "agent.ready",
+            "agent.stopping",
+            "agent.stopped",
+            "agent.failed",
+            "agent.crashed",
+            "session.opened",
+            "session.closed",
+            "process.started",
+            "process.exited",
+        ] {
+            assert!(!is_forwarded(ignored), "{ignored}");
+        }
+    }
+}
