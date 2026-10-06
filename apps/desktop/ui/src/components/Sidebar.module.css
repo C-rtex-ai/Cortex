@@ -72,17 +72,37 @@
   color: var(--healthy);
 }
 
+.link {
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
 .unavailable {
   color: var(--text-disabled);
   cursor: default;
 }
 
 .footer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.workspace {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 10px 14px 0;
-  border-top: 1px solid var(--border);
+  padding: 0 6px;
+}
+
+.workspaceHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .footerLabel {
@@ -92,12 +112,16 @@
   color: var(--text-disabled);
 }
 
+/* The Core's phase and version, compact on the WORKSPACE label row (TODO 2.2). */
 .status {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
+  line-height: 12px;
   color: var(--text-secondary);
 }
 
@@ -114,6 +138,14 @@
 }
 
 .version {
-  margin-left: auto;
   color: var(--text-disabled);
+}
+
+.path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
 }

@@ -14,34 +14,34 @@ describe("Agent state comes from the Core", () => {
     const core = new FakeCore({
       agents: [makeAgent({ display_name: "alpha", state: "READY" }), makeAgent({ display_name: "beta", state: "CRASHED" })],
     });
-    await renderApp(core);
-    expect(within(card("alpha")).getByText("READY")).toBeInTheDocument();
-    expect(within(card("beta")).getByText("CRASHED")).toBeInTheDocument();
+    await renderApp(core, { tab: "console" });
+    expect(within(card("alpha")).getByRole("img", { name: "READY" })).toBeInTheDocument();
+    expect(within(card("beta")).getByRole("img", { name: "CRASHED" })).toBeInTheDocument();
   });
 
   it("updates the card on agent.state_changed without any user action", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "CREATED" });
     const core = new FakeCore({ agents: [alpha] });
-    await renderApp(core);
+    await renderApp(core, { tab: "console" });
 
     await act(async () => core.transition(alpha.agent_id, "STARTING"));
-    expect(within(card("alpha")).getByText("STARTING")).toBeInTheDocument();
+    expect(within(card("alpha")).getByRole("img", { name: "STARTING" })).toBeInTheDocument();
     await act(async () => core.transition(alpha.agent_id, "READY"));
-    expect(within(card("alpha")).getByText("READY")).toBeInTheDocument();
+    expect(within(card("alpha")).getByRole("img", { name: "READY" })).toBeInTheDocument();
   });
 
   it("discards a snapshot older than the one on screen", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    await renderApp(core);
+    await renderApp(core, { tab: "console" });
 
     const stale: AgentDto = { ...alpha, state: "STARTING", updated_at: "2000-01-01T00:00:00Z" };
     core.getAgent = async () => stale;
     await act(async () =>
       core.emit("agent.state_changed", { agent_id: alpha.agent_id, from: "CREATED", to: "STARTING", reason: "late" }),
     );
-    expect(within(card("alpha")).getByText("READY")).toBeInTheDocument();
-    expect(within(card("alpha")).queryByText("STARTING")).toBeNull();
+    expect(within(card("alpha")).getByRole("img", { name: "READY" })).toBeInTheDocument();
+    expect(within(card("alpha")).queryByRole("img", { name: "STARTING" })).toBeNull();
   });
 
   it("shows STARTING from the event while start is in flight, and READY only from the final snapshot", async () => {
@@ -52,13 +52,13 @@ describe("Agent state comes from the Core", () => {
       core.transition(agentId, "STARTING");
       return finish.promise;
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    await waitFor(() => expect(within(card("alpha")).getByText("STARTING")).toBeInTheDocument());
+    await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "STARTING" })).toBeInTheDocument());
     expect(within(consolePanel()).getByText("STARTING")).toBeInTheDocument();
-    expect(within(card("alpha")).queryByText("READY")).toBeNull();
+    expect(within(card("alpha")).queryByRole("img", { name: "READY" })).toBeNull();
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     // Stop stays available while the Agent is STARTING: it cancels a start that hangs.
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
@@ -67,7 +67,7 @@ describe("Agent state comes from the Core", () => {
       core.transition(alpha.agent_id, "READY");
       finish.resolve(core.snapshot(alpha.agent_id));
     });
-    expect(within(card("alpha")).getByText("READY")).toBeInTheDocument();
+    expect(within(card("alpha")).getByRole("img", { name: "READY" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
   });
 
@@ -79,30 +79,30 @@ describe("Agent state comes from the Core", () => {
       core.transition(agentId, "STARTING");
       return interruptedStart.promise;
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(within(card("alpha")).getByText("STARTING")).toBeInTheDocument());
+    await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "STARTING" })).toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: "Stop" }));
-    expect(await within(card("alpha")).findByText("STOPPED")).toBeInTheDocument();
+    expect(await within(card("alpha")).findByRole("img", { name: "STOPPED" })).toBeInTheDocument();
     expect(core.callsTo("stopAgent")).toEqual([[alpha.agent_id]]);
     expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled();
 
     await act(async () => interruptedStart.reject(errorDto("agent.state_conflict", "A stop interrupted the start")));
     expect(await within(consolePanel()).findByText("A stop interrupted the start")).toBeInTheDocument();
-    expect(within(card("alpha")).getByText("STOPPED")).toBeInTheDocument();
+    expect(within(card("alpha")).getByRole("img", { name: "STOPPED" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
   });
 
   it("stops a ready Agent and shows STOPPED", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Stop" }));
 
-    expect(await within(card("alpha")).findByText("STOPPED")).toBeInTheDocument();
+    expect(await within(card("alpha")).findByRole("img", { name: "STOPPED" })).toBeInTheDocument();
     expect(core.callsTo("stopAgent")).toEqual([[alpha.agent_id]]);
   });
 
@@ -121,7 +121,7 @@ describe("Agent state comes from the Core", () => {
         correlation_id: "corr-77",
       });
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
@@ -133,7 +133,7 @@ describe("Agent state comes from the Core", () => {
     const causes = within(notice).getByText("exit status: 1").closest("details");
     expect(causes).not.toHaveAttribute("open");
 
-    await waitFor(() => expect(within(card("alpha")).getByText("FAILED")).toBeInTheDocument());
+    await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "FAILED" })).toBeInTheDocument());
     expect(within(card("alpha")).getByText("claude exited with code 1")).toBeInTheDocument();
     expect(within(card("alpha")).getByText("agent.start_failed")).toBeInTheDocument();
     // The persisted failure and the command error are the same failure: one notice, not two.
@@ -147,7 +147,7 @@ describe("Agent state comes from the Core", () => {
     core.startAgent = async () => {
       throw errorDto("agent.state_conflict", "Agent is already starting", { remediation: "Wait for it to be READY." });
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
@@ -161,7 +161,7 @@ describe("Agent state comes from the Core", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "CREATED" });
     const core = new FakeCore({ agents: [alpha] });
     core.startAgent = () => Promise.reject("socket closed");
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
@@ -176,7 +176,7 @@ describe("Agent state comes from the Core", () => {
     core.startAgent = async () => {
       throw errorDto("agent.start_failed", "nope");
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
     await user.click(screen.getByRole("button", { name: "Start" }));
     await user.click(await screen.findByRole("button", { name: "Dismiss" }));
@@ -187,7 +187,7 @@ describe("Agent state comes from the Core", () => {
 describe("Agent events", () => {
   it("adds an Agent on agent.created and drops it, with its selection, on agent.removed", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
 
     const beta = makeAgent({ display_name: "beta" });
     core.agents.push(beta);
@@ -203,7 +203,7 @@ describe("Agent events", () => {
 
   it("ignores an event whose Agent is already gone (agent.not_found)", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    await renderApp(core);
+    await renderApp(core, { tab: "console" });
     await act(async () => core.emit("agent.state_changed", { agent_id: "ghost", from: "READY", to: "STOPPED", reason: "x" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -211,7 +211,7 @@ describe("Agent events", () => {
   it("reports any other failure to refresh an Agent, dismissibly", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core);
+    const { user } = await renderApp(core, { tab: "console" });
     core.getAgent = async () => {
       throw errorDto("core.unavailable", "The Core stopped answering");
     };
@@ -225,8 +225,8 @@ describe("Agent events", () => {
 
   it("cancels the event subscription on unmount, even under StrictMode", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    const { unmount } = await renderApp(core, { strict: true });
-    expect(core.listenerCount).toBe(1);
+    const { unmount } = await renderApp(core, { strict: true, tab: "console" });
+    expect(core.listenerCount).toBe(2); // the agents and the processes
     unmount();
     expect(core.listenerCount).toBe(0);
   });
@@ -239,7 +239,7 @@ describe("initial load", () => {
     core.listAgents = async () => {
       throw errorDto("core.unavailable", "Could not read agents", { remediation: "Restart Cortex." });
     };
-    const { user } = await renderApp(core, { awaitLoad: false });
+    const { user } = await renderApp(core, { awaitLoad: false, tab: "console" });
 
     const notice = await screen.findByRole("alert");
     expect(notice).toHaveTextContent("Could not read agents");

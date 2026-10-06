@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use cortex_application::{
-    Agent, AgentFailure, CortexError, ErrorCategory, Event, OutputLine, OutputSlice, Project,
+    Agent, AgentFailure, CortexError, ErrorCategory, Event, InteractionMode, OutputLine,
+    OutputSlice, ProcessSnapshot, Project, TerminalInfo, TerminalSlice,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -77,6 +78,11 @@ pub struct CoreStatusDto {
     /// `None` when the Core did not start.
     pub phase: Option<&'static str>,
     pub startup_error: Option<ErrorDto>,
+    /// The Core's data directory (the WORKSPACE of the sidebar); `None` when
+    /// the Core did not start.
+    pub data_dir: Option<String>,
+    /// `data_dir` with the user's home directory written as `~`, for display.
+    pub data_dir_display: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,6 +126,8 @@ pub struct AgentDto {
     pub project_id: String,
     pub runtime_id: String,
     pub config: BTreeMap<String, String>,
+    /// `structured` or `terminal` (ADR 0006).
+    pub interaction: &'static str,
     pub state: &'static str,
     pub created_at: String,
     pub updated_at: String,
@@ -138,6 +146,10 @@ impl From<&Agent> for AgentDto {
                 .iter()
                 .map(|(key, value)| (key.to_owned(), value.to_owned()))
                 .collect(),
+            interaction: match agent.interaction() {
+                InteractionMode::Structured => "structured",
+                InteractionMode::Terminal => "terminal",
+            },
             state: agent.state().as_str(),
             created_at: agent.created_at().to_rfc3339(),
             updated_at: agent.updated_at().to_rfc3339(),
@@ -178,6 +190,107 @@ impl From<&OutputSlice> for OutputSliceDto {
     }
 }
 
+/// The terminal session an Agent offers the UI (ADR 0006).
+#[derive(Debug, Serialize)]
+pub struct TerminalInfoDto {
+    pub session_id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl From<&TerminalInfo> for TerminalInfoDto {
+    fn from(info: &TerminalInfo) -> Self {
+        Self {
+            session_id: info.session_id.to_string(),
+            cols: info.size.cols(),
+            rows: info.size.rows(),
+        }
+    }
+}
+
+/// Raw console bytes cannot travel as JSON text (a VT sequence or a UTF-8
+/// character can be cut at a slice boundary), so `data` is their base64.
+#[derive(Debug, Serialize)]
+pub struct TerminalSliceDto {
+    pub data: String,
+    pub next: u64,
+    pub dropped: u64,
+    pub ended: bool,
+}
+
+impl From<&TerminalSlice> for TerminalSliceDto {
+    fn from(slice: &TerminalSlice) -> Self {
+        Self {
+            data: base64(&slice.data),
+            next: slice.next,
+            dropped: slice.dropped,
+            ended: slice.ended,
+        }
+    }
+}
+
+/// RFC 4648 base64 with padding. It is the only place the host needs it, so a
+/// dependency would cost more than these lines.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (index, byte)| {
+            group | (u32::from(*byte) << (16 - 8 * index))
+        });
+        for index in 0..4 {
+            // A chunk of n bytes fills n + 1 sextets; the rest is padding.
+            text.push(if index <= chunk.len() {
+                char::from(ALPHABET[((group >> (18 - 6 * index)) & 0x3F) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessOwnerDto {
+    pub agent_id: String,
+    pub session_id: String,
+}
+
+/// A live process of the Process Manager (ADR 0005). Every Process belongs to
+/// a runtime Session (Plan §12.4), so `kind` has one value for now. Memory is
+/// not measured (S16/S24): `memory_bytes` is always `null`, never an estimate.
+#[derive(Debug, Serialize)]
+pub struct ProcessDto {
+    pub process_id: String,
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub command: String,
+    pub owner: ProcessOwnerDto,
+    pub kind: &'static str,
+    pub state: &'static str,
+    pub started_at: String,
+    pub memory_bytes: Option<u64>,
+}
+
+impl From<&ProcessSnapshot> for ProcessDto {
+    fn from(process: &ProcessSnapshot) -> Self {
+        Self {
+            process_id: process.process_id.to_string(),
+            pid: process.pid,
+            parent_pid: process.parent_pid,
+            command: process.command.clone(),
+            owner: ProcessOwnerDto {
+                agent_id: process.owner.agent_id.to_string(),
+                session_id: process.owner.session_id.to_string(),
+            },
+            kind: "runtime",
+            state: process.state.as_str(),
+            started_at: process.started_at.to_rfc3339(),
+            memory_bytes: None,
+        }
+    }
+}
+
 /// `Clone` because Tauri's `emit` requires it.
 #[derive(Debug, Clone, Serialize)]
 pub struct CortexEventDto {
@@ -202,7 +315,9 @@ impl From<&Event> for CortexEventDto {
 mod tests {
     use std::fmt;
 
-    use cortex_application::AgentId;
+    use cortex_application::{
+        AgentId, ProcessId, ProcessOwner, ProcessSnapshot, ProcessState, SessionId, Timestamp,
+    };
     use serde_json::json;
 
     use super::*;
@@ -227,6 +342,73 @@ mod tests {
                 .as_deref()
                 .map(|source| source as &(dyn Error + 'static))
         }
+    }
+
+    /// The JSON the UI receives is the contract of ADR 0004/0005, not the Domain's
+    /// own shape: the owner is nested, `kind` is `runtime` and memory is `null`.
+    #[test]
+    fn a_process_serializes_as_the_adr_contract() {
+        let snapshot = ProcessSnapshot {
+            process_id: ProcessId::from_string("process-1"),
+            pid: 4242,
+            parent_pid: 100,
+            command: "claude.exe -p".to_owned(),
+            owner: ProcessOwner {
+                session_id: SessionId::from_string("session-1"),
+                agent_id: AgentId::from_string("agent-1"),
+            },
+            state: ProcessState::Running,
+            started_at: Timestamp::from_unix_millis(1_000),
+        };
+
+        let dto = ProcessDto::from(&snapshot);
+
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap(),
+            json!({
+                "process_id": "process-1",
+                "pid": 4242,
+                "parent_pid": 100,
+                "command": "claude.exe -p",
+                "owner": {"agent_id": "agent-1", "session_id": "session-1"},
+                "kind": "runtime",
+                "state": "RUNNING",
+                "started_at": "1970-01-01T00:00:01.000Z",
+                "memory_bytes": null,
+            })
+        );
+    }
+
+    /// The RFC 4648 test vectors, plus bytes that are not text.
+    #[test]
+    fn terminal_bytes_travel_as_base64() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0x00, 0xFF, 0xFE, 0x1B, 0x5B], "AP/+G1s="),
+        ] {
+            assert_eq!(base64(bytes), text);
+        }
+    }
+
+    #[test]
+    fn a_terminal_slice_serializes_as_the_adr_contract() {
+        let slice = TerminalSlice {
+            data: vec![0xE2, 0x82, 0x1B, b'['],
+            next: 41,
+            dropped: 3,
+            ended: true,
+        };
+
+        assert_eq!(
+            serde_json::to_value(TerminalSliceDto::from(&slice)).unwrap(),
+            json!({"data": "4oIbWw==", "next": 41, "dropped": 3, "ended": true})
+        );
     }
 
     #[test]

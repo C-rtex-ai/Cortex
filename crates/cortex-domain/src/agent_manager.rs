@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentConfig, AgentDraft, AgentFailure};
+use crate::agent::{Agent, AgentConfig, AgentDraft, AgentFailure, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, agent_state_event_type, event_types};
 use crate::ids::{AgentId, CorrelationId, EventId};
@@ -21,6 +21,28 @@ const SOURCE: &str = "AgentManager";
 pub struct AgentDefinitionUpdate {
     pub display_name: Option<DisplayName>,
     pub config: Option<AgentConfig>,
+    pub interaction: Option<InteractionMode>,
+}
+
+/// Outcome of [`AgentManager::request_start`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartRequest {
+    /// The Agent is now `STARTING`: the caller owns the start.
+    Admitted(Agent),
+    /// The Agent already was `STARTING` or `READY`: nothing was done.
+    AlreadyActive(Agent),
+}
+
+/// Outcome of [`AgentManager::request_stop`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum StopRequest {
+    /// The Agent is now `STOPPING`: the caller owns the stop and decides how
+    /// it ends (`STOPPED`, or `CRASHED` if the process could not be ended).
+    Stopping(Agent),
+    /// Another stop already owns it; this one decides nothing.
+    AlreadyStopping(Agent),
+    /// Nothing to stop: it has no live session.
+    Inactive(Agent),
 }
 
 /// Mutations read, check and write under `mutation`, so concurrent changes of
@@ -30,10 +52,11 @@ pub struct AgentDefinitionUpdate {
 /// subscriber may therefore call back into the manager. Lock order:
 /// `mutation`, then the outbox.
 ///
-/// Three kinds of transition exist: a user command (`request_transition`,
-/// whose conflict is the user's `agent.state_conflict`), a runtime fact
-/// (`transition_from`, which loses to a concurrent command instead of
-/// failing) and, for tests only, the unconditional `transition`.
+/// Three kinds of transition exist: a user command (`request_start` and
+/// `request_stop`, idempotent where Plan §7.3 says so and otherwise refused
+/// with the user's `agent.state_conflict`), a runtime fact (`transition_from`,
+/// which loses to a concurrent command instead of failing) and, for tests
+/// only, the unconditional `transition`.
 pub struct AgentManager {
     agents: Arc<dyn AgentRepository>,
     events: Arc<dyn EventBusPort>,
@@ -112,7 +135,12 @@ impl AgentManager {
         let _guard = lock(&self.mutation);
         let current = self.get(agent_id, correlation_id)?;
         refuse_while_live(&current, "modified", correlation_id)?;
-        let updated = current.with_definition(update.display_name, update.config, self.clock.now());
+        let updated = current.with_definition(
+            update.display_name,
+            update.config,
+            update.interaction,
+            self.clock.now(),
+        );
         self.agents.update(&updated, correlation_id)?;
         Ok(updated)
     }
@@ -139,26 +167,71 @@ impl AgentManager {
         Ok(())
     }
 
-    /// A transition the user asked for (start, stop). One the state machine
-    /// refuses is `agent.state_conflict`: the Agent is not in a state where the
-    /// command applies, which a concurrent command may have caused.
-    pub fn request_transition(
+    /// The user's start. Under the mutation lock: `STARTING` or `READY` is
+    /// `AlreadyActive` (idempotent, `admit` is not called); `STOPPING` is
+    /// `agent.state_conflict`; from `CREATED`, `STOPPED`, `FAILED` or `CRASHED`
+    /// it calls `admit` and only then applies `STARTING`, so a refused
+    /// admission leaves the Agent as it was. The application passes a closure
+    /// that opens the Session, which reserves the process slot (Plan §46.2.5).
+    /// `admit` runs under the lock: it must not block nor call back into the
+    /// manager. Lock order: `mutation`, then `SessionRegistry.state`, then
+    /// `ProcessSlots`. If storing `STARTING` fails after `admit` succeeded, the
+    /// caller must undo what `admit` did.
+    pub fn request_start(
         &self,
         agent_id: &AgentId,
-        to: AgentState,
         reason: &str,
         correlation_id: &CorrelationId,
-    ) -> Result<Agent, CortexError> {
+        admit: impl FnOnce() -> Result<(), CortexError>,
+    ) -> Result<StartRequest, CortexError> {
         let updated = {
             let _guard = lock(&self.mutation);
             let current = self.get(agent_id, correlation_id)?;
-            if current.state().transition_to(to).is_err() {
-                return Err(state_conflict(&current, to, correlation_id));
+            match current.state() {
+                AgentState::Starting | AgentState::Ready => {
+                    return Ok(StartRequest::AlreadyActive(current));
+                }
+                AgentState::Stopping => {
+                    return Err(state_conflict(&current, correlation_id));
+                }
+                AgentState::Created
+                | AgentState::Stopped
+                | AgentState::Failed
+                | AgentState::Crashed => {}
             }
-            self.apply(current, to, reason, None, correlation_id)?
+            admit()?;
+            self.apply(current, AgentState::Starting, reason, None, correlation_id)?
         };
         self.flush();
-        Ok(updated)
+        Ok(StartRequest::Admitted(updated))
+    }
+
+    /// The user's stop. Under the mutation lock: `STARTING` or `READY` moves
+    /// to `STOPPING` (`Stopping`: this caller owns the stop); `STOPPING` is
+    /// `AlreadyStopping`; any other state is `Inactive`. Neither of the last
+    /// two changes anything.
+    pub fn request_stop(
+        &self,
+        agent_id: &AgentId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<StopRequest, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            match current.state() {
+                AgentState::Starting | AgentState::Ready => {
+                    self.apply(current, AgentState::Stopping, reason, None, correlation_id)?
+                }
+                AgentState::Stopping => return Ok(StopRequest::AlreadyStopping(current)),
+                AgentState::Created
+                | AgentState::Stopped
+                | AgentState::Failed
+                | AgentState::Crashed => return Ok(StopRequest::Inactive(current)),
+            }
+        };
+        self.flush();
+        Ok(StopRequest::Stopping(updated))
     }
 
     /// A transition caused by a runtime fact (Plan §9.1.4), applied only if
@@ -175,10 +248,35 @@ impl AgentManager {
         failure: Option<AgentFailure>,
         correlation_id: &CorrelationId,
     ) -> Result<Option<Agent>, CortexError> {
+        self.transition_if(
+            agent_id,
+            |current| current.state() == from,
+            to,
+            reason,
+            failure,
+            correlation_id,
+        )
+    }
+
+    /// Like [`Self::transition_from`], applied only if `applies` holds for the
+    /// stored Agent. `applies` runs under the mutation lock, so a fact of one
+    /// Session can be fenced by it (the session still being the Agent's
+    /// current one): Sessions only open under this lock (`request_start`), so
+    /// no newer one appears between the check and the write. Same rules as
+    /// `admit` for what `applies` may do.
+    pub fn transition_if(
+        &self,
+        agent_id: &AgentId,
+        applies: impl FnOnce(&Agent) -> bool,
+        to: AgentState,
+        reason: &str,
+        failure: Option<AgentFailure>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Agent>, CortexError> {
         let updated = {
             let _guard = lock(&self.mutation);
             let current = self.get(agent_id, correlation_id)?;
-            if current.state() != from {
+            if !applies(&current) {
                 return Ok(None);
             }
             self.apply(current, to, reason, failure, correlation_id)?
@@ -296,24 +394,19 @@ fn test_failure(correlation_id: &CorrelationId) -> CortexError {
     )
 }
 
-fn state_conflict(agent: &Agent, to: AgentState, correlation_id: &CorrelationId) -> CortexError {
-    let (action, remediation) = match to {
-        AgentState::Starting => ("started", "Stop the agent first, or wait until it stops."),
-        AgentState::Stopping => ("stopped", "The agent is not running."),
-        _ => ("moved to that state", "Refresh the agent and retry."),
-    };
+fn state_conflict(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
     CortexError::new(
         "agent.state_conflict",
         ErrorCategory::User,
         format!(
-            "Agent \"{}\" ({}) is {} and cannot be {action}",
+            "Agent \"{}\" ({}) is {} and cannot be started",
             agent.display_name(),
             agent.agent_id(),
             agent.state().as_str(),
         ),
         correlation_id,
     )
-    .with_remediation(remediation)
+    .with_remediation("Wait until the agent stops, then start it again.")
 }
 
 fn refuse_while_live(
@@ -388,6 +481,7 @@ mod tests {
             project_id: ProjectId::from_string("project-1"),
             runtime_id: RuntimeId::parse("test-runtime", &cid()).unwrap(),
             config: AgentConfig::parse(BTreeMap::new(), &cid()).unwrap(),
+            interaction: InteractionMode::Structured,
         }
     }
 
@@ -574,6 +668,7 @@ mod tests {
                 AgentDefinitionUpdate {
                     display_name: Some(DisplayName::try_from("New name".to_owned()).unwrap()),
                     config: None,
+                    interaction: None,
                 },
                 &cid(),
             )
@@ -603,6 +698,7 @@ mod tests {
                 AgentDefinitionUpdate {
                     display_name: None,
                     config: Some(config.clone()),
+                    interaction: Some(InteractionMode::Terminal),
                 },
                 &cid(),
             );
@@ -620,7 +716,9 @@ mod tests {
                 assert_eq!(error.remediation(), Some("Stop the agent first."));
                 assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
             } else {
-                assert_eq!(result.unwrap().config(), &config, "{state:?}");
+                let updated = result.unwrap();
+                assert_eq!(updated.config(), &config, "{state:?}");
+                assert_eq!(updated.interaction(), InteractionMode::Terminal);
             }
         }
     }
@@ -667,6 +765,7 @@ mod tests {
                     AgentDefinitionUpdate {
                         display_name: None,
                         config: None,
+                        interaction: None,
                     },
                     &cid(),
                 )
@@ -714,6 +813,7 @@ mod tests {
                     AgentDefinitionUpdate {
                         display_name: Some(DisplayName::try_from("Other".to_owned()).unwrap()),
                         config: None,
+                        interaction: None,
                     },
                     &cid(),
                 )
@@ -1138,48 +1238,174 @@ mod tests {
         );
     }
 
-    /// Start and stop are user commands: a state where they do not apply is
-    /// the user's conflict, not a defect, and changes nothing.
+    const STARTABLE: [AgentState; 4] = [
+        AgentState::Created,
+        AgentState::Stopped,
+        AgentState::Failed,
+        AgentState::Crashed,
+    ];
+
+    /// Start is idempotent on an active Agent (`admit` is not even asked) and a
+    /// conflict only while it stops; otherwise it admits, then moves to
+    /// `STARTING`.
     #[test]
-    fn a_refused_user_command_is_a_state_conflict_that_changes_nothing() {
-        for (to, accepted) in [
-            (
-                AgentState::Starting,
-                &[
-                    AgentState::Created,
-                    AgentState::Stopped,
-                    AgentState::Failed,
-                    AgentState::Crashed,
-                ][..],
-            ),
-            (
-                AgentState::Stopping,
-                &[AgentState::Starting, AgentState::Ready][..],
-            ),
-        ] {
-            for from in ALL_STATES {
-                let fixture = Fixture::new();
-                let seeded = fixture.seed(from);
+    fn a_start_admits_from_a_resting_state_is_idempotent_when_active_and_conflicts_when_stopping() {
+        for from in ALL_STATES {
+            let fixture = Fixture::new();
+            let seeded = fixture.seed(from);
+            let mut admitted = 0;
 
-                let result =
-                    fixture
-                        .manager
-                        .request_transition(seeded.agent_id(), to, "user", &cid());
+            let result = fixture
+                .manager
+                .request_start(seeded.agent_id(), "user", &cid(), || {
+                    admitted += 1;
+                    Ok(())
+                });
 
-                if accepted.contains(&from) {
-                    let updated = result.unwrap();
-                    assert_eq!(updated.state(), to, "{from:?} -> {to:?}");
+            if STARTABLE.contains(&from) {
+                let StartRequest::Admitted(updated) = result.unwrap() else {
+                    panic!("{from:?} is startable");
+                };
+                assert_eq!(updated.state(), AgentState::Starting, "{from:?}");
+                assert_eq!(
+                    updated.last_failure(),
+                    None,
+                    "a new cycle forgets the cause"
+                );
+                assert_eq!(admitted, 1);
+                assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
+                assert_eq!(
+                    fixture.event_types(),
+                    ["agent.state_changed", "agent.starting"]
+                );
+            } else if matches!(from, AgentState::Starting | AgentState::Ready) {
+                assert_eq!(result.unwrap(), StartRequest::AlreadyActive(seeded.clone()));
+                assert_eq!(admitted, 0, "an active agent admits nothing");
+                assert!(fixture.bus.published().is_empty());
+            } else {
+                let error = result.expect_err("the agent is stopping");
+                assert_eq!(error.code(), "agent.state_conflict");
+                assert_eq!(error.category(), ErrorCategory::User);
+                assert!(error.message().contains(from.as_str()));
+                assert!(error.remediation().is_some());
+                assert_eq!(admitted, 0);
+                assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+                assert!(fixture.bus.published().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_admission_leaves_the_agent_untouched_and_a_failed_store_after_it_is_reported() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Crashed);
+
+        let refused = fixture
+            .manager
+            .request_start(seeded.agent_id(), "user", &cid(), || {
+                Err(CortexError::new(
+                    "resource.limit_reached",
+                    ErrorCategory::User,
+                    "full",
+                    &cid(),
+                ))
+            })
+            .unwrap_err();
+
+        assert_eq!(refused.code(), "resource.limit_reached");
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded.clone()));
+        assert!(fixture.bus.published().is_empty());
+
+        fixture.repository.fail_writes(true);
+        let mut admitted = false;
+        let unstored = fixture
+            .manager
+            .request_start(seeded.agent_id(), "user", &cid(), || {
+                admitted = true;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(unstored.code(), "storage.write_failed");
+        assert!(admitted, "the caller must undo what admit did");
+        fixture.repository.fail_writes(false);
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+    }
+
+    #[test]
+    fn concurrent_starts_of_one_agent_admit_exactly_one() {
+        const THREADS: usize = 8;
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Stopped);
+        let barrier = std::sync::Barrier::new(THREADS);
+        let admitted = std::sync::atomic::AtomicUsize::new(0);
+
+        let results: Vec<_> = thread::scope(|scope| {
+            let starts: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        fixture
+                            .manager
+                            .request_start(seeded.agent_id(), "user", &cid(), || {
+                                admitted.fetch_add(1, Ordering::SeqCst);
+                                Ok(())
+                            })
+                            .unwrap()
+                    })
+                })
+                .collect();
+            starts
+                .into_iter()
+                .map(|start| start.join().unwrap())
+                .collect()
+        });
+
+        assert_eq!(admitted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, StartRequest::Admitted(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            fixture.event_types(),
+            ["agent.state_changed", "agent.starting"]
+        );
+    }
+
+    /// Stop moves an active Agent, leaves one that is already stopping to its
+    /// owner and is harmless on a resting one.
+    #[test]
+    fn a_stop_moves_an_active_agent_and_changes_nothing_otherwise() {
+        for from in ALL_STATES {
+            let fixture = Fixture::new();
+            let seeded = fixture.seed(from);
+
+            let result = fixture
+                .manager
+                .request_stop(seeded.agent_id(), "user", &cid())
+                .unwrap();
+
+            match from {
+                AgentState::Starting | AgentState::Ready => {
+                    let StopRequest::Stopping(updated) = result else {
+                        panic!("{from:?} is stopped by this call");
+                    };
+                    assert_eq!(updated.state(), AgentState::Stopping);
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
                     assert_eq!(
-                        updated.last_failure(),
-                        None,
-                        "a new cycle forgets the cause"
+                        fixture.event_types(),
+                        ["agent.state_changed", "agent.stopping"]
                     );
-                } else {
-                    let error = result.expect_err("the command does not apply");
-                    assert_eq!(error.code(), "agent.state_conflict", "{from:?} -> {to:?}");
-                    assert_eq!(error.category(), ErrorCategory::User);
-                    assert!(error.message().contains(from.as_str()));
-                    assert!(error.remediation().is_some());
+                }
+                AgentState::Stopping => {
+                    assert_eq!(result, StopRequest::AlreadyStopping(seeded.clone()));
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+                    assert!(fixture.bus.published().is_empty());
+                }
+                _ => {
+                    assert_eq!(result, StopRequest::Inactive(seeded.clone()), "{from:?}");
                     assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
                     assert!(fixture.bus.published().is_empty());
                 }
@@ -1254,10 +1480,13 @@ mod tests {
             json!("runtime.exited_unexpectedly")
         );
 
-        let restarted = fixture
+        let StartRequest::Admitted(restarted) = fixture
             .manager
-            .request_transition(seeded.agent_id(), AgentState::Starting, "start", &cid())
-            .unwrap();
+            .request_start(seeded.agent_id(), "start", &cid(), || Ok(()))
+            .unwrap()
+        else {
+            panic!("a crashed agent can start");
+        };
         assert_eq!(restarted.last_failure(), None);
     }
 

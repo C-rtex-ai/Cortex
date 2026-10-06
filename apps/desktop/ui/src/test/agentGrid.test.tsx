@@ -14,20 +14,20 @@ describe("Agents grid", () => {
     expect(screen.getByText("0 agents")).toBeInTheDocument();
     expect(screen.getByText("No agents yet.")).toBeInTheDocument();
 
-    const addButtons = screen.getAllByRole("button", { name: "Add agent" });
+    const addButtons = screen.getAllByRole("button", { name: "New agent" });
     expect(addButtons).toHaveLength(2);
     await user.click(addButtons[1]);
     expect(screen.getByRole("dialog", { name: "Add agent" })).toBeInTheDocument();
   });
 
-  it("keeps the layout and shows no count or Add agent while the Agents load", async () => {
+  it("keeps the layout and shows no count or New agent while the Agents load", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const slow = deferred<Awaited<ReturnType<FakeCore["listAgents"]>>>();
     core.listAgents = () => slow.promise;
     await renderApp(core, { awaitLoad: false });
 
     expect(screen.getByText("Loading agents…")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "New agent" })).toBeDisabled();
     expect(screen.queryByText(/^\d+ agents?$/)).toBeNull();
 
     slow.resolve([]);
@@ -37,7 +37,10 @@ describe("Agents grid", () => {
   it.each(STATES)("shows a %s Agent with that exact state", async (state) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
     await renderApp(core);
-    expect(within(card("alpha")).getByText(state)).toBeInTheDocument();
+    const alpha = within(card("alpha"));
+    // The dot names the state and the task line writes it out; no other state exists.
+    expect(alpha.getByRole("img", { name: state })).toHaveAttribute("title", state);
+    expect(alpha.getByText(`${state} · Claude Code · cortex`)).toBeInTheDocument();
   });
 
   it("shows the runtime, the project, the short id and the last failure on the card", async () => {
@@ -51,15 +54,29 @@ describe("Agents grid", () => {
     await renderApp(core);
 
     const alpha = within(card("alpha"));
-    expect(alpha.getByText("Claude Code")).toBeInTheDocument();
-    expect(alpha.getByText("cortex")).toBeInTheDocument();
+    expect(alpha.getByText("FAILED · Claude Code · cortex")).toBeInTheDocument();
     expect(alpha.getByTitle(failed.agent_id)).toHaveTextContent(failed.agent_id.slice(-8));
     expect(alpha.getByText("claude exited with code 1")).toBeInTheDocument();
     expect(alpha.getByText("agent.start_failed")).toBeInTheDocument();
 
     const beta = within(card("beta"));
-    expect(beta.getByText("codex")).toBeInTheDocument();
-    expect(beta.getByText("—")).toBeInTheDocument();
+    expect(beta.getByText("CREATED · codex · —")).toBeInTheDocument();
+  });
+
+  it("keeps what has no source yet visible and inert on the card front, with no sample data", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    await renderApp(core);
+
+    const alpha = within(card("alpha"));
+    const step = alpha.getByText("step —");
+    expect(step).toHaveAttribute("title", "Not available yet");
+    expect(alpha.getByRole("button", { name: "Stats" })).toBeEnabled();
+    expect(screen.getByTestId("overall-progress")).toBeInTheDocument();
+    // The prompt of the mini-terminal is the design's, but no line is made up.
+    expect(alpha.getByRole("log", { name: "alpha output" })).toHaveTextContent(/^\$$/);
+    for (const sample of ["repo-triage", "docs-indexer", "31 / 62", "step 7/12", "41872"]) {
+      expect(screen.queryByText(new RegExp(sample))).toBeNull();
+    }
   });
 
   it("filters by name, id or runtime and says when nothing matches", async () => {
@@ -113,24 +130,25 @@ describe("Agents grid", () => {
     const core = new FakeCore({ projects: [makeProject({ name: "cortex", root_path: "C:\\work\\cortex" })], agents: [alpha] });
     const { user } = await renderApp(core);
 
-    await user.click(within(card("alpha")).getByRole("button", { name: "Details" }));
+    await user.click(within(card("alpha")).getByRole("button", { name: "Stats" }));
     const back = screen.getByRole("group", { name: "alpha details" });
     expect(back).not.toHaveAttribute("aria-current");
+    expect(within(back).getByText("Stats")).toBeInTheDocument();
     for (const [key, value] of [
       ["state", "READY"],
+      ["pid", "—"],
       ["runtime", "Claude Code"],
       ["project", "cortex"],
       ["workdir", "C:\\work\\cortex"],
       ["model", "sonnet"],
       ["last failure", "—"],
     ]) {
-      expect(within(back).getByText(key)).toBeInTheDocument();
-      expect(within(back).getByText(value)).toBeInTheDocument();
+      expect(within(back).getByText(key).nextSibling).toHaveTextContent(value);
     }
     expect(within(back).getByText("created")).toBeInTheDocument();
     expect(within(back).getByText("updated")).toBeInTheDocument();
 
-    await user.click(within(back).getByRole("button", { name: "Back" }));
+    await user.click(within(back).getByRole("button", { name: "Terminal" }));
     expect(card("alpha")).toBeInTheDocument();
     expect(card("alpha")).not.toHaveAttribute("aria-current");
   });
@@ -138,7 +156,7 @@ describe("Agents grid", () => {
   it("shows a dash for the model when the Agent has none", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const { user } = await renderApp(core);
-    await user.click(within(card("alpha")).getByRole("button", { name: "Details" }));
+    await user.click(within(card("alpha")).getByRole("button", { name: "Stats" }));
     const back = screen.getByRole("group", { name: "alpha details" });
     expect(within(back).getByText("model").nextSibling).toHaveTextContent("—");
   });

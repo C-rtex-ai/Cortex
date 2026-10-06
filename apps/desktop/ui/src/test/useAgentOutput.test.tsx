@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OutputSliceDto } from "../api/types";
@@ -13,9 +13,9 @@ function setVisibility(next: DocumentVisibilityState) {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
-function Probe({ agentId }: { agentId: string }) {
+function Probe({ agentId, options }: { agentId: string; options?: Parameters<typeof useAgentOutput>[1] }) {
   const { state } = useAgents();
-  useAgentOutput(state.agents.find((agent) => agent.agent_id === agentId) ?? null);
+  useAgentOutput(state.agents.find((agent) => agent.agent_id === agentId) ?? null, options);
   return <pre data-testid="output">{(state.output[agentId]?.lines ?? []).map((line) => line.text).join("|")}</pre>;
 }
 
@@ -25,10 +25,10 @@ async function advance(ms: number) {
   });
 }
 
-async function mount(core: FakeCore, agentId: string) {
+async function mount(core: FakeCore, agentId: string, options?: Parameters<typeof useAgentOutput>[1]) {
   render(
     <AgentsProvider client={core}>
-      <Probe agentId={agentId} />
+      <Probe agentId={agentId} options={options} />
     </AgentsProvider>,
   );
   await advance(0);
@@ -114,6 +114,61 @@ describe("useAgentOutput", () => {
     const after = core.callsTo("agentOutput").length;
     await advance(5000);
     expect(core.callsTo("agentOutput")).toHaveLength(after);
+  });
+
+  it("reads at the interval it is given", async () => {
+    const agent = makeAgent({ state: "READY" });
+    const core = new FakeCore({ agents: [agent] });
+    await mount(core, agent.agent_id, { intervalMs: 1000 });
+    expect(core.callsTo("agentOutput")).toHaveLength(1);
+
+    await advance(999);
+    expect(core.callsTo("agentOutput")).toHaveLength(1);
+    await advance(1);
+    expect(core.callsTo("agentOutput")).toHaveLength(2);
+    await advance(1000);
+    expect(core.callsTo("agentOutput")).toHaveLength(3);
+  });
+
+  describe("without reading an idle Agent", () => {
+    const options = { intervalMs: 1000, readWhenIdle: false };
+
+    it("reads nothing from an Agent that cannot produce output", async () => {
+      for (const state of ["CREATED", "STOPPED", "FAILED", "CRASHED"] as const) {
+        const agent = makeAgent({ state });
+        const core = new FakeCore({ agents: [agent] });
+        core.output.set(agent.agent_id, lines("buffered"));
+        await mount(core, agent.agent_id, options);
+        await advance(5000);
+
+        expect(core.callsTo("agentOutput")).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("reads when the Agent starts producing, polls while it does, and reads once more when it stops", async () => {
+      const agent = makeAgent({ state: "STOPPED" });
+      const core = new FakeCore({ agents: [agent] });
+      await mount(core, agent.agent_id, options);
+      expect(core.callsTo("agentOutput")).toEqual([]);
+
+      await act(async () => core.transition(agent.agent_id, "STARTING"));
+      await advance(0);
+      expect(core.callsTo("agentOutput")).toHaveLength(1);
+      await act(async () => core.transition(agent.agent_id, "READY"));
+      await advance(2000);
+      expect(core.callsTo("agentOutput")).toHaveLength(3);
+
+      core.output.set(agent.agent_id, lines("goodbye"));
+      await act(async () => core.transition(agent.agent_id, "STOPPING"));
+      await act(async () => core.transition(agent.agent_id, "STOPPED"));
+      await advance(0);
+      expect(screen.getByTestId("output")).toHaveTextContent("goodbye");
+
+      const after = core.callsTo("agentOutput").length;
+      await advance(5000);
+      expect(core.callsTo("agentOutput")).toHaveLength(after);
+    });
   });
 
   it("never overlaps reads of the same Agent", async () => {

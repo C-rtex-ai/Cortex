@@ -63,7 +63,13 @@ impl Drop for Subscription {
     }
 }
 
+/// Every `agent.*`, `session.*`, `process.*` and `core.*` event type the Core
+/// emits (Plan §18.2), the only place that spells them out. The V1.0 catalog
+/// has no formal versioning.
 pub mod event_types {
+    pub const CORE_READY: &str = "core.ready";
+    pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
+    pub const CORE_RECOVERY_COMPLETED: &str = "core.recovery_completed";
     pub const AGENT_CREATED: &str = "agent.created";
     pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
     pub const AGENT_STARTING: &str = "agent.starting";
@@ -80,6 +86,7 @@ pub mod event_types {
     pub const PROCESS_EXITED: &str = "process.exited";
     pub const PROCESS_CRASHED: &str = "process.crashed";
     pub const PROCESS_KILLED: &str = "process.killed";
+    pub const PROCESS_ORPHAN_DETECTED: &str = "process.orphan_detected";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

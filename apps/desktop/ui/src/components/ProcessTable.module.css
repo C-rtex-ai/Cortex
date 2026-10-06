@@ -1,0 +1,70 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.notice {
+  padding: 12px 16px 0;
+}
+
+/* 780px of columns (the design's min-width) plus the 16px padding on each side. */
+.table {
+  min-width: 812px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 64px 64px minmax(150px, 1fr) 150px 90px 90px 80px;
+  column-gap: 12px;
+  align-items: center;
+  padding: 0 16px;
+}
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 26px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-disabled);
+}
+
+.data {
+  height: 28px;
+  border-bottom: 1px solid var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pid,
+.command {
+  color: var(--text);
+}
+
+.ppid {
+  color: var(--text-disabled);
+}
+
+.command,
+.owner {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.owner {
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.empty {
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--text-disabled);
+}

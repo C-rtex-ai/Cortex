@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
-import type { ErrorDto } from "../api/types";
+import type { ErrorDto, InteractionMode } from "../api/types";
 import { DEFAULT_RUNTIME_ID, runtimeLabel, runtimeModelHint } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { Button } from "./Button";
@@ -9,6 +9,11 @@ import { ErrorNotice } from "./ErrorNotice";
 import styles from "./AddAgentDialog.module.css";
 
 const NEW_PROJECT_VALUE = "";
+/** What each interaction mode gives the operator (ADR 0006). */
+const INTERACTION_HINTS: Record<InteractionMode, string> = {
+  structured: "A console in the right panel: send instructions and read the structured output.",
+  terminal: "The real Claude Code terminal in the agent's card, with its own input. No console or Send.",
+};
 const FOCUSABLE = "button, input, select, textarea";
 
 interface FieldControlProps {
@@ -64,6 +69,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState<string | null>(projects[0]?.project_id ?? null);
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
+  const [interaction, setInteraction] = useState<InteractionMode>("structured");
   const [model, setModel] = useState("");
   const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
   const [error, setError] = useState<ErrorDto | null>(null);
@@ -121,6 +127,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
         project_id: targetId,
         runtime_id: DEFAULT_RUNTIME_ID,
         config: model.trim() === "" ? {} : { model: model.trim() },
+        interaction,
       });
       onClose();
     } catch (reason) {
@@ -241,6 +248,20 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
               readOnly
               value={runtimeLabel(DEFAULT_RUNTIME_ID)}
             />
+          )}
+        </Field>
+
+        <Field label="Interaction" hint={INTERACTION_HINTS[interaction]}>
+          {(control) => (
+            <select
+              {...control}
+              className={styles.input}
+              value={interaction}
+              onChange={(event) => setInteraction(event.target.value as InteractionMode)}
+            >
+              <option value="structured">Structured</option>
+              <option value="terminal">Terminal</option>
+            </select>
           )}
         </Field>
 

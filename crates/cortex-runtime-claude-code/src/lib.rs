@@ -14,6 +14,16 @@
 //!   a `result` with `is_error` reports a failed turn, the rest is not needed
 //!   yet;
 //! - stop: closing stdin makes it exit with code 0.
+//!
+//! Terminal mode (ADR 0006), the same executable in a pseudoconsole:
+//! `claude [--model <model>]` without `-p`, in the Project root, which is the
+//! CLI's own interactive interface. This CLI has no structured channel in
+//! that mode (`--input-format`/`--output-format` only work with `-p`), so the
+//! terminal is the whole interface: readiness is the first byte the console
+//! prints, input is typed into the console, and permission prompts and the
+//! workspace-trust dialog are the CLI's own, answered by the user there
+//! (`--permission-prompts` only applies to `-p`). Stop closes the console
+//! (the CLI gets its close event), then the tree is ended after the grace.
 
 use std::env;
 use std::ffi::OsStr;
@@ -21,14 +31,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use cortex_domain::agent::AgentConfig;
+use cortex_domain::agent::{AgentConfig, InteractionMode};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
-use cortex_domain::process::{OutputStream, ProcessExit, ProcessOwner, ProcessSpec};
+use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    AgentRuntime, RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest,
+    AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
+    RuntimeSession, RuntimeStartRequest, RuntimeTerminal, unsupported_in_terminal_mode,
 };
+use cortex_domain::terminal::TerminalSize;
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "claude-code";
@@ -93,13 +105,28 @@ impl AgentRuntime for ClaudeCodeRuntime {
         &self.runtime_id
     }
 
+    fn contract_version(&self) -> u32 {
+        RUNTIME_CONTRACT_VERSION
+    }
+
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities {
+            interactive_terminal: true,
+        }
+    }
+
     fn start(
         &self,
         request: RuntimeStartRequest,
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
-        let args = arguments(&request.config, correlation_id)?;
+        let terminal = request.interaction == InteractionMode::Terminal;
+        let args = if terminal {
+            model_arguments(&request.config, correlation_id)?
+        } else {
+            arguments(&request.config, correlation_id)?
+        };
         let executable = self.resolve_executable(correlation_id)?;
         let protocol = Arc::new(Protocol::new(events));
         let process = self.processes.spawn(
@@ -111,17 +138,34 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
                 },
+                io: if terminal {
+                    ProcessIo::PseudoConsole(request.terminal_size)
+                } else {
+                    ProcessIo::Pipes
+                },
             },
             protocol.clone(),
             correlation_id,
         )?;
+        if terminal {
+            // No handshake to send: the CLI draws its interface when it is up.
+            return Ok(Box::new(ClaudeCodeSession {
+                process,
+                protocol,
+                interaction: request.interaction,
+            }));
+        }
         if let Err(error) = process.write_stdin(&json_line(&initialize_request()), correlation_id) {
             // It ended before reading anything (a bad flag, for example):
             // reported like an exit during the handshake, with its reason.
             let exit = process.stop(STOP_GRACE, correlation_id)?;
             return Err(start_failed(protocol.exit_reason(&exit), correlation_id).with_cause(error));
         }
-        Ok(Box::new(ClaudeCodeSession { process, protocol }))
+        Ok(Box::new(ClaudeCodeSession {
+            process,
+            protocol,
+            interaction: request.interaction,
+        }))
     }
 }
 
@@ -144,6 +188,17 @@ fn arguments(
     ]
     .map(str::to_owned)
     .to_vec();
+    args.extend(model_arguments(config, correlation_id)?);
+    Ok(args)
+}
+
+/// The flags of the Agent's config, which both modes share: only `model` is
+/// understood.
+fn model_arguments(
+    config: &AgentConfig,
+    correlation_id: &CorrelationId,
+) -> Result<Vec<String>, CortexError> {
+    let mut args = Vec::new();
     for (key, value) in config.iter() {
         if key != MODEL_KEY || value.trim().is_empty() {
             return Err(CortexError::new(
@@ -326,6 +381,14 @@ impl ProcessObserver for Protocol {
         }
     }
 
+    /// The console printed something: the CLI is up and drawing its interface.
+    /// The bytes reach the Core before the session is ready, so what the user
+    /// sees from the first moment is already kept.
+    fn on_terminal_output(&self, bytes: &[u8]) {
+        self.events.on_event(RuntimeEvent::Terminal(bytes.to_vec()));
+        self.settle(Readiness::Ready);
+    }
+
     fn on_exit(&self, exit: &ProcessExit) {
         self.settle(Readiness::Exited(*exit));
         self.events.on_event(RuntimeEvent::Exited(*exit));
@@ -335,6 +398,7 @@ impl ProcessObserver for Protocol {
 struct ClaudeCodeSession {
     process: Box<dyn ProcessHandle>,
     protocol: Arc<Protocol>,
+    interaction: InteractionMode,
 }
 
 impl RuntimeSession for ClaudeCodeSession {
@@ -359,6 +423,10 @@ impl RuntimeSession for ClaudeCodeSession {
         drop(readiness);
         let message = match outcome {
             Readiness::Ready => return Ok(()),
+            Readiness::Waiting if self.interaction == InteractionMode::Terminal => format!(
+                "Claude Code did not draw its terminal within {} s",
+                timeout.as_secs()
+            ),
             Readiness::Waiting => format!(
                 "Claude Code did not answer its initialization within {} s",
                 timeout.as_secs()
@@ -372,12 +440,33 @@ impl RuntimeSession for ClaudeCodeSession {
     }
 
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.interaction == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
         self.process
             .write_stdin(&json_line(&user_message(input)), correlation_id)
     }
 
+    fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
+        (self.interaction == InteractionMode::Terminal).then_some(self as &dyn RuntimeTerminal)
+    }
+
     fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id)
+    }
+}
+
+impl RuntimeTerminal for ClaudeCodeSession {
+    fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.process.write_stdin(bytes, correlation_id)
+    }
+
+    fn resize(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.process.resize_terminal(size, correlation_id)
     }
 }
 

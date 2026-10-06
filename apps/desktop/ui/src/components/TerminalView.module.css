@@ -1,0 +1,62 @@
+/* The same box as the mini-terminal of the design (MiniTerminal.module.css). */
+.slot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* No padding here: the emulator measures this element to fit its rows and columns. */
+.screen {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text-disabled);
+  text-align: center;
+}
+
+.notice {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  padding: 3px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--elevated);
+  color: var(--failure);
+}
+
+.noticeText {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.noticeCode {
+  flex: none;
+  color: var(--text-disabled);
+}

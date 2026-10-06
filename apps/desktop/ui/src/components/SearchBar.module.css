@@ -1,11 +1,17 @@
 .bar {
   flex: none;
-  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
 }
 
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+}
+
 .input {
-  width: 100%;
+  flex: 1;
   min-width: 120px;
   height: 26px;
   padding: 0 8px;
@@ -19,4 +25,23 @@
 
 .input:focus {
   border-color: var(--primary-hover);
+}
+
+.overall {
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.track {
+  height: 3px;
+  background: var(--elevated);
+}
+
+.fill {
+  width: 0;
+  height: 3px;
+  background: var(--primary-hover);
 }

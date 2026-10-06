@@ -9,7 +9,10 @@ import type {
   ErrorDto,
   OutputLineDto,
   OutputSliceDto,
+  ProcessDto,
   ProjectDto,
+  TerminalInfoDto,
+  TerminalSliceDto,
 } from "../api/types";
 
 let clock = 0;
@@ -51,6 +54,7 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     project_id: "project-1",
     runtime_id: "claude-code",
     config: {},
+    interaction: "structured",
     state: "CREATED",
     created_at: stamp,
     updated_at: stamp,
@@ -59,17 +63,64 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
   };
 }
 
+let processCounter = 0;
+/** A live runtime process owned by `agentId`; the pid grows with each one made. */
+export function makeProcess(agentId: string, overrides: Partial<ProcessDto> = {}): ProcessDto {
+  processCounter += 1;
+  return {
+    process_id: `process-${processCounter}`,
+    pid: 4000 + processCounter,
+    parent_pid: 100,
+    command: "claude.exe -p --input-format stream-json",
+    owner: { agent_id: agentId, session_id: `session-${processCounter}` },
+    kind: "runtime",
+    state: "RUNNING",
+    started_at: tick(),
+    memory_bytes: null,
+    ...overrides,
+  };
+}
+
+/** Base64 of text (as UTF-8) or of raw bytes, the way the host sends terminal bytes. */
+export function base64(data: string | Uint8Array): string {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+}
+
+/** The terminal session of one Agent in the fake Core: its console size and every byte it has printed. */
+interface FakeTerminalSession {
+  session_id: string;
+  cols: number;
+  rows: number;
+  bytes: number[];
+  ended: boolean;
+}
+
 /**
  * In-memory stand-in for the Core behind `CortexClient`. Tests script it by
  * assigning methods and by calling `transition`/`emit`, which is how the real
  * Core reports state: an event, then a `get_agent` answered with the snapshot.
  */
 export class FakeCore implements CortexClient {
-  status: CoreStatusDto = { version: "0.1.0", phase: "READY", startup_error: null };
+  status: CoreStatusDto = {
+    version: "0.1.0",
+    phase: "READY",
+    startup_error: null,
+    data_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex",
+    data_dir_display: "~\\AppData\\Local\\Cortex",
+  };
   projects: ProjectDto[] = [];
   agents: AgentDto[] = [];
+  processes: ProcessDto[] = [];
   output = new Map<string, OutputLineDto[]>();
   calls: { method: string; args: unknown[] }[] = [];
+  /** The latest terminal session of each Agent, by Agent id. */
+  terminals = new Map<string, FakeTerminalSession>();
+  /** The most `readTerminal` calls that were ever waiting at the same time. */
+  maxConcurrentTerminalReads = 0;
+  private activeTerminalReads = 0;
+  private terminalWaiters = new Set<() => void>();
+  private nextTerminal = 1;
   private listeners = new Set<(event: CortexEventDto) => void>();
   private nextProject = 1;
 
@@ -148,6 +199,7 @@ export class FakeCore implements CortexClient {
       project_id: request.project_id,
       runtime_id: request.runtime_id,
       config: request.config,
+      interaction: request.interaction,
     });
     this.agents.push(agent);
     this.emit("agent.created", { agent_id: agent.agent_id });
@@ -157,6 +209,7 @@ export class FakeCore implements CortexClient {
   async startAgent(agentId: string) {
     this.record("startAgent", agentId);
     this.transition(agentId, "STARTING");
+    this.openTerminalIfTerminalMode(agentId);
     this.transition(agentId, "READY");
     return this.snapshot(agentId);
   }
@@ -164,8 +217,29 @@ export class FakeCore implements CortexClient {
   async stopAgent(agentId: string) {
     this.record("stopAgent", agentId);
     this.transition(agentId, "STOPPING");
+    this.endTerminal(agentId);
     this.transition(agentId, "STOPPED");
     return this.snapshot(agentId);
+  }
+
+  /** Like the Core's restart: stops the Agent if it runs, then starts it again. */
+  async restartAgent(agentId: string) {
+    this.record("restartAgent", agentId);
+    const { state } = this.snapshot(agentId);
+    if (state === "STARTING" || state === "READY") {
+      this.transition(agentId, "STOPPING");
+      this.endTerminal(agentId);
+      this.transition(agentId, "STOPPED");
+    }
+    this.transition(agentId, "STARTING");
+    this.openTerminalIfTerminalMode(agentId);
+    this.transition(agentId, "READY");
+    return this.snapshot(agentId);
+  }
+
+  async listProcesses() {
+    this.record("listProcesses");
+    return this.processes.map((process) => ({ ...process, owner: { ...process.owner } }));
   }
 
   async sendToAgent(agentId: string, input: string) {
@@ -176,6 +250,89 @@ export class FakeCore implements CortexClient {
     this.record("agentOutput", agentId, after);
     const lines = (this.output.get(agentId) ?? []).filter((line) => after === null || line.seq > after);
     return { lines, dropped: 0 };
+  }
+
+  /** Opens a new terminal session for the Agent, replacing the previous one, as a start does in the Core. */
+  openTerminal(agentId: string, size: { cols: number; rows: number } = { cols: 80, rows: 24 }): string {
+    const session_id = `session-t${this.nextTerminal++}`;
+    this.terminals.set(agentId, { session_id, ...size, bytes: [], ended: false });
+    this.wakeTerminalReaders();
+    return session_id;
+  }
+
+  /** What the CLI prints: appended to the session's bytes and handed to the reader that waits. */
+  terminalOutput(agentId: string, data: string | Uint8Array) {
+    const terminal = this.terminals.get(agentId);
+    if (!terminal) throw new Error(`no terminal session for ${agentId}`);
+    terminal.bytes.push(...(typeof data === "string" ? new TextEncoder().encode(data) : data));
+    this.wakeTerminalReaders();
+  }
+
+  /** The session is over: its readers get the rest of the bytes, then `ended`. */
+  endTerminal(agentId: string) {
+    const terminal = this.terminals.get(agentId);
+    if (terminal) terminal.ended = true;
+    this.wakeTerminalReaders();
+  }
+
+  private openTerminalIfTerminalMode(agentId: string) {
+    if (this.snapshot(agentId).interaction === "terminal") this.openTerminal(agentId);
+  }
+
+  private wakeTerminalReaders() {
+    const waiters = [...this.terminalWaiters];
+    this.terminalWaiters.clear();
+    for (const wake of waiters) wake();
+  }
+
+  private ownedTerminal(agentId: string, sessionId: string): FakeTerminalSession {
+    const terminal = this.terminals.get(agentId);
+    if (!terminal || terminal.ended || terminal.session_id !== sessionId) {
+      throw errorDto("terminal.session_mismatch", `Session ${sessionId} is not the active terminal session of ${agentId}`);
+    }
+    return terminal;
+  }
+
+  async agentTerminal(agentId: string): Promise<TerminalInfoDto | null> {
+    this.record("agentTerminal", agentId);
+    const terminal = this.terminals.get(agentId);
+    return terminal && !terminal.ended ? { session_id: terminal.session_id, cols: terminal.cols, rows: terminal.rows } : null;
+  }
+
+  /** A long poll like the Core's: waits until there are bytes after the cursor or the session ends. */
+  async readTerminal(agentId: string, sessionId: string, after: number | null): Promise<TerminalSliceDto> {
+    this.record("readTerminal", agentId, sessionId, after);
+    this.activeTerminalReads += 1;
+    this.maxConcurrentTerminalReads = Math.max(this.maxConcurrentTerminalReads, this.activeTerminalReads);
+    try {
+      for (;;) {
+        const terminal = this.terminals.get(agentId);
+        // A reader of a session that was replaced is quietly over, as in the Core.
+        if (!terminal || terminal.session_id !== sessionId) return { data: "", next: after ?? 0, dropped: 0, ended: true };
+        const from = after ?? 0;
+        if (terminal.bytes.length > from || terminal.ended) {
+          return {
+            data: base64(Uint8Array.from(terminal.bytes.slice(from))),
+            next: terminal.bytes.length,
+            dropped: 0,
+            ended: terminal.ended,
+          };
+        }
+        await new Promise<void>((wake) => this.terminalWaiters.add(wake));
+      }
+    } finally {
+      this.activeTerminalReads -= 1;
+    }
+  }
+
+  async writeTerminal(agentId: string, sessionId: string, data: string) {
+    this.record("writeTerminal", agentId, sessionId, data);
+    this.ownedTerminal(agentId, sessionId);
+  }
+
+  async resizeTerminal(agentId: string, sessionId: string, cols: number, rows: number) {
+    this.record("resizeTerminal", agentId, sessionId, cols, rows);
+    Object.assign(this.ownedTerminal(agentId, sessionId), { cols, rows });
   }
 
   async onEvent(handler: (event: CortexEventDto) => void) {

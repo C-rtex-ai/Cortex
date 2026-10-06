@@ -5,11 +5,17 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use cortex_application::{Agent, AgentId, CortexApi, CortexError, CreateAgentRequest, ProjectId};
+use cortex_application::{
+    Agent, AgentId, CortexApi, CortexError, CreateAgentRequest, InteractionMode, ProjectId,
+    SessionId,
+};
 use serde::Deserialize;
 use tauri::State;
 
-use crate::dto::{AgentDto, CoreStatusDto, ErrorDto, OutputSliceDto, ProjectDto};
+use crate::dto::{
+    AgentDto, CoreStatusDto, ErrorDto, OutputSliceDto, ProcessDto, ProjectDto, TerminalInfoDto,
+    TerminalSliceDto,
+};
 use crate::state::CoreState;
 
 #[derive(Debug, Deserialize)]
@@ -24,6 +30,9 @@ pub struct NewAgent {
     project_id: String,
     runtime_id: String,
     config: BTreeMap<String, String>,
+    /// Absent means `structured`, the mode of every Agent before ADR 0006.
+    #[serde(default)]
+    interaction: InteractionMode,
 }
 
 /// Never fails, with or without a Core. It returns a `Result` only because
@@ -86,6 +95,7 @@ pub async fn create_agent(
                 project_id: ProjectId::from_string(request.project_id),
                 runtime_id: request.runtime_id,
                 config: request.config,
+                interaction: request.interaction,
             })
             .map(|agent| AgentDto::from(&agent))
         })
@@ -107,6 +117,27 @@ pub async fn stop_agent(
     agent_id: String,
 ) -> Result<AgentDto, ErrorDto> {
     agent_call(&state, agent_id, CortexApi::stop_agent).await
+}
+
+/// Stops the Agent if it runs, then starts it again; like `start_agent`, it
+/// returns only once the Agent is `READY` or the restart failed.
+#[tauri::command]
+pub async fn restart_agent(
+    state: State<'_, CoreState>,
+    agent_id: String,
+) -> Result<AgentDto, ErrorDto> {
+    agent_call(&state, agent_id, CortexApi::restart_agent).await
+}
+
+/// The runtime processes Cortex has alive, oldest first.
+#[tauri::command]
+pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_processes()
+                .map(|processes| processes.iter().map(ProcessDto::from).collect())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -133,6 +164,71 @@ pub async fn agent_output(
             api.agent_output(&agent_id, after)
                 .map(|slice| OutputSliceDto::from(&slice))
         })
+        .await
+}
+
+/// The terminal session of an Agent in terminal mode, or `null` when it is
+/// structured or has no `ACTIVE` session (ADR 0006).
+#[tauri::command]
+pub async fn agent_terminal(
+    state: State<'_, CoreState>,
+    agent_id: String,
+) -> Result<Option<TerminalInfoDto>, ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    state
+        .call(move |api| {
+            api.agent_terminal(&agent_id)
+                .map(|info| info.as_ref().map(TerminalInfoDto::from))
+        })
+        .await
+}
+
+/// Long poll: up to 64 KiB from the cursor `after`, waiting at most 250 ms for
+/// the first byte. The session is named so a late reader never gets another's
+/// bytes.
+#[tauri::command]
+pub async fn read_terminal(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    session_id: String,
+    after: Option<u64>,
+) -> Result<TerminalSliceDto, ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    let session_id = SessionId::from_string(session_id);
+    state
+        .call(move |api| {
+            api.read_terminal(&agent_id, &session_id, after)
+                .map(|slice| TerminalSliceDto::from(&slice))
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn write_terminal(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    session_id: String,
+    data: String,
+) -> Result<(), ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    let session_id = SessionId::from_string(session_id);
+    state
+        .call(move |api| api.write_terminal(&agent_id, &session_id, &data))
+        .await
+}
+
+#[tauri::command]
+pub async fn resize_terminal(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    let session_id = SessionId::from_string(session_id);
+    state
+        .call(move |api| api.resize_terminal(&agent_id, &session_id, cols, rows))
         .await
 }
 
@@ -187,6 +283,22 @@ mod tests {
         runtime_id: &str,
         config: &[(&str, &str)],
     ) -> Result<AgentDto, ErrorDto> {
+        new_agent_in(
+            harness,
+            project,
+            runtime_id,
+            config,
+            InteractionMode::Structured,
+        )
+    }
+
+    fn new_agent_in(
+        harness: &Harness,
+        project: &ProjectDto,
+        runtime_id: &str,
+        config: &[(&str, &str)],
+        interaction: InteractionMode,
+    ) -> Result<AgentDto, ErrorDto> {
         let request = NewAgent {
             display_name: "Reviewer".to_owned(),
             project_id: project.project_id.clone(),
@@ -195,6 +307,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
+            interaction,
         };
         block_on(create_agent(harness.state(), request))
     }
@@ -239,6 +352,7 @@ mod tests {
             "project_id": project.project_id,
             "runtime_id": "claude-code",
             "config": {"model": "sonnet"},
+            "interaction": "structured",
             "state": "CREATED",
             "created_at": agent.created_at,
             "updated_at": agent.updated_at,
@@ -312,6 +426,33 @@ mod tests {
         assert_eq!(failure.as_object().unwrap().len(), 2);
     }
 
+    /// `restart_agent` is the Core's restart: on an Agent that is not running it
+    /// is a start, and its failure reaches the UI as the Core's own error.
+    #[test]
+    fn restart_agent_runs_the_core_restart_and_reports_its_error() {
+        let harness = without_claude_code();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+
+        let error = block_on(restart_agent(harness.state(), agent.agent_id.clone())).unwrap_err();
+
+        assert_eq!(error.code, "runtime.not_installed");
+        assert!(error.remediation.is_some());
+        let failed = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
+        assert_eq!(failed.state, "FAILED");
+        let unknown = block_on(restart_agent(harness.state(), "missing".to_owned()));
+        assert_eq!(unknown.unwrap_err().code, "agent.not_found");
+    }
+
+    #[test]
+    fn a_core_without_runtime_processes_lists_none() {
+        let harness = Harness::start();
+
+        let processes = block_on(list_processes(harness.state())).unwrap();
+
+        assert_eq!(serde_json::to_value(&processes).unwrap(), json!([]));
+    }
+
     #[test]
     fn an_agent_without_a_session_has_no_output() {
         let harness = Harness::start();
@@ -330,20 +471,236 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
+    /// The request omits `interaction` for every caller that predates ADR 0006.
     #[test]
-    fn core_status_reports_the_phase_of_a_running_core() {
+    fn create_agent_takes_the_interaction_mode_and_defaults_to_structured() {
+        let request = |extra: Value| {
+            let mut base = json!({
+                "display_name": "Reviewer",
+                "project_id": "project-1",
+                "runtime_id": "claude-code",
+                "config": {},
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<NewAgent>(base)
+        };
+        assert_eq!(
+            request(json!({})).unwrap().interaction,
+            InteractionMode::Structured
+        );
+        assert_eq!(
+            request(json!({"interaction": "terminal"}))
+                .unwrap()
+                .interaction,
+            InteractionMode::Terminal
+        );
+        assert!(request(json!({"interaction": "tty"})).is_err());
+
         let harness = Harness::start();
+        let project = new_project(&harness);
+        let agent = new_agent_in(
+            &harness,
+            &project,
+            "claude-code",
+            &[],
+            InteractionMode::Terminal,
+        )
+        .unwrap();
+        assert_eq!(agent.interaction, "terminal");
+        assert_eq!(agent.state, "CREATED");
+        let fetched = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&fetched).unwrap()["interaction"],
+            "terminal"
+        );
+    }
 
-        let status = block_on(core_status(harness.state())).unwrap();
+    /// Without a live terminal session there is nothing to attach to, and every
+    /// operation that names a session fails closed with the Core's own error.
+    #[test]
+    fn the_terminal_commands_refuse_an_agent_without_a_live_terminal_session() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let structured = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let terminal = new_agent_in(
+            &harness,
+            &project,
+            "claude-code",
+            &[],
+            InteractionMode::Terminal,
+        )
+        .unwrap();
+        let session = || "session-1".to_owned();
+        let read = |id: &str| {
+            block_on(read_terminal(
+                harness.state(),
+                id.to_owned(),
+                session(),
+                None,
+            ))
+        };
+        let write = |id: &str, data: &str| {
+            block_on(write_terminal(
+                harness.state(),
+                id.to_owned(),
+                session(),
+                data.to_owned(),
+            ))
+        };
+        let resize = |id: &str, cols: u16| {
+            block_on(resize_terminal(
+                harness.state(),
+                id.to_owned(),
+                session(),
+                cols,
+                24,
+            ))
+        };
 
+        for agent in [&structured, &terminal] {
+            let info = block_on(agent_terminal(harness.state(), agent.agent_id.clone())).unwrap();
+            assert_eq!(serde_json::to_value(&info).unwrap(), Value::Null);
+        }
+        let id = structured.agent_id.as_str();
+        assert_eq!(read(id).unwrap_err().code, "terminal.session_mismatch");
+        assert_eq!(
+            write(id, "ls").unwrap_err().code,
+            "terminal.session_mismatch"
+        );
+        assert_eq!(
+            resize(id, 80).unwrap_err().code,
+            "terminal.session_mismatch"
+        );
+        // The terminal Agent is not READY: a read is quietly over, the rest conflict.
+        let id = terminal.agent_id.as_str();
+        assert_eq!(
+            serde_json::to_value(read(id).unwrap()).unwrap(),
+            json!({"data": "", "next": 0, "dropped": 0, "ended": true})
+        );
+        assert_eq!(write(id, "ls").unwrap_err().code, "agent.state_conflict");
+        assert_eq!(resize(id, 80).unwrap_err().code, "agent.state_conflict");
+        assert_eq!(write(id, "").unwrap_err().code, "validation.invalid_input");
+        assert_eq!(
+            resize(id, 10).unwrap_err().code,
+            "validation.invalid_terminal_size"
+        );
+        let unknown = block_on(agent_terminal(harness.state(), "missing".to_owned()));
+        assert_eq!(unknown.unwrap_err().code, "agent.not_found");
+    }
+
+    /// A real terminal session through the commands: `cmd.exe` stands in for
+    /// the CLI (the adapter accepts any configured executable), so bytes cross
+    /// the ConPTY, the Core and the DTO. Everything it starts, it stops.
+    #[cfg(windows)]
+    #[test]
+    fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers() {
+        let comspec = std::path::PathBuf::from(std::env::var_os("ComSpec").unwrap());
+        let harness = Harness::start_with_config(|_| {
+            Some(json!({
+                "schema_version": 1,
+                "runtimes": {"claude-code": {"executable": comspec}}
+            }))
+        });
+        let project = new_project(&harness);
+        let agent = new_agent_in(
+            &harness,
+            &project,
+            "claude-code",
+            &[],
+            InteractionMode::Terminal,
+        )
+        .unwrap();
+        let id = agent.agent_id.clone();
+
+        let ready = block_on(start_agent(harness.state(), id.clone())).unwrap();
+        assert_eq!(ready.state, "READY");
+        let info = block_on(agent_terminal(harness.state(), id.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!((info.cols, info.rows), (80, 24));
+
+        block_on(write_terminal(
+            harness.state(),
+            id.clone(),
+            info.session_id.clone(),
+            "echo cortex-%OS%\r".to_owned(),
+        ))
+        .unwrap();
+        // The typed line shows `%OS%`; only the command's output shows `Windows_NT`.
+        let (agent_id, session_id) = (
+            AgentId::from_string(id.clone()),
+            SessionId::from_string(info.session_id.clone()),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let (mut shown, mut after) = (Vec::new(), None);
+        while !String::from_utf8_lossy(&shown).contains("cortex-Windows_NT") {
+            assert!(std::time::Instant::now() < deadline, "no output in 20 s");
+            let slice = harness
+                .api()
+                .read_terminal(&agent_id, &session_id, after)
+                .unwrap();
+            shown.extend_from_slice(&slice.data);
+            after = Some(slice.next);
+        }
+        let slice = block_on(read_terminal(
+            harness.state(),
+            id.clone(),
+            info.session_id.clone(),
+            None,
+        ))
+        .unwrap();
+        assert!(!slice.data.is_empty() && !slice.ended);
+
+        block_on(resize_terminal(
+            harness.state(),
+            id.clone(),
+            info.session_id.clone(),
+            100,
+            30,
+        ))
+        .unwrap();
+        let resized = block_on(agent_terminal(harness.state(), id.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!((resized.cols, resized.rows), (100, 30));
+
+        let stopped = block_on(stop_agent(harness.state(), id.clone())).unwrap();
+        assert_eq!(stopped.state, "STOPPED");
+        let gone = block_on(agent_terminal(harness.state(), id)).unwrap();
+        assert!(gone.is_none());
+        assert!(
+            block_on(list_processes(harness.state()))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn core_status_reports_the_phase_and_the_data_dir_of_a_running_core() {
+        let harness = Harness::start();
+        let data_dir = harness.data_dir().to_string_lossy().into_owned();
+        let root = harness.data_dir().parent().unwrap().to_owned();
+
+        // With a known home, the display form is fixed.
+        let status = harness.state().status_with_home(root.to_str());
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "phase": "READY",
                 "startup_error": null,
+                "data_dir": data_dir,
+                "data_dir_display": format!("~{}Cortex Data", std::path::MAIN_SEPARATOR),
             })
         );
+
+        // The command reports the directory the Core resolved, with the real home.
+        let status = block_on(core_status(harness.state())).unwrap();
+        assert_eq!(status.data_dir.as_deref(), Some(data_dir.as_str()));
+        assert!(status.data_dir_display.is_some());
+        assert_eq!(status.phase, Some("READY"));
     }
 
     /// A Core that did not start (here: the data directory is taken by
@@ -362,6 +719,8 @@ mod tests {
 
         let status = block_on(core_status(state())).unwrap();
         assert_eq!(status.phase, None);
+        assert_eq!(status.data_dir, None);
+        assert_eq!(status.data_dir_display, None);
         let reported = status.startup_error.unwrap();
         assert_eq!(reported.code, startup_error.code());
         assert_eq!(
@@ -373,8 +732,25 @@ mod tests {
             block_on(list_projects(state())).map(drop),
             block_on(get_agent(state(), "a".to_owned())).map(drop),
             block_on(start_agent(state(), "a".to_owned())).map(drop),
+            block_on(restart_agent(state(), "a".to_owned())).map(drop),
+            block_on(list_processes(state())).map(drop),
             block_on(send_to_agent(state(), "a".to_owned(), "hi".to_owned())),
             block_on(agent_output(state(), "a".to_owned(), None)).map(drop),
+            block_on(agent_terminal(state(), "a".to_owned())).map(drop),
+            block_on(read_terminal(state(), "a".to_owned(), "s".to_owned(), None)).map(drop),
+            block_on(write_terminal(
+                state(),
+                "a".to_owned(),
+                "s".to_owned(),
+                "x".to_owned(),
+            )),
+            block_on(resize_terminal(
+                state(),
+                "a".to_owned(),
+                "s".to_owned(),
+                80,
+                24,
+            )),
         ];
         for rejection in rejections {
             let error = rejection.unwrap_err();
@@ -384,7 +760,8 @@ mod tests {
     }
 
     /// The bridge emits `agent.created` and `agent.state_changed` as
-    /// `CortexEventDto` on `cortex://event` and nothing else the Core publishes.
+    /// `CortexEventDto` on `cortex://event` and nothing else the Core publishes
+    /// (a start that fails before the launch has no process, so no `process.*`).
     #[test]
     fn the_bridge_emits_only_the_agent_events_of_the_adr() {
         let harness = without_claude_code();

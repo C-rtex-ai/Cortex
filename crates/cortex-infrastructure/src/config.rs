@@ -14,6 +14,7 @@ const CONFIG_SCHEMA_VERSION: u32 = 1;
 
 const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
 const MAX_FILES_RANGE: (u32, u32) = (1, 20);
+const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
 
 /// Cortex configuration (Plan §6.6). Every field has a conservative default;
 /// unknown fields are rejected so that typos are reported instead of ignored.
@@ -21,6 +22,7 @@ const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 #[serde(default, deny_unknown_fields)]
 pub struct CortexConfig {
     pub logging: LoggingConfig,
+    pub resources: ResourcesConfig,
     /// How to reach each runtime on this machine, by runtime id. Runtime
     /// configuration, distinct from the per-Agent `config`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -31,6 +33,22 @@ impl CortexConfig {
     /// The executable configured for `runtime_id`, if any.
     pub fn runtime_executable(&self, runtime_id: &str) -> Option<&Path> {
         self.runtimes.get(runtime_id)?.executable.as_deref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourcesConfig {
+    /// Runtime process trees alive at once (Plan §13.5); a start above it is
+    /// refused with `resource.limit_reached`.
+    pub max_active_processes: u32,
+}
+
+impl Default for ResourcesConfig {
+    fn default() -> Self {
+        Self {
+            max_active_processes: 6,
+        }
     }
 }
 
@@ -158,6 +176,13 @@ fn validate(
         config_file,
         correlation_id,
     )?;
+    check_range(
+        "resources.max_active_processes",
+        config.resources.max_active_processes,
+        MAX_ACTIVE_PROCESSES_RANGE,
+        config_file,
+        correlation_id,
+    )?;
     for (runtime_id, runtime) in &config.runtimes {
         if let Err(rule) = RuntimeId::try_from(runtime_id.clone()) {
             let field = format!("runtimes.{runtime_id}");
@@ -268,7 +293,8 @@ mod tests {
             on_disk,
             json!({
                 "schema_version": 1,
-                "logging": {"level": "info", "max_file_bytes": 5_242_880, "max_files": 3}
+                "logging": {"level": "info", "max_file_bytes": 5_242_880, "max_files": 3},
+                "resources": {"max_active_processes": 6}
             })
         );
         assert_eq!(load(dir.path()).unwrap().source, ConfigSource::File);
@@ -324,6 +350,47 @@ mod tests {
         assert_eq!(error.code(), "config.invalid");
         assert!(error.message().contains("`logging.max_files`"));
         assert!(error.message().contains("between 1 and 20 (found 0)"));
+    }
+
+    #[test]
+    fn the_process_limit_is_read_and_must_be_between_1_and_32() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "resources": {"max_active_processes": 2}}),
+        );
+        assert_eq!(
+            load(dir.path())
+                .unwrap()
+                .config
+                .resources
+                .max_active_processes,
+            2
+        );
+
+        for found in [0, 33] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "resources": {"max_active_processes": found}}),
+            );
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.code(), "config.invalid");
+            assert!(error.message().contains("`resources.max_active_processes`"));
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("between 1 and 32 (found {found})")),
+                "{}",
+                error.message()
+            );
+        }
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "resources": {"max_processes": 2}}),
+        );
+        let unknown = load(dir.path()).unwrap_err();
+        assert!(unknown.message().contains("max_processes"));
     }
 
     #[test]

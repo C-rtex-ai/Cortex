@@ -36,7 +36,7 @@ export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }
         <p className={styles.empty}>No agents yet.</p>
         <div>
           <Button variant="primary" onClick={onAdd}>
-            Add agent
+            New agent
           </Button>
         </div>
       </div>

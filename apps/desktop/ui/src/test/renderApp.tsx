@@ -5,13 +5,21 @@ import { StrictMode } from "react";
 import { App } from "../App";
 import { FakeCore } from "./fakeCore";
 
+interface RenderOptions {
+  strict?: boolean;
+  awaitLoad?: boolean;
+  /** The right panel shows the Orchestrator until its Console tab is picked. */
+  tab?: "console";
+}
+
 /** Renders the real app against a fake Core and waits until the Agents are loaded. */
-export async function renderApp(core: FakeCore, options: { strict?: boolean; awaitLoad?: boolean } = {}) {
+export async function renderApp(core: FakeCore, options: RenderOptions = {}) {
   const user = userEvent.setup();
   const tree = <App client={core} />;
   const view = render(options.strict ? <StrictMode>{tree}</StrictMode> : tree);
   await screen.findByRole("heading", { name: "Agents" });
   if (options.awaitLoad !== false) await screen.findByText(/^\d+ agents?$/);
+  if (options.tab === "console") await user.click(screen.getByRole("tab", { name: "Console" }));
   return { user, ...view };
 }
 

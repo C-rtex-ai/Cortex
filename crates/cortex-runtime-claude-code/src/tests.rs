@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use cortex_domain::agent::InteractionMode;
 use cortex_domain::ids::{AgentId, SessionId};
-use cortex_domain::process::ProcessState;
+use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
+use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::SequentialIds;
+use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness};
 
 use super::*;
 
@@ -29,6 +33,7 @@ struct Launched {
 #[derive(Default)]
 struct FakeProcess {
     stdin: Mutex<Vec<String>>,
+    sizes: Mutex<Vec<TerminalSize>>,
     stops: Mutex<Vec<Duration>>,
     ended: Mutex<Option<ProcessExit>>,
 }
@@ -73,6 +78,17 @@ impl ProcessPort for FakeProcesses {
             process,
         }))
     }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        Vec::new()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        Ok(OrphanReconciliation::default())
+    }
 }
 
 struct FakeHandle {
@@ -95,6 +111,23 @@ impl ProcessHandle for FakeHandle {
             ));
         }
         lock(&self.process.stdin).push(String::from_utf8(data.to_vec()).unwrap());
+        Ok(())
+    }
+
+    fn resize_terminal(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if lock(&self.process.ended).is_some() {
+            return Err(CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        lock(&self.process.sizes).push(size);
         Ok(())
     }
 
@@ -152,6 +185,14 @@ impl Fixture {
     }
 
     fn request(&self, config: &[(&str, &str)]) -> RuntimeStartRequest {
+        self.request_in(config, InteractionMode::Structured)
+    }
+
+    fn request_in(
+        &self,
+        config: &[(&str, &str)],
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
         let entries: BTreeMap<String, String> = config
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -161,12 +202,25 @@ impl Fixture {
             agent_id: AgentId::from_string("agent-1"),
             working_dir: self.dir.path().to_path_buf(),
             config: AgentConfig::parse(entries, &cid()).unwrap(),
+            interaction,
+            terminal_size: TerminalSize::default(),
         }
     }
 
     fn start(&self, config: &[(&str, &str)]) -> Result<Box<dyn RuntimeSession>, CortexError> {
         self.runtime
             .start(self.request(config), self.sink.clone(), &cid())
+    }
+
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime.start(
+            self.request_in(config, InteractionMode::Terminal),
+            self.sink.clone(),
+            &cid(),
+        )
     }
 }
 
@@ -198,6 +252,7 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
             "haiku",
         ]
     );
+    assert_eq!(spec.io, ProcessIo::Pipes);
     assert_eq!(spec.working_dir, fixture.dir.path());
     assert_eq!(spec.owner.session_id.as_str(), "session-1");
     assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
@@ -400,7 +455,7 @@ fn only_text_for_the_user_reaches_the_core() {
         .into_iter()
         .map(|event| match event {
             RuntimeEvent::Output { stream, text } => (stream, text),
-            RuntimeEvent::Exited(_) => panic!("no exit happened"),
+            RuntimeEvent::Exited(_) | RuntimeEvent::Terminal(_) => panic!("no exit or terminal"),
         })
         .collect();
     let expected = [
@@ -424,4 +479,374 @@ fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
 
     assert_eq!(exit.state, ProcessState::Exited);
     assert_eq!(*lock(&process.stops), [STOP_GRACE]);
+}
+
+/// A Process Manager double that behaves like the real one where the contract
+/// looks: it answers the `initialize` request, ends its process when stdin
+/// closes, and reports every exit to the observer before `stop` returns.
+#[derive(Default)]
+struct ScriptedProcesses {
+    launched: Mutex<Vec<Arc<ScriptedProcess>>>,
+    /// Processes launched from now on end at once, like a bad flag.
+    dies_at_launch: AtomicBool,
+}
+
+struct ScriptedProcess {
+    observer: Arc<dyn ProcessObserver>,
+    exit: Mutex<Option<ProcessExit>>,
+    /// The console size of a process launched in a pseudoconsole.
+    console: Option<Mutex<TerminalSize>>,
+}
+
+impl ScriptedProcess {
+    /// Ends the process once and reports it; later calls return that exit.
+    fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit {
+        let exit = {
+            let mut exit = lock(&self.exit);
+            if let Some(exit) = *exit {
+                return exit;
+            }
+            let ended = ProcessExit {
+                state,
+                exit_code: Some(exit_code),
+            };
+            *exit = Some(ended);
+            ended
+        };
+        self.observer.on_exit(&exit);
+        exit
+    }
+
+    fn is_alive(&self) -> bool {
+        lock(&self.exit).is_none()
+    }
+}
+
+impl ProcessPort for ScriptedProcesses {
+    fn spawn(
+        &self,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        let console = match spec.io {
+            ProcessIo::Pipes => None,
+            ProcessIo::PseudoConsole(size) => Some(Mutex::new(size)),
+        };
+        let process = Arc::new(ScriptedProcess {
+            observer,
+            exit: Mutex::new(None),
+            console,
+        });
+        if self.dies_at_launch.load(Ordering::SeqCst) {
+            process
+                .observer
+                .on_output(OutputStream::Stderr, "error: unknown option");
+            process.end(ProcessState::Crashed, 1);
+        } else if process.console.is_some() {
+            // A CLI in a console draws its interface as soon as it is up.
+            process.observer.on_terminal_output(b"[2J> ");
+        }
+        lock(&self.launched).push(process.clone());
+        Ok(Box::new(ScriptedHandle {
+            process_id: ProcessId::from_string("scripted-process"),
+            process,
+        }))
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        Vec::new()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        Ok(OrphanReconciliation::default())
+    }
+}
+
+struct ScriptedHandle {
+    process_id: ProcessId,
+    process: Arc<ScriptedProcess>,
+}
+
+impl ProcessHandle for ScriptedHandle {
+    fn process_id(&self) -> &ProcessId {
+        &self.process_id
+    }
+
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if !self.process.is_alive() {
+            return Err(CortexError::new(
+                "process.write_failed",
+                ErrorCategory::Integration,
+                "The pipe is closed",
+                correlation_id,
+            ));
+        }
+        if self.process.console.is_some() {
+            // The console shows what is typed.
+            self.process.observer.on_terminal_output(data);
+            return Ok(());
+        }
+        let message: Value = serde_json::from_slice(data).expect("the adapter writes JSON lines");
+        if message["request"]["subtype"] == "initialize" {
+            self.process.observer.on_output(
+                OutputStream::Stdout,
+                &json!({
+                    "type": "control_response",
+                    "response": {"subtype": "success", "request_id": READY_REQUEST_ID},
+                })
+                .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    fn resize_terminal(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let console = self.process.console.as_ref().expect("a terminal process");
+        if !self.process.is_alive() {
+            return Err(CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        *lock(console) = size;
+        Ok(())
+    }
+
+    fn stop(
+        &self,
+        _grace: Duration,
+        _correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError> {
+        Ok(self.process.end(ProcessState::Exited, 0))
+    }
+}
+
+/// The adapter over the scripted Process Manager, for the contract suite.
+struct ClaudeCodeHarness {
+    runtime: ClaudeCodeRuntime,
+    processes: Arc<ScriptedProcesses>,
+    /// Holds the fake executable and serves as the project directory.
+    dir: tempfile::TempDir,
+}
+
+impl ClaudeCodeHarness {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("Claude Code ")
+            .tempdir()
+            .unwrap();
+        let executable = dir.path().join(EXECUTABLE);
+        fs::write(&executable, b"").unwrap();
+        let processes = Arc::new(ScriptedProcesses::default());
+        Self {
+            runtime: ClaudeCodeRuntime::new(processes.clone(), Some(executable)),
+            processes,
+            dir,
+        }
+    }
+}
+
+impl RuntimeContractHarness for ClaudeCodeHarness {
+    fn runtime(&self) -> &dyn AgentRuntime {
+        &self.runtime
+    }
+
+    fn start_request(
+        &self,
+        session_id: SessionId,
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            session_id,
+            agent_id: AgentId::from_string("agent-1"),
+            working_dir: self.dir.path().to_path_buf(),
+            config: AgentConfig::default(),
+            interaction,
+            terminal_size: TerminalSize::default(),
+        }
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        let launched = lock(&self.processes.launched);
+        let process = launched.last().expect("a session was started");
+        *lock(process.console.as_ref().expect("a terminal session"))
+    }
+
+    fn live_processes(&self) -> usize {
+        lock(&self.processes.launched)
+            .iter()
+            .filter(|process| process.is_alive())
+            .count()
+    }
+
+    fn fail_next_start(&self) {
+        self.processes.dies_at_launch.store(true, Ordering::SeqCst);
+    }
+
+    fn crash_latest_session(&self) {
+        let launched = lock(&self.processes.launched);
+        launched
+            .last()
+            .expect("a session was started")
+            .end(ProcessState::Crashed, 1);
+    }
+}
+
+/// The adapter implements contract version 1 without any change to the Core.
+#[test]
+fn the_adapter_satisfies_the_runtime_contract() {
+    runtime_contract::run(ClaudeCodeHarness::new);
+}
+
+#[test]
+fn the_adapter_declares_the_interactive_terminal_and_still_the_contract_version_1() {
+    let fixture = Fixture::new();
+
+    assert!(fixture.runtime.capabilities().interactive_terminal);
+    assert_eq!(fixture.runtime.contract_version(), RUNTIME_CONTRACT_VERSION);
+}
+
+#[test]
+fn a_terminal_session_runs_the_cli_without_print_mode_in_a_console_and_sends_no_handshake() {
+    let fixture = Fixture::new();
+
+    let session = fixture.start_terminal(&[("model", "haiku")]).unwrap();
+
+    let launched = fixture.processes.launched();
+    let spec = &launched[0].spec;
+    assert_eq!(spec.executable, fixture.dir.path().join("claude.exe"));
+    assert_eq!(spec.args, ["--model", "haiku"], "no -p and no stream-json");
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert!(
+        lock(&launched[0].process.stdin).is_empty(),
+        "nothing is typed for the user"
+    );
+    assert!(session.terminal().is_some());
+}
+
+#[test]
+fn the_size_of_the_console_is_the_one_the_core_asked_for() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    let ProcessIo::PseudoConsole(size) = launched[0].spec.io else {
+        panic!("a terminal session runs in a console");
+    };
+    assert_eq!((size.cols(), size.rows()), (132, 43));
+}
+
+#[test]
+fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    let early = session
+        .wait_ready(Duration::from_millis(10), &cid())
+        .unwrap_err();
+    assert_eq!(early.code(), "runtime.start_failed");
+    assert!(early.message().contains("did not draw its terminal"));
+
+    observer.on_terminal_output(b"\x1b[2J\x1b[Hwelcome");
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    observer.on_terminal_output(b" back");
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Terminal(b"\x1b[2J\x1b[Hwelcome".to_vec()),
+            RuntimeEvent::Terminal(b" back".to_vec()),
+        ],
+        "raw bytes, in order, and no lines"
+    );
+}
+
+#[test]
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+    let exit = ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(2),
+    };
+
+    observer.on_exit(&exit);
+
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(
+        error.message(),
+        "Claude Code exited during startup (exit code 2)"
+    );
+    assert_eq!(
+        fixture.sink.events().last(),
+        Some(&RuntimeEvent::Exited(exit))
+    );
+}
+
+#[test]
+fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+{
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (_, process) = fixture.processes.only();
+    let terminal = session.terminal().unwrap();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    terminal.write(b"/help\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let refused = session.send("hello", &cid()).unwrap_err();
+
+    assert_eq!(*lock(&process.stdin), ["/help\r"]);
+    assert_eq!(*lock(&process.sizes), [resized]);
+    assert_eq!(refused.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(*lock(&process.stdin), ["/help\r"], "nothing else was typed");
+    let exit = session.stop(&cid()).unwrap();
+    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(*lock(&process.stops), [STOP_GRACE]);
+}
+
+#[test]
+fn a_structured_session_has_no_terminal() {
+    let fixture = Fixture::new();
+
+    let session = fixture.start(&[]).unwrap();
+
+    assert!(session.terminal().is_none());
+}
+
+#[test]
+fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too() {
+    let fixture = Fixture::new();
+
+    let error = fixture
+        .start_terminal(&[("permission_mode", "bypass")])
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.launched().is_empty());
 }

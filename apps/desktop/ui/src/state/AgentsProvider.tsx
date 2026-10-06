@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { CortexClient } from "../api/client";
+import type { CortexClient, TerminalClient } from "../api/client";
 import { toErrorDto } from "../api/errors";
 import type {
   AgentDto,
@@ -26,6 +26,7 @@ interface AgentsApi {
   selectAgent(agentId: string | null): void;
   startAgent(agentId: string): Promise<void>;
   stopAgent(agentId: string): Promise<void>;
+  restartAgent(agentId: string): Promise<void>;
   /** Resolves `true` once the Core accepted the instruction. */
   sendInstruction(agentId: string, input: string): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
@@ -35,6 +36,8 @@ interface AgentsApi {
   dismissSyncError(): void;
   /** Reads the output after the Agent's cursor and accumulates it. */
   readOutput(agentId: string): Promise<void>;
+  /** The terminal commands for the Agent cards; their sessions are not part of the Agents state. */
+  terminal: TerminalClient;
   reload(): void;
 }
 
@@ -159,6 +162,9 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       stopAgent: async (agentId) => {
         await runCommand(agentId, "stop", () => client.stopAgent(agentId), (agent) => agent);
       },
+      restartAgent: async (agentId) => {
+        await runCommand(agentId, "restart", () => client.restartAgent(agentId), (agent) => agent);
+      },
       sendInstruction: (agentId, input) =>
         runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),
       createProject: async (request) => {
@@ -203,6 +209,7 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           reads.current.delete(agentId);
         }
       },
+      terminal: client,
       reload: () => void load(),
     }),
     [client, runCommand, load, reportSyncFailure],

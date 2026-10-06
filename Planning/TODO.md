@@ -85,7 +85,7 @@ O que mudou em arquitetura e comportamento · limitações reais · migrações/
 
 ```text
 V1.0   S1 ─► S3 ─┬─► S2 ─┐
-                 └─► S4 ─┴─► S5
+                 └─► S4 ─┴─► S5 ─► S5.1 (terminal interativo nos Agent Cards)
 V1.5   S5 ─┬─► S6 (MCP) ──────────────────────────┐
            ├─► S7 (adapters) ─┬─► S8 (Tasks) ─┬─► S9 (mensagens; precisa S6)  ─┐
            │                  │               ├─► S12 (routing) ───────────────┤
@@ -107,6 +107,7 @@ V2     S16 (Process/Resource/State/Events) ─► S17 (Persistência/Recovery/Di
 | S2 | S1, S3 (lista/cria Agents reais) | S4 | S3 |
 | S4 | S1, S3 | S2 | S3 |
 | S5 | S2, S4 | — | S2 e S4 |
+| S5.1 | S2, S4, S5 | S6, S7, S10 | S5 |
 | S6 | V1.0 | S7, S10 | — |
 | S7 | S4, S5 | S6, S10 | — |
 | S8 | S3, S5, S7 | S6, S10 | S7 |
@@ -140,6 +141,7 @@ V2     S16 (Process/Resource/State/Events) ─► S17 (Persistência/Recovery/Di
 | Event Bus | S3 (pub/sub em memória, envelope simples) | idem | S16 (formal) · S17 (journal/replay) |
 | Resource Manager | S5 (limite de processos, reserva ligada à Session) | idem | S16 (admissão) · S19 (reserva por Execution) |
 | Recovery | S5 (agents ativos → `CRASHED`, órfãos) | — | S17 (Process/Session/Agent/Resources) · S19 (Execution/Task) · S21 (Worktrees/Locks) · S25 (matriz completa) |
+| Terminal interativo embutido | S5.1 (transporte PTY e terminal nos cards, preservando protocolo do adapter) | evolui com capabilities/adapters S7/S18 | — |
 | Isolamento | — | — | S19 (padrão `shared`, 1 escritor) · S21 (Isolation Policy completa) |
 
 ---
@@ -163,13 +165,13 @@ V2     S16 (Process/Resource/State/Events) ─► S17 (Persistência/Recovery/Di
 |---|---|---|
 | Nome, ID curto, ponto de estado, contagem `n running`, busca, `New agent` | Agents/Projects do Core (estado = enumeração da máquina de estados) | S2 |
 | Detalhe/verso do card: state, workdir, runtime, timestamps | Agent (S3) | S2 |
-| Mini-terminal da frente do card, `pid`, ações `Stop`, `Restart` | Session/Process e runtime (S4/S5) | S4–S5 |
+| Mini-terminal real da frente do card, `pid`, ações `Stop`, `Restart` | Session/Process e runtime (S4/S5); terminal interativo PTY/ConPTY (S5.1) | S4–S5.1 |
 | Tabela Processes | Process Manager (S4/S5) | S5 |
 | `step n/m`, progresso global, `current task`, `Pause`, `elapsed`, `tool calls`, `tools`, `model`, `temperature`, `Edit` | Task/Execution/MCP/skills (S7+) | ≥S7 |
 | Painel Orchestrator (conversa e dispatch) | Orchestrator (S8/S9) | S8 |
 | Itens Tasks, Context, Resources, Events, MCP, Tools, Skills, Hooks, Behaviours | cada sessão que cria a entidade habilita o item | S6–S24 |
 
-Até a sessão correspondente, o elemento fica **visível porém inerte e rotulado** (`—`, `Not available yet`, botão desabilitado com `title`), sem texto/estado simulado.
+Até a sessão correspondente, o elemento fica **visível porém inerte e rotulado** (`—`, `Not available yet`, botão desabilitado com `title`), sem texto/estado simulado. A S5.1 substitui o placeholder do mini-terminal por uma sessão de terminal real no Agent Card.
 
 ---
 
@@ -218,7 +220,7 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
 
 **Fora do escopo:** Agents, UI de produto, processos, runtimes, eventos, portas sem consumidor (Process, Git, ResourceProbe), banco/ferramenta de persistência além do mínimo necessário, MCP, CLI.
 
-## [ ] Sessão 2 — Interface inicial
+## [x] Sessão 2 — Interface inicial
 
 **Plan:** §36, §37 (subconjunto), §6.1 · **Depende de:** S1, S3 · **Paralela com:** S4
 
@@ -233,13 +235,13 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
   - Teste: snapshot dos tokens; ausência de requisição de rede externa para fontes.
 - [x] 2.2 **Shell e Loader:** layout de 3 zonas (sidebar 200px + main + painel Orchestrator), loader com logo e barra de progresso/fade conforme o HTML, atrelado ao `ready` do Core; barra/área de status do Core (versão, `ready`, erros de startup com mensagem operacional).
   - Teste: renderização com Core em `ready` e com falha de startup; loader some só após `ready`.
-- [ ] 2.3 **Sidebar:** marca, 4 seções e 11 itens com os ícones SVG do HTML; estados selecionado/habilitado/indisponível (`Not available yet`); rodapé com `WORKSPACE` (caminho real do Core) e account menu (itens sem backend desabilitados). Somente `Agents` habilitado nesta sessão.
+- [x] 2.3 **Sidebar:** marca, 4 seções e 11 itens com os ícones SVG do HTML; estados selecionado/habilitado/indisponível (`Not available yet`); rodapé com `WORKSPACE` (caminho real do Core) e account menu (itens sem backend desabilitados). Somente `Agents` habilitado nesta sessão.
   - Teste: item indisponível não navega; navegação por teclado; item selecionado marcado.
 - [x] 2.4 **Cliente da Cortex API na UI** (comandos e consultas); a UI **não** importa Domain nem Infrastructure.
   - Teste: teste de arquitetura de imports da camada de apresentação.
 - [x] 2.5 **Tela Agents:** header (título, `n agents`, `Show/Hide orchestrator`, `New agent`), busca por nome/ID, grid de cards idêntico ao HTML (frente + verso com flip 3D, seleção, `stopPropagation` nos botões). Frente: ponto de estado **real**, nome, ID curto, runtime; campos sem fonte (task, mini-terminal, `step n/m`, progresso global) ficam como empty state/`—`/ocultos conforme o mapa do layout. Verso: apenas campos reais (state, runtime, workdir, timestamps); `Pause/Stop/Edit/Terminal` desabilitados com `title`. *Empty state* para zero Agents/Projects e *No agents match the filter.*
   - Teste: lista vazia, lista com Agents em cada estado; nenhum estado visual fora da máquina de estados do Agent; flip não altera seleção; filtro.
-- [ ] 2.6 **Painel Orchestrator:** estrutura completa (cabeçalho, lista, `context:`, textarea com `Enter`/`Shift+Enter`, `Send`) e alternância; sem Orchestrator no Core, o cabeçalho mostra `unavailable`, a lista mostra empty state honesto e o envio é desabilitado. **Nenhuma resposta ou mensagem simulada.**
+- [x] 2.6 **Painel Orchestrator:** estrutura completa (cabeçalho, lista, `context:`, textarea com `Enter`/`Shift+Enter`, `Send`) e alternância; sem Orchestrator no Core, o cabeçalho mostra `unavailable`, a lista mostra empty state honesto e o envio é desabilitado. **Nenhuma resposta ou mensagem simulada.**
   - Teste: toggle; `context:` acompanha o Agent selecionado (`workspace` sem seleção); envio desabilitado.
 - [x] 2.7 **Fluxos "Novo projeto" e "Novo agente"** (ação primária do header): formulário com **somente** os campos suportados pelo Core, validação de nome/runtime/caminho (o `runtime_id` é validado pela `RuntimeRegistryPort`, que só tem runtimes registrados a partir da S4: a validação real do fluxo "Novo agente" precisa da S4 ou de `start_with` com um registry de teste), persistência só após validação, erro inline em falha, no mesmo vocabulário visual (inputs 26px, foco `#3B7055`, botão primário `#315C46`).
   - Teste: criação válida atualiza a lista **sem reiniciar** a app; criação inválida mostra erro inline e não persiste.
@@ -249,14 +251,16 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
 **Validação:** abrir a app e comparar lado a lado com `Cortex.dc.html` (loader, sidebar, header, card frente/verso, Orchestrator aberto/fechado); criar Project e Agent (no app real, criar Agent exige o runtime registrado pela S4; antes dela, só via `start_with`, conforme 2.7), fechar e reabrir: dados e estados reaparecem; forçar falha de criação e ver erro inline.
 
 **Critérios de conclusão**
-- [ ] Layout visualmente equivalente ao HTML (estrutura, medidas, tokens, tipografia, animações, hover/foco).
-- [ ] Nenhum estado, métrica ou dado simulado na UI: nada do conteúdo de exemplo do HTML aparece no produto.
-- [ ] A UI só chama a Cortex API; mesma operação feita por teste de Application produz o mesmo efeito.
-- [ ] Empty states, loading e erro tratados; elementos sem dado real inertes e rotulados.
+- [x] Layout visualmente equivalente ao HTML (estrutura, medidas, tokens, tipografia, animações, hover/foco).
+- [x] Nenhum estado, métrica ou dado simulado na UI: nada do conteúdo de exemplo do HTML aparece no produto.
+- [x] A UI só chama a Cortex API; mesma operação feita por teste de Application produz o mesmo efeito.
+- [x] Empty states, loading e erro tratados; elementos sem dado real inertes e rotulados.
 
 **Fora do escopo:** start/stop/terminal/logs e tabela Processes (S4–S5), progresso por step, Tasks, Orchestrator funcional (S8+), Resources/Events/MCP/Tools/Skills/Hooks/Behaviours, qualquer ação não suportada pelo Core.
 
-**Registro de implementação (ADR 0004; pedido do usuário "S2: UI inicial, só Agents"):** Vite + React + TypeScript + Vitest; tipos IPC escritos à mão; commands e ponte de eventos no host Tauri (`apps/desktop/src-tauri`). O pedido do usuário **prevaleceu sobre o "Fora do escopo" acima** e incluiu Start, Stop, envio de instrução e saída do Agent (S4 já existia). Divergências em relação a esta sessão e ao HTML, todas decididas com o usuário ou registradas no ADR: o painel direito é o **console do Agent**, não o Orchestrator (**2.6 pendente**, S8); a sidebar não tem `WORKSPACE` nem account menu (**2.3 parcial**: marca, seções, itens inertes e estado do Core entregues); o card não tem mini-terminal, `step n/m` nem `Pause/Edit/Terminal`; `Stop` fica habilitado em `STARTING`. A saída é lida por cursor (~500 ms, só com o Agent vivo e selecionado), porque o Core não publica saída como evento. Por isso a sessão **permanece `[ ]`**: faltam 2.3 (rodapé), 2.6 e a equivalência visual completa com o HTML. Parte da 5.6 (Start/Stop, área de saída e campo de entrada) já existe; faltam Restart, `pid`, mini-terminal no card e a tabela Processes.
+**Registro de implementação (ADR 0004; pedido do usuário "S2: UI inicial, só Agents"):** Vite + React + TypeScript + Vitest; tipos IPC escritos à mão; commands e ponte de eventos no host Tauri (`apps/desktop/src-tauri`). O pedido do usuário **prevaleceu sobre o "Fora do escopo" acima** e incluiu Start, Stop, envio de instrução e saída do Agent (S4 já existia); Restart, `pid`, mini-terminal e a tabela Processes vieram com a 5.6 (ADR 0005).
+
+**Fechamento (2026-10-05, mesma conversa da S5; decisões confirmadas com o usuário, ADR 0004 revisto):** 2.3: rodapé da sidebar com `WORKSPACE` = diretório de dados informado pelo Core (`CoreStatusDto.data_dir`/`data_dir_display`, home abreviado como `~`, caminho completo no `title`), estado compacto do Core (fase e versão, exigidos pela 2.2) e account menu só com placeholders `—` (o Core não tem contas), popover com os 3 itens desabilitados. 2.6: o painel direito do design mostra por padrão o **Orchestrator** (`unavailable`, *empty state* honesto, textarea e `Send` desabilitados, `context:` acompanha o Agent selecionado ou `workspace`) e uma aba **Console** com o console do Agent selecionado; o botão do header oculta/mostra o painel com o rótulo da aba ativa. Equivalência visual: header `New agent`, rótulo de progresso global `—` e trilho de 3px vazio, card com `Stats`/`Terminal`, linha de tarefa com estado · runtime · projeto, faixa `step —` inerte; conferida lado a lado com `Cortex.dc.html` a 1280×800 e por medidas de caixa. **Divergências registradas:** abas no cabeçalho do painel (decisão do usuário); placeholder de busca "name, ID or runtime" (não há task); mini-terminal sem horário nem cor por evento (a saída do Core não os tem); diálogo de criação mantém "Add agent"/"Create agent"; tabela Processes com 812px mínimos (780 + padding). Validação: Vitest (202), host, e E2E na janela real com o Claude Code (25/25 checks, incluindo Orchestrator `unavailable`, `WORKSPACE` e placeholders da conta).
 
 ## [x] Sessão 3 — Gerenciamento básico de agentes
 
@@ -333,7 +337,7 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
 
 **Registro de implementação (ADR 0003):** runtime escolhido após sondar os CLIs instalados: Claude Code (`stream-json`, handshake `initialize` sem chamar o modelo, parada por EOF no stdin); Codex descartado por ora (`app-server` experimental; `exec` é `per_turn`). Adapter em crate próprio (`cortex-runtime-claude-code`, só depende do Domain). Process Manager = `LocalProcesses` (`windows-sys`: processo suspenso → Job Object com kill-on-close → retomado). Session no `SessionRegistry` (Domain, volátil), separado do `AgentManager`. Start/stop do usuário em conflito = `agent.state_conflict`. Falha antes de `READY` → `FAILED`; saída não pedida depois → `CRASHED` (inclusive código 0). A causa fica persistida em `Agent.last_failure`. `agent.output` fica fora do Event Bus: ring buffer por Agent lido por cursor. Shutdown = `DRAINING` → `stop_running_agents` → `STOPPED`. **Desvios:** `health` não entrou no contrato por não ter consumidor (vem com a 7.5). O `start_time` da 4.1 é o `timestamp` de `process.started`; a hora de criação do SO, para validar PID, vem com o recovery (5.4). A config do Agent aceita só `model`, e `--permission-prompts none` nega o que pediria aprovação até o Permission System (V2).
 
-## [ ] Sessão 5 — Controle básico
+## [x] Sessão 5 — Controle básico
 
 **Plan:** §12.6, §13 (V1.0), §31.2 (subconjunto), §10, §54.2 · **Depende de:** S2, S4 · **Paralela com:** —
 
@@ -344,29 +348,86 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
 **Componentes afetados:** Agent Manager, Process Manager, reserva de recursos mínima, `AgentRuntime` (contrato), recovery mínimo, UI (controles).
 
 **Tarefas**
-- [ ] 5.1 `StartAgent`, `StopAgent`, `RestartAgent` **idempotentes**, serializados por Agent: start em Agent `STARTING/READY` devolve o estado atual; stop em Agent parado não é erro; restart preserva identidade e configuração (Session e Process novos).
+- [x] 5.1 `StartAgent`, `StopAgent`, `RestartAgent` **idempotentes**, serializados por Agent: start em Agent `STARTING/READY` devolve o estado atual; stop em Agent parado não é erro; restart preserva identidade e configuração (Session e Process novos).
   - Teste: chamadas concorrentes de start produzem **um** Process; stop duplo é inofensivo.
-- [ ] 5.2 Limite básico `max_active_processes` (config) com reserva **ligada à Session**: `request/release`; acima do limite o start é recusado com erro estruturado `resource.limit_reached` (sem fila nesta fase); a reserva é liberada em sucesso e falha.
+- [x] 5.2 Limite básico `max_active_processes` (config) com reserva **ligada à Session**: `request/release`; acima do limite o start é recusado com erro estruturado `resource.limit_reached` (sem fila nesta fase); a reserva é liberada em sucesso e falha.
   - Teste: N+1º start recusado; liberar um slot permite o seguinte; falha de start libera a reserva.
-- [ ] 5.3 Encerramento do Cortex: modo `drain`; todos os Agents ativos viram `STOPPING→STOPPED` (Sessions fechadas, Processes encerrados em duas fases, timeout global); nenhum filho remanescente. Evoluir o mecanismo existente (o `CortexApi` já recusa comandos em `DRAINING` e espera os admitidos antes de `STOPPED` — ADR 0002 §7), não criar outro.
+- [x] 5.3 Encerramento do Cortex: modo `drain`; todos os Agents ativos viram `STOPPING→STOPPED` (Sessions fechadas, Processes encerrados em duas fases, timeout global); nenhum filho remanescente. Evoluir o mecanismo existente (o `CortexApi` já recusa comandos em `DRAINING` e espera os admitidos antes de `STOPPED` — ADR 0002 §7), não criar outro.
   - Teste: fechar a app com 2 Agents ativos deixa zero processos filhos.
-- [ ] 5.4 **Recovery mínimo no boot** (Plan §31.2, passos Process/Session/Agent): persistir `pid + start_time + marker` do Process; no startup, Agent persistido em `STARTING/READY/STOPPING` sem Process confirmado → `CRASHED`; Process vivo com marker do Cortex e sem Session válida → encerrar a árvore após validar identidade (nunca por nome); idempotente.
+- [x] 5.4 **Recovery mínimo no boot** (Plan §31.2, passos Process/Session/Agent): persistir `pid + start_time + marker` do Process; no startup, Agent persistido em `STARTING/READY/STOPPING` sem Process confirmado → `CRASHED`; Process vivo com marker do Cortex e sem Session válida → encerrar a árvore após validar identidade (nunca por nome); idempotente.
   - Teste: simular crash do Cortex com processo vivo e com processo morto; reexecutar o recovery 2× produz o mesmo estado; PID reutilizado por outro programa não é tocado.
-- [ ] 5.5 Finalizar o contrato `AgentRuntime` mínimo versionado (`contract_version`) e documentá-lo como ponto de extensão para a S7; adapter da S4 passa a implementá-lo sem mudanças no Core.
+- [x] 5.5 Finalizar o contrato `AgentRuntime` mínimo versionado (`contract_version`) e documentá-lo como ponto de extensão para a S7; adapter da S4 passa a implementá-lo sem mudanças no Core.
   - Teste: suite de contrato inicial reutilizável por novos adapters.
-- [ ] 5.6 UI (no layout do HTML): botões Start/Stop/Restart (verso do card e header) habilitados **apenas** conforme o estado real; mini-terminal da frente do card e `pid` alimentados pela Session/Process reais; **habilitar o item `Processes` e a tabela `PID/PPID/Command/Owner/Kind/Started/Memory`** com Processes reais (memória só se o Core a medir, senão `—`); área de saída e campo de entrada quando o runtime suporta `send`.
+- [x] 5.6 UI (no layout do HTML): botões Start/Stop/Restart (verso do card e header) habilitados **apenas** conforme o estado real; mini-terminal da frente do card e `pid` alimentados pela Session/Process reais; **habilitar o item `Processes` e a tabela `PID/PPID/Command/Owner/Kind/Started/Memory`** com Processes reais (memória só se o Core a medir, senão `—`); área de saída e campo de entrada quando o runtime suporta `send`.
   - Teste: botão desabilitado em estado inválido; erro de limite aparece de forma operacional.
-- [ ] 5.7 Catálogo básico de eventos da V1.0 (`agent.*`, `session.*`, `process.*`, `core.*`) como constantes únicas (sem versionamento formal).
+- [x] 5.7 Catálogo básico de eventos da V1.0 (`agent.*`, `session.*`, `process.*`, `core.*`) como constantes únicas (sem versionamento formal).
 
 **Validação:** roteiro completo da V1.0: criar Agent → iniciar runtime real → enviar entrada → ver saída → parar → reiniciar → fechar o Cortex com Agent ativo → reabrir e conferir estados e ausência de órfãos.
 
 **Critérios de conclusão (fecha a V1.0)**
-- [ ] Usuário cria Agent, vê estado real, inicia CLI real, interage, para e reinicia sem órfãos.
-- [ ] Limite de processos é respeitado; start/stop/restart idempotentes.
-- [ ] Reiniciar o Cortex preserva definições dos Agents e corrige estados ativos para `CRASHED` com causa.
-- [ ] Falhas (executável ausente, processo morreu) têm mensagens operacionais; código em camadas, UI sem CLIs.
+- [x] Usuário cria Agent, vê estado real, inicia CLI real, interage, para e reinicia sem órfãos.
+- [x] Limite de processos é respeitado; start/stop/restart idempotentes.
+- [x] Reiniciar o Cortex preserva definições dos Agents e corrige estados ativos para `CRASHED` com causa.
+- [x] Falhas (executável ausente, processo morreu) têm mensagens operacionais; código em camadas, UI sem CLIs.
 
 **Fora do escopo:** fila de admissão e fairness (S16), CPU/RAM (S16/S24), múltiplos runtimes (S7), Task/Execution, `BUSY`, journal, Supervisor, restart automático ou crash loop (S19), qualquer MCP/CLI do Cortex.
+
+**Registro de implementação (ADR 0005; decisões confirmadas com o usuário):** idempotência conforme o Plan §7.3/§51.2: start em `STARTING/READY` e stop em Agent parado ou já em `STOPPING` devolvem o snapshot atual, sem esperar; `agent.state_conflict` continua para start/restart em `STOPPING`, `send` fora de `READY` e start interrompido por stop. Admissão atômica: `AgentManager::request_start` abre a Session (que reserva o slot) sob o lock de mutação; os fatos de um start são cercados pela Session dele (`transition_if` + `SessionRegistry::is_current`), e uma saída entre o handshake e a abertura da Session vira falha de start. `resources.max_active_processes` (padrão **6**, faixa 1–32); `ProcessSlots` com `ProcessReservation` liberada no `Drop` da entrada da Session; sem fila nem evento `resource.*`. Shutdown com paradas em paralelo e prazo global de 30 s. Recovery: `processes.json` gravado antes de retomar o processo suspenso (PID + hora de criação do SO + executável), órfão confirmado tem a árvore encerrada, Agents `STARTING/READY/STOPPING` → `CRASHED` (`recovery.cortex_restart`), `core.recovery_completed`. Contrato `RUNTIME_CONTRACT_VERSION = 1` e suite `cortex_domain::testing::runtime_contract` (FakeRuntime e Claude Code). UI: Restart (console e verso do card), `pid`, mini-terminal com a saída estruturada (lida só para Agents vivos), tela Processes (memória `—`). Validação: E2E na janela real com o Claude Code (criar, iniciar, Processes, enviar, restart, stop, crash forçado do Cortex → recovery, 2 Agents fechados sem órfãos, limite 1 recusado com remediação) e testes Rust/Vitest. A parte da 5.6 que o registro da S2 listava como faltante (Restart, `pid`, mini-terminal, Processes) foi entregue aqui; com o fechamento da S2 na mesma conversa (2.3, 2.6 e equivalência visual), **a V1.0 está concluída**.
+
+## [ ] Sessão 5.1 — Terminal interativo real nos Agent Cards
+
+**Plan:** §4.1, §10–12, §36–37, §47, §54.2, §57–59, §60, §65 · **Depende de:** S2, S4, S5 · **Paralela com:** S6, S7, S10 · **Precisa esperar:** S5
+
+**Objetivo:** oferecer, em cada Agent Card, uma visão interativa e em tempo real do terminal da Runtime Session daquele Agent, incluindo a interface CLI/TUI real, entrada bidirecional e redimensionamento, sem misturar identidade do Agent, estado da Session e estado do Process.
+
+**Por que existe:** a saída estruturada da S4 alimenta a interface atual, mas não representa fielmente uma CLI interativa com cursor, redraw e sequências ANSI. A área de terminal aprovada no card deve mostrar a sessão real, sem um emulador artesanal nem uma segunda execução do Agent.
+
+**Componentes afetados:** Process Manager/`ProcessPort` e adapter de terminal local (PTY/ConPTY); transporte IPC Tauri; cliente e componentes React dos Agent Cards; composição, configuração, contratos e testes. Inspecionar o design aprovado em `Cortex-layout/Cortex.dc.html` (às vezes referido como `cortex-design`; esse é o artefato existente no repositório) e implementar o elemento no slot do mini-terminal.
+
+**Arquitetura pretendida**
+
+```text
+Agent Card (terminal emulator existente no frontend)
+   ⇅ bytes + resize, IPC limitado e associado a agent/session
+Host Tauri / Presentation
+   ⇅ comandos e eventos/slices de terminal; sem regras de domínio
+Application / Agent Manager ─── Runtime Session / Process ownership
+   ⇅ porta de terminal interativo
+Infraestrutura Windows (PTY via ConPTY) ─── CLI real
+
+Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da S4.
+```
+
+**Tarefas**
+- [ ] 5.1.1 Inspecionar o Process Manager, a porta `ProcessPort`, o adapter Claude Code, o buffer/cursor `agent_output`, o IPC Tauri e a UI S2/S5; registrar no ADR da sessão o contrato escolhido, os limites observados e a biblioteca/emulador de terminal frontend já existente ou adotado. Reutilizar dependências presentes; qualquer dependência nova deve ser necessária e justificada.
+- [ ] 5.1.2 Definir uma porta estreita de I/O terminal vinculada à `session_id` e ao Process já pertencente à Session: bytes do terminal, escrita de input, atualização de dimensões e encerramento. A infraestrutura Windows cria o pseudoterminal com **ConPTY** e conecta o lado cliente ao processo existente; o Process Manager continua sendo o único dono de spawn, handles, árvore e encerramento. Não iniciar um segundo CLI/Process para desenhar o terminal.
+  - Teste: contrato de porta valida vínculo e lifecycle; teste Windows com processo interativo real confirma criação, leitura, escrita, resize e encerramento sem handles/filhos órfãos.
+- [ ] 5.1.3 Preservar o handshake e o canal estruturado `stream-json` do Claude Code da S4, incluindo `initialize`, readiness, eventos normalizados, erros, saída/exit e `SendToAgent`. Separar bytes destinados à renderização de terminal do protocolo estruturado conforme o contrato real do adapter. O buffer circular/cursor e os DTOs existentes de `agent_output` permanecem válidos para console/logs, fallback e diagnóstico. **Não quebrar nem substituir o runtime NDJSON da S4 por PTY, texto bruto ou scraping da tela.** Qualquer mudança necessária ao protocolo exige justificativa técnica documentada, contrato versionado/migração, compatibilidade e testes de regressão; não é autorizada implicitamente por esta sessão. Se o CLI não oferecer integração simultânea dos dois canais no mesmo processo, registrar evidência e apresentar desenho compatível antes de alterar esse contrato.
+  - Teste: suite de regressão estruturada verifica handshake, entrada, eventos/respostas, stdout/stderr, truncamento/cursor e encerramento; terminal anexado não consome nem corrompe mensagens NDJSON.
+- [ ] 5.1.4 Usar o terminal emulator existente no frontend (por exemplo, xterm.js se já estiver adotado); encaminhar bytes e dimensões a ele para ANSI, cursor, cores, redraw e scrollback. Não implementar parser ANSI, máquina de cursor, layout/renderer de terminal ou escape handling manualmente na UI. React/IPC só adaptam lifecycle, foco, resize e transporte.
+  - Teste: componente renderiza sequências ANSI/redraw via emulator, mantém interação isolada por Agent Card e não interpreta bytes como HTML.
+- [ ] 5.1.5 Integrar um terminal por Agent Card, sempre ligado ao `agent_id` e à Session ativa correta. Card sem Session/runtime incompatível mostra empty state e controle desabilitado honesto; seleção, flip do card, cards simultâneos e montagem/desmontagem não podem redirecionar bytes a outro Agent. A sessão pode ser aberta no card sem substituir a área de logs/console existente, que permanece disponível como saída estruturada.
+  - Teste: dois Agents simultâneos têm input/output isolados; seleção/remontagem e eventos atrasados de Session encerrada não vazam para o card atual.
+- [ ] 5.1.6 Transmitir output incremental em tempo real e input de teclado com backpressure e limites explícitos: tamanho de frame/chunk, fila, taxa, ring buffer/scrollback, retenção e coalescing quando seguro. Preservar ordem por Session; separar saída de terminal de logs estruturados; tratar pausa de UI/consumer lento sem crescimento ilimitado nem bloqueio do protocolo/control plane. Não persistir transcript bruto por padrão.
+  - Teste: bursts, consumer lento, frame inválido/acima do limite e retomada mantêm limites, ordem e responsividade; descarte/truncamento é observável.
+- [ ] 5.1.7 Encaminhar resize do container do terminal em colunas/linhas válidas ao pseudoterminal, com debounce/coalescing e dimensões iniciais conservadoras; impedir dimensões zero ou excessivas. O emulator recebe a mesma geometria. Resize não reinicia Agent/Session nem cria outro Process.
+  - Teste: resize repetido/coalescido muda dimensões do processo interativo; valores inválidos são rejeitados e nenhum Process adicional nasce.
+- [ ] 5.1.8 Definir lifecycle e corridas: anexar somente a Session `ACTIVE`; iniciar/limpar listeners e subscriptions uma vez; ao stop/restart/exit/crash/Agent removal/shutdown, fechar canais, cancelar tarefas, invalidar callbacks antigos e destruir recursos ConPTY/emulator sem interromper cleanup do Process Manager. Terminais não iniciam Processes extras; Session e Process seguem S4/S5 e shutdown segue drain. UI apresenta estado real e erro/remediação.
+  - Teste: stop/crash/restart, desmontagem, falha IPC e shutdown durante stream limpam handles/handlers; callback de geração anterior é ignorado; nenhum órfão.
+- [ ] 5.1.9 Segurança: vincular cada comando/evento a Agent + Session autorizados e validar ownership no Core; não expor API de shell arbitrária que contorne o adapter/políticas; respeitar permissões, diretório de trabalho e modo de interação do runtime. Validar payload/tamanho/encoding e dimensões, limitar buffers/consumidores/conexões, aplicar backpressure, redigir segredos de logs e evitar HTML injection. Fail closed após Session fechada ou vínculo inválido.
+  - Teste: Agent/Session divergente, sessão expirada, input/binário/tamanho inválido, flood e tentativa de acesso cruzado são rejeitados sem escrita ou vazamento.
+- [ ] 5.1.10 Documentar dependências/decisões, limitações de CLI/runtime, configuração e limites operacionais; distinguir terminal emulator interativo de logs/output estruturado. Cobrir unidade/contrato, IPC/UI, integração Windows/ConPTY real, concorrência/falhas e regressão ponta a ponta de S4/S5. Testar também ausência de CLI/PTY suportado com degradação explícita para console estruturado, sem fingir terminal.
+
+**Validação:** abrir a app em Windows; criar dois Agents suportados; iniciar CLIs reais; ver TUI/ANSI e atualizações nos respectivos cards em tempo real; digitar e redimensionar; manter handshake/NDJSON e console/logs estruturados funcionais; parar, reiniciar, matar um CLI externamente, fechar card e encerrar o Cortex; verificar estado/mensagem correta, ausência de vazamento entre cards e zero handles/processos órfãos.
+
+**Critérios de conclusão**
+- [ ] Cada Card associado a Session suportada exibe e controla a sessão CLI real através do terminal emulator frontend existente, com input/output em tempo real e resize.
+- [ ] PTY usa ConPTY no Windows e é gerenciado pela infraestrutura/Process Manager para o Process da Session; nenhuma execução duplicada ou implementação manual de renderer ANSI.
+- [ ] Runtime estruturado NDJSON e APIs/buffers da S4 continuam compatíveis, cobertos por regressão; qualquer exceção tem justificativa, contrato versionado, compatibilidade e migração documentados.
+- [ ] Ownership, segurança, limites, backpressure, lifecycle e estados vazios/erro são observáveis e testados; dois Agents ficam isolados; encerramentos não deixam órfãos.
+- [ ] Fluxo real validado em Windows, documentação/ADR atualizados, S4/S5 regressam sem falha. A sessão permanece `[ ]` até todos os critérios e o Encerramento comum serem atendidos.
+
+**Fora do escopo:** novo runtime CLI ou novos adapters completos (S7/S18); substituir o contrato `AgentRuntime`; trocar NDJSON/stream-json por terminal scraping; executar shell arbitrário fora das permissões existentes; implementar terminal emulator/rendering ANSI próprio; histórico persistente ilimitado; Task/Execution, Orchestrator, permissões/autonomia novas ou mudança do design fora do slot do terminal.
 
 ---
 

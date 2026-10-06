@@ -24,7 +24,14 @@ export const tauriClient: CortexClient = {
   createAgent: (request) => call("create_agent", { request }),
   startAgent: (agentId) => call("start_agent", { agentId }),
   stopAgent: (agentId) => call("stop_agent", { agentId }),
+  restartAgent: (agentId) => call("restart_agent", { agentId }),
+  listProcesses: () => call("list_processes"),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
+  agentTerminal: (agentId) => call("agent_terminal", { agentId }),
+  readTerminal: (agentId, sessionId, after) => call("read_terminal", { agentId, sessionId, after }),
+  writeTerminal: (agentId, sessionId, data) => call("write_terminal", { agentId, sessionId, data }),
+  resizeTerminal: (agentId, sessionId, cols, rows) =>
+    call("resize_terminal", { agentId, sessionId, cols, rows }),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };

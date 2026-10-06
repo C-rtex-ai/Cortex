@@ -1,0 +1,221 @@
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+
+import { toErrorDto } from "../api/errors";
+import type { AgentDto, ErrorDto, TerminalInfoDto } from "../api/types";
+import { useAgents } from "../state/AgentsProvider";
+import {
+  SESSION_ENDED_NOTE,
+  TerminalLink,
+  type TerminalScreen,
+  type TerminalSize,
+} from "../state/terminalLink";
+import styles from "./TerminalView.module.css";
+
+/** Lines the emulator keeps above the screen. */
+const SCROLLBACK_LINES = 1000;
+const FONT_SIZE_PX = 11;
+
+/** What the slot has: nothing attached yet, no session offered, a live session, or the screen of one that ended. */
+type Status = "idle" | "none" | "live" | "ended";
+
+/** The emulator of one card, made when its first session attaches and disposed with the card. */
+interface Emulator {
+  term: Terminal;
+  fit: FitAddon;
+  /** The element xterm draws in; the link measures it. */
+  box: HTMLElement;
+  /** Disposes the emulator and its listeners. */
+  dispose(): void;
+}
+
+function token(name: string): string | undefined {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || undefined;
+}
+
+/** The emulator takes its colors and font from the design tokens, never from literals. */
+function createEmulator(
+  box: HTMLElement,
+  size: TerminalSize,
+  onData: (data: string) => void,
+  onBoxResize: () => void,
+): Emulator {
+  const font = token("--font-mono");
+  const term = new Terminal({
+    cols: size.cols,
+    rows: size.rows,
+    scrollback: SCROLLBACK_LINES,
+    fontSize: FONT_SIZE_PX,
+    ...(font ? { fontFamily: font } : {}),
+    theme: {
+      background: token("--bg"),
+      foreground: token("--text"),
+      cursor: token("--primary-hover"),
+      cursorAccent: token("--bg"),
+      selectionBackground: token("--primary"),
+    },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(box);
+  const typing = term.onData(onData);
+  const observer = new ResizeObserver(onBoxResize);
+  observer.observe(box);
+  return {
+    term,
+    fit,
+    box,
+    dispose: () => {
+      observer.disconnect();
+      typing.dispose();
+      term.dispose();
+    },
+  };
+}
+
+/** xterm measures its cells when it opens, so the bundled font has to be in by then. */
+function fontLoaded(): Promise<unknown> {
+  const family = token("--font-mono");
+  if (!family || !document.fonts) return Promise.resolve();
+  return document.fonts.load(`${FONT_SIZE_PX}px ${family}`).catch(() => []);
+}
+
+/** What the emulator can show in its box; `null` while the box has no size, so a hidden card cannot shrink it. */
+function measure({ fit, box }: Emulator): TerminalSize | null {
+  if (box.clientWidth === 0 || box.clientHeight === 0) return null;
+  return fit.proposeDimensions() ?? null;
+}
+
+function emptyText(agent: AgentDto, status: Status): string | null {
+  if (agent.state === "STARTING") return "Starting…";
+  if (status === "live" || status === "ended") return null;
+  if (agent.state === "READY") return status === "none" ? "No terminal session." : "Opening the terminal…";
+  return agent.state === "STOPPING" ? "Stopping…" : "Start the agent to open its terminal.";
+}
+
+/**
+ * The real terminal of an Agent in terminal mode, in the card's mini-terminal
+ * slot (ADR 0006). A session is attached only while the Agent is `READY` and
+ * the Core offers one; the emulator (xterm.js) draws the bytes it is given and
+ * is never handed markup. Each attachment is a `TerminalLink` that is closed
+ * the moment the Agent leaves `READY` or the session changes, so a late result
+ * of an old session is dropped. When the session ends the last screen stays,
+ * with a dim note; the next session resets it.
+ */
+export function TerminalView({ agent }: { agent: AgentDto }) {
+  const { terminal } = useAgents();
+  const box = useRef<HTMLDivElement>(null);
+  const emulator = useRef<Emulator | null>(null);
+  const link = useRef<TerminalLink | null>(null);
+  /** Whether the screen shows a session that has not been marked as ended. */
+  const live = useRef(false);
+  const [status, setStatus] = useState<Status>("idle");
+  const [error, setError] = useState<ErrorDto | null>(null);
+  const agentId = agent.agent_id;
+  // While `READY` the snapshot only changes with a new session: a restart can pass
+  // through the other states without the UI seeing them, and must still re-attach.
+  const session = agent.state === "READY" ? agent.updated_at : null;
+
+  useEffect(
+    () => () => {
+      link.current?.close();
+      link.current = null;
+      emulator.current?.dispose();
+      emulator.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const endSession = () => {
+      link.current?.close();
+      link.current = null;
+      if (!live.current) return;
+      live.current = false;
+      emulator.current?.term.write(SESSION_ENDED_NOTE);
+      setStatus("ended");
+    };
+    if (session === null) {
+      endSession();
+      return;
+    }
+
+    const attach = (info: TerminalInfoDto) => {
+      const size = { cols: info.cols, rows: info.rows };
+      const element = box.current;
+      if (!element) return;
+      emulator.current ??= createEmulator(
+        element,
+        size,
+        (data) => link.current?.send(data),
+        () => link.current?.fit(),
+      );
+      const current = emulator.current;
+      current.term.reset();
+      current.term.resize(size.cols, size.rows);
+      const screen: TerminalScreen = {
+        write: (data) => current.term.write(data),
+        measure: () => measure(current),
+        resize: (next) => current.term.resize(next.cols, next.rows),
+      };
+      const attached = new TerminalLink(terminal, agentId, info.session_id, size, screen, {
+        onEnded: endSession,
+        onError: setError,
+      });
+      link.current = attached;
+      live.current = true;
+      setStatus("live");
+      attached.fit(true);
+      void attached.read();
+    };
+
+    let attaching = true;
+    setError(null);
+    Promise.all([terminal.agentTerminal(agentId), fontLoaded()]).then(
+      ([info]) => {
+        if (!attaching) return;
+        if (info) attach(info);
+        else setStatus("none");
+      },
+      (reason) => {
+        if (!attaching) return;
+        setError(toErrorDto(reason));
+        setStatus("none");
+      },
+    );
+    return () => {
+      attaching = false;
+      link.current?.close();
+      link.current = null;
+    };
+  }, [agentId, session, terminal]);
+
+  // Keys typed in the terminal belong to it: no card or app shortcut sees them.
+  const keepKeys = (event: KeyboardEvent<HTMLDivElement>) => event.stopPropagation();
+  const text = emptyText(agent, status);
+
+  return (
+    <div
+      className={styles.slot}
+      role="group"
+      aria-label={`${agent.display_name} terminal`}
+      onKeyDown={keepKeys}
+      onClick={() => emulator.current?.term.focus()}
+    >
+      <div ref={box} className={styles.screen} />
+      {text ? (
+        <div className={styles.message} role="status">
+          {text}
+        </div>
+      ) : null}
+      {error ? (
+        <div className={styles.notice} role="alert" title={error.remediation ?? undefined}>
+          <span className={styles.noticeText}>{error.message}</span>
+          <span className={styles.noticeCode}>{error.code}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -8,13 +8,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent::InteractionMode;
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::event::{Event, Outbox, event_types};
 use crate::ids::{AgentId, CorrelationId, EventId, RuntimeId, SessionId};
 use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
+use crate::resource::{ProcessReservation, ProcessSlots};
 use crate::runtime::RuntimeSession;
+use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 
 const SOURCE: &str = "SessionRegistry";
 
@@ -74,16 +77,23 @@ pub enum CloseTicket {
         runtime: Arc<dyn RuntimeSession>,
     },
     /// Another owner finishes the session (the start still opening it, or
-    /// another stop). Stop `runtime` when given, to cut the start short, then
-    /// `wait_until_finished`.
+    /// another stop). Stop `runtime` when given, which is idempotent, to cut
+    /// the start short, then `wait_until_finished`.
     Await {
         session_id: SessionId,
         runtime: Option<Arc<dyn RuntimeSession>>,
     },
 }
 
+/// The `ACTIVE` terminal session of an Agent, with what operating it needs.
+pub struct ActiveTerminal {
+    pub info: TerminalInfo,
+    pub runtime: Arc<dyn RuntimeSession>,
+}
+
 /// The live Runtime Sessions, at most one per Agent (I-A1, I-A3), and each
-/// Agent's output. The only owner of Session state: the Agent Manager of Plan
+/// Agent's output and, for a terminal session, its bytes. The only owner of
+/// Session state: the Agent Manager of Plan
 /// §59 is split so that `AgentManager` keeps only Agent state (ADR 0002 §7).
 ///
 /// A session's entry has one owner at a time, who ends it with `finish`: the
@@ -92,13 +102,23 @@ pub enum CloseTicket {
 /// that with `wait_until_finished`. Events are queued under the registry lock
 /// and delivered after it is released, in commit order. Never call a
 /// `RuntimeSession` while holding the lock: its operations block.
+///
+/// Each entry holds the [`ProcessReservation`] of its session, taken when it
+/// opens and released when the entry is removed, whichever way the session
+/// ends (Plan §13.4), also when its process tree could not be ended: the slot
+/// is then free while that process may still run (ADR 0005). Lock order: `AgentManager.mutation` → `state` →
+/// `ProcessSlots`.
 pub struct SessionRegistry {
     state: Mutex<Registry>,
     /// Notified whenever an entry is removed.
     removed: Condvar,
+    /// Notified when a terminal receives bytes or its session is removed, for
+    /// the readers that wait in `read_terminal`.
+    terminal_changed: Condvar,
     events: Arc<dyn EventBusPort>,
     clock: Arc<dyn ClockPort>,
     ids: Arc<dyn IdPort>,
+    slots: Arc<ProcessSlots>,
     outbox: Outbox,
 }
 
@@ -107,15 +127,32 @@ struct Registry {
     accepting: bool,
     sessions: HashMap<AgentId, Entry>,
     outputs: HashMap<AgentId, OutputBuffer>,
+    /// The bytes of each Agent's latest terminal session. Like `outputs`, they
+    /// outlive their session, so a reader still gets the tail; a new session
+    /// replaces them.
+    terminals: HashMap<AgentId, TerminalStream>,
+}
+
+struct TerminalStream {
+    session_id: SessionId,
+    buffer: TerminalBuffer,
 }
 
 struct Entry {
     session_id: SessionId,
     runtime_id: RuntimeId,
+    interaction: InteractionMode,
+    /// The last size given to the console; meaningful for a terminal session.
+    terminal_size: TerminalSize,
     state: SessionState,
     runtime: Option<Arc<dyn RuntimeSession>>,
     /// Whether `session.opened` was published, so `session.closed` is too.
     opened: bool,
+    /// The main process ended while the session was still `OPENING`: it can
+    /// no longer become `ACTIVE`.
+    exited_while_opening: bool,
+    /// Released when the entry is dropped.
+    _reservation: ProcessReservation,
 }
 
 impl Entry {
@@ -133,28 +170,37 @@ impl SessionRegistry {
         events: Arc<dyn EventBusPort>,
         clock: Arc<dyn ClockPort>,
         ids: Arc<dyn IdPort>,
+        slots: Arc<ProcessSlots>,
     ) -> Self {
         Self {
             state: Mutex::new(Registry {
                 accepting: true,
                 sessions: HashMap::new(),
                 outputs: HashMap::new(),
+                terminals: HashMap::new(),
             }),
             removed: Condvar::new(),
+            terminal_changed: Condvar::new(),
             events,
             clock,
             ids,
+            slots,
             outbox: Outbox::default(),
         }
     }
 
-    /// Opens a session in `OPENING`, owned by the caller. Refused with
+    /// Opens a session in `OPENING`, owned by the caller, and reserves its
+    /// process slot in the same critical section. Refused with
     /// `agent.state_conflict` while the Agent still has one (live or being
-    /// finished) and with `core.not_ready` once the shutdown began.
+    /// finished), with `core.not_ready` once the shutdown began and with
+    /// `resource.limit_reached` when no slot is free; nothing is opened then. A
+    /// `Terminal` session starts a fresh byte stream, replacing the Agent's
+    /// previous one; a structured session drops it.
     pub fn open(
         &self,
         agent_id: &AgentId,
         runtime_id: &RuntimeId,
+        interaction: InteractionMode,
         correlation_id: &CorrelationId,
     ) -> Result<SessionId, CortexError> {
         let mut registry = self.lock();
@@ -180,27 +226,47 @@ impl SessionRegistry {
             .with_remediation("Wait until the agent stops, then retry."));
         }
         let session_id = SessionId::generate(self.ids.as_ref());
+        let reservation = self.slots.request(correlation_id)?;
         registry.sessions.insert(
             agent_id.clone(),
             Entry {
                 session_id: session_id.clone(),
                 runtime_id: runtime_id.clone(),
+                interaction,
+                terminal_size: TerminalSize::default(),
                 state: SessionState::Opening,
                 runtime: None,
                 opened: false,
+                exited_while_opening: false,
+                _reservation: reservation,
             },
         );
         registry.outputs.entry(agent_id.clone()).or_default();
+        match interaction {
+            InteractionMode::Terminal => {
+                registry.terminals.insert(
+                    agent_id.clone(),
+                    TerminalStream {
+                        session_id: session_id.clone(),
+                        buffer: TerminalBuffer::default(),
+                    },
+                );
+            }
+            InteractionMode::Structured => {
+                registry.terminals.remove(agent_id);
+            }
+        }
         Ok(session_id)
     }
 
     /// Forgets a session that never launched anything, because the Agent
-    /// refused to start.
+    /// refused to start; its slot is released.
     pub fn discard(&self, agent_id: &AgentId, session_id: &SessionId) {
         let mut registry = self.lock();
         if current(&registry, agent_id, session_id).is_some() {
             registry.sessions.remove(agent_id);
             self.removed.notify_all();
+            self.terminal_changed.notify_all();
         }
     }
 
@@ -222,8 +288,9 @@ impl SessionRegistry {
 
     /// `OPENING → ACTIVE` once the runtime is ready; from then on a stop or
     /// the exit handling owns the session. Refused with `agent.state_conflict`
-    /// when a stop asked to close it, and as a defect without a runtime: a
-    /// session never becomes `ACTIVE` without its process.
+    /// when a stop asked to close it, with `runtime.exited_unexpectedly` when
+    /// its process already ended (see `mark_lost`), and as a defect without a
+    /// runtime: a session never becomes `ACTIVE` without its process.
     pub fn activate(
         &self,
         agent_id: &AgentId,
@@ -233,6 +300,19 @@ impl SessionRegistry {
         {
             let mut registry = self.lock();
             let entry = opening(&mut registry, agent_id, session_id, correlation_id)?;
+            if entry.exited_while_opening {
+                return Err(CortexError::new(
+                    "runtime.exited_unexpectedly",
+                    ErrorCategory::Integration,
+                    format!(
+                        "The runtime process of agent {agent_id} ended before its session opened"
+                    ),
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Look at the agent's output for the reason, then start it again.",
+                ));
+            }
             let Some(runtime) = &entry.runtime else {
                 return Err(CortexError::new(
                     "session.no_process",
@@ -278,9 +358,12 @@ impl SessionRegistry {
                     runtime,
                 }
             }
+            // Closing already: by the shutdown, which cancelled the opening,
+            // or by whoever owns the stop. Giving the runtime again lets the
+            // caller cut a start short that nobody stopped yet.
             SessionState::Closing | SessionState::Closed => CloseTicket::Await {
                 session_id,
-                runtime: None,
+                runtime: entry.runtime.clone(),
             },
             SessionState::Lost => CloseTicket::NoSession,
         }
@@ -288,7 +371,9 @@ impl SessionRegistry {
 
     /// `ACTIVE → LOST`: the main process ended without being asked to. Returns
     /// whether the caller now owns the session; an exit during the opening or
-    /// the closing belongs to their owner, and a stale one is ignored.
+    /// the closing belongs to their owner, and a stale one is ignored. An exit
+    /// during the opening is remembered, so that `activate` refuses a session
+    /// whose runtime proved ready and then ended before it opened.
     pub fn mark_lost(
         &self,
         agent_id: &AgentId,
@@ -301,6 +386,9 @@ impl SessionRegistry {
             let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
                 return false;
             };
+            if entry.state == SessionState::Opening {
+                entry.exited_while_opening = true;
+            }
             if entry.state != SessionState::Active {
                 return false;
             }
@@ -313,6 +401,24 @@ impl SessionRegistry {
             self.enqueue(event_types::SESSION_LOST, correlation_id, payload);
         }
         self.flush();
+        true
+    }
+
+    /// `ACTIVE → CLOSING` for a session whose process ended by itself in an
+    /// orderly way, which only a terminal session can do (the user left the
+    /// CLI): returns whether the caller now owns the closing and finishes the
+    /// session, its process already gone. Like `begin_close` it never waits: a
+    /// session that is not `ACTIVE` (still opening, or a stop owns it) or not
+    /// the current one belongs to its owner, and the caller does nothing.
+    pub fn claim_ended(&self, agent_id: &AgentId, session_id: &SessionId) -> bool {
+        let mut registry = self.lock();
+        let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
+            return false;
+        };
+        if entry.state != SessionState::Active {
+            return false;
+        }
+        entry.move_to(SessionState::Closing);
         true
     }
 
@@ -342,8 +448,17 @@ impl SessionRegistry {
             }
             registry.sessions.remove(agent_id);
             self.removed.notify_all();
+            self.terminal_changed.notify_all();
         }
         self.flush();
+    }
+
+    /// Whether `session_id` is still the Agent's registered session. The
+    /// start checks it under the Agent's lock before applying a fact of its
+    /// session: a session only opens under that lock (`request_start`), so no
+    /// newer one can appear between the check and the transition.
+    pub fn is_current(&self, agent_id: &AgentId, session_id: &SessionId) -> bool {
+        current(&self.lock(), agent_id, session_id).is_some()
     }
 
     /// Blocks until the session is no longer registered.
@@ -393,9 +508,97 @@ impl SessionRegistry {
             .unwrap_or_default()
     }
 
-    /// Drops the output of a removed Agent.
+    /// Drops the output and the terminal bytes of a removed Agent.
     pub fn forget_output(&self, agent_id: &AgentId) {
-        self.lock().outputs.remove(agent_id);
+        let mut registry = self.lock();
+        registry.outputs.remove(agent_id);
+        registry.terminals.remove(agent_id);
+    }
+
+    /// The Agent's `ACTIVE` terminal session, if it has one.
+    pub fn active_terminal(&self, agent_id: &AgentId) -> Option<ActiveTerminal> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        if entry.state != SessionState::Active || entry.interaction != InteractionMode::Terminal {
+            return None;
+        }
+        Some(ActiveTerminal {
+            info: TerminalInfo {
+                session_id: entry.session_id.clone(),
+                size: entry.terminal_size,
+            },
+            runtime: entry.runtime.clone()?,
+        })
+    }
+
+    /// Keeps bytes the session's console produced, unless the session is no
+    /// longer the Agent's current one: the bytes of an old session are dropped.
+    pub fn record_terminal(&self, agent_id: &AgentId, session_id: &SessionId, bytes: &[u8]) {
+        let mut registry = self.lock();
+        if current(&registry, agent_id, session_id).is_none() {
+            return;
+        }
+        if let Some(stream) = registry
+            .terminals
+            .get_mut(agent_id)
+            .filter(|stream| stream.session_id == *session_id)
+        {
+            stream.buffer.push(bytes);
+            self.terminal_changed.notify_all();
+        }
+    }
+
+    /// Remembers the size last given to the session's console.
+    pub fn set_terminal_size(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        size: TerminalSize,
+    ) {
+        if let Some(entry) = current_mut(&mut self.lock(), agent_id, session_id) {
+            entry.terminal_size = size;
+        }
+    }
+
+    /// At most `max_bytes` bytes of the session's terminal from the cursor
+    /// `after` (see `TerminalBuffer::since`), also after the session ended.
+    /// Returns at once when there are bytes to read, or when the session is
+    /// over and nothing is left (`ended`); otherwise it waits for bytes or for
+    /// the removal of the session, at most `wait`, holding no lock while it
+    /// waits. The session is over once it is removed (`finish` or `discard`),
+    /// which happens after its process ended and its last bytes were kept; one
+    /// that is only closing may still print, so its readers keep waiting. A
+    /// session that is not the Agent's latest terminal session is `ended` and
+    /// shows nothing, never an error: a late reader stops quietly.
+    pub fn read_terminal(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        after: Option<u64>,
+        max_bytes: usize,
+        wait: Duration,
+    ) -> TerminalSlice {
+        let cursor = after.unwrap_or(0);
+        let registry = self.lock();
+        let (registry, _) = self
+            .terminal_changed
+            .wait_timeout_while(registry, wait, |registry| {
+                let registered = current(registry, agent_id, session_id).is_some();
+                stream(registry, agent_id, session_id)
+                    .is_some_and(|stream| stream.buffer.end() == cursor && registered)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(stream) = stream(&registry, agent_id, session_id) else {
+            return TerminalSlice {
+                next: cursor,
+                ended: true,
+                ..TerminalSlice::default()
+            };
+        };
+        let mut slice = stream.buffer.since(after, max_bytes);
+        slice.ended =
+            current(&registry, agent_id, session_id).is_none() && slice.next >= stream.buffer.end();
+        slice
     }
 
     /// Shutdown: no session opens from now on and every one still opening is
@@ -410,6 +613,11 @@ impl SessionRegistry {
             }
         }
         registry.sessions.keys().cloned().collect()
+    }
+
+    /// The Agents that still have a session, whatever its state.
+    pub fn open_sessions(&self) -> Vec<AgentId> {
+        self.lock().sessions.keys().cloned().collect()
     }
 
     /// Whether every session was finished within `timeout`.
@@ -463,6 +671,18 @@ fn current_mut<'a>(
         .sessions
         .get_mut(agent_id)
         .filter(|entry| entry.session_id == *session_id)
+}
+
+/// The Agent's terminal bytes, if they are those of `session_id`.
+fn stream<'a>(
+    registry: &'a Registry,
+    agent_id: &AgentId,
+    session_id: &SessionId,
+) -> Option<&'a TerminalStream> {
+    registry
+        .terminals
+        .get(agent_id)
+        .filter(|stream| stream.session_id == *session_id)
 }
 
 /// The caller's session, still `OPENING`; `agent.state_conflict` when a stop
@@ -548,13 +768,22 @@ mod tests {
     }
 
     fn registry() -> (SessionRegistry, Arc<RecordingEventBus>) {
+        let (registry, bus, _slots) = registry_with_limit(2);
+        (registry, bus)
+    }
+
+    fn registry_with_limit(
+        limit: usize,
+    ) -> (SessionRegistry, Arc<RecordingEventBus>, Arc<ProcessSlots>) {
         let bus = Arc::new(RecordingEventBus::new());
+        let slots = ProcessSlots::new(limit);
         let registry = SessionRegistry::new(
             bus.clone(),
             Arc::new(FakeClock::new(1_000)),
             Arc::new(SequentialIds::new("session")),
+            slots.clone(),
         );
-        (registry, bus)
+        (registry, bus, slots)
     }
 
     fn types(bus: &RecordingEventBus) -> Vec<&'static str> {
@@ -568,7 +797,9 @@ mod tests {
     fn a_session_without_its_process_never_becomes_active() {
         let (registry, bus) = registry();
         let agent = AgentId::from_string("agent-1");
-        let session = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
 
         let error = registry.activate(&agent, &session, &cid()).unwrap_err();
 
@@ -581,13 +812,19 @@ mod tests {
     fn one_session_per_agent_until_the_previous_one_is_finished() {
         let (registry, _bus) = registry();
         let agent = AgentId::from_string("agent-1");
-        let first = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let first = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
 
-        let refused = registry.open(&agent, &runtime_id(), &cid()).unwrap_err();
+        let refused = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap_err();
         assert_eq!(refused.code(), "agent.state_conflict");
 
         registry.discard(&agent, &first);
-        let second = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let second = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
         assert_ne!(first, second);
     }
 
@@ -597,7 +834,9 @@ mod tests {
         let agent = AgentId::from_string("agent-1");
         let runtime = Arc::new(FakeRuntimeSession::new("process-1"));
 
-        let first = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let first = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
         registry
             .attach(&agent, &first, runtime.clone(), &cid())
             .unwrap();
@@ -614,7 +853,9 @@ mod tests {
         );
         registry.finish(&agent, &first, &cid());
 
-        let second = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let second = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
         registry.attach(&agent, &second, runtime, &cid()).unwrap();
         registry.activate(&agent, &second, &cid()).unwrap();
         let CloseTicket::Owned { session_id, .. } = registry.begin_close(&agent) else {
@@ -641,7 +882,9 @@ mod tests {
     fn a_stop_during_the_opening_cancels_it_and_waits_for_its_owner() {
         let (registry, bus) = registry();
         let agent = AgentId::from_string("agent-1");
-        let session = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
 
         let CloseTicket::Await { runtime: None, .. } = registry.begin_close(&agent) else {
             panic!("an OPENING session belongs to its start");
@@ -668,11 +911,113 @@ mod tests {
         );
     }
 
+    /// A slot is taken when the session opens and given back when its entry is
+    /// removed, on every way a session can end.
+    #[test]
+    fn a_session_holds_its_slot_until_it_is_discarded_closed_or_lost() {
+        let (registry, _bus, slots) = registry_with_limit(2);
+        let agent = AgentId::from_string("agent-1");
+        let runtime = Arc::new(FakeRuntimeSession::new("process-1"));
+
+        let discarded = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        assert_eq!(slots.in_use(), 1);
+        registry.discard(&agent, &discarded);
+        assert_eq!(slots.in_use(), 0);
+
+        let closed = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry
+            .attach(&agent, &closed, runtime.clone(), &cid())
+            .unwrap();
+        registry.activate(&agent, &closed, &cid()).unwrap();
+        assert!(matches!(
+            registry.begin_close(&agent),
+            CloseTicket::Owned { .. }
+        ));
+        assert_eq!(slots.in_use(), 1, "a closing session still has its process");
+        registry.finish(&agent, &closed, &cid());
+        assert_eq!(slots.in_use(), 0);
+
+        let lost = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry.attach(&agent, &lost, runtime, &cid()).unwrap();
+        registry.activate(&agent, &lost, &cid()).unwrap();
+        assert!(registry.mark_lost(&agent, &lost, "exit", &cid()));
+        registry.finish(&agent, &lost, &cid());
+        assert_eq!(slots.in_use(), 0);
+    }
+
+    #[test]
+    fn a_session_over_the_limit_is_refused_and_opens_nothing() {
+        let (registry, bus, slots) = registry_with_limit(1);
+        let first = AgentId::from_string("agent-1");
+        let second = AgentId::from_string("agent-2");
+        let kept = registry
+            .open(&first, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+
+        let refused = registry
+            .open(&second, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap_err();
+
+        assert_eq!(refused.code(), "resource.limit_reached");
+        assert_eq!(slots.in_use(), 1);
+        assert!(!registry.is_current(&second, &kept));
+        // The per-Agent rule is checked first and takes no slot.
+        let duplicate = registry
+            .open(&first, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap_err();
+        assert_eq!(duplicate.code(), "agent.state_conflict");
+        assert_eq!(slots.in_use(), 1);
+
+        registry.discard(&first, &kept);
+        registry
+            .open(&second, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        assert!(bus.published().is_empty());
+    }
+
+    #[test]
+    fn an_exit_during_the_opening_keeps_the_session_from_becoming_active() {
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry
+            .attach(
+                &agent,
+                &session,
+                Arc::new(FakeRuntimeSession::new("p")),
+                &cid(),
+            )
+            .unwrap();
+
+        assert!(
+            !registry.mark_lost(&agent, &session, "exit", &cid()),
+            "the opening belongs to its start"
+        );
+        let refused = registry.activate(&agent, &session, &cid()).unwrap_err();
+
+        assert_eq!(refused.code(), "runtime.exited_unexpectedly");
+        assert!(registry.active_runtime(&agent).is_none());
+        assert!(registry.is_current(&agent, &session));
+        registry.finish(&agent, &session, &cid());
+        assert!(!registry.is_current(&agent, &session));
+        assert!(bus.published().is_empty());
+    }
+
     #[test]
     fn output_of_a_stale_session_is_ignored_and_survives_the_session() {
         let (registry, _bus) = registry();
         let agent = AgentId::from_string("agent-1");
-        let session = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
 
         registry.record_output(&agent, &session, OutputStream::Stdout, "kept");
         registry.record_output(
@@ -695,15 +1040,51 @@ mod tests {
         assert!(registry.output(&agent, None).lines.is_empty());
     }
 
+    /// The shutdown cancels an opening whose runtime is attached and waiting
+    /// for its handshake: the stop must still be able to reach that runtime.
+    #[test]
+    fn a_stop_after_the_shutdown_cancelled_the_opening_still_reaches_its_runtime() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry
+            .attach(
+                &agent,
+                &session,
+                Arc::new(FakeRuntimeSession::new("p")),
+                &cid(),
+            )
+            .unwrap();
+        registry.stop_accepting();
+
+        let CloseTicket::Await {
+            runtime: Some(runtime),
+            ..
+        } = registry.begin_close(&agent)
+        else {
+            panic!("the start that is waiting for its runtime must be cut short");
+        };
+        assert_eq!(runtime.process_id().as_str(), "p");
+    }
+
     #[test]
     fn the_shutdown_opens_no_session_and_cancels_the_ones_still_opening() {
         let (registry, _bus) = registry();
         let agent = AgentId::from_string("agent-1");
-        let session = registry.open(&agent, &runtime_id(), &cid()).unwrap();
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
 
         assert_eq!(registry.stop_accepting(), std::slice::from_ref(&agent));
         let refused = registry
-            .open(&AgentId::from_string("agent-2"), &runtime_id(), &cid())
+            .open(
+                &AgentId::from_string("agent-2"),
+                &runtime_id(),
+                InteractionMode::Structured,
+                &cid(),
+            )
             .unwrap_err();
         assert_eq!(refused.code(), "core.not_ready");
         let cancelled = registry
@@ -722,5 +1103,245 @@ mod tests {
             registry.finish(&agent, &session, &cid());
             assert!(waiter.join().unwrap());
         });
+    }
+
+    /// A terminal session that is `ACTIVE` for `agent`.
+    fn active_terminal_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId {
+        let session = registry
+            .open(agent, &runtime_id(), InteractionMode::Terminal, &cid())
+            .unwrap();
+        registry
+            .attach(
+                agent,
+                &session,
+                Arc::new(FakeRuntimeSession::new("process-1")),
+                &cid(),
+            )
+            .unwrap();
+        registry.activate(agent, &session, &cid()).unwrap();
+        session
+    }
+
+    const NO_WAIT: Duration = Duration::ZERO;
+
+    #[test]
+    fn terminal_bytes_are_read_by_offset_and_only_the_current_session_feeds_them() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let first = active_terminal_session(&registry, &agent);
+
+        registry.record_terminal(&agent, &first, b"hello ");
+        registry.record_terminal(&agent, &first, b"world");
+        let all = registry.read_terminal(&agent, &first, None, 1024, NO_WAIT);
+        assert_eq!(
+            (all.data.as_slice(), all.next, all.dropped, all.ended),
+            (&b"hello world"[..], 11, 0, false)
+        );
+        let part = registry.read_terminal(&agent, &first, Some(6), 3, NO_WAIT);
+        assert_eq!((part.data.as_slice(), part.next), (&b"wor"[..], 9));
+
+        registry.begin_close(&agent);
+        registry.finish(&agent, &first, &cid());
+        let second = active_terminal_session(&registry, &agent);
+        registry.record_terminal(&agent, &first, b"late bytes of the old session");
+        registry.record_terminal(&agent, &second, b"new");
+
+        let current = registry.read_terminal(&agent, &second, None, 1024, NO_WAIT);
+        assert_eq!(current.data, b"new", "a new session starts a fresh stream");
+        let old = registry.read_terminal(&agent, &first, None, 1024, NO_WAIT);
+        assert_eq!(
+            (old.data.len(), old.ended),
+            (0, true),
+            "the old session shows nothing and is over"
+        );
+    }
+
+    #[test]
+    fn one_agents_terminal_never_shows_another_agents_bytes() {
+        let (registry, _bus) = registry();
+        let (one, other) = (
+            AgentId::from_string("agent-1"),
+            AgentId::from_string("agent-2"),
+        );
+        let session = active_terminal_session(&registry, &one);
+        let other_session = active_terminal_session(&registry, &other);
+        registry.record_terminal(&one, &session, b"secret");
+
+        let crossed = registry.read_terminal(&other, &session, None, 1024, NO_WAIT);
+        registry.record_terminal(&other, &session, b"injected");
+
+        assert_eq!((crossed.data.len(), crossed.ended), (0, true));
+        let own = registry.read_terminal(&other, &other_session, None, 1024, NO_WAIT);
+        assert_eq!(own.data.len(), 0, "nothing was injected into the other");
+    }
+
+    #[test]
+    fn the_bytes_outlive_their_session_until_a_session_of_another_mode_or_the_removal() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+        registry.record_terminal(&agent, &session, b"goodbye");
+
+        registry.begin_close(&agent);
+        let closing = registry.read_terminal(&agent, &session, None, 1024, NO_WAIT);
+        assert_eq!(
+            (closing.data.as_slice(), closing.ended),
+            (&b"goodbye"[..], false)
+        );
+        registry.finish(&agent, &session, &cid());
+
+        let tail = registry.read_terminal(&agent, &session, Some(3), 2, NO_WAIT);
+        assert_eq!(
+            (tail.data.as_slice(), tail.ended),
+            (&b"db"[..], false),
+            "an ended session still has bytes to read"
+        );
+        let rest = registry.read_terminal(&agent, &session, Some(tail.next), 1024, NO_WAIT);
+        assert_eq!((rest.data.as_slice(), rest.ended), (&b"ye"[..], true));
+
+        let structured = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        assert!(
+            registry
+                .read_terminal(&agent, &session, None, 1024, NO_WAIT)
+                .data
+                .is_empty()
+        );
+        registry.discard(&agent, &structured);
+        let again = active_terminal_session(&registry, &agent);
+        registry.begin_close(&agent);
+        registry.finish(&agent, &again, &cid());
+        registry.forget_output(&agent);
+        assert!(
+            registry
+                .read_terminal(&agent, &again, None, 1024, NO_WAIT)
+                .ended
+        );
+    }
+
+    #[test]
+    fn a_reader_waits_for_bytes_and_a_write_wakes_it() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let started = std::time::Instant::now();
+                let slice = registry.read_terminal(&agent, &session, None, 1024, WAITED);
+                (slice, started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            registry.record_terminal(&agent, &session, b"x");
+            let (slice, took) = reader.join().unwrap();
+            assert_eq!(slice.data, b"x");
+            assert!(took < WAITED / 2, "the write woke the reader ({took:?})");
+        });
+    }
+
+    /// Far longer than any test takes: a reader that is not woken fails.
+    const WAITED: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_reader_waiting_is_bounded_and_the_end_of_the_session_wakes_it() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+
+        let started = std::time::Instant::now();
+        let idle = registry.read_terminal(&agent, &session, None, 1024, Duration::from_millis(80));
+        assert!(started.elapsed() >= Duration::from_millis(80));
+        assert_eq!((idle.data.len(), idle.next, idle.ended), (0, 0, false));
+
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let started = std::time::Instant::now();
+                let slice = registry.read_terminal(&agent, &session, None, 1024, WAITED);
+                (slice, started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            registry.begin_close(&agent);
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(
+                !reader.is_finished(),
+                "a session that is only closing may still print"
+            );
+            registry.finish(&agent, &session, &cid());
+            let (slice, took) = reader.join().unwrap();
+            assert!(slice.ended, "the session is over and nothing is left");
+            assert!(took < WAITED / 2, "the end woke the reader ({took:?})");
+        });
+    }
+
+    #[test]
+    fn a_session_ended_from_its_terminal_is_closed_not_lost_and_only_one_caller_claims_it() {
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let opening = registry
+            .open(&agent, &runtime_id(), InteractionMode::Terminal, &cid())
+            .unwrap();
+        assert!(
+            !registry.claim_ended(&agent, &opening),
+            "a session still opening belongs to its start"
+        );
+        registry.discard(&agent, &opening);
+        let session = active_terminal_session(&registry, &agent);
+
+        assert!(!registry.claim_ended(&agent, &SessionId::from_string("other")));
+        assert!(registry.claim_ended(&agent, &session));
+        assert!(!registry.claim_ended(&agent, &session), "only once");
+        assert!(
+            registry.active_terminal(&agent).is_none(),
+            "a closing session is no longer active"
+        );
+        assert!(
+            !registry.mark_lost(&agent, &session, "late exit", &cid()),
+            "the exit handling does not own it any more"
+        );
+        registry.finish(&agent, &session, &cid());
+
+        assert_eq!(types(&bus), ["session.opened", "session.closed"]);
+    }
+
+    #[test]
+    fn only_an_active_terminal_session_is_operable_and_its_size_is_remembered() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let structured = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry
+            .attach(
+                &agent,
+                &structured,
+                Arc::new(FakeRuntimeSession::new("p")),
+                &cid(),
+            )
+            .unwrap();
+        registry.activate(&agent, &structured, &cid()).unwrap();
+        assert!(registry.active_terminal(&agent).is_none(), "structured");
+        registry.begin_close(&agent);
+        registry.finish(&agent, &structured, &cid());
+
+        let opening = registry
+            .open(&agent, &runtime_id(), InteractionMode::Terminal, &cid())
+            .unwrap();
+        assert!(registry.active_terminal(&agent).is_none(), "still opening");
+        registry.discard(&agent, &opening);
+        let session = active_terminal_session(&registry, &agent);
+
+        let active = registry.active_terminal(&agent).unwrap();
+        assert_eq!(active.info.session_id, session);
+        assert_eq!(active.info.size, TerminalSize::default());
+        let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+        registry.set_terminal_size(&agent, &SessionId::from_string("old"), resized);
+        assert_eq!(
+            registry.active_terminal(&agent).unwrap().info.size,
+            TerminalSize::default(),
+            "a size for another session changes nothing"
+        );
+        registry.set_terminal_size(&agent, &session, resized);
+        assert_eq!(registry.active_terminal(&agent).unwrap().info.size, resized);
     }
 }

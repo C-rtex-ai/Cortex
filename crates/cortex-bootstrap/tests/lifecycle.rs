@@ -44,6 +44,8 @@ fn starts_ready_then_drains_and_stops_in_order() {
     let core = boot(&data_dir).expect("core starts");
     assert_eq!(core.api().phase(), CorePhase::Ready);
     assert!(data_dir.join("config.json").is_file());
+    // The UI shows this as the workspace: it is the directory the Core resolved.
+    assert_eq!(core.data_dir(), data_dir.as_path());
 
     core.shutdown().unwrap();
     assert_eq!(core.api().phase(), CorePhase::Stopped);
@@ -54,20 +56,22 @@ fn starts_ready_then_drains_and_stops_in_order() {
         [
             "core.starting",
             "config.loaded",
+            "recovery.completed",
             "core.ready",
             "core.draining",
             "core.stopped"
         ]
     );
     let startup_id = &records[0]["correlation_id"];
-    let shutdown_id = &records[3]["correlation_id"];
+    let shutdown_id = &records[4]["correlation_id"];
     assert!(
-        records[..3]
+        records[..4]
             .iter()
-            .all(|record| &record["correlation_id"] == startup_id)
+            .all(|record| &record["correlation_id"] == startup_id),
+        "the recovery runs under the startup's correlation id"
     );
     assert!(
-        records[3..]
+        records[4..]
             .iter()
             .all(|record| &record["correlation_id"] == shutdown_id)
     );

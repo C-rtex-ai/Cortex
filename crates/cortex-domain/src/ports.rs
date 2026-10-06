@@ -12,10 +12,13 @@ use crate::agent::Agent;
 use crate::error::CortexError;
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
-use crate::process::{OutputStream, ProcessExit, ProcessSpec};
+use crate::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
+};
 use crate::project::Project;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
+use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
 
 /// Source of wall-clock time, injected so the Core is deterministic in tests.
@@ -243,20 +246,38 @@ pub trait RuntimeRegistryPort: Send + Sync {
 }
 
 /// Process Manager (Plan §12): the only component that launches and ends OS
-/// processes. A process is launched with stdin, stdout and stderr piped and
-/// its whole tree grouped, so that it is ended as one unit and does not
-/// outlive Cortex.
+/// processes. A process is launched with its whole tree grouped, so that it is
+/// ended as one unit and does not outlive Cortex, and connected either by pipes
+/// or to a pseudoconsole (`ProcessIo`); the Process Manager supports both.
 pub trait ProcessPort: Send + Sync {
-    /// Launches `spec` and returns once the process runs. stdout and stderr
-    /// are read continuously and separately: each line reaches `observer` in
-    /// order per stream, and the exit after the last line, on Process Manager
-    /// threads. A failure leaves no process behind.
+    /// Launches `spec` and returns once the process runs. With `Pipes`, stdout
+    /// and stderr are read continuously and separately: each line reaches
+    /// `observer` in order per stream, and the exit after the last line, on
+    /// Process Manager threads. With `PseudoConsole`, the console's output is
+    /// read continuously and reaches `observer` as raw chunks, in order, never
+    /// split into lines, and the exit after the last chunk. A failure leaves no
+    /// process behind.
     fn spawn(
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError>;
+
+    /// The live processes this Process Manager owns, oldest first.
+    fn processes(&self) -> Vec<ProcessSnapshot>;
+
+    /// Boot only, before any process is launched (Plan §31.2): ends the trees
+    /// of the processes an earlier Cortex run left alive and forgets its
+    /// records. A process is touched only if the record's PID, creation time
+    /// and executable all match it, never by name; one that does not match
+    /// (gone, or its PID reused) is left alone. Publishes
+    /// `process.orphan_detected` for each tree it ends. Idempotent. A record
+    /// that cannot be read is an error: nothing is guessed.
+    fn reconcile_orphans(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError>;
 }
 
 /// The single owner's handle on a launched process. Dropping it while the
@@ -264,10 +285,23 @@ pub trait ProcessPort: Send + Sync {
 pub trait ProcessHandle: Send + Sync {
     fn process_id(&self) -> &ProcessId;
 
+    /// Writes to the process's stdin, or to its pseudoconsole's input; the
+    /// write may block while the process does not read.
     fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
 
-    /// Two-phase stop (Plan §12.6): closes stdin, waits up to `grace` for the
-    /// process to exit, then ends its whole tree. Returns once no process of
+    /// Resizes the pseudoconsole of the process: `process.not_a_terminal` for
+    /// a process launched with `Pipes`, and an error once the console closed.
+    fn resize_terminal(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+
+    /// Two-phase stop (Plan §12.6): the cooperative request, waits up to
+    /// `grace` for the process to exit, then ends its whole tree. The request
+    /// is closing stdin for pipes, and closing the pseudoconsole (the console
+    /// host tells the process that its console is closing) for a terminal,
+    /// whose output keeps being delivered meanwhile. Returns once no process of
     /// the tree is left and the observer received the exit; called from that
     /// report itself (the observer, or a subscriber of the `process.*`
     /// event), it returns the exit at once. Idempotent: once ended, it returns
@@ -279,10 +313,14 @@ pub trait ProcessHandle: Send + Sync {
     ) -> Result<ProcessExit, CortexError>;
 }
 
-/// Receives what a process produces, on Process Manager threads. Lines may
-/// not call `stop` on the same process, which waits for every line to be
-/// delivered; the exit may.
+/// Receives what a process produces, on Process Manager threads. Lines and
+/// terminal chunks may not call `stop` on the same process, which waits for
+/// every one of them to be delivered; the exit may.
 pub trait ProcessObserver: Send + Sync {
+    /// One line of a `Pipes` process.
     fn on_output(&self, stream: OutputStream, line: &str);
+    /// A chunk of the raw output of a `PseudoConsole` process, in order. Its
+    /// boundaries mean nothing: a VT sequence or a character may be split.
+    fn on_terminal_output(&self, bytes: &[u8]);
     fn on_exit(&self, exit: &ProcessExit);
 }

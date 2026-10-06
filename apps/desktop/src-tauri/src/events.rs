@@ -13,11 +13,18 @@ use crate::dto::CortexEventDto;
 pub const EVENT_NAME: &str = "cortex://event";
 
 /// The events the UI needs. The per-state events (`agent.ready`, ...) repeat
-/// `agent.state_changed`, and session and process events are not UI state.
+/// `agent.state_changed`, and session events are not UI state. The process
+/// events say when the Processes view and an Agent's pid are stale.
 pub fn is_forwarded(event_type: &str) -> bool {
     matches!(
         event_type,
-        "agent.created" | "agent.state_changed" | "agent.removed"
+        "agent.created"
+            | "agent.state_changed"
+            | "agent.removed"
+            | "process.started"
+            | "process.exited"
+            | "process.crashed"
+            | "process.killed"
     )
 }
 
@@ -59,7 +66,15 @@ mod tests {
 
     #[test]
     fn forwards_only_the_events_that_carry_ui_state() {
-        for forwarded in ["agent.created", "agent.state_changed", "agent.removed"] {
+        for forwarded in [
+            "agent.created",
+            "agent.state_changed",
+            "agent.removed",
+            "process.started",
+            "process.exited",
+            "process.crashed",
+            "process.killed",
+        ] {
             assert!(is_forwarded(forwarded), "{forwarded}");
         }
         for ignored in [
@@ -71,8 +86,8 @@ mod tests {
             "agent.crashed",
             "session.opened",
             "session.closed",
-            "process.started",
-            "process.exited",
+            "process.orphan_detected",
+            "core.ready",
         ] {
             assert!(!is_forwarded(ignored), "{ignored}");
         }

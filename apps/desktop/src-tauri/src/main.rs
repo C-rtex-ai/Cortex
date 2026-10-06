@@ -53,8 +53,14 @@ fn main() -> ExitCode {
                 commands::create_agent,
                 commands::start_agent,
                 commands::stop_agent,
+                commands::restart_agent,
+                commands::list_processes,
                 commands::send_to_agent,
                 commands::agent_output,
+                commands::agent_terminal,
+                commands::read_terminal,
+                commands::write_terminal,
+                commands::resize_terminal,
             ])
             .setup(|app| {
                 app.state::<CoreState>()

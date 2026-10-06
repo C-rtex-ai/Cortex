@@ -2,26 +2,76 @@ use std::collections::BTreeMap;
 use std::sync::Barrier;
 use std::thread;
 
-use cortex_domain::process::OutputStream;
+use cortex_domain::ids::ProcessId;
+use cortex_domain::process::{OutputStream, ProcessOwner, ProcessState};
 use cortex_domain::testing::{FakeRuntime, FakeStart};
+use cortex_domain::time::Timestamp;
 
 use super::*;
 use crate::CreateAgentRequest;
 use crate::fixture::{Fixture, RUNTIME};
 
+/// The events published before a test starts its own: the `agent.created` of
+/// its Agent.
+const SETUP_EVENTS: usize = 1;
+
 fn fixture_with_agent() -> (Fixture, Agent) {
-    let fixture = Fixture::new();
+    let (fixture, mut agents) = fixture_with_agents(Fixture::new(), 1);
+    (fixture, agents.remove(0))
+}
+
+/// `count` Agents of one Project on `fixture`.
+fn fixture_with_agents(fixture: Fixture, count: usize) -> (Fixture, Vec<Agent>) {
     let project = fixture.api.create_project("Cortex", &fixture.root).unwrap();
-    let agent = fixture
-        .api
-        .create_agent(CreateAgentRequest {
-            display_name: "Coder".to_owned(),
-            project_id: project.project_id().clone(),
-            runtime_id: RUNTIME.to_owned(),
-            config: BTreeMap::new(),
+    let agents = (0..count)
+        .map(|index| {
+            fixture
+                .api
+                .create_agent(CreateAgentRequest {
+                    display_name: format!("Coder {index}"),
+                    project_id: project.project_id().clone(),
+                    runtime_id: RUNTIME.to_owned(),
+                    config: BTreeMap::new(),
+                    interaction: InteractionMode::Structured,
+                })
+                .unwrap()
         })
-        .unwrap();
-    (fixture, agent)
+        .collect();
+    (fixture, agents)
+}
+
+/// `count` more Agents of the fixture's Project.
+fn fixture_with_agents_in(fixture: &Fixture, count: usize) -> Vec<Agent> {
+    let project = fixture.api.list_projects().unwrap().remove(0);
+    (0..count)
+        .map(|index| {
+            fixture
+                .api
+                .create_agent(CreateAgentRequest {
+                    display_name: format!("Extra {index}"),
+                    project_id: project.project_id().clone(),
+                    runtime_id: RUNTIME.to_owned(),
+                    config: BTreeMap::new(),
+                    interaction: InteractionMode::Structured,
+                })
+                .unwrap()
+        })
+        .collect()
+}
+
+/// An Agent the earlier run left `STOPPING`, without a session: the state
+/// that a start, a stop and a restart each treat on their own terms.
+fn stopping_agent(fixture: &Fixture, agent: &Agent) {
+    for next in [AgentState::Starting, AgentState::Stopping] {
+        fixture
+            .agents
+            .transition(agent.agent_id(), next, "seed", &correlation())
+            .unwrap();
+    }
+}
+
+fn correlation() -> CorrelationId {
+    CorrelationId::generate(&cortex_domain::testing::SequentialIds::new("test"))
 }
 
 fn runtime(fixture: &Fixture) -> Arc<FakeRuntime> {
@@ -57,7 +107,7 @@ fn start_then_stop_moves_agent_and_session_through_their_states_in_order() {
     assert_eq!(ready.state(), AgentState::Ready);
     assert_eq!(runtime(&fixture).running(), 1);
     assert_eq!(
-        types_after(&fixture, 1),
+        types_after(&fixture, SETUP_EVENTS),
         [
             "agent.state_changed",
             "agent.starting",
@@ -67,11 +117,11 @@ fn start_then_stop_moves_agent_and_session_through_their_states_in_order() {
         ]
     );
     let events = fixture.bus.published();
-    let opened = &events[3];
+    let opened = &events[SETUP_EVENTS + 2];
     assert_eq!(opened.payload["agent_id"], id.as_str());
     assert_eq!(opened.payload["runtime_id"], RUNTIME);
     assert_eq!(
-        opened.correlation_id, events[1].correlation_id,
+        opened.correlation_id, events[SETUP_EVENTS].correlation_id,
         "the start's events share its correlation id"
     );
 
@@ -81,7 +131,7 @@ fn start_then_stop_moves_agent_and_session_through_their_states_in_order() {
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(runtime(&fixture).sessions()[0].stops(), 1);
     assert_eq!(
-        types_after(&fixture, 6),
+        types_after(&fixture, SETUP_EVENTS + 5),
         [
             "agent.state_changed",
             "agent.stopping",
@@ -90,24 +140,86 @@ fn start_then_stop_moves_agent_and_session_through_their_states_in_order() {
             "agent.stopped",
         ]
     );
+    assert_eq!(fixture.slots.in_use(), 0, "the slot went with the session");
 }
 
 #[test]
-fn start_and_stop_in_a_state_where_they_do_not_apply_are_state_conflicts() {
+fn a_duplicate_start_returns_the_current_agent_and_changes_nothing() {
     let (fixture, agent) = fixture_with_agent();
     let id = agent.agent_id();
+    let ready = fixture.api.start_agent(id).unwrap();
+    let published = fixture.bus.published().len();
 
-    let stop_created = fixture.api.stop_agent(id).unwrap_err();
-    fixture.api.start_agent(id).unwrap();
-    let start_ready = fixture.api.start_agent(id).unwrap_err();
-    fixture.api.stop_agent(id).unwrap();
-    let stop_stopped = fixture.api.stop_agent(id).unwrap_err();
+    let again = fixture.api.start_agent(id).unwrap();
 
-    for error in [stop_created, start_ready, stop_stopped] {
+    assert_eq!(again, ready);
+    assert_eq!(runtime(&fixture).sessions().len(), 1, "no second session");
+    assert_eq!(runtime(&fixture).running(), 1);
+    assert_eq!(fixture.slots.in_use(), 1);
+    assert_eq!(fixture.bus.published().len(), published, "nothing happened");
+}
+
+#[test]
+fn start_restart_and_stop_of_an_agent_that_is_stopping_each_follow_their_own_rule() {
+    let (fixture, agent) = fixture_with_agent();
+    stopping_agent(&fixture, &agent);
+    let published = fixture.bus.published().len();
+
+    let start = fixture.api.start_agent(agent.agent_id()).unwrap_err();
+    let restart = fixture.api.restart_agent(agent.agent_id()).unwrap_err();
+    let stop = fixture.api.stop_agent(agent.agent_id()).unwrap();
+
+    for error in [start, restart] {
         assert_eq!(error.code(), "agent.state_conflict");
         assert_eq!(error.category(), ErrorCategory::User);
+        assert!(error.message().contains("STOPPING"));
+        assert!(error.remediation().is_some());
     }
-    assert_eq!(runtime(&fixture).sessions().len(), 1, "no second session");
+    assert_eq!(
+        stop.state(),
+        AgentState::Stopping,
+        "the stop that owns it decides how it ends, not this one"
+    );
+    assert_eq!(state(&fixture, &agent), AgentState::Stopping);
+    assert_eq!(fixture.bus.published().len(), published);
+    assert!(runtime(&fixture).sessions().is_empty());
+}
+
+#[test]
+fn stopping_twice_is_harmless_and_so_is_stopping_an_agent_at_rest() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    let others = fixture_with_agents_in(&fixture, 3);
+    let [failed, crashed, stopped] = [&others[0], &others[1], &others[2]];
+    runtime(&fixture).set_start(FakeStart::FailToLaunch);
+    fixture.api.start_agent(failed.agent_id()).unwrap_err();
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(crashed.agent_id()).unwrap();
+    runtime(&fixture).sessions()[0].exit_by_itself(1);
+    fixture.api.start_agent(stopped.agent_id()).unwrap();
+    fixture.api.stop_agent(stopped.agent_id()).unwrap();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.stop_agent(id).unwrap();
+    let published = fixture.bus.published().len();
+
+    for (at_rest, expected) in [
+        (&agent, AgentState::Stopped),
+        (failed, AgentState::Failed),
+        (crashed, AgentState::Crashed),
+        (stopped, AgentState::Stopped),
+    ] {
+        let again = fixture.api.stop_agent(at_rest.agent_id()).unwrap();
+        assert_eq!(again.state(), expected);
+    }
+    let created = fixture_with_agents_in(&fixture, 1).remove(0);
+    let untouched = fixture.api.stop_agent(created.agent_id()).unwrap();
+
+    assert_eq!(untouched, created);
+    assert_eq!(
+        fixture.bus.published().len(),
+        published + 1,
+        "only agent.created"
+    );
     assert_eq!(runtime(&fixture).running(), 0);
 }
 
@@ -170,12 +282,66 @@ fn a_stop_during_the_startup_ends_it_and_the_start_reports_the_conflict() {
 }
 
 #[test]
-fn concurrent_starts_open_exactly_one_session() {
+fn an_exit_right_after_the_handshake_fails_the_start_instead_of_leaving_a_ready_agent_without_runtime()
+ {
     let (fixture, agent) = fixture_with_agent();
-    let barrier = Barrier::new(2);
+    runtime(&fixture).set_start(FakeStart::ExitAfterReady);
+
+    let error = fixture.api.start_agent(agent.agent_id()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.exited_unexpectedly");
+    let failed = fixture.api.get_agent(agent.agent_id()).unwrap();
+    assert_eq!(failed.state(), AgentState::Failed);
+    assert_eq!(
+        failed.last_failure().unwrap().code(),
+        "runtime.exited_unexpectedly"
+    );
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+    assert!(!types_after(&fixture, 0).contains(&"session.opened"));
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+}
+
+/// A restart cuts a hanging start short and starts again at once. The failure
+/// of the start it cut short is fenced by that start's session, so it never
+/// reaches the new one: READY, one process, one slot. Repeated because the
+/// two threads race.
+#[test]
+fn a_restart_during_a_start_is_never_overwritten_by_the_start_it_cut_short() {
+    for _ in 0..300 {
+        let (fixture, agent) = fixture_with_agent();
+        let id = agent.agent_id();
+        runtime(&fixture).set_start(FakeStart::Hang);
+
+        thread::scope(|scope| {
+            let start = scope.spawn(|| fixture.api.start_agent(id));
+            while runtime(&fixture).sessions().is_empty() {
+                thread::yield_now();
+            }
+            runtime(&fixture).set_start(FakeStart::Ready);
+
+            let restarted = fixture.api.restart_agent(id).unwrap();
+
+            assert_eq!(restarted.state(), AgentState::Ready);
+            let cut_short = start.join().unwrap().unwrap_err();
+            assert_eq!(cut_short.code(), "agent.state_conflict");
+        });
+        assert_eq!(state(&fixture, &agent), AgentState::Ready);
+        assert_eq!(runtime(&fixture).running(), 1);
+        assert_eq!(fixture.slots.in_use(), 1);
+    }
+}
+
+#[test]
+fn concurrent_starts_of_one_agent_open_one_session_and_succeed_even_at_the_limit() {
+    const THREADS: usize = 16;
+    let (fixture, mut agents) = fixture_with_agents(Fixture::with_limit(1), 1);
+    let agent = agents.remove(0);
+    let barrier = Barrier::new(THREADS);
 
     let results: Vec<_> = thread::scope(|scope| {
-        let starts: Vec<_> = (0..2)
+        let starts: Vec<_> = (0..THREADS)
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
@@ -189,11 +355,140 @@ fn concurrent_starts_open_exactly_one_session() {
             .collect()
     });
 
-    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
-    let refused = results.into_iter().find_map(Result::err).unwrap();
-    assert_eq!(refused.code(), "agent.state_conflict");
+    for result in results {
+        let started = result.expect("a duplicate start is not an error, nor a limit refusal");
+        assert!(matches!(
+            started.state(),
+            AgentState::Starting | AgentState::Ready
+        ));
+    }
     assert_eq!(runtime(&fixture).sessions().len(), 1);
+    assert_eq!(runtime(&fixture).running(), 1);
+    assert_eq!(fixture.slots.in_use(), 1);
     assert_eq!(state(&fixture, &agent), AgentState::Ready);
+}
+
+#[test]
+fn concurrent_stops_end_the_agent_once_and_none_is_an_error() {
+    const THREADS: usize = 8;
+    let (fixture, agent) = fixture_with_agent();
+    runtime(&fixture).set_stop_delay(Duration::from_millis(100));
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let published = fixture.bus.published().len();
+    let barrier = Barrier::new(THREADS);
+
+    let results: Vec<_> = thread::scope(|scope| {
+        let stops: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    fixture.api.stop_agent(agent.agent_id())
+                })
+            })
+            .collect();
+        stops.into_iter().map(|stop| stop.join().unwrap()).collect()
+    });
+
+    for result in results {
+        let stopped = result.expect("a stop never fails because another one is running");
+        assert!(matches!(
+            stopped.state(),
+            AgentState::Stopping | AgentState::Stopped
+        ));
+    }
+    assert_eq!(state(&fixture, &agent), AgentState::Stopped);
+    assert_eq!(runtime(&fixture).sessions()[0].stops(), 1);
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+    let stopped_events = types_after(&fixture, published)
+        .into_iter()
+        .filter(|event_type| *event_type == "agent.stopped")
+        .count();
+    assert_eq!(stopped_events, 1, "one stop decided the end");
+}
+
+#[test]
+fn a_restart_keeps_the_identity_and_config_and_opens_a_new_session_and_process() {
+    let fixture = Fixture::new();
+    let project = fixture.api.create_project("Cortex", &fixture.root).unwrap();
+    let agent = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Coder".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: RUNTIME.to_owned(),
+            config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
+            interaction: InteractionMode::Structured,
+        })
+        .unwrap();
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let published = fixture.bus.published().len();
+
+    let restarted = fixture.api.restart_agent(agent.agent_id()).unwrap();
+
+    assert_eq!(restarted.state(), AgentState::Ready);
+    assert_eq!(restarted.agent_id(), agent.agent_id());
+    assert_eq!(restarted.config(), agent.config());
+    let sessions = runtime(&fixture).sessions();
+    assert_eq!(sessions.len(), 2);
+    assert!(!sessions[0].is_running());
+    assert!(sessions[1].is_running());
+    assert_ne!(sessions[0].process_id(), sessions[1].process_id());
+    let events = fixture.bus.published();
+    let opened: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type == "session.opened")
+        .map(|event| event.payload["session_id"].clone())
+        .collect();
+    assert_eq!(opened.len(), 2);
+    assert_ne!(opened[0], opened[1], "a new Session");
+    let restart_events = &events[published..];
+    let correlations: std::collections::HashSet<_> = restart_events
+        .iter()
+        .map(|event| event.correlation_id.as_str())
+        .collect();
+    assert_eq!(correlations.len(), 1, "one use case, one correlation id");
+    let reasons: Vec<_> = restart_events
+        .iter()
+        .filter(|event| event.event_type == "agent.state_changed")
+        .map(|event| event.payload["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "restart requested",
+            "stopped",
+            "restart requested",
+            "runtime ready"
+        ]
+    );
+    assert_eq!(fixture.slots.in_use(), 1);
+}
+
+#[test]
+fn a_restart_starts_an_agent_that_is_at_rest() {
+    let (fixture, agents) = fixture_with_agents(Fixture::new(), 4);
+    let [created, failed, crashed, stopped] = [&agents[0], &agents[1], &agents[2], &agents[3]];
+    runtime(&fixture).set_start(FakeStart::FailToLaunch);
+    fixture.api.start_agent(failed.agent_id()).unwrap_err();
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(crashed.agent_id()).unwrap();
+    runtime(&fixture).sessions()[0].exit_by_itself(1);
+    fixture.api.start_agent(stopped.agent_id()).unwrap();
+    fixture.api.stop_agent(stopped.agent_id()).unwrap();
+
+    for at_rest in [created, failed, crashed, stopped] {
+        let restarted = fixture.api.restart_agent(at_rest.agent_id()).unwrap();
+
+        assert_eq!(
+            restarted.state(),
+            AgentState::Ready,
+            "{}",
+            at_rest.agent_id()
+        );
+        assert_eq!(restarted.last_failure(), None);
+    }
+    assert_eq!(runtime(&fixture).running(), 4);
 }
 
 #[test]
@@ -283,6 +578,7 @@ fn the_shutdown_stops_every_running_agent_and_opens_no_session_after() {
             project_id,
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
         })
         .unwrap();
     fixture.api.start_agent(first.agent_id()).unwrap();
@@ -295,6 +591,7 @@ fn the_shutdown_stops_every_running_agent_and_opens_no_session_after() {
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(state(&fixture, &first), AgentState::Stopped);
     assert_eq!(state(&fixture, &second), AgentState::Stopped);
+    assert_eq!(fixture.slots.in_use(), 0, "every slot was released");
     let late = fixture.api.start_agent(first.agent_id()).unwrap_err();
     assert_eq!(late.code(), "core.not_ready");
     assert_eq!(
@@ -302,4 +599,185 @@ fn the_shutdown_stops_every_running_agent_and_opens_no_session_after() {
         AgentState::Stopped,
         "a refused start changes nothing"
     );
+    assert_eq!(
+        runtime(&fixture).sessions().len(),
+        2,
+        "no session opened after"
+    );
+}
+
+/// N agents take about one grace period, not N: the blocking stops run in
+/// parallel.
+#[test]
+fn the_shutdown_stops_run_in_parallel() {
+    const STOP: Duration = Duration::from_millis(300);
+    let (fixture, agents) = fixture_with_agents(Fixture::new(), 3);
+    runtime(&fixture).set_stop_delay(STOP);
+    for agent in &agents {
+        fixture.api.start_agent(agent.agent_id()).unwrap();
+    }
+
+    let started = Instant::now();
+    fixture.api.stop_running_agents(&correlation());
+    let elapsed = started.elapsed();
+
+    assert!(elapsed >= STOP, "every stop ran: {elapsed:?}");
+    assert!(
+        elapsed < STOP * 5 / 2,
+        "{elapsed:?} is not clearly below the sum of the three stops"
+    );
+    for agent in &agents {
+        assert_eq!(state(&fixture, agent), AgentState::Stopped);
+    }
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+}
+
+#[test]
+fn a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    runtime(&fixture).set_start(FakeStart::Hang);
+
+    thread::scope(|scope| {
+        let start = scope.spawn(|| fixture.api.start_agent(id));
+        while runtime(&fixture).sessions().is_empty() {
+            thread::yield_now();
+        }
+
+        fixture.api.stop_running_agents(&correlation());
+
+        let error = start.join().unwrap().unwrap_err();
+        assert_eq!(error.code(), "agent.state_conflict");
+    });
+    assert_eq!(state(&fixture, &agent), AgentState::Stopped);
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+}
+
+#[test]
+fn concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched() {
+    const LIMIT: usize = 2;
+    const AGENTS: usize = 8;
+    let (fixture, agents) = fixture_with_agents(Fixture::with_limit(LIMIT), AGENTS);
+    let barrier = Barrier::new(AGENTS);
+
+    let results: Vec<_> = thread::scope(|scope| {
+        let starts: Vec<_> = agents
+            .iter()
+            .map(|agent| {
+                let (api, barrier) = (&fixture.api, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    api.start_agent(agent.agent_id())
+                })
+            })
+            .collect();
+        starts
+            .into_iter()
+            .map(|start| start.join().unwrap())
+            .collect()
+    });
+
+    let (started, refused): (Vec<_>, Vec<_>) = agents
+        .iter()
+        .zip(results)
+        .partition(|(_, result)| result.is_ok());
+    assert_eq!(started.len(), LIMIT);
+    assert_eq!(refused.len(), AGENTS - LIMIT);
+    for (agent, result) in &refused {
+        let error = result.as_ref().unwrap_err();
+        assert_eq!(error.code(), "resource.limit_reached");
+        assert_eq!(error.category(), ErrorCategory::User);
+        assert!(
+            error
+                .remediation()
+                .unwrap()
+                .contains("resources.max_active_processes")
+        );
+        assert_eq!(
+            &fixture.api.get_agent(agent.agent_id()).unwrap(),
+            *agent,
+            "a refused start leaves the agent as it was"
+        );
+    }
+    for (agent, _) in &started {
+        assert_eq!(state(&fixture, agent), AgentState::Ready);
+    }
+    assert_eq!(runtime(&fixture).sessions().len(), LIMIT);
+    assert!(runtime(&fixture).peak_running() <= LIMIT);
+    assert_eq!(fixture.slots.in_use(), LIMIT);
+    let starting = types_after(&fixture, 0)
+        .into_iter()
+        .filter(|event_type| *event_type == "agent.starting")
+        .count();
+    assert_eq!(starting, LIMIT, "a refused agent publishes nothing");
+}
+
+/// The slot belongs to the Session: it is freed by a stop, by a crash, by
+/// every failure of a start and by a restart, which then takes it again.
+#[test]
+fn every_way_a_session_ends_frees_its_slot_for_the_next_start() {
+    let (fixture, agents) = fixture_with_agents(Fixture::with_limit(1), 2);
+    let [first, second] = [&agents[0], &agents[1]];
+    let refused =
+        |fixture: &Fixture, agent: &Agent| fixture.api.start_agent(agent.agent_id()).unwrap_err();
+    fixture.api.start_agent(first.agent_id()).unwrap();
+    assert_eq!(refused(&fixture, second).code(), "resource.limit_reached");
+
+    fixture.api.stop_agent(first.agent_id()).unwrap();
+    assert_eq!(fixture.slots.in_use(), 0, "a stop frees the slot");
+    fixture.api.start_agent(second.agent_id()).unwrap();
+    assert_eq!(refused(&fixture, first).code(), "resource.limit_reached");
+
+    runtime(&fixture).sessions()[1].exit_by_itself(1);
+    assert_eq!(state(&fixture, second), AgentState::Crashed);
+    assert_eq!(fixture.slots.in_use(), 0, "a crash frees the slot");
+
+    for (start, code) in [
+        (FakeStart::FailToLaunch, "runtime.not_installed"),
+        (FakeStart::ExitDuringStartup, "runtime.start_failed"),
+    ] {
+        runtime(&fixture).set_start(start);
+        assert_eq!(refused(&fixture, first).code(), code);
+        assert_eq!(fixture.slots.in_use(), 0, "{start:?} frees the slot");
+    }
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(first.agent_id()).unwrap();
+    assert_eq!(fixture.slots.in_use(), 1);
+
+    let restarted = fixture.api.restart_agent(first.agent_id()).unwrap();
+    assert_eq!(restarted.state(), AgentState::Ready);
+    assert_eq!(fixture.slots.in_use(), 1, "a restart works at the limit");
+    assert_eq!(runtime(&fixture).running(), 1);
+}
+
+#[test]
+fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining() {
+    let (fixture, agent) = fixture_with_agent();
+    let snapshot = ProcessSnapshot {
+        process_id: ProcessId::from_string("process-1"),
+        pid: 4242,
+        parent_pid: 100,
+        command: "claude.exe -p".to_owned(),
+        owner: ProcessOwner {
+            session_id: SessionId::from_string("session-1"),
+            agent_id: agent.agent_id().clone(),
+        },
+        state: ProcessState::Running,
+        started_at: Timestamp::from_unix_millis(1_000),
+    };
+    fixture.processes.set_processes(vec![snapshot.clone()]);
+
+    assert_eq!(
+        fixture.api.list_processes().unwrap(),
+        std::slice::from_ref(&snapshot)
+    );
+
+    let draining = CorrelationId::generate(&cortex_domain::testing::SequentialIds::new("down"));
+    fixture
+        .api
+        .advance_lifecycle(cortex_domain::lifecycle::CorePhase::Draining, &draining)
+        .unwrap();
+    assert_eq!(fixture.api.list_processes().unwrap(), [snapshot]);
 }

@@ -5,32 +5,41 @@ use std::error::Error as _;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::ids::CorrelationId;
+use cortex_domain::event::event_types;
+use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
     ProjectRepository, RuntimeRegistryPort,
 };
 use cortex_domain::session::SessionRegistry;
+use serde_json::{Value, json};
 
 mod agent;
 #[cfg(test)]
 mod fixture;
 mod project;
+mod recovery;
 mod runtime;
+mod terminal;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
-pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure};
+pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
-pub use cortex_domain::ids::{AgentId, ProjectId};
+pub use cortex_domain::ids::{AgentId, ProcessId, ProjectId, SessionId};
 pub use cortex_domain::lifecycle::AgentState;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
-pub use cortex_domain::process::OutputStream;
+pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
+pub use cortex_domain::time::Timestamp;
+pub use recovery::RecoveryReport;
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
+/// Source of the `core.*` events published by the lifecycle.
+const CORE_SOURCE: &str = "Core";
 
 /// Whether a use case changes persisted state; only those wait for `READY`.
 #[derive(Clone, Copy)]
@@ -49,6 +58,8 @@ pub struct ApiDependencies {
     pub agents: Arc<AgentManager>,
     pub sessions: Arc<SessionRegistry>,
     pub runtimes: Arc<dyn RuntimeRegistryPort>,
+    /// The Process Manager the runtime adapters launch through.
+    pub processes: Arc<dyn ProcessPort>,
     pub events: Arc<dyn EventBusPort>,
 }
 
@@ -66,6 +77,7 @@ pub struct CortexApi {
     agents: Arc<AgentManager>,
     sessions: Arc<SessionRegistry>,
     runtimes: Arc<dyn RuntimeRegistryPort>,
+    processes: Arc<dyn ProcessPort>,
     events: Arc<dyn EventBusPort>,
 }
 
@@ -86,6 +98,7 @@ impl CortexApi {
             agents: deps.agents,
             sessions: deps.sessions,
             runtimes: deps.runtimes,
+            processes: deps.processes,
             events: deps.events,
         }
     }
@@ -94,8 +107,9 @@ impl CortexApi {
         self.admission().phase
     }
 
-    /// Moves the Core lifecycle to `next` and logs the transition. An invalid
-    /// transition is rejected and leaves the phase unchanged.
+    /// Moves the Core lifecycle to `next`, logs the transition and publishes
+    /// `core.ready` or `core.shutdown_started` for the phases they announce.
+    /// An invalid transition is rejected and leaves the phase unchanged.
     ///
     /// `DRAINING → STOPPED` first waits for every use case already admitted,
     /// so none of them runs after the composition root releases the data
@@ -127,6 +141,22 @@ impl CortexApi {
             .field("from", previous.as_str())
             .field("to", next.as_str()),
         );
+        // Subscribers run on this thread and may call the API, which takes
+        // the admission lock.
+        drop(admission);
+        let announced = match next {
+            CorePhase::Ready => Some(event_types::CORE_READY),
+            CorePhase::Draining => Some(event_types::CORE_SHUTDOWN_STARTED),
+            CorePhase::Starting | CorePhase::Stopped => None,
+        };
+        if let Some(event_type) = announced {
+            self.publish(
+                event_type,
+                CORE_SOURCE,
+                correlation_id,
+                json!({ "from": previous.as_str(), "to": next.as_str() }),
+            );
+        }
         Ok(())
     }
 
@@ -177,6 +207,23 @@ impl CortexApi {
         }
         admission.in_flight += 1;
         Ok((InFlight(self), admission.phase))
+    }
+
+    fn publish(
+        &self,
+        event_type: &'static str,
+        source: &'static str,
+        correlation_id: &CorrelationId,
+        payload: Value,
+    ) {
+        self.events.publish(Event {
+            event_id: EventId::generate(self.ids.as_ref()),
+            event_type,
+            timestamp: self.clock.now(),
+            source,
+            correlation_id: correlation_id.clone(),
+            payload,
+        });
     }
 
     fn log_failure(&self, operation: &'static str, error: &CortexError) {
@@ -247,7 +294,7 @@ fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError {
 fn phase_event(phase: CorePhase) -> &'static str {
     match phase {
         CorePhase::Starting => "core.starting",
-        CorePhase::Ready => "core.ready",
+        CorePhase::Ready => event_types::CORE_READY,
         CorePhase::Draining => "core.draining",
         CorePhase::Stopped => "core.stopped",
     }
@@ -309,6 +356,52 @@ mod tests {
                 ("from", LogValue::from("STARTING")),
                 ("to", LogValue::from("READY")),
             ]
+        );
+    }
+
+    /// A subscriber of these events may call the API, so they are published
+    /// outside the admission lock, after the phase changed.
+    #[test]
+    fn announces_ready_and_the_start_of_the_shutdown_on_the_event_bus() {
+        let Fixture { api, bus, .. } = Fixture::starting();
+        let startup = CorrelationId::generate(&FixedId("startup"));
+        let shutdown = CorrelationId::generate(&FixedId("shutdown"));
+
+        api.advance_lifecycle(CorePhase::Ready, &startup).unwrap();
+        api.advance_lifecycle(CorePhase::Draining, &shutdown)
+            .unwrap();
+        api.advance_lifecycle(CorePhase::Stopped, &shutdown)
+            .unwrap();
+
+        let events = bus.published();
+        let announced: Vec<_> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.event_type,
+                    event.source,
+                    event.correlation_id.as_str().to_owned(),
+                    event.payload.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            announced,
+            [
+                (
+                    "core.ready",
+                    "Core",
+                    "startup".to_owned(),
+                    json!({"from": "STARTING", "to": "READY"})
+                ),
+                (
+                    "core.shutdown_started",
+                    "Core",
+                    "shutdown".to_owned(),
+                    json!({"from": "READY", "to": "DRAINING"})
+                ),
+            ],
+            "the catalog has no event for STOPPED"
         );
     }
 
@@ -401,6 +494,7 @@ mod tests {
                     project_id: project.project_id().clone(),
                     runtime_id: RuntimeId::parse(RUNTIME, &correlation_id).unwrap(),
                     config: AgentConfig::default(),
+                    interaction: InteractionMode::Structured,
                 },
                 &correlation_id,
             )
@@ -438,6 +532,7 @@ mod tests {
                             project_id: project.project_id().clone(),
                             runtime_id: RUNTIME.to_owned(),
                             config: BTreeMap::new(),
+                            interaction: InteractionMode::Structured,
                         })
                         .map(drop),
                 ),
@@ -450,6 +545,7 @@ mod tests {
                             UpdateAgentRequest {
                                 display_name: Some("Renamed".to_owned()),
                                 config: None,
+                                interaction: None,
                             },
                         )
                         .map(drop),

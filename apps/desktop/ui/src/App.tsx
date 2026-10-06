@@ -6,6 +6,7 @@ import type { CoreStatusDto, ErrorDto } from "./api/types";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
+import { ProcessesProvider } from "./state/ProcessesProvider";
 
 const STATUS_POLL_MS = 500;
 
@@ -60,7 +61,9 @@ export function App({ client }: { client: CortexClient }) {
     <>
       {gate.kind === "ready" ? (
         <AgentsProvider client={client}>
-          <Shell core={gate.status} />
+          <ProcessesProvider client={client}>
+            <Shell core={gate.status} />
+          </ProcessesProvider>
         </AgentsProvider>
       ) : null}
       <Loader state={loader} />

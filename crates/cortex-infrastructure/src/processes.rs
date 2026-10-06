@@ -7,9 +7,24 @@
 //! Each process has three threads: one reader per output stream, read
 //! continuously so a full pipe never blocks the child (§47.7), and a waiter
 //! that observes the exit, ends what is left of the tree, and reports.
+//!
+//! A process is connected either by pipes (`ProcessIo::Pipes`: stdin, stdout
+//! and stderr, read by lines) or to a Windows pseudoconsole
+//! (`ProcessIo::PseudoConsole`, ADR 0006): then it sees a real terminal, one
+//! reader thread forwards the console's raw output in chunks, and the
+//! cooperative stop is closing the console. Both are created suspended, put in
+//! their job, recorded and resumed the same way, and share the waiter, so the
+//! guarantees above hold for both.
+//!
+//! Between joining its job and running, every process gets a record in
+//! `processes.json` (identity: PID, OS creation time, executable), removed by
+//! its waiter once the tree is gone. After a crash of Cortex the records are
+//! what boot recovery uses to end the survivors safely (`orphans.rs`).
 
+use std::collections::HashMap;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -20,15 +35,29 @@ use cortex_domain::event::{Event, event_types};
 use cortex_domain::ids::{CorrelationId, EventId, ProcessId};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, IdPort, LogLevel, LogPort, LogRecord, ProcessHandle, ProcessObserver,
-    ProcessPort,
+    ProcessPort, StoragePort,
 };
-use cortex_domain::process::{OutputStream, ProcessExit, ProcessOwner, ProcessSpec, ProcessState};
-use serde_json::json;
+use cortex_domain::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSnapshot,
+    ProcessSpec, ProcessState,
+};
+use cortex_domain::terminal::TerminalSize;
+use cortex_domain::time::Timestamp;
+use serde_json::{Value, json};
+
+use crate::orphans::{self, PROCESSES_RECORD, ProcessRecord, Survivor};
+use crate::pty;
+use crate::repositories::Collection;
+use crate::storage::CORRUPT_RECORD;
 
 const MODULE: &str = "infrastructure.processes";
 const SOURCE: &str = "ProcessManager";
 /// Bytes kept of one output line; the rest of the line is discarded.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// The most bytes of terminal output delivered to the observer at once.
+const TERMINAL_CHUNK_BYTES: usize = 16 * 1024;
+/// Characters kept of the command line a process is listed with.
+const MAX_COMMAND_CHARS: usize = 200;
 /// Exit code given to the processes of a tree ended by Cortex.
 const KILLED_EXIT_CODE: u32 = 1;
 /// How long ending a tree may take before it is reported as failed.
@@ -43,6 +72,11 @@ pub struct LocalProcesses {
     ids: Arc<dyn IdPort>,
     clock: Arc<dyn ClockPort>,
     log: Arc<dyn LogPort>,
+    /// One record per process whose tree has not ended; see `orphans.rs`.
+    records: Arc<Collection<ProcessRecord>>,
+    /// The processes that are alive, for `processes()`; each one is removed
+    /// by its waiter when it is done.
+    live: Arc<Mutex<HashMap<ProcessId, Arc<Shared>>>>,
 }
 
 impl LocalProcesses {
@@ -51,12 +85,17 @@ impl LocalProcesses {
         ids: Arc<dyn IdPort>,
         clock: Arc<dyn ClockPort>,
         log: Arc<dyn LogPort>,
+        storage: Arc<dyn StoragePort>,
     ) -> Self {
         Self {
             events,
             ids,
             clock,
             log,
+            records: Arc::new(Collection::new(storage, PROCESSES_RECORD, |record| {
+                record.process_id.as_str()
+            })),
+            live: Arc::default(),
         }
     }
 
@@ -76,6 +115,10 @@ impl LocalProcesses {
         if let Some(code) = exit.and_then(|exit| exit.exit_code) {
             payload["exit_code"] = json!(code);
         }
+        self.emit(event_type, payload, correlation_id);
+    }
+
+    fn emit(&self, event_type: &'static str, payload: Value, correlation_id: &CorrelationId) {
         self.events.publish(Event {
             event_id: EventId::generate(self.ids.as_ref()),
             event_type,
@@ -84,6 +127,28 @@ impl LocalProcesses {
             correlation_id: correlation_id.clone(),
             payload,
         });
+    }
+
+    /// Removes the record of a process whose tree is gone. One left behind is
+    /// harmless, because recovery validates identity before touching anything.
+    fn forget_record(&self, process: &Shared, correlation_id: &CorrelationId) {
+        let removed = self.records.modify(correlation_id, |records| {
+            records.retain(|record| record.process_id != process.process_id);
+            Ok(())
+        });
+        if let Err(error) = removed {
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "process.record_not_removed",
+                    correlation_id,
+                )
+                .field("process_id", process.process_id.as_str())
+                .field("pid", process.pid)
+                .field("reason", error.message().to_owned()),
+            );
+        }
     }
 }
 
@@ -94,42 +159,119 @@ impl ProcessPort for LocalProcesses {
         observer: Arc<dyn ProcessObserver>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
-        let mut state = ProcessState::Created;
         let job = job::Job::new().map_err(|error| job_failed(&spec, error, correlation_id))?;
-        let mut command = Command::new(&spec.executable);
-        command
-            .args(&spec.args)
-            .current_dir(&spec.working_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        job::create_suspended(&mut command);
-        state = advance(state, ProcessState::Starting);
-        let mut child = command
-            .spawn()
-            .map_err(|error| spawn_failed(&spec, error, correlation_id))?;
-        if let Err(error) = job.adopt(&child) {
-            discard(&mut child);
-            return Err(job_failed(&spec, error, correlation_id));
-        }
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            discard(&mut child);
-            return Err(job_failed(
-                &spec,
-                io::Error::other("stdio was not piped"),
-                correlation_id,
-            ));
+        let launched = match spec.io {
+            ProcessIo::Pipes => launch_piped(&spec, &job, correlation_id)?,
+            ProcessIo::PseudoConsole(size) => launch_in_console(&spec, size, &job, correlation_id)?,
         };
+        self.run(&spec, launched, job, observer, correlation_id)
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        let mut snapshots: Vec<_> = lock(&self.live)
+            .values()
+            .map(|process| process.snapshot())
+            .collect();
+        snapshots.sort_by_key(|snapshot| (snapshot.started_at, snapshot.pid));
+        snapshots
+    }
+
+    fn reconcile_orphans(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        let records = self
+            .records
+            .load(correlation_id)
+            .map_err(|error| unreadable_records(error, correlation_id))?;
+        let mut outcome = OrphanReconciliation::default();
+        let mut unresolved = Vec::new();
+        for record in records {
+            let report = |event: &'static str, level: LogLevel| {
+                LogRecord::new(level, MODULE, event, correlation_id)
+                    .field("process_id", record.process_id.as_str())
+                    .field("agent_id", record.agent_id.as_str())
+                    .field("pid", record.pid)
+            };
+            match orphans::end_survivor(&record, KILL_TIMEOUT) {
+                Ok(Survivor::Terminated) => {
+                    outcome.terminated += 1;
+                    self.emit(
+                        event_types::PROCESS_ORPHAN_DETECTED,
+                        json!({
+                            "process_id": record.process_id.as_str(),
+                            "pid": record.pid,
+                            "agent_id": record.agent_id.as_str(),
+                            "session_id": record.session_id.as_str(),
+                        }),
+                        correlation_id,
+                    );
+                    self.log
+                        .log(report("process.orphan_terminated", LogLevel::Warn));
+                }
+                Ok(reason @ (Survivor::Gone | Survivor::Reused)) => {
+                    outcome.dropped += 1;
+                    self.log
+                        .log(report("process.record_dropped", LogLevel::Info).field(
+                            "reason",
+                            if reason == Survivor::Gone {
+                                "the process is gone"
+                            } else {
+                                "the pid belongs to another program"
+                            },
+                        ));
+                }
+                // Kept: the next boot tries again, and Cortex still starts.
+                Err(error) => {
+                    self.log.log(
+                        report("process.orphan_not_ended", LogLevel::Error)
+                            .field("reason", error.to_string()),
+                    );
+                    unresolved.push(record);
+                }
+            }
+        }
+        self.records.modify(correlation_id, |records| {
+            *records = unresolved;
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+}
+
+impl LocalProcesses {
+    /// What follows the creation of a process, suspended and in its job, the
+    /// same for both kinds of I/O: records it, lets it run, starts the threads
+    /// that read and watch it and announces it. A failure ends the process.
+    fn run(
+        &self,
+        spec: &ProcessSpec,
+        launched: Launched,
+        job: job::Job,
+        observer: Arc<dyn ProcessObserver>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        let Launched {
+            mut main,
+            identity,
+            input,
+            streams,
+            console,
+        } = launched;
         let process = Arc::new(Shared {
             process_id: ProcessId::generate(self.ids.as_ref()),
-            pid: child.id(),
+            pid: main.pid(),
             owner: spec.owner.clone(),
+            command: command_line(spec),
+            started_at: self.clock.now(),
             job,
-            stdin: Mutex::new(Some(stdin)),
+            stdin: Mutex::new(Some(input)),
+            console,
             tracking: Mutex::new(Tracking {
-                state: advance(state, ProcessState::Running),
+                state: advance(
+                    advance(ProcessState::Created, ProcessState::Starting),
+                    ProcessState::Running,
+                ),
                 stop: None,
                 forced: false,
                 main_exited: false,
@@ -139,10 +281,42 @@ impl ProcessPort for LocalProcesses {
             exited: Condvar::new(),
             waiter: OnceLock::new(),
         });
-        let readers = [
-            spawn_reader(&process, stdout, OutputStream::Stdout, &observer),
-            spawn_reader(&process, stderr, OutputStream::Stderr, &observer),
-        ];
+        // Intent before effect: the record exists before the process runs, so
+        // a crash of Cortex from here on leaves what recovery needs. The
+        // suspended process is alone in its job: ending it leaves nothing.
+        let record = ProcessRecord {
+            process_id: process.process_id.clone(),
+            session_id: process.owner.session_id.clone(),
+            agent_id: process.owner.agent_id.clone(),
+            pid: process.pid,
+            os_created: identity.os_created,
+            executable: identity.executable,
+            started_at: process.started_at,
+        };
+        if let Err(error) = self.records.modify(correlation_id, |records| {
+            records.push(record);
+            Ok(())
+        }) {
+            main.discard();
+            return Err(record_failed(spec, error, correlation_id));
+        }
+        if let Err(error) = main.resume() {
+            main.discard();
+            self.forget_record(&process, correlation_id);
+            return Err(job_failed(spec, error, correlation_id));
+        }
+        lock(&self.live).insert(process.process_id.clone(), Arc::clone(&process));
+        let readers = match streams {
+            Streams::Pipes { stdout, stderr } => [
+                spawn_reader(&process, stdout, OutputStream::Stdout, &observer),
+                spawn_reader(&process, stderr, OutputStream::Stderr, &observer),
+            ]
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>(),
+            Streams::Console(output) => {
+                spawn_terminal_reader(&process, output, &observer).map(|reader| vec![reader])
+            }
+        };
         let waiter = Waiter {
             manager: self.clone_parts(),
             process: Arc::clone(&process),
@@ -152,34 +326,37 @@ impl ProcessPort for LocalProcesses {
         // The waiter reports the exit only after `process.started` is out.
         let (announced, started) = mpsc::channel();
         let waiter_started = match readers {
-            [Ok(stdout_reader), Ok(stderr_reader)] => thread::Builder::new()
+            Ok(readers) => thread::Builder::new()
                 .name(format!("process-wait-{}", process.pid))
-                .spawn(move || waiter.run(child, [stdout_reader, stderr_reader], &started))
+                .spawn(move || waiter.run(main, readers, &started))
                 .map(drop),
-            [stdout_reader, stderr_reader] => {
+            Err(error) => {
                 // Without its readers the process could block on a full pipe.
-                discard(&mut child);
-                drop((stdout_reader, stderr_reader));
-                Err(io::Error::other("an output reader thread could not start"))
+                main.discard();
+                Err(io::Error::other(format!(
+                    "an output reader thread could not start: {error}"
+                )))
             }
         };
         if let Err(error) = waiter_started {
             let _ = process.job.terminate(KILLED_EXIT_CODE);
-            return Err(job_failed(&spec, error, correlation_id));
+            lock(&self.live).remove(&process.process_id);
+            self.forget_record(&process, correlation_id);
+            return Err(job_failed(spec, error, correlation_id));
         }
         self.publish(event_types::PROCESS_STARTED, &process, None, correlation_id);
         let _ = announced.send(());
         Ok(Box::new(LocalProcess(process)))
     }
-}
 
-impl LocalProcesses {
     fn clone_parts(&self) -> Self {
         Self {
             events: Arc::clone(&self.events),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             log: Arc::clone(&self.log),
+            records: Arc::clone(&self.records),
+            live: Arc::clone(&self.live),
         }
     }
 }
@@ -189,9 +366,15 @@ struct Shared {
     process_id: ProcessId,
     pid: u32,
     owner: ProcessOwner,
+    /// Executable file name and arguments, bounded.
+    command: String,
+    started_at: Timestamp,
     job: job::Job,
-    /// Taken (closed) by `stop`.
-    stdin: Mutex<Option<ChildStdin>>,
+    /// What the process reads: its stdin, or the input of its pseudoconsole.
+    /// Taken (closed) by the cooperative stop of a pipes process.
+    stdin: Mutex<Option<Box<dyn Write + Send>>>,
+    /// The pseudoconsole of a terminal process.
+    console: Option<pty::Console>,
     tracking: Mutex<Tracking>,
     /// Notified once `tracking.exit` is set.
     exited: Condvar,
@@ -216,6 +399,18 @@ struct Tracking {
 impl Shared {
     fn tracking(&self) -> MutexGuard<'_, Tracking> {
         lock(&self.tracking)
+    }
+
+    fn snapshot(&self) -> ProcessSnapshot {
+        ProcessSnapshot {
+            process_id: self.process_id.clone(),
+            pid: self.pid,
+            parent_pid: std::process::id(),
+            command: self.command.clone(),
+            owner: self.owner.clone(),
+            state: self.tracking().state,
+            started_at: self.started_at,
+        }
     }
 
     fn wait_exit(&self, timeout: Duration) -> Option<ProcessExit> {
@@ -255,6 +450,28 @@ impl Shared {
             }
         }
     }
+
+    /// The cooperative stop request: closing stdin for pipes; for a terminal,
+    /// closing its pseudoconsole, which tells the process that its console is
+    /// closing. That close may block until the output is drained, and the
+    /// process may ignore it, so it runs on a thread of its own and the grace
+    /// period still bounds the stop. The output keeps being read meanwhile.
+    fn request_exit(self: &Arc<Self>, deadline: Instant) {
+        if self.console.is_none() {
+            return self.close_stdin(deadline);
+        }
+        let process = Arc::clone(self);
+        // A thread that cannot start leaves the forced end to the stop.
+        let _ = thread::Builder::new()
+            .name(format!("process-close-{}", self.pid))
+            .spawn(move || process.close_console());
+    }
+
+    fn close_console(&self) {
+        if let Some(console) = &self.console {
+            console.close();
+        }
+    }
 }
 
 /// The owner's handle.
@@ -289,6 +506,37 @@ impl ProcessHandle for LocalProcess {
         })
     }
 
+    fn resize_terminal(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let Some(console) = &self.0.console else {
+            return Err(CortexError::new(
+                "process.not_a_terminal",
+                ErrorCategory::Internal,
+                format!(
+                    "Process {} (pid {}) was not launched in a pseudoconsole",
+                    self.0.process_id, self.0.pid
+                ),
+                correlation_id,
+            ));
+        };
+        console.resize(size).map_err(|error| {
+            CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                format!(
+                    "Could not resize the terminal of process {} (pid {})",
+                    self.0.process_id, self.0.pid
+                ),
+                correlation_id,
+            )
+            .with_remediation("The process has probably ended; check the agent's state.")
+            .with_cause(error)
+        })
+    }
+
     fn stop(
         &self,
         grace: Duration,
@@ -313,7 +561,7 @@ impl ProcessHandle for LocalProcess {
             }
         }
         let deadline = Instant::now() + grace;
-        process.close_stdin(deadline);
+        process.request_exit(deadline);
         if let Some(exit) = process.wait_exit(deadline.saturating_duration_since(Instant::now())) {
             return Ok(exit);
         }
@@ -343,30 +591,35 @@ struct Waiter {
 }
 
 impl Waiter {
-    fn run(self, mut child: Child, readers: [JoinHandle<()>; 2], started: &Receiver<()>) {
+    fn run(self, mut main: Main, readers: Vec<JoinHandle<()>>, started: &Receiver<()>) {
         let process = &self.process;
         let _ = process.waiter.set(thread::current().id());
-        let status = child.wait();
+        let exit_code = main.wait();
         let forced = {
             let mut tracking = process.tracking();
             tracking.main_exited = true;
             tracking.forced
         };
         // The main process is gone: whatever it left behind is ended, so the
-        // readers see the end of their pipes and no orphan remains (I-L2).
+        // readers see the end of their pipes and no orphan remains (I-L2). A
+        // terminal's console goes with it, which ends its output; closing it
+        // may wait for that output to be drained, which the reader does.
         if let Err(error) = process.job.terminate(KILLED_EXIT_CODE) {
             self.warn("process.tree_end_failed", error.to_string());
         }
+        process.close_console();
         for reader in readers {
             let _ = reader.join();
         }
-        if !process.job.wait_empty(TREE_EMPTY_TIMEOUT) {
+        if process.job.wait_empty(TREE_EMPTY_TIMEOUT) {
+            self.manager.forget_record(process, &self.spawned_by);
+        } else {
             self.warn(
                 "process.tree_not_empty",
                 "processes of the tree are still alive".to_owned(),
             );
         }
-        let exit_code = status.ok().and_then(|status| status.code());
+        lock(&self.manager.live).remove(&process.process_id);
         let (exit, correlation_id) = {
             let mut tracking = process.tracking();
             let state = if forced {
@@ -410,6 +663,148 @@ impl Waiter {
     }
 }
 
+/// A process created suspended and already in its job, before it runs.
+struct Launched {
+    main: Main,
+    identity: orphans::Identity,
+    /// What the process reads.
+    input: Box<dyn Write + Send>,
+    streams: Streams,
+    /// Only for a process in a pseudoconsole.
+    console: Option<pty::Console>,
+}
+
+/// What the readers read.
+enum Streams {
+    Pipes {
+        stdout: ChildStdout,
+        stderr: ChildStderr,
+    },
+    /// The output of a pseudoconsole.
+    Console(File),
+}
+
+/// The main process of a tree, which the waiter waits for.
+enum Main {
+    Piped(Child),
+    Console(pty::Process),
+}
+
+impl Main {
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Piped(child) => child.id(),
+            Self::Console(process) => process.pid(),
+        }
+    }
+
+    /// Lets the process created suspended, which was put in its job, run.
+    fn resume(&self) -> io::Result<()> {
+        match self {
+            Self::Piped(child) => job::resume(child),
+            Self::Console(process) => process.resume(),
+        }
+    }
+
+    /// Blocks until the process ends; its exit code, if the OS gave one.
+    fn wait(&mut self) -> Option<i32> {
+        match self {
+            Self::Piped(child) => child.wait().ok().and_then(|status| status.code()),
+            Self::Console(process) => process.wait(),
+        }
+    }
+
+    /// Ends a process that never became a managed one.
+    fn discard(&mut self) {
+        match self {
+            Self::Piped(child) => discard(child),
+            Self::Console(process) => process.discard(),
+        }
+    }
+}
+
+/// Creates the process of a `Pipes` spec, suspended, and puts it in `job`.
+fn launch_piped(
+    spec: &ProcessSpec,
+    job: &job::Job,
+    correlation_id: &CorrelationId,
+) -> Result<Launched, CortexError> {
+    let mut command = Command::new(&spec.executable);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.working_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    job::create_suspended(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_failed(spec, error, correlation_id))?;
+    if let Err(error) = job.assign(&child) {
+        discard(&mut child);
+        return Err(job_failed(spec, error, correlation_id));
+    }
+    let identity = match orphans::identity_of(&child) {
+        Ok(identity) => identity,
+        Err(error) => {
+            discard(&mut child);
+            return Err(record_failed(spec, error, correlation_id));
+        }
+    };
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        discard(&mut child);
+        return Err(job_failed(
+            spec,
+            io::Error::other("stdio was not piped"),
+            correlation_id,
+        ));
+    };
+    Ok(Launched {
+        main: Main::Piped(child),
+        identity,
+        input: Box::new(stdin),
+        streams: Streams::Pipes { stdout, stderr },
+        console: None,
+    })
+}
+
+/// Creates the process of a `PseudoConsole` spec in a new console of `size`,
+/// suspended, and puts it in `job`. Whatever fails leaves no process and no
+/// console: the output pipe is closed before the console, so closing the
+/// console never waits for output nobody reads.
+fn launch_in_console(
+    spec: &ProcessSpec,
+    size: TerminalSize,
+    job: &job::Job,
+    correlation_id: &CorrelationId,
+) -> Result<Launched, CortexError> {
+    let (console, input, output) =
+        pty::Console::create(size).map_err(|error| spawn_failed(spec, error, correlation_id))?;
+    let process = console
+        .spawn_suspended(&spec.executable, &spec.args, &spec.working_dir)
+        .map_err(|error| spawn_failed(spec, error, correlation_id))?;
+    if let Err(error) = job.assign_handle(process.handle()) {
+        process.discard();
+        return Err(job_failed(spec, error, correlation_id));
+    }
+    let identity = match orphans::identity_of_handle(process.handle()) {
+        Ok(identity) => identity,
+        Err(error) => {
+            process.discard();
+            return Err(record_failed(spec, error, correlation_id));
+        }
+    };
+    Ok(Launched {
+        main: Main::Console(process),
+        identity,
+        input: Box::new(input),
+        streams: Streams::Console(output),
+        console: Some(console),
+    })
+}
+
 fn spawn_reader(
     process: &Shared,
     source: impl Read + Send + 'static,
@@ -425,6 +820,30 @@ fn spawn_reader(
             while let Ok(true) = read_line(&mut reader, &mut line) {
                 let text = String::from_utf8_lossy(&line);
                 observer.on_output(stream, text.trim_end_matches(['\r', '\n']));
+            }
+        })
+}
+
+/// The one reader of a pseudoconsole's output: its raw bytes, in chunks of at
+/// most `TERMINAL_CHUNK_BYTES`, in order, never split into lines. It ends when
+/// the console is closed, which the waiter does once the tree is gone.
+fn spawn_terminal_reader(
+    process: &Shared,
+    mut output: File,
+    observer: &Arc<dyn ProcessObserver>,
+) -> io::Result<JoinHandle<()>> {
+    let observer = Arc::clone(observer);
+    thread::Builder::new()
+        .name(format!("process-terminal-{}", process.pid))
+        .spawn(move || {
+            let mut chunk = vec![0_u8; TERMINAL_CHUNK_BYTES];
+            loop {
+                match output.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(read) => observer.on_terminal_output(&chunk[..read]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
         })
 }
@@ -474,6 +893,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The executable's file name and its arguments, as the Processes view shows.
+fn command_line(spec: &ProcessSpec) -> String {
+    let name = spec
+        .executable
+        .file_name()
+        .unwrap_or(spec.executable.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    std::iter::once(name)
+        .chain(spec.args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_COMMAND_CHARS)
+        .collect()
+}
+
+/// A record that cannot be read stops the boot: nothing is guessed about what
+/// an earlier run left alive.
+fn unreadable_records(error: CortexError, correlation_id: &CorrelationId) -> CortexError {
+    if error.code() != CORRUPT_RECORD {
+        return error;
+    }
+    CortexError::new(
+        CORRUPT_RECORD,
+        ErrorCategory::Integration,
+        error.message().to_owned(),
+        correlation_id,
+    )
+    .with_remediation(
+        "Restore processes.json in the data directory from a backup, or delete it after \
+         checking in the Task Manager that no runtime process of an earlier Cortex run is \
+         still alive.",
+    )
+    .with_cause(error)
+}
+
 fn spawn_failed(
     spec: &ProcessSpec,
     error: io::Error,
@@ -506,6 +962,26 @@ fn job_failed(spec: &ProcessSpec, error: io::Error, correlation_id: &Correlation
         correlation_id,
     )
     .with_cause(error)
+}
+
+fn record_failed(
+    spec: &ProcessSpec,
+    cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "process.record_failed",
+        ErrorCategory::Integration,
+        format!(
+            "Could not record {} before it ran; it was not started",
+            spec.executable.display()
+        ),
+        correlation_id,
+    )
+    .with_remediation(
+        "Check that Cortex can write to its data directory (processes.json) and has free disk space.",
+    )
+    .with_cause(cause)
 }
 
 fn kill_failed(process: &Shared, correlation_id: &CorrelationId) -> CortexError {
@@ -581,13 +1057,18 @@ mod job {
             Ok(job)
         }
 
-        /// Puts the suspended `child` in the job, then lets it run.
-        pub(super) fn adopt(&self, child: &Child) -> io::Result<()> {
+        /// Puts the suspended `child` in the job.
+        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+            self.assign_handle(child.as_raw_handle())
+        }
+
+        /// Puts the suspended process `process`, given by its handle, in the job.
+        pub(super) fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
             // SAFETY: both handles are valid for the duration of the call.
-            if unsafe { AssignProcessToJobObject(self.raw(), child.as_raw_handle()) } == 0 {
+            if unsafe { AssignProcessToJobObject(self.raw(), process) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            resume_threads(child.id())
+            Ok(())
         }
 
         /// Ends every process of the job. Ending an empty job succeeds.
@@ -636,13 +1117,15 @@ mod job {
     }
 
     /// No console window for console programs; created suspended so that
-    /// `adopt` puts the process in its job before it runs.
+    /// `assign` puts the process in its job before it runs.
     pub(super) fn create_suspended(command: &mut Command) {
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
-    /// Resumes the threads of a process created suspended (it has one).
-    fn resume_threads(pid: u32) -> io::Result<()> {
+    /// Lets the process created suspended, which `assign` put in its job, run.
+    /// It has one thread to resume.
+    pub(super) fn resume(child: &Child) -> io::Result<()> {
+        let pid = child.id();
         // SAFETY: plain call; the snapshot handle is owned below.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
@@ -692,6 +1175,8 @@ mod job {
     use std::process::{Child, Command};
     use std::time::Duration;
 
+    use crate::pty::Handle;
+
     pub(super) struct Job;
 
     impl Job {
@@ -702,7 +1187,11 @@ mod job {
             ))
         }
 
-        pub(super) fn adopt(&self, _child: &Child) -> io::Result<()> {
+        pub(super) fn assign(&self, _child: &Child) -> io::Result<()> {
+            unreachable!("no job exists outside Windows")
+        }
+
+        pub(super) fn assign_handle(&self, _process: Handle) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 
@@ -716,6 +1205,10 @@ mod job {
     }
 
     pub(super) fn create_suspended(_command: &mut Command) {}
+
+    pub(super) fn resume(_child: &Child) -> io::Result<()> {
+        unreachable!("no job exists outside Windows")
+    }
 }
 
 #[cfg(test)]

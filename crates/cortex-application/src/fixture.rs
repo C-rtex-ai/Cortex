@@ -9,16 +9,21 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::ports::{LogPort, LogRecord};
+use cortex_domain::resource::ProcessSlots;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::testing::{
-    FakeClock, FakeFilesystem, FakeRuntimeRegistry, InMemoryAgentRepository,
+    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntimeRegistry, InMemoryAgentRepository,
     InMemoryProjectRepository, RecordingEventBus, SequentialIds,
 };
 
 use crate::{ApiDependencies, CortexApi};
 
-/// The only runtime registered in the fixture.
+/// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
+/// A second runtime, which supports the interactive terminal.
+pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
+/// `max_active_processes` of a fixture that does not say otherwise.
+pub(crate) const PROCESS_LIMIT: usize = 6;
 
 #[derive(Default)]
 pub(crate) struct RecordingLog(Mutex<Vec<LogRecord>>);
@@ -55,6 +60,8 @@ pub(crate) struct Fixture {
     pub(crate) projects: Arc<InMemoryProjectRepository>,
     pub(crate) agents: Arc<AgentManager>,
     pub(crate) runtimes: Arc<FakeRuntimeRegistry>,
+    pub(crate) processes: Arc<FakeProcessPort>,
+    pub(crate) slots: Arc<ProcessSlots>,
     /// An existing directory whose path contains spaces.
     pub(crate) root: PathBuf,
 }
@@ -65,23 +72,34 @@ impl Fixture {
         Self::with_directories(&[])
     }
 
+    /// Like `new`, with `limit` process slots.
+    pub(crate) fn with_limit(limit: usize) -> Self {
+        Self::ready(&[], limit)
+    }
+
     /// Like `new`; `directories` exist in addition to `root`.
     pub(crate) fn with_directories(directories: &[PathBuf]) -> Self {
-        let fixture = Self::starting_with(directories);
+        Self::ready(directories, PROCESS_LIMIT)
+    }
+
+    fn ready(directories: &[PathBuf], limit: usize) -> Self {
+        let fixture = Self::starting_with(directories, limit);
         let startup = CorrelationId::generate(&SequentialIds::new("startup"));
         fixture
             .api
             .advance_lifecycle(CorePhase::Ready, &startup)
             .unwrap();
+        // The tests count the events of the use cases, not `core.ready`.
+        fixture.bus.clear();
         fixture
     }
 
     /// A Core still in `STARTING`, as `CortexApi::new` leaves it.
     pub(crate) fn starting() -> Self {
-        Self::starting_with(&[])
+        Self::starting_with(&[], PROCESS_LIMIT)
     }
 
-    fn starting_with(directories: &[PathBuf]) -> Self {
+    fn starting_with(directories: &[PathBuf], limit: usize) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
             .join("my project");
@@ -96,12 +114,16 @@ impl Fixture {
             clock.clone(),
             ids.clone(),
         ));
+        let slots = ProcessSlots::new(limit);
         let sessions = Arc::new(SessionRegistry::new(
             bus.clone(),
             clock.clone(),
             ids.clone(),
+            slots.clone(),
         ));
-        let runtimes = Arc::new(FakeRuntimeRegistry::with([RUNTIME]));
+        let runtimes =
+            Arc::new(FakeRuntimeRegistry::with([RUNTIME]).with_terminal(TERMINAL_RUNTIME));
+        let processes = Arc::new(FakeProcessPort::new());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -113,6 +135,7 @@ impl Fixture {
             agents: agents.clone(),
             sessions,
             runtimes: runtimes.clone(),
+            processes: processes.clone(),
             events: bus.clone(),
         });
         Self {
@@ -122,6 +145,8 @@ impl Fixture {
             projects,
             agents,
             runtimes,
+            processes,
+            slots,
             root,
         }
     }

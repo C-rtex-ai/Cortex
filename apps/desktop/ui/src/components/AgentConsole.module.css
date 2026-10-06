@@ -1,15 +1,12 @@
 .console {
-  width: clamp(280px, 26vw, 360px);
-  flex: none;
+  flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border);
 }
 
 .head {
-  height: 40px;
+  height: 32px;
   flex: none;
   display: flex;
   align-items: center;
@@ -38,6 +35,15 @@
   color: var(--text-disabled);
 }
 
+/* Fills the place of the output log, so the instruction field stays at the bottom. */
+.terminalNote {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+}
+
 .actions {
   flex: none;
   display: flex;
@@ -64,56 +70,4 @@
   max-height: 40%;
   overflow: auto;
   padding: 8px 14px 0;
-}
-
-.composer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--border);
-}
-
-.context {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-disabled);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.input {
-  width: 100%;
-  padding: 8px;
-  resize: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1.5;
-  outline: none;
-}
-
-.input:focus {
-  border-color: var(--primary-hover);
-}
-
-.input:disabled {
-  cursor: default;
-}
-
-.send {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.hint {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-disabled);
 }

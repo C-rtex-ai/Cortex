@@ -142,12 +142,13 @@ impl AgentRepository for FileAgentRepository {
     }
 }
 
-/// Every aggregate of one kind, in creation order, as the single record
+/// Every item of one kind (an aggregate, or the record of a launched
+/// process), in creation order, as the single record
 /// `{"<key>": [...]}`. A write reads the whole collection, changes it and
 /// replaces the record atomically, one writer at a time so none is lost.
 /// Readers take no lock: they see the record before or after a write. Ids
 /// are unique: a record that repeats one (edited by hand) is corrupt.
-struct Collection<T> {
+pub(crate) struct Collection<T> {
     storage: Arc<dyn StoragePort>,
     key: &'static str,
     id_of: fn(&T) -> &str,
@@ -156,7 +157,11 @@ struct Collection<T> {
 }
 
 impl<T: Serialize + DeserializeOwned> Collection<T> {
-    fn new(storage: Arc<dyn StoragePort>, key: &'static str, id_of: fn(&T) -> &str) -> Self {
+    pub(crate) fn new(
+        storage: Arc<dyn StoragePort>,
+        key: &'static str,
+        id_of: fn(&T) -> &str,
+    ) -> Self {
         Self {
             storage,
             key,
@@ -166,7 +171,7 @@ impl<T: Serialize + DeserializeOwned> Collection<T> {
         }
     }
 
-    fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError> {
+    pub(crate) fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError> {
         let Some(fields) = self
             .storage
             .read_record(self.key, SCHEMA_VERSION, correlation_id)?
@@ -196,7 +201,7 @@ impl<T: Serialize + DeserializeOwned> Collection<T> {
 
     /// Applies `change` to the stored collection and writes it back, unless
     /// `change` fails.
-    fn modify(
+    pub(crate) fn modify(
         &self,
         correlation_id: &CorrelationId,
         change: impl FnOnce(&mut Vec<T>) -> Result<(), CortexError>,
@@ -238,7 +243,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
-    use cortex_domain::agent::{AgentConfig, AgentDraft};
+    use cortex_domain::agent::{AgentConfig, AgentDraft, InteractionMode};
     use cortex_domain::ids::RuntimeId;
     use cortex_domain::name::DisplayName;
     use cortex_domain::testing::SequentialIds;
@@ -297,6 +302,7 @@ mod tests {
                     &cid(),
                 )
                 .unwrap(),
+                interaction: InteractionMode::Structured,
             },
             Timestamp::from_unix_millis(created_at),
         )

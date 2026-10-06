@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
-use cortex_domain::agent::{Agent, AgentConfig, AgentDraft};
+use cortex_domain::agent::{Agent, AgentConfig, AgentDraft, InteractionMode};
 use cortex_domain::agent_manager::AgentDefinitionUpdate;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::name::DisplayName;
 
+use crate::terminal::ensure_terminal_capable;
 use crate::{Access, CortexApi};
 
 /// Raw input of `create_agent`; every field is validated by the use case.
@@ -15,6 +16,8 @@ pub struct CreateAgentRequest {
     pub project_id: ProjectId,
     pub runtime_id: String,
     pub config: BTreeMap<String, String>,
+    /// `Terminal` needs a runtime that supports the interactive terminal.
+    pub interaction: InteractionMode,
 }
 
 /// Raw input of `update_agent_config`; `None` keeps the current value. The
@@ -23,6 +26,7 @@ pub struct CreateAgentRequest {
 pub struct UpdateAgentRequest {
     pub display_name: Option<String>,
     pub config: Option<BTreeMap<String, String>>,
+    pub interaction: Option<InteractionMode>,
 }
 
 impl CortexApi {
@@ -40,8 +44,12 @@ impl CortexApi {
             {
                 return Err(project_not_found(&request.project_id, correlation_id));
             }
-            if !self.runtimes.is_registered(&runtime_id) {
-                return Err(runtime_not_registered(&runtime_id, correlation_id));
+            let runtime = self
+                .runtimes
+                .runtime(&runtime_id)
+                .ok_or_else(|| runtime_not_registered(&runtime_id, correlation_id))?;
+            if request.interaction == InteractionMode::Terminal {
+                ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
             }
             self.agents.create(
                 AgentDraft {
@@ -49,6 +57,7 @@ impl CortexApi {
                     project_id: request.project_id,
                     runtime_id,
                     config,
+                    interaction: request.interaction,
                 },
                 correlation_id,
             )
@@ -68,7 +77,8 @@ impl CortexApi {
     }
 
     /// The whole update is refused with `agent.state_conflict` while the Agent
-    /// may have a live Session.
+    /// may have a live Session, and with `runtime.capability_missing` when it
+    /// would make the Agent a terminal one on a runtime without a terminal.
     pub fn update_agent_config(
         &self,
         agent_id: &AgentId,
@@ -84,11 +94,20 @@ impl CortexApi {
                 .config
                 .map(|entries| AgentConfig::parse(entries, correlation_id))
                 .transpose()?;
+            if request.interaction == Some(InteractionMode::Terminal) {
+                let agent = self.agents.get(agent_id, correlation_id)?;
+                let runtime = self
+                    .runtimes
+                    .runtime(agent.runtime_id())
+                    .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
+                ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
+            }
             self.agents.update_definition(
                 agent_id,
                 AgentDefinitionUpdate {
                     display_name,
                     config,
+                    interaction: request.interaction,
                 },
                 correlation_id,
             )
@@ -151,6 +170,7 @@ mod tests {
             project_id: project_id.clone(),
             runtime_id: runtime_id.to_owned(),
             config,
+            interaction: InteractionMode::Structured,
         }
     }
 
@@ -283,6 +303,7 @@ mod tests {
                 UpdateAgentRequest {
                     display_name: Some("Planner".to_owned()),
                     config: Some(config(&[("model", "slow")])),
+                    interaction: None,
                 },
             )
             .unwrap();
@@ -293,6 +314,7 @@ mod tests {
                 UpdateAgentRequest {
                     display_name: None,
                     config: Some(BTreeMap::new()),
+                    interaction: None,
                 },
             )
             .unwrap();
@@ -326,6 +348,7 @@ mod tests {
                 UpdateAgentRequest {
                     display_name: Some(String::new()),
                     config: Some(config(&[("model", "slow")])),
+                    interaction: None,
                 },
             )
             .unwrap_err();
@@ -336,6 +359,7 @@ mod tests {
                 UpdateAgentRequest {
                     display_name: Some("Planner".to_owned()),
                     config: Some(config(&[("BAD KEY", "x")])),
+                    interaction: None,
                 },
             )
             .unwrap_err();
@@ -375,6 +399,7 @@ mod tests {
             let rename = || UpdateAgentRequest {
                 display_name: Some("Planner".to_owned()),
                 config: Some(config(&[("model", "slow")])),
+                interaction: None,
             };
 
             let update_error = fixture.api.update_agent_config(id, rename()).unwrap_err();
@@ -419,6 +444,7 @@ mod tests {
                     UpdateAgentRequest {
                         display_name: Some("Planner".to_owned()),
                         config: None,
+                        interaction: None,
                     },
                 )
                 .unwrap_err(),

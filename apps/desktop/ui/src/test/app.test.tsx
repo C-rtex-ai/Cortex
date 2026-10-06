@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../App";
+import type { CoreStatusDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent } from "./fakeCore";
 
 describe("Core startup", () => {
@@ -10,6 +11,8 @@ describe("Core startup", () => {
     core.status = {
       version: "0.1.0",
       phase: null,
+      data_dir: null,
+      data_dir_display: null,
       startup_error: errorDto("core.startup_failed", "The Agent registry could not be opened", {
         category: "internal",
         remediation: "Check the data directory permissions.",
@@ -43,9 +46,9 @@ describe("Core startup", () => {
   it("waits for the Core to be READY before loading anything", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const answers = [
-      { version: "0.1.0", phase: "STARTING", startup_error: null },
-      { version: "0.1.0", phase: "READY", startup_error: null },
-    ] as const;
+      { ...core.status, phase: "STARTING" },
+      { ...core.status, phase: "READY" },
+    ] satisfies CoreStatusDto[];
     let statusCalls = 0;
     core.coreStatus = async () => answers[Math.min(statusCalls++, 1)];
     render(<App client={core} />);
@@ -72,5 +75,13 @@ describe("Core startup", () => {
     await screen.findByRole("heading", { name: "Agents" });
     expect(screen.getByText("ready")).toBeInTheDocument();
     expect(screen.getByText("v0.1.0")).toBeInTheDocument();
+  });
+
+  it("shows the data directory the Core reports as the workspace, with the full path as its title", async () => {
+    const core = new FakeCore();
+    render(<App client={core} />);
+    await screen.findByRole("heading", { name: "Agents" });
+
+    expect(screen.getByText(core.status.data_dir_display!)).toHaveAttribute("title", core.status.data_dir);
   });
 });

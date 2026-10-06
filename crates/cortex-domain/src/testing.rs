@@ -3,24 +3,34 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
-use crate::agent::Agent;
+use crate::agent::{Agent, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
 use crate::ports::{
-    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ProjectRepository,
-    RuntimeRegistryPort,
+    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ProcessHandle,
+    ProcessObserver, ProcessPort, ProjectRepository, RuntimeRegistryPort,
 };
-use crate::process::{OutputStream, ProcessExit, ProcessState};
+use crate::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec, ProcessState,
+};
 use crate::project::Project;
 use crate::runtime::{
-    AgentRuntime, RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest,
+    AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
+    RuntimeSession, RuntimeStartRequest, RuntimeTerminal, unsupported_in_terminal_mode,
 };
+use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
+
+pub mod runtime_contract;
+
+/// The first bytes a fake terminal session prints.
+const TERMINAL_BANNER: &[u8] = b"fake terminal ready\r\n";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -240,6 +250,11 @@ impl RecordingEventBus {
     pub fn published(&self) -> Vec<Event> {
         lock(&self.events).clone()
     }
+
+    /// Forgets what was published so far, to assert only on what follows.
+    pub fn clear(&self) {
+        lock(&self.events).clear();
+    }
 }
 
 impl EventBusPort for RecordingEventBus {
@@ -318,6 +333,14 @@ impl FakeRuntimeRegistry {
         }
     }
 
+    /// Also registers, as `runtime_id`, a fake that supports the interactive
+    /// terminal.
+    pub fn with_terminal(mut self, runtime_id: &str) -> Self {
+        self.runtimes
+            .push(Arc::new(FakeRuntime::terminal_capable(runtime_id)));
+        self
+    }
+
     /// The fake registered as `runtime_id`, to script and inspect it.
     pub fn fake(&self, runtime_id: &str) -> Arc<FakeRuntime> {
         self.runtimes
@@ -346,17 +369,25 @@ pub enum FakeStart {
     FailToLaunch,
     /// The process exits with code 1 during the handshake.
     ExitDuringStartup,
+    /// The handshake succeeds, then the process exits with code 1 before the
+    /// Core opens the session.
+    ExitAfterReady,
     /// The handshake never comes: `wait_ready` returns when the session is
     /// stopped or the timeout passes.
     Hang,
 }
 
 /// Deterministic runtime without processes: the base of the runtime contract
-/// tests. Its sessions echo every input as `echo: <input>` on stdout.
+/// tests. Its sessions echo every input as `echo: <input>` on stdout. One made
+/// with [`FakeRuntime::terminal_capable`] also runs terminal sessions: ready
+/// once they print their first bytes, echoing what is written to them.
 pub struct FakeRuntime {
     runtime_id: RuntimeId,
+    capabilities: RuntimeCapabilities,
     start: Mutex<FakeStart>,
+    stop_delay: Mutex<Duration>,
     sessions: Mutex<Vec<Arc<FakeRuntimeSession>>>,
+    peak_running: AtomicUsize,
 }
 
 impl FakeRuntime {
@@ -364,13 +395,32 @@ impl FakeRuntime {
         let correlation_id = CorrelationId::generate(&SequentialIds::new("fake"));
         Self {
             runtime_id: RuntimeId::parse(runtime_id, &correlation_id).unwrap(),
+            capabilities: RuntimeCapabilities::default(),
             start: Mutex::new(FakeStart::Ready),
+            stop_delay: Mutex::new(Duration::ZERO),
             sessions: Mutex::default(),
+            peak_running: AtomicUsize::new(0),
+        }
+    }
+
+    /// A fake that declares the `interactive_terminal` capability.
+    pub fn terminal_capable(runtime_id: &str) -> Self {
+        Self {
+            capabilities: RuntimeCapabilities {
+                interactive_terminal: true,
+            },
+            ..Self::new(runtime_id)
         }
     }
 
     pub fn set_start(&self, start: FakeStart) {
         *lock(&self.start) = start;
+    }
+
+    /// How long the `stop` of the sessions started from now on takes, like a
+    /// runtime that needs its grace period.
+    pub fn set_stop_delay(&self, delay: Duration) {
+        *lock(&self.stop_delay) = delay;
     }
 
     /// Every session started so far, oldest first.
@@ -385,11 +435,24 @@ impl FakeRuntime {
             .filter(|session| session.is_running())
             .count()
     }
+
+    /// The most sessions that were running at once, checked at each start.
+    pub fn peak_running(&self) -> usize {
+        self.peak_running.load(Ordering::SeqCst)
+    }
 }
 
 impl AgentRuntime for FakeRuntime {
     fn runtime_id(&self) -> &RuntimeId {
         &self.runtime_id
+    }
+
+    fn contract_version(&self) -> u32 {
+        RUNTIME_CONTRACT_VERSION
+    }
+
+    fn capabilities(&self) -> RuntimeCapabilities {
+        self.capabilities
     }
 
     fn start(
@@ -411,11 +474,23 @@ impl AgentRuntime for FakeRuntime {
         let session = Arc::new(FakeRuntimeSession {
             process_id: ProcessId::from_string(format!("process-of-{}", request.session_id)),
             start,
+            interaction: request.interaction,
+            stop_delay: *lock(&self.stop_delay),
             events: Some(events),
-            state: Mutex::default(),
+            state: Mutex::new(FakeProcess {
+                size: request.terminal_size,
+                ..FakeProcess::default()
+            }),
             changed: Condvar::new(),
         });
-        lock(&self.sessions).push(Arc::clone(&session));
+        let mut sessions = lock(&self.sessions);
+        sessions.push(Arc::clone(&session));
+        let running = sessions
+            .iter()
+            .filter(|session| session.is_running())
+            .count();
+        self.peak_running.fetch_max(running, Ordering::SeqCst);
+        drop(sessions);
         Ok(Box::new(FakeSessionHandle(session)))
     }
 }
@@ -424,6 +499,8 @@ impl AgentRuntime for FakeRuntime {
 pub struct FakeRuntimeSession {
     process_id: ProcessId,
     start: FakeStart,
+    interaction: InteractionMode,
+    stop_delay: Duration,
     events: Option<Arc<dyn RuntimeEventSink>>,
     state: Mutex<FakeProcess>,
     changed: Condvar,
@@ -433,6 +510,11 @@ pub struct FakeRuntimeSession {
 struct FakeProcess {
     exit: Option<ProcessExit>,
     inputs: Vec<String>,
+    /// What was typed into the terminal, one entry per write.
+    writes: Vec<Vec<u8>>,
+    /// The size of the pretend console.
+    size: TerminalSize,
+    resizes: usize,
     stops: usize,
 }
 
@@ -442,6 +524,8 @@ impl FakeRuntimeSession {
         Self {
             process_id: ProcessId::from_string(process_id),
             start: FakeStart::Ready,
+            interaction: InteractionMode::Structured,
+            stop_delay: Duration::ZERO,
             events: None,
             state: Mutex::default(),
             changed: Condvar::new(),
@@ -450,6 +534,22 @@ impl FakeRuntimeSession {
 
     pub fn inputs(&self) -> Vec<String> {
         lock(&self.state).inputs.clone()
+    }
+
+    /// What was written to the terminal, one entry per write.
+    pub fn terminal_writes(&self) -> Vec<Vec<u8>> {
+        lock(&self.state).writes.clone()
+    }
+
+    /// The size of the pretend console and how many times it was resized.
+    pub fn terminal_size(&self) -> (TerminalSize, usize) {
+        let process = lock(&self.state);
+        (process.size, process.resizes)
+    }
+
+    /// The console prints `bytes`.
+    pub fn emit_terminal(&self, bytes: &[u8]) {
+        self.report(RuntimeEvent::Terminal(bytes.to_vec()));
     }
 
     pub fn stops(&self) -> usize {
@@ -525,6 +625,10 @@ impl RuntimeSession for FakeSessionHandle {
         self.0.send(input, correlation_id)
     }
 
+    fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
+        self.0.terminal()
+    }
+
     fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
         self.0.stop(correlation_id)
     }
@@ -548,8 +652,18 @@ impl RuntimeSession for FakeRuntimeSession {
                 correlation_id,
             )
         };
+        // A terminal session is ready once it printed its first bytes.
+        if self.interaction == InteractionMode::Terminal
+            && matches!(self.start, FakeStart::Ready | FakeStart::ExitAfterReady)
+        {
+            self.emit_terminal(TERMINAL_BANNER);
+        }
         match self.start {
             FakeStart::Ready | FakeStart::FailToLaunch => Ok(()),
+            FakeStart::ExitAfterReady => {
+                self.end(ProcessState::Crashed, 1);
+                Ok(())
+            }
             FakeStart::ExitDuringStartup => {
                 self.end(ProcessState::Crashed, 1);
                 Err(start_failed(
@@ -574,6 +688,9 @@ impl RuntimeSession for FakeRuntimeSession {
     }
 
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.interaction == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
         {
             let mut process = lock(&self.state);
             if process.exit.is_some() {
@@ -590,9 +707,123 @@ impl RuntimeSession for FakeRuntimeSession {
         Ok(())
     }
 
+    fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
+        (self.interaction == InteractionMode::Terminal).then_some(self as &dyn RuntimeTerminal)
+    }
+
     fn stop(&self, _correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
         lock(&self.state).stops += 1;
+        thread::sleep(self.stop_delay);
         Ok(self.end(ProcessState::Exited, 0))
+    }
+}
+
+impl RuntimeTerminal for FakeRuntimeSession {
+    /// Records the bytes and echoes them, like a CLI that shows what is typed.
+    fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.while_running(correlation_id, |process| {
+            process.writes.push(bytes.to_vec())
+        })?;
+        self.emit_terminal(bytes);
+        Ok(())
+    }
+
+    fn resize(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.while_running(correlation_id, |process| {
+            process.size = size;
+            process.resizes += 1;
+        })
+    }
+}
+
+impl FakeRuntimeSession {
+    /// Applies `change` to the pretend process, or fails once it ended.
+    fn while_running(
+        &self,
+        correlation_id: &CorrelationId,
+        change: impl FnOnce(&mut FakeProcess),
+    ) -> Result<(), CortexError> {
+        let mut process = lock(&self.state);
+        if process.exit.is_some() {
+            return Err(CortexError::new(
+                "runtime.terminal_failed",
+                ErrorCategory::Integration,
+                "The runtime process has ended",
+                correlation_id,
+            ));
+        }
+        change(&mut process);
+        Ok(())
+    }
+}
+
+/// A [`ProcessPort`] that launches nothing: it lists the snapshots it is given
+/// and reconciles the orphans it is told about.
+#[derive(Default)]
+pub struct FakeProcessPort {
+    snapshots: Mutex<Vec<ProcessSnapshot>>,
+    orphans: Mutex<OrphanReconciliation>,
+    fail_reconcile: AtomicBool,
+    reconciliations: AtomicUsize,
+}
+
+impl FakeProcessPort {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_processes(&self, snapshots: Vec<ProcessSnapshot>) {
+        *lock(&self.snapshots) = snapshots;
+    }
+
+    /// What the next reconciliations report.
+    pub fn set_orphans(&self, orphans: OrphanReconciliation) {
+        *lock(&self.orphans) = orphans;
+    }
+
+    /// While `true`, `reconcile_orphans` fails like an unreadable record.
+    pub fn fail_reconcile(&self, fail: bool) {
+        self.fail_reconcile.store(fail, Ordering::SeqCst);
+    }
+
+    /// How many times `reconcile_orphans` ran.
+    pub fn reconciliations(&self) -> usize {
+        self.reconciliations.load(Ordering::SeqCst)
+    }
+}
+
+impl ProcessPort for FakeProcessPort {
+    fn spawn(
+        &self,
+        _spec: ProcessSpec,
+        _observer: Arc<dyn ProcessObserver>,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        unimplemented!("FakeProcessPort launches nothing")
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        lock(&self.snapshots).clone()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        self.reconciliations.fetch_add(1, Ordering::SeqCst);
+        if self.fail_reconcile.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "storage.corrupt_record",
+                ErrorCategory::Integration,
+                "Injected unreadable process record",
+                correlation_id,
+            ));
+        }
+        Ok(*lock(&self.orphans))
     }
 }
 

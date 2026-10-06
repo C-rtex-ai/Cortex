@@ -15,7 +15,8 @@ use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
 };
-use cortex_domain::runtime::AgentRuntime;
+use cortex_domain::resource::ProcessSlots;
+use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::session::SessionRegistry;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig};
@@ -66,9 +67,11 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
 
 /// Starts the Core: resolves the data directory, takes the single-instance
 /// lock, loads and validates the configuration, opens the log, wires the
-/// Agent management stack with the adapters `runtimes` builds and moves the
-/// lifecycle to `READY`. Anything acquired before a failure is released
-/// before the error is returned.
+/// Agent management stack with the adapters `runtimes` builds (only those that
+/// implement the runtime contract version of this Core; the others are logged
+/// as `runtime.contract_unsupported` and skipped), runs the boot recovery
+/// (Plan §31.2) and moves the lifecycle to `READY`. Anything acquired before a
+/// failure is released before the error is returned.
 pub fn start_with(
     options: BootOptions,
     runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
@@ -121,17 +124,38 @@ pub fn start_with(
         events.clone(),
         clock.clone(),
         ids.clone(),
+        ProcessSlots::new(loaded.config.resources.max_active_processes as usize),
     ));
     let processes: Arc<dyn ProcessPort> = Arc::new(LocalProcesses::new(
         events.clone(),
         ids.clone(),
         clock.clone(),
         log.clone(),
+        storage.clone(),
     ));
-    let runtimes = StaticRuntimeRegistry::new(runtimes(&RuntimeContext {
-        processes,
+    let adapters = runtimes(&RuntimeContext {
+        processes: Arc::clone(&processes),
         config: &loaded.config,
-    }));
+    })
+    .into_iter()
+    .filter(|runtime| {
+        let supported = runtime.contract_version() == RUNTIME_CONTRACT_VERSION;
+        if !supported {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "runtime.contract_unsupported",
+                    &correlation_id,
+                )
+                .field("runtime_id", runtime.runtime_id().as_str())
+                .field("contract_version", runtime.contract_version())
+                .field("expected_version", RUNTIME_CONTRACT_VERSION),
+            );
+        }
+        supported
+    });
+    let runtimes = StaticRuntimeRegistry::new(adapters);
     let api = Arc::new(CortexApi::new(ApiDependencies {
         log,
         ids: ids.clone(),
@@ -141,12 +165,15 @@ pub fn start_with(
         agents,
         sessions,
         runtimes: Arc::new(runtimes),
+        processes,
         events,
     }));
+    api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     Ok(RunningCore {
         api,
         ids,
+        data_dir: dirs.data_dir().to_path_buf(),
         instance_lock: Mutex::new(Some(instance_lock)),
     })
 }
@@ -156,12 +183,19 @@ pub fn start_with(
 pub struct RunningCore {
     api: Arc<CortexApi>,
     ids: Arc<dyn IdPort>,
+    data_dir: PathBuf,
     instance_lock: Mutex<Option<InstanceLock>>,
 }
 
 impl RunningCore {
     pub fn api(&self) -> &CortexApi {
         &self.api
+    }
+
+    /// The data directory this Core resolved and owns (explicit option,
+    /// `CORTEX_DATA_DIR` or the per-user default).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// Drains and stops the Core, then releases the data directory. From the

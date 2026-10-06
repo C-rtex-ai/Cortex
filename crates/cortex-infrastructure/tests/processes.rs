@@ -2,7 +2,12 @@
 //! stdin, graceful and forced ends, and no process of a tree left behind.
 #![cfg(windows)]
 
+use std::fs;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -10,16 +15,26 @@ use std::time::{Duration, Instant};
 
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
-use cortex_domain::ports::{LogPort, LogRecord, ProcessHandle, ProcessObserver, ProcessPort};
-use cortex_domain::process::{OutputStream, ProcessExit, ProcessOwner, ProcessSpec, ProcessState};
+use cortex_domain::ports::{
+    LogPort, LogRecord, ProcessHandle, ProcessObserver, ProcessPort, StoragePort,
+};
+use cortex_domain::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
+    ProcessState,
+};
+use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{FakeClock, RecordingEventBus, SequentialIds};
+use cortex_infrastructure::filesystem::LocalFilesystem;
 use cortex_infrastructure::processes::LocalProcesses;
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use cortex_infrastructure::storage::FileStorage;
+use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 const GRACE: Duration = Duration::from_secs(5);
@@ -31,9 +46,14 @@ impl LogPort for NoLog {
     fn log(&self, _record: LogRecord) {}
 }
 
-/// Records the lines of each stream and announces the exit.
+/// Records the lines of each stream and the bytes of the terminal, and
+/// announces the exit.
 struct Recorder {
     lines: Mutex<Vec<(OutputStream, String)>>,
+    terminal: Mutex<Vec<u8>>,
+    exited: AtomicBool,
+    /// Terminal bytes that arrived after the exit was reported.
+    late_bytes: AtomicBool,
     exits: Mutex<Sender<ProcessExit>>,
 }
 
@@ -42,6 +62,9 @@ impl Recorder {
         let (sender, receiver) = mpsc::channel();
         let recorder = Arc::new(Self {
             lines: Mutex::default(),
+            terminal: Mutex::default(),
+            exited: AtomicBool::new(false),
+            late_bytes: AtomicBool::new(false),
             exits: Mutex::new(sender),
         });
         (recorder, receiver)
@@ -56,6 +79,12 @@ impl Recorder {
             .map(|(_, line)| line.clone())
             .collect()
     }
+
+    /// Everything the terminal printed so far, as text.
+    fn terminal_text(&self) -> String {
+        let bytes = self.terminal.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 impl ProcessObserver for Recorder {
@@ -66,7 +95,18 @@ impl ProcessObserver for Recorder {
             .push((stream, line.to_owned()));
     }
 
+    fn on_terminal_output(&self, bytes: &[u8]) {
+        if self.exited.load(Ordering::SeqCst) {
+            self.late_bytes.store(true, Ordering::SeqCst);
+        }
+        self.terminal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+    }
+
     fn on_exit(&self, exit: &ProcessExit) {
+        self.exited.store(true, Ordering::SeqCst);
         let _ = self
             .exits
             .lock()
@@ -78,26 +118,54 @@ impl ProcessObserver for Recorder {
 struct Fixture {
     processes: LocalProcesses,
     bus: Arc<RecordingEventBus>,
+    storage: FileStorage,
     /// A working directory whose path has spaces.
     dir: tempfile::TempDir,
+    /// Where `processes.json` lives.
+    data: tempfile::TempDir,
 }
 
 impl Fixture {
     fn new() -> Self {
         let bus = Arc::new(RecordingEventBus::new());
+        let data = tempfile::Builder::new()
+            .prefix("Cortex data ")
+            .tempdir()
+            .unwrap();
+        let storage = || FileStorage::new(data.path().to_path_buf(), Arc::new(LocalFilesystem));
         Self {
             processes: LocalProcesses::new(
                 bus.clone(),
                 Arc::new(SequentialIds::new("id")),
                 Arc::new(FakeClock::new(1_000)),
                 Arc::new(NoLog),
+                Arc::new(storage()),
             ),
             bus,
+            storage: storage(),
             dir: tempfile::Builder::new()
                 .prefix("Cortex process ")
                 .tempdir()
                 .unwrap(),
+            data,
         }
+    }
+
+    /// The process records on disk.
+    fn records(&self) -> Vec<Value> {
+        self.storage
+            .read_record("processes", 1, &cid())
+            .unwrap()
+            .map_or_else(Vec::new, |record| {
+                record["processes"].as_array().unwrap().clone()
+            })
+    }
+
+    /// The records an earlier run of Cortex left on disk.
+    fn write_records(&self, records: &[Value]) {
+        self.storage
+            .write_record("processes", 1, &json!({ "processes": records }), &cid())
+            .unwrap();
     }
 
     fn spawn(
@@ -122,6 +190,7 @@ impl Fixture {
                 session_id: SessionId::from_string("session-1"),
                 agent_id: AgentId::from_string("agent-1"),
             },
+            io: ProcessIo::Pipes,
         }
     }
 
@@ -192,12 +261,12 @@ fn is_alive(pid: u32) -> bool {
     queried && code == STILL_ACTIVE as u32
 }
 
-/// The children `pid` has started, once it has at least one.
-fn wait_for_children(pid: u32) -> Vec<u32> {
+/// The children `pid` has started, once it has at least `count`.
+fn wait_for_children(pid: u32, count: usize) -> Vec<u32> {
     let deadline = Instant::now() + WAIT;
     loop {
         let children = children_of(pid);
-        if !children.is_empty() {
+        if children.len() >= count {
             return children;
         }
         assert!(Instant::now() < deadline, "the process started no child");
@@ -256,7 +325,7 @@ fn a_process_that_ignores_the_graceful_stop_is_killed_with_its_whole_tree() {
     let (handle, _recorder, exits) =
         fixture.spawn("cmd.exe", &["/d", "/c", "ping -n 60 127.0.0.1 >nul"]);
     let shell = fixture.started_pid();
-    let children = wait_for_children(shell);
+    let children = wait_for_children(shell, 1);
 
     let exit = handle.stop(Duration::from_millis(200), &cid()).unwrap();
 
@@ -286,7 +355,7 @@ fn what_an_exited_process_leaves_behind_is_ended_too() {
         ],
     );
     let shell = fixture.started_pid();
-    let children = wait_for_children(shell);
+    let children = wait_for_children(shell, 1);
 
     let exit = exits.recv_timeout(WAIT).unwrap();
     assert_eq!(exit.state, ProcessState::Exited);
@@ -333,6 +402,8 @@ struct StopsOnExit {
 
 impl ProcessObserver for StopsOnExit {
     fn on_output(&self, _stream: OutputStream, _line: &str) {}
+
+    fn on_terminal_output(&self, _bytes: &[u8]) {}
 
     fn on_exit(&self, _exit: &ProcessExit) {
         let handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
@@ -404,4 +475,550 @@ fn a_launch_that_fails_is_a_structured_error_and_leaves_nothing() {
         assert!(std::error::Error::source(&error).is_some());
     }
     assert!(fixture.bus.published().is_empty(), "nothing was started");
+}
+
+/// A program started outside any job, the way a Cortex that crashed left its
+/// runtime behind. Ended when dropped, so a failing test leaves nothing.
+struct Survivor(Child);
+
+impl Survivor {
+    fn start(program: &str, args: &[&str]) -> Self {
+        Self(
+            Command::new(system32(program))
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Creation time and image path, as the OS reports them.
+    fn identity(&self) -> (u64, String) {
+        let handle = self.0.as_raw_handle();
+        let mut created = FILETIME::default();
+        let (mut exited, mut kernel, mut user) = (created, created, created);
+        // SAFETY: the handle is the child's own and every pointer is valid.
+        let queried =
+            unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
+        assert_ne!(queried, 0);
+        let mut buffer = vec![0_u16; 32_768];
+        let mut length = buffer.len() as u32;
+        // SAFETY: the handle is the child's own; `length` is the buffer's size.
+        let queried =
+            unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
+        assert_ne!(queried, 0);
+        (
+            (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            String::from_utf16_lossy(&buffer[..length as usize]),
+        )
+    }
+}
+
+impl Drop for Survivor {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn record(name: &str, pid: u32, os_created: u64, executable: &str) -> Value {
+    json!({
+        "process_id": name,
+        "session_id": "session-1",
+        "agent_id": "agent-1",
+        "pid": pid,
+        "os_created": os_created,
+        "executable": executable,
+        "started_at": 1_000,
+    })
+}
+
+#[test]
+fn a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends() {
+    let fixture = Fixture::new();
+    let (handle, _recorder, _exits) = fixture.spawn("PING.EXE", &["-n", "60", "127.0.0.1"]);
+    let pid = fixture.started_pid();
+
+    let records = fixture.records();
+    assert_eq!(records.len(), 1, "the record exists while the process runs");
+    let record = &records[0];
+    assert_eq!(record["pid"], pid);
+    assert_eq!(record["agent_id"], "agent-1");
+    assert_eq!(record["session_id"], "session-1");
+    assert!(record["os_created"].as_u64().unwrap() > 0);
+    assert!(
+        record["executable"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .ends_with("\\system32\\ping.exe")
+    );
+    let listed = fixture.processes.processes();
+    assert_eq!(listed.len(), 1);
+    let snapshot = &listed[0];
+    assert_eq!(
+        snapshot.process_id.as_str(),
+        record["process_id"].as_str().unwrap()
+    );
+    assert_eq!(snapshot.pid, pid);
+    assert_eq!(snapshot.parent_pid, std::process::id());
+    assert_eq!(snapshot.command, "PING.EXE -n 60 127.0.0.1");
+    assert_eq!(snapshot.state, ProcessState::Running);
+    assert_eq!(snapshot.owner.agent_id.as_str(), "agent-1");
+
+    handle.stop(Duration::from_millis(200), &cid()).unwrap();
+
+    assert!(
+        fixture.records().is_empty(),
+        "the record is gone with the tree"
+    );
+    assert!(fixture.processes.processes().is_empty());
+}
+
+#[test]
+fn the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported() {
+    let fixture = Fixture::new();
+
+    let (_handle, _recorder, exits) = fixture.spawn("cmd.exe", &["/d", "/c", "exit 0"]);
+
+    exits.recv_timeout(WAIT).unwrap();
+    assert!(fixture.records().is_empty());
+}
+
+#[test]
+fn a_process_whose_record_cannot_be_written_never_runs() {
+    let fixture = Fixture::new();
+    // A directory where the record file belongs: reading it fails.
+    fs::create_dir(fixture.data.path().join("processes.json")).unwrap();
+    let (recorder, _exits) = Recorder::new();
+
+    let error = fixture
+        .processes
+        .spawn(
+            fixture.spec(system32("PING.EXE"), &["-n", "60", "127.0.0.1"]),
+            recorder,
+            &cid(),
+        )
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "process.record_failed");
+    assert!(error.remediation().is_some());
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(fixture.bus.published().is_empty(), "nothing was started");
+    assert!(fixture.processes.processes().is_empty());
+    fs::remove_dir(fixture.dir.path())
+        .expect("a process left behind would hold its working directory");
+}
+
+#[test]
+fn recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing() {
+    let fixture = Fixture::new();
+    let shell = Survivor::start(
+        "cmd.exe",
+        &[
+            "/d",
+            "/c",
+            "start /b ping -n 60 127.0.0.1 >nul & ping -n 60 127.0.0.1 >nul",
+        ],
+    );
+    let children = wait_for_children(shell.pid(), 2);
+    let (created, executable) = shell.identity();
+    fixture.write_records(&[record("orphan-1", shell.pid(), created, &executable)]);
+
+    let outcome = fixture.processes.reconcile_orphans(&cid()).unwrap();
+
+    assert_eq!(
+        outcome,
+        OrphanReconciliation {
+            terminated: 1,
+            dropped: 0
+        }
+    );
+    assert!(!is_alive(shell.pid()));
+    for child in children {
+        assert!(!is_alive(child), "child {child} of the orphan survived");
+    }
+    let detected: Vec<_> = fixture
+        .bus
+        .published()
+        .into_iter()
+        .filter(|event| event.event_type == "process.orphan_detected")
+        .collect();
+    assert_eq!(detected.len(), 1);
+    assert_eq!(detected[0].source, "ProcessManager");
+    assert_eq!(
+        detected[0].payload,
+        json!({
+            "process_id": "orphan-1",
+            "pid": shell.pid(),
+            "agent_id": "agent-1",
+            "session_id": "session-1",
+        })
+    );
+    assert!(fixture.records().is_empty());
+    assert_eq!(
+        fixture.processes.reconcile_orphans(&cid()).unwrap(),
+        OrphanReconciliation::default(),
+        "recovery is idempotent"
+    );
+}
+
+#[test]
+fn recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid() {
+    let fixture = Fixture::new();
+    let mut gone = Survivor::start("cmd.exe", &["/d", "/c", "exit 0"]);
+    gone.0.wait().unwrap();
+    let gone_pid = gone.pid();
+    drop(gone);
+    let stranger = Survivor::start("PING.EXE", &["-n", "60", "127.0.0.1"]);
+    let (created, executable) = stranger.identity();
+    fixture.write_records(&[
+        record("gone", gone_pid, 1, "C:\\Gone\\cmd.exe"),
+        // The PID of a live program that is not the recorded process: another
+        // creation time, then another executable.
+        record("other-time", stranger.pid(), created - 1, &executable),
+        record(
+            "other-image",
+            stranger.pid(),
+            created,
+            "C:\\Other\\ping.exe",
+        ),
+    ]);
+
+    let outcome = fixture.processes.reconcile_orphans(&cid()).unwrap();
+
+    assert_eq!(
+        outcome,
+        OrphanReconciliation {
+            terminated: 0,
+            dropped: 3
+        }
+    );
+    assert!(
+        is_alive(stranger.pid()),
+        "a process that is not the recorded one is never touched"
+    );
+    assert!(fixture.records().is_empty());
+    assert!(
+        fixture
+            .bus
+            .published()
+            .iter()
+            .all(|event| event.event_type != "process.orphan_detected")
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten() {
+    let fixture = Fixture::new();
+    let file = fixture.data.path().join("processes.json");
+    fs::write(&file, "{ not json").unwrap();
+
+    let error = fixture.processes.reconcile_orphans(&cid()).unwrap_err();
+
+    assert_eq!(error.code(), "storage.corrupt_record");
+    assert!(error.remediation().unwrap().contains("Task Manager"));
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(fs::read_to_string(file).unwrap(), "{ not json");
+}
+
+// ---- Pseudoconsole (ConPTY), ADR 0006 ------------------------------------
+
+fn size(cols: u16, rows: u16) -> TerminalSize {
+    TerminalSize::parse(cols, rows, &cid()).unwrap()
+}
+
+impl Fixture {
+    /// A process of `program` in a pseudoconsole of `size`.
+    fn spawn_in_console(
+        &self,
+        program: &str,
+        args: &[&str],
+        size: TerminalSize,
+    ) -> (Box<dyn ProcessHandle>, Arc<Recorder>, Receiver<ProcessExit>) {
+        let (recorder, exits) = Recorder::new();
+        let mut spec = self.spec(system32(program), args);
+        spec.io = ProcessIo::PseudoConsole(size);
+        let handle = self
+            .processes
+            .spawn(spec, recorder.clone(), &cid())
+            .expect("the process starts in its console");
+        (handle, recorder, exits)
+    }
+}
+
+/// Polls the terminal text until `holds`, for at most `WAIT`; a timeout shows
+/// what the terminal printed.
+fn wait_for_text(recorder: &Recorder, what: &str, holds: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !holds(&recorder.terminal_text()) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}; the terminal printed {:?}",
+            recorder.terminal_text()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What a terminal shows of `raw`: its text without the VT control sequences.
+fn plain(raw: &str) -> String {
+    let mut shown = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            shown.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: up to its final byte.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL.
+            Some(']') => {
+                for c in chars.by_ref() {
+                    if c == '\u{7}' {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    shown
+}
+
+/// `(lines, columns)` as `mode con` reports them, in any language: the first
+/// two numbers after its `CON:` header, once the third (the keyboard rate)
+/// shows that the second is complete.
+fn console_geometry(raw: &str) -> Option<(u32, u32)> {
+    let text = plain(raw);
+    let report = &text[text.rfind("CON:")?..];
+    let mut numbers = report
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.parse::<u32>().unwrap());
+    let (lines, columns, _rate) = (numbers.next()?, numbers.next()?, numbers.next()?);
+    Some((lines, columns))
+}
+
+#[test]
+fn an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized() {
+    let fixture = Fixture::new();
+    let (handle, recorder, _exits) = fixture.spawn_in_console("cmd.exe", &["/d"], size(80, 24));
+    let shell = fixture.started_pid();
+
+    // The output arrives through the console, not through the test's own
+    // (redirected) standard handles, which the child never gets.
+    wait_for_text(&recorder, "the banner", |text| {
+        text.contains("Microsoft Windows")
+    });
+    assert!(
+        recorder.lines(OutputStream::Stdout).is_empty()
+            && recorder.lines(OutputStream::Stderr).is_empty(),
+        "a terminal has no lines"
+    );
+    handle.write_stdin(b"echo hello-pty\r", &cid()).unwrap();
+    wait_for_text(&recorder, "the echo and the output", |text| {
+        text.matches("hello-pty").count() >= 2
+    });
+    handle.resize_terminal(size(100, 30), &cid()).unwrap();
+    handle.write_stdin(b"mode con\r", &cid()).unwrap();
+    wait_for_text(&recorder, "mode con", |text| {
+        console_geometry(text).is_some()
+    });
+    assert_eq!(
+        console_geometry(&recorder.terminal_text()),
+        Some((30, 100)),
+        "the console took the new size"
+    );
+    assert_eq!(fixture.event_types(), ["process.started"]);
+    let records = fixture.records();
+    assert_eq!(records.len(), 1, "the record exists while the process runs");
+    assert_eq!(records[0]["pid"], shell);
+    assert!(
+        records[0]["executable"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .ends_with("\\system32\\cmd.exe")
+    );
+
+    let exit = handle.stop(GRACE, &cid()).unwrap();
+
+    assert!(
+        matches!(exit.state, ProcessState::Exited | ProcessState::Killed),
+        "{exit:?}"
+    );
+    assert!(!is_alive(shell));
+    assert!(
+        fixture.records().is_empty(),
+        "the record went with the tree"
+    );
+    assert!(fixture.processes.processes().is_empty());
+    assert_eq!(handle.stop(GRACE, &cid()).unwrap(), exit, "idempotent");
+    assert!(!recorder.late_bytes.load(Ordering::SeqCst));
+    let written = handle.write_stdin(b"late\r", &cid());
+    assert!(written.is_err(), "a closed console takes nothing");
+    assert!(handle.resize_terminal(size(80, 24), &cid()).is_err());
+}
+
+#[test]
+fn a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit() {
+    let fixture = Fixture::new();
+
+    let (_handle, recorder, exits) = fixture.spawn_in_console(
+        "cmd.exe",
+        &["/d", "/c", "echo last-words&exit 3"],
+        size(80, 24),
+    );
+
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.state, ProcessState::Crashed);
+    assert_eq!(exit.exit_code, Some(3));
+    assert!(recorder.terminal_text().contains("last-words"));
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !recorder.late_bytes.load(Ordering::SeqCst),
+        "nothing follows the exit"
+    );
+    assert_eq!(
+        fixture.event_types(),
+        ["process.started", "process.crashed"]
+    );
+    assert!(fixture.records().is_empty());
+}
+
+#[test]
+fn a_terminal_process_that_exits_normally_is_exited() {
+    let fixture = Fixture::new();
+
+    let (_handle, _recorder, exits) =
+        fixture.spawn_in_console("cmd.exe", &["/d", "/c", "exit 0"], size(80, 24));
+
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(exit.exit_code, Some(0));
+}
+
+#[test]
+fn stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record() {
+    for grace in [GRACE, Duration::ZERO] {
+        let fixture = Fixture::new();
+        let (handle, _recorder, exits) = fixture.spawn_in_console(
+            "cmd.exe",
+            &["/d", "/c", "ping -n 60 127.0.0.1 >nul"],
+            size(80, 24),
+        );
+        let shell = fixture.started_pid();
+        let children = wait_for_children(shell, 1);
+
+        let exit = handle.stop(grace, &cid()).unwrap();
+
+        if grace.is_zero() {
+            assert_eq!(exit.state, ProcessState::Killed, "no time to ask nicely");
+        } else {
+            assert!(
+                matches!(exit.state, ProcessState::Exited | ProcessState::Killed),
+                "{exit:?}"
+            );
+        }
+        assert_eq!(
+            exits.try_recv().unwrap(),
+            exit,
+            "reported before stop returns"
+        );
+        assert!(!is_alive(shell));
+        for child in children {
+            assert!(!is_alive(child), "child {child} survived its tree");
+        }
+        assert!(fixture.records().is_empty());
+        assert!(fixture.processes.processes().is_empty());
+    }
+}
+
+#[test]
+fn dropping_the_handle_of_a_running_terminal_ends_its_tree() {
+    let fixture = Fixture::new();
+    let (handle, _recorder, exits) = fixture.spawn_in_console("cmd.exe", &["/d"], size(80, 24));
+    let shell = fixture.started_pid();
+
+    drop(handle);
+
+    assert_eq!(
+        exits.recv_timeout(WAIT).unwrap().state,
+        ProcessState::Killed
+    );
+    assert!(!is_alive(shell));
+    assert!(fixture.records().is_empty());
+}
+
+#[test]
+fn a_pipes_process_is_not_a_terminal_and_cannot_be_resized() {
+    let fixture = Fixture::new();
+    let (handle, _recorder, _exits) = fixture.spawn("findstr.exe", &["^"]);
+
+    let error = handle.resize_terminal(size(100, 30), &cid()).unwrap_err();
+    handle.stop(GRACE, &cid()).unwrap();
+
+    assert_eq!(error.code(), "process.not_a_terminal");
+}
+
+#[test]
+fn a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing() {
+    let fixture = Fixture::new();
+    let (recorder, _exits) = Recorder::new();
+    let mut missing = fixture.spec(fixture.dir.path().join("missing.exe"), &[]);
+    missing.io = ProcessIo::PseudoConsole(size(80, 24));
+    let mut bad_dir = fixture.spec(system32("cmd.exe"), &["/c", "exit 0"]);
+    bad_dir.working_dir = fixture.dir.path().join("does not exist");
+    bad_dir.io = ProcessIo::PseudoConsole(size(80, 24));
+
+    for spec in [missing, bad_dir] {
+        let error = fixture
+            .processes
+            .spawn(spec, recorder.clone(), &cid())
+            .err()
+            .unwrap();
+
+        assert_eq!(error.code(), "process.spawn_failed");
+        assert!(error.remediation().is_some());
+        assert!(std::error::Error::source(&error).is_some());
+    }
+    assert!(fixture.bus.published().is_empty(), "nothing was started");
+    assert!(fixture.records().is_empty());
+    assert!(fixture.processes.processes().is_empty());
+}
+
+#[test]
+fn a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces() {
+    let fixture = Fixture::new();
+    // The directory's name has a space, so the executable's path needs quoting.
+    let shell = fixture.dir.path().join("my shell.exe");
+    fs::copy(system32("cmd.exe"), &shell).unwrap();
+    let (recorder, exits) = Recorder::new();
+    let mut spec = fixture.spec(shell, &["/d", "/c", "echo one two&exit 4"]);
+    spec.io = ProcessIo::PseudoConsole(size(120, 24));
+
+    let _handle = fixture
+        .processes
+        .spawn(spec, recorder.clone(), &cid())
+        .unwrap();
+
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.exit_code, Some(4));
+    assert!(recorder.terminal_text().contains("one two"));
 }

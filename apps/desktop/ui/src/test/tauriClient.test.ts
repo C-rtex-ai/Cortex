@@ -25,6 +25,8 @@ describe("tauriClient", () => {
     ["get_agent", { agentId: "a1" }, () => tauriClient.getAgent("a1")],
     ["start_agent", { agentId: "a1" }, () => tauriClient.startAgent("a1")],
     ["stop_agent", { agentId: "a1" }, () => tauriClient.stopAgent("a1")],
+    ["restart_agent", { agentId: "a1" }, () => tauriClient.restartAgent("a1")],
+    ["list_processes", undefined, () => tauriClient.listProcesses()],
     ["send_to_agent", { agentId: "a1", input: "hi" }, () => tauriClient.sendToAgent("a1", "hi")],
     ["agent_output", { agentId: "a1", after: null }, () => tauriClient.agentOutput("a1", null)],
     ["agent_output", { agentId: "a1", after: 0 }, () => tauriClient.agentOutput("a1", 0)],
@@ -35,8 +37,44 @@ describe("tauriClient", () => {
     ],
     [
       "create_agent",
-      { request: { display_name: "n", project_id: "p1", runtime_id: "claude-code", config: {} } },
-      () => tauriClient.createAgent({ display_name: "n", project_id: "p1", runtime_id: "claude-code", config: {} }),
+      {
+        request: {
+          display_name: "n",
+          project_id: "p1",
+          runtime_id: "claude-code",
+          config: {},
+          interaction: "terminal",
+        },
+      },
+      () =>
+        tauriClient.createAgent({
+          display_name: "n",
+          project_id: "p1",
+          runtime_id: "claude-code",
+          config: {},
+          interaction: "terminal",
+        }),
+    ],
+    ["agent_terminal", { agentId: "a1" }, () => tauriClient.agentTerminal("a1")],
+    [
+      "read_terminal",
+      { agentId: "a1", sessionId: "s1", after: null },
+      () => tauriClient.readTerminal("a1", "s1", null),
+    ],
+    [
+      "read_terminal",
+      { agentId: "a1", sessionId: "s1", after: 12 },
+      () => tauriClient.readTerminal("a1", "s1", 12),
+    ],
+    [
+      "write_terminal",
+      { agentId: "a1", sessionId: "s1", data: "ls\r" },
+      () => tauriClient.writeTerminal("a1", "s1", "ls\r"),
+    ],
+    [
+      "resize_terminal",
+      { agentId: "a1", sessionId: "s1", cols: 100, rows: 30 },
+      () => tauriClient.resizeTerminal("a1", "s1", 100, 30),
     ],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);

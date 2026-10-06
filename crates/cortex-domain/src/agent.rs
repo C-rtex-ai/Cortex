@@ -104,6 +104,19 @@ pub enum AgentOrigin {
     User,
 }
 
+/// How an Agent's runtime is driven (ADR 0006). `Structured` is the protocol of
+/// the S4 runtime: Cortex sends messages and reads normalized output.
+/// `Terminal` runs the CLI's own interactive interface in a pseudoconsole,
+/// drawn in the Agent card; it has no structured console or input. It can only
+/// change while the Agent has no live session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Structured,
+    Terminal,
+}
+
 /// Why an Agent entered `FAILED` or `CRASHED`: the stable code and the
 /// operator message of the error that caused it, bounded, never an output
 /// dump. Kept until the next start.
@@ -143,6 +156,7 @@ pub struct AgentDraft {
     pub project_id: ProjectId,
     pub runtime_id: RuntimeId,
     pub config: AgentConfig,
+    pub interaction: InteractionMode,
 }
 
 /// Immutable snapshot of an Agent. Holders cannot change it: the next state or
@@ -156,6 +170,10 @@ pub struct Agent {
     project_id: ProjectId,
     runtime_id: RuntimeId,
     config: AgentConfig,
+    /// Absent in records written before it existed (`Structured`), so
+    /// `schema_version` is unchanged.
+    #[serde(default)]
+    interaction: InteractionMode,
     state: AgentState,
     lifecycle_policy: LifecyclePolicy,
     origin: AgentOrigin,
@@ -175,6 +193,7 @@ impl Agent {
             project_id: draft.project_id,
             runtime_id: draft.runtime_id,
             config: draft.config,
+            interaction: draft.interaction,
             state: AgentState::Created,
             lifecycle_policy: LifecyclePolicy::default(),
             origin: AgentOrigin::default(),
@@ -213,6 +232,10 @@ impl Agent {
 
     pub fn config(&self) -> &AgentConfig {
         &self.config
+    }
+
+    pub fn interaction(&self) -> InteractionMode {
+        self.interaction
     }
 
     pub fn state(&self) -> AgentState {
@@ -262,6 +285,7 @@ impl Agent {
         &self,
         display_name: Option<DisplayName>,
         config: Option<AgentConfig>,
+        interaction: Option<InteractionMode>,
         now: Timestamp,
     ) -> Self {
         let mut next = self.clone();
@@ -270,6 +294,9 @@ impl Agent {
         }
         if let Some(config) = config {
             next.config = config;
+        }
+        if let Some(interaction) = interaction {
+            next.interaction = interaction;
         }
         next.updated_at = now;
         next
@@ -310,6 +337,7 @@ mod tests {
             project_id: ProjectId::from_string("project-1"),
             runtime_id: RuntimeId::parse("test-runtime", &correlation_id()).unwrap(),
             config: AgentConfig::parse(entries([("model", "fast")]), &correlation_id()).unwrap(),
+            interaction: InteractionMode::Structured,
         }
     }
 
@@ -374,6 +402,7 @@ mod tests {
         let after = before.with_definition(
             Some(name("Renamed")),
             None,
+            None,
             Timestamp::from_unix_millis(3_000),
         );
 
@@ -389,7 +418,8 @@ mod tests {
     fn replacing_only_the_config_keeps_the_name() {
         let config = AgentConfig::parse(entries([("model", "deep")]), &correlation_id()).unwrap();
 
-        let after = agent().with_definition(None, Some(config), Timestamp::from_unix_millis(3_000));
+        let after =
+            agent().with_definition(None, Some(config), None, Timestamp::from_unix_millis(3_000));
 
         assert_eq!(after.display_name().as_str(), "Reviewer");
         assert_eq!(after.config().get("model"), Some("deep"));
@@ -408,8 +438,47 @@ mod tests {
         assert_eq!(json["lifecycle_policy"], "persistent");
         assert_eq!(json["origin"], "user");
         assert_eq!(json["config"]["model"], "fast");
+        assert_eq!(json["interaction"], "structured");
 
         assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), agent);
+    }
+
+    #[test]
+    fn the_interaction_mode_is_chosen_at_creation_changed_by_an_update_and_defaults_when_absent() {
+        let terminal = Agent::create(
+            AgentId::from_string("agent-2"),
+            AgentDraft {
+                interaction: InteractionMode::Terminal,
+                ..draft()
+            },
+            Timestamp::from_unix_millis(1_000),
+        );
+        assert_eq!(agent().interaction(), InteractionMode::Structured);
+        assert_eq!(terminal.interaction(), InteractionMode::Terminal);
+        assert_eq!(
+            serde_json::to_value(&terminal).unwrap()["interaction"],
+            "terminal"
+        );
+
+        let switched = agent().with_definition(
+            None,
+            None,
+            Some(InteractionMode::Terminal),
+            Timestamp::from_unix_millis(3_000),
+        );
+        assert_eq!(switched.interaction(), InteractionMode::Terminal);
+        assert_eq!(switched.display_name(), agent().display_name());
+
+        let mut stored = serde_json::to_value(agent()).unwrap();
+        stored.as_object_mut().unwrap().remove("interaction");
+        assert_eq!(
+            serde_json::from_value::<Agent>(stored)
+                .unwrap()
+                .interaction(),
+            InteractionMode::Structured,
+            "a record written before the field existed is structured"
+        );
+        assert!(serde_json::from_str::<InteractionMode>(r#""pty""#).is_err());
     }
 
     #[test]

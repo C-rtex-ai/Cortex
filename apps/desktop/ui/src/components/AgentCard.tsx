@@ -1,9 +1,16 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 
 import type { AgentDto, ProjectDto } from "../api/types";
+import { NOT_AVAILABLE } from "../notAvailable";
 import { runtimeLabel } from "../runtimes";
+import { useAgents } from "../state/AgentsProvider";
+import { useProcesses } from "../state/ProcessesProvider";
+import { AgentControls } from "./AgentControls";
 import { Button } from "./Button";
+import { ErrorNotice } from "./ErrorNotice";
+import { MiniTerminal } from "./MiniTerminal";
 import { StateIndicator } from "./StateIndicator";
+import { TerminalView } from "./TerminalView";
 import styles from "./AgentCard.module.css";
 
 export function shortId(agentId: string): string {
@@ -36,10 +43,18 @@ interface AgentCardProps {
 
 export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
+  const { state, dismissCommandError } = useAgents();
+  const { processes } = useProcesses();
   const failure = agent.last_failure;
+  // A command started on the back does not select the card, so its error is shown there too.
+  const commandError = state.commandError[agent.agent_id];
+  const pid = processes?.find((process) => process.owner.agent_id === agent.agent_id)?.pid;
   const projectName = project?.name ?? "—";
   const runtime = runtimeLabel(agent.runtime_id);
+  // The design's task line: no Task exists yet, so it carries what the Core does know.
+  const taskLine = `${agent.state} · ${runtime} · ${projectName}`;
 
+  const stopSelection = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const flip = (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
     setFlipped((value) => !value);
@@ -74,19 +89,26 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
               {shortId(agent.agent_id)}
             </span>
             <Button size="sm" className={styles.flip} onClick={flip}>
-              Details
+              Stats
             </Button>
           </div>
-          <div className={styles.body}>
-            <Row label="Runtime" value={runtime} />
-            <Row label="Project" value={projectName} title={project?.root_path} />
-            <Row label="State" value={agent.state} />
-            {failure ? (
-              <div className={styles.failure} title={failure.message}>
-                <span className={styles.failureMessage}>{failure.message}</span>
-                <span className={styles.failureCode}>{failure.code}</span>
-              </div>
-            ) : null}
+          <div className={styles.task} title={taskLine}>
+            {taskLine}
+          </div>
+          {failure ? (
+            <div className={styles.failure} title={failure.message}>
+              <span className={styles.failureMessage}>{failure.message}</span>
+              <span className={styles.failureCode}>{failure.code}</span>
+            </div>
+          ) : null}
+          {agent.interaction === "terminal" ? <TerminalView agent={agent} /> : <MiniTerminal agent={agent} />}
+          <div className={styles.progress}>
+            <span className={styles.track} aria-hidden="true">
+              <span className={styles.fill} />
+            </span>
+            <span className={styles.step} title={NOT_AVAILABLE}>
+              step —
+            </span>
           </div>
         </div>
         <div
@@ -102,20 +124,37 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
         >
           <div className={styles.head}>
             <span className={styles.name}>{agent.display_name}</span>
-            <span className={styles.caption}>Details</span>
+            <span className={styles.caption}>Stats</span>
             <Button size="sm" className={styles.flip} onClick={flip}>
-              Back
+              Terminal
             </Button>
           </div>
           <div className={styles.stats}>
             <Row label="state" value={agent.state} />
+            <Row label="pid" value={pid === undefined ? "—" : String(pid)} />
             <Row label="runtime" value={runtime} />
+            <Row label="interaction" value={agent.interaction} />
             <Row label="project" value={projectName} />
             <Row label="workdir" value={project?.root_path ?? "—"} title={project?.root_path} />
             <Row label="model" value={agent.config.model ?? "—"} />
             <Row label="created" value={formatTimestamp(agent.created_at)} title={agent.created_at} />
             <Row label="updated" value={formatTimestamp(agent.updated_at)} title={agent.updated_at} />
             <Row label="last failure" value={failure ? failure.code : "—"} />
+          </div>
+          {flipped && commandError ? (
+            <div className={styles.notice} onClick={stopSelection}>
+              <ErrorNotice error={commandError} onDismiss={() => dismissCommandError(agent.agent_id)} />
+            </div>
+          ) : null}
+          {/* Clicking an action must not select the card. */}
+          <div className={styles.actions} onClick={stopSelection}>
+            <Button size="sm" disabled title={NOT_AVAILABLE}>
+              Pause
+            </Button>
+            <AgentControls agent={agent} size="sm" />
+            <Button size="sm" disabled title={NOT_AVAILABLE}>
+              Edit
+            </Button>
           </div>
         </div>
       </div>

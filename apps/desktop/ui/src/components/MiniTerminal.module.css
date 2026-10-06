@@ -1,0 +1,54 @@
+.terminal {
+  flex: 1;
+  min-height: 0;
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.line {
+  display: flex;
+  gap: 8px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+.stderr .text {
+  color: var(--failure);
+}
+
+.tag {
+  flex: none;
+  color: var(--failure);
+}
+
+.prompt {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-disabled);
+}
+
+.cursor {
+  width: 6px;
+  height: 12px;
+  background: var(--primary-hover);
+}

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use cortex_domain::agent::{AgentConfig, AgentDraft};
+use cortex_domain::agent::{AgentConfig, AgentDraft, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
 use cortex_domain::event::{Event, Subscription};
@@ -81,6 +81,7 @@ fn draft() -> AgentDraft {
             &cid(),
         )
         .unwrap(),
+        interaction: InteractionMode::Structured,
     }
 }
 

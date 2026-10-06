@@ -13,9 +13,11 @@ pub mod output;
 pub mod ports;
 pub mod process;
 pub mod project;
+pub mod resource;
 pub mod runtime;
 pub mod secret;
 pub mod session;
+pub mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;

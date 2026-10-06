@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 
 use cortex_application::{
-    AgentState, CortexError, CreateAgentRequest, Event, Project, Subscription, UpdateAgentRequest,
+    AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, Project, Subscription,
+    UpdateAgentRequest,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
 use cortex_domain::lifecycle::CorePhase;
@@ -58,6 +59,7 @@ fn create_request(
         project_id: project.project_id().clone(),
         runtime_id: runtime_id.to_owned(),
         config: entries,
+        interaction: InteractionMode::Structured,
     }
 }
 
@@ -139,6 +141,7 @@ fn projects_and_agents_persist_across_restarts() {
             UpdateAgentRequest {
                 display_name: None,
                 config: Some(config([("model", "deep")])),
+                interaction: None,
             },
         )
         .unwrap();
@@ -266,16 +269,19 @@ fn shutdown_waits_for_the_command_in_flight_and_refuses_new_ones() {
     let project_dir = project_dir(&root);
     let core = boot(&data_dir);
     let project = core.api().create_project("Demo", &project_dir).unwrap();
-    // Subscribers run inside the publishing command, so blocking this one
-    // keeps `create_agent` in flight.
+    // Subscribers run inside the publishing command, so blocking this one on
+    // `agent.created` keeps `create_agent` in flight; `core.shutdown_started`
+    // must go through.
     let (entered, wait_entered) = mpsc::channel();
     let (release, wait_release) = mpsc::channel::<()>();
     let wait_release = Mutex::new(wait_release);
     let _subscription =
         core.api()
-            .subscribe_events(Arc::new(move |_: &Event| -> Result<(), CortexError> {
-                entered.send(()).unwrap();
-                wait_release.lock().unwrap().recv().unwrap();
+            .subscribe_events(Arc::new(move |event: &Event| -> Result<(), CortexError> {
+                if event.event_type == "agent.created" {
+                    entered.send(()).unwrap();
+                    wait_release.lock().unwrap().recv().unwrap();
+                }
                 Ok(())
             }));
 

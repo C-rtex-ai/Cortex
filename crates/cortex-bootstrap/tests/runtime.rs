@@ -12,7 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cortex_application::{
-    Agent, AgentState, CortexError, CreateAgentRequest, Event, OutputStream, Project, Subscription,
+    Agent, AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, OutputStream,
+    Project, Subscription,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
 use cortex_domain::runtime::AgentRuntime;
@@ -65,6 +66,7 @@ fn create_agent(
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect::<BTreeMap<_, _>>(),
+            interaction: InteractionMode::Structured,
         })
         .unwrap()
 }
@@ -362,4 +364,58 @@ fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause() {
         !pid_is_running(started_pid(&events)),
         "shutdown left claude.exe running"
     );
+}
+
+/// The terminal mode on the installed Claude Code (ADR 0006): its own
+/// interface comes up in a pseudoconsole, takes a resize and is stopped, with
+/// no process left. Nothing is ever typed to it, so no model is called: the
+/// workspace-trust dialog of the temporary project stays unanswered.
+#[test]
+#[ignore = "starts the installed Claude Code CLI interactively (nothing is typed); run with --ignored"]
+fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    let setup = Setup::new();
+    let (core, project) = boot_production(&setup);
+    let (events, _subscription) = record_events(&core);
+    let agent = core
+        .api()
+        .create_agent(CreateAgentRequest {
+            display_name: "Terminal".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: "claude-code".to_owned(),
+            config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
+            interaction: InteractionMode::Terminal,
+        })
+        .unwrap();
+    let id = agent.agent_id();
+
+    let ready = core.api().start_agent(id).unwrap();
+
+    assert_eq!(ready.state(), AgentState::Ready);
+    let pid = started_pid(&events);
+    assert!(pid_is_running(pid));
+    let session = core.api().agent_terminal(id).unwrap().unwrap().session_id;
+    wait_until("the interface to be drawn", || {
+        let slice = core.api().read_terminal(id, &session, None).unwrap();
+        String::from_utf8_lossy(&slice.data).contains("Claude")
+    });
+    core.api().resize_terminal(id, &session, 100, 30).unwrap();
+    assert_eq!(
+        core.api()
+            .send_to_agent(id, "never sent")
+            .unwrap_err()
+            .code(),
+        "runtime.unsupported_in_terminal_mode"
+    );
+
+    let stopped = core.api().stop_agent(id).unwrap();
+
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    assert!(!pid_is_running(pid), "claude.exe outlived its session");
+    assert!(core.api().list_processes().unwrap().is_empty());
+    let types = types(&events);
+    assert!(
+        types.contains(&"process.exited"),
+        "closing the console ends Claude Code gracefully: {types:?}"
+    );
+    core.shutdown().unwrap();
 }

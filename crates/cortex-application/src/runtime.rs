@@ -1,66 +1,114 @@
-//! Use cases that run an Agent on its runtime (TODO S4): start, stop, input
-//! and output, and the end of every session when the Core shuts down. They
+//! Use cases that run an Agent on its runtime (TODO S4, S5): start, stop,
+//! restart, input and output, the Processes view, and the end of every session
+//! when the Core shuts down. They
 //! coordinate the Agent state (`AgentManager`), the Session state
 //! (`SessionRegistry`) and the runtime adapter, and never hold a lock of
 //! either while calling the adapter: each step is a short transition, the
 //! I/O happens between them, and the result re-enters the Core as another
 //! transition (ADR 0002 §7).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use cortex_domain::agent::{Agent, AgentFailure};
-use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
+use cortex_domain::agent_manager::{AgentManager, StartRequest, StopRequest};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::output::OutputSlice;
 use cortex_domain::ports::{LogLevel, LogPort, LogRecord};
-use cortex_domain::process::ProcessExit;
-use cortex_domain::runtime::{RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest};
+use cortex_domain::process::{ProcessExit, ProcessSnapshot};
+use cortex_domain::runtime::{
+    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest,
+    unsupported_in_terminal_mode,
+};
 use cortex_domain::session::{CloseTicket, SessionRegistry};
+use cortex_domain::terminal::TerminalSize;
 
 use crate::agent::{project_not_found, runtime_not_registered};
+use crate::terminal::ensure_terminal_capable;
 use crate::{Access, CortexApi};
 
 const MODULE: &str = "application.runtime";
 /// How long a runtime may take to prove that it accepts input.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long the shutdown waits for the sessions to end once their processes
-/// were asked to.
+/// The shutdown's global deadline: how long, in all, it waits for the runtime
+/// stops and for the sessions to end.
 const SESSIONS_END_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_INPUT_CHARS: usize = 100_000;
 
 impl CortexApi {
-    /// Starts the Agent on its runtime: `STARTING`, a Session opened and its
-    /// process launched, then `READY` once the runtime proves it accepts
-    /// input. A failure at any step ends what was created and leaves the
-    /// Agent `FAILED` with the cause. Refused with `agent.state_conflict`
-    /// unless the Agent is `CREATED`, `STOPPED`, `FAILED` or `CRASHED`, and
-    /// also when a stop interrupts the start.
+    /// Starts the Agent on its runtime: `STARTING`, a Session opened (which
+    /// takes a process slot) and its process launched, then `READY` once the
+    /// runtime proves it accepts input. A failure at any step ends what was
+    /// created and leaves the Agent `FAILED` with the cause. Idempotent
+    /// (Plan §7.3): an Agent already `STARTING` or `READY` is returned as it
+    /// is, without a second Session or process and without waiting. Refused
+    /// with `agent.state_conflict` while the Agent is `STOPPING`, and when a
+    /// stop interrupts the start; with `resource.limit_reached`, leaving the
+    /// Agent as it was, when no process slot is free.
     pub fn start_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
         self.run_use_case("start_agent", Access::Write, |correlation_id| {
-            self.start_session(agent_id, correlation_id)
+            self.start_session(agent_id, "start requested", correlation_id)
         })
     }
 
     /// Stops the Agent: `STOPPING`, its runtime asked to end and its process
-    /// tree ended after the grace period, then `STOPPED`. Refused with
-    /// `agent.state_conflict` unless the Agent is `STARTING` or `READY`.
+    /// tree ended after the grace period, then `STOPPED`. Idempotent (Plan
+    /// §7.3): an Agent that is not running is returned as it is, and so is one
+    /// another stop already owns (`STOPPING`), without waiting: that stop
+    /// decides how it ends.
     pub fn stop_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
         self.run_use_case("stop_agent", Access::Write, |correlation_id| {
-            self.agents.request_transition(
-                agent_id,
-                AgentState::Stopping,
-                "stop requested",
-                correlation_id,
-            )?;
-            self.close_session(agent_id, correlation_id)
+            match self
+                .agents
+                .request_stop(agent_id, "stop requested", correlation_id)?
+            {
+                StopRequest::Stopping(_) => self.close_session(agent_id, correlation_id),
+                StopRequest::AlreadyStopping(agent) | StopRequest::Inactive(agent) => Ok(agent),
+            }
         })
     }
 
-    /// Delivers one input to a `READY` Agent's runtime.
+    /// Stops the Agent if it runs and starts it again: the same identity and
+    /// config, a new Session and process. One use case under one correlation
+    /// id. A stop that fails (`CRASHED`) ends the restart with its error.
+    /// Refused with `agent.state_conflict` while another stop owns the Agent
+    /// (`STOPPING`). It does not keep its process slot between the two halves:
+    /// another start may take it, and the restart then fails with
+    /// `resource.limit_reached`, the Agent `STOPPED`.
+    pub fn restart_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
+        self.run_use_case("restart_agent", Access::Write, |correlation_id| {
+            match self
+                .agents
+                .request_stop(agent_id, "restart requested", correlation_id)?
+            {
+                StopRequest::Stopping(_) => {
+                    self.close_session(agent_id, correlation_id)?;
+                }
+                StopRequest::AlreadyStopping(agent) => {
+                    return Err(restart_refused(&agent, correlation_id));
+                }
+                StopRequest::Inactive(_) => {}
+            }
+            self.start_session(agent_id, "restart requested", correlation_id)
+        })
+    }
+
+    /// The runtime processes Cortex has alive, oldest first (the Processes
+    /// view). Memory is not measured.
+    pub fn list_processes(&self) -> Result<Vec<ProcessSnapshot>, CortexError> {
+        self.run_use_case("list_processes", Access::Read, |_| {
+            Ok(self.processes.processes())
+        })
+    }
+
+    /// Delivers one input to a `READY` Agent's runtime. An Agent in terminal
+    /// mode takes none: `runtime.unsupported_in_terminal_mode`, its terminal is
+    /// the interface.
     pub fn send_to_agent(&self, agent_id: &AgentId, input: &str) -> Result<(), CortexError> {
         self.run_use_case("send_to_agent", Access::Write, |correlation_id| {
             if input.trim().is_empty() || input.chars().count() > MAX_INPUT_CHARS {
@@ -73,6 +121,9 @@ impl CortexApi {
                 .with_remediation("Write a non-empty message within the limit."));
             }
             let agent = self.agents.get(agent_id, correlation_id)?;
+            if agent.interaction() == InteractionMode::Terminal {
+                return Err(unsupported_in_terminal_mode(correlation_id));
+            }
             let runtime = (agent.state() == AgentState::Ready)
                 .then(|| self.sessions.active_runtime(agent_id))
                 .flatten()
@@ -108,32 +159,89 @@ impl CortexApi {
         })
     }
 
-    /// Shutdown step between `DRAINING` and `STOPPED` (Plan §6.6): no session
-    /// opens any more and every session ends, whatever its Agent's state, so
-    /// no runtime process outlives the Core. It returns once no session is
-    /// left, or after `SESSIONS_END_TIMEOUT`, which is logged. Only the
-    /// composition root calls it.
+    /// Shutdown step between `DRAINING` and `STOPPED` (Plan §6.6, §51.11): no
+    /// session opens any more and every session ends, whatever its Agent's
+    /// state, so no runtime process outlives the Core. The blocking runtime
+    /// stops (cooperative, then forced after the grace period) run in parallel,
+    /// so N Agents take about one grace period, and one deadline,
+    /// `SESSIONS_END_TIMEOUT`, covers waiting for them and for the registry to
+    /// empty. Only the Agents this shutdown moved to `STOPPING` are finished
+    /// here (`STOPPED`, or `CRASHED` if their process could not be ended), and
+    /// only if their session ended in time; the others stay `STOPPING` and are
+    /// logged as `runtime.shutdown_incomplete`: the next boot repairs them. A
+    /// stop thread that outlives the deadline holds no lock and cannot block
+    /// `STOPPED`. Only the composition root calls it.
     pub fn stop_running_agents(&self, correlation_id: &CorrelationId) {
-        let mut stopping = Vec::new();
+        let deadline = Instant::now() + SESSIONS_END_TIMEOUT;
+        let mut moved = Vec::new();
+        let mut closing = Vec::new();
         for agent_id in self.sessions.stop_accepting() {
-            match self.agents.request_transition(
-                &agent_id,
-                AgentState::Stopping,
-                "Cortex shutdown",
-                correlation_id,
-            ) {
-                Ok(_) => {}
-                // Already being stopped, or its start has not reached STARTING
-                // yet: the session ends all the same.
-                Err(error) if error.code() == "agent.state_conflict" => {}
+            match self
+                .agents
+                .request_stop(&agent_id, "Cortex shutdown", correlation_id)
+            {
+                Ok(StopRequest::Stopping(_)) => moved.push(agent_id.clone()),
+                // Another stop owns it, or it already crashed and its session
+                // is `LOST`: the session ends all the same.
+                Ok(StopRequest::AlreadyStopping(_) | StopRequest::Inactive(_)) => {}
                 Err(error) => {
                     self.log_runtime_problem("runtime.shutdown_stop_failed", &agent_id, &error);
                 }
             }
-            let (_, stop_failure) = self.end_session(&agent_id, correlation_id);
-            stopping.push((agent_id, stop_failure));
+            closing.push((agent_id.clone(), self.sessions.begin_close(&agent_id)));
         }
-        if !self.sessions.wait_until_empty(SESSIONS_END_TIMEOUT) {
+        let (stopped, reports) = mpsc::channel();
+        let mut owned = HashSet::new();
+        let mut running = 0;
+        for (agent_id, ticket) in closing {
+            let (runtime, session_id) = match ticket {
+                CloseTicket::Owned {
+                    session_id,
+                    runtime,
+                } => (runtime, Some(session_id)),
+                // Cutting a start short; the start reports its own outcome.
+                CloseTicket::Await {
+                    runtime: Some(runtime),
+                    ..
+                } => (runtime, None),
+                CloseTicket::NoSession | CloseTicket::Await { runtime: None, .. } => continue,
+            };
+            running += 1;
+            if session_id.is_some() {
+                owned.insert(agent_id.clone());
+            }
+            let sessions = Arc::clone(&self.sessions);
+            let stopped = stopped.clone();
+            let correlation_id = correlation_id.clone();
+            thread::spawn(move || {
+                let outcome = runtime.stop(&correlation_id);
+                if let Some(session_id) = session_id {
+                    sessions.finish(&agent_id, &session_id, &correlation_id);
+                }
+                // Nobody listens once the deadline passed.
+                let _ = stopped.send((agent_id, outcome.err()));
+            });
+        }
+        drop(stopped);
+        let mut stop_failures = HashMap::new();
+        for _ in 0..running {
+            let Ok((agent_id, failure)) =
+                reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            if owned.contains(&agent_id) {
+                stop_failures.insert(agent_id, failure);
+            } else if let Some(error) = failure {
+                self.log_runtime_problem("runtime.stop_failed", &agent_id, &error);
+            }
+        }
+        self.sessions
+            .wait_until_empty(deadline.saturating_duration_since(Instant::now()));
+        let still_open: HashSet<AgentId> = self.sessions.open_sessions().into_iter().collect();
+        if !still_open.is_empty() {
+            let mut ids: Vec<_> = still_open.iter().map(AgentId::as_str).collect();
+            ids.sort_unstable();
             self.log.log(
                 LogRecord::new(
                     LogLevel::Error,
@@ -147,12 +255,24 @@ impl CortexApi {
                         "sessions still open after {} s",
                         SESSIONS_END_TIMEOUT.as_secs()
                     ),
-                ),
+                )
+                .field("agent_ids", ids.join(",")),
             );
         }
-        for (agent_id, stop_failure) in stopping {
+        for agent_id in moved {
+            let reported = !owned.contains(&agent_id) || stop_failures.contains_key(&agent_id);
+            if still_open.contains(&agent_id) || !reported {
+                continue;
+            }
+            let stop_failure = stop_failures.remove(&agent_id).flatten();
             if let Err(error) = self.finish_stop(&agent_id, stop_failure, correlation_id) {
                 self.log_runtime_problem("runtime.shutdown_stop_failed", &agent_id, &error);
+            }
+        }
+        // Stops of Agents that another owner finishes: nobody else reports them.
+        for (agent_id, failure) in stop_failures {
+            if let Some(error) = failure {
+                self.log_runtime_problem("runtime.stop_failed", &agent_id, &error);
             }
         }
     }
@@ -160,13 +280,22 @@ impl CortexApi {
     fn start_session(
         &self,
         agent_id: &AgentId,
+        reason: &str,
         correlation_id: &CorrelationId,
     ) -> Result<Agent, CortexError> {
         let agent = self.agents.get(agent_id, correlation_id)?;
+        // Cheap and not atomic: a duplicate start of a running Agent never
+        // fails on the validations below. `request_start` checks it again.
+        if matches!(agent.state(), AgentState::Starting | AgentState::Ready) {
+            return Ok(agent);
+        }
         let runtime = self
             .runtimes
             .runtime(agent.runtime_id())
             .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
+        if agent.interaction() == InteractionMode::Terminal {
+            ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
+        }
         let project = self
             .projects
             .get(agent.project_id(), correlation_id)?
@@ -177,21 +306,36 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
-        let session_id = self
-            .sessions
-            .open(agent_id, agent.runtime_id(), correlation_id)?;
-        if let Err(error) = self.agents.request_transition(
-            agent_id,
-            AgentState::Starting,
-            "start requested",
-            correlation_id,
-        ) {
-            self.sessions.discard(agent_id, &session_id);
-            return Err(error);
+        // Admission and `STARTING` are one step: the session, which takes the
+        // process slot, opens under the Agent's lock, so a duplicate start
+        // never reaches it and a refused one changes nothing.
+        let mut opened = None;
+        let request = self
+            .agents
+            .request_start(agent_id, reason, correlation_id, || {
+                opened = Some(self.sessions.open(
+                    agent_id,
+                    agent.runtime_id(),
+                    agent.interaction(),
+                    correlation_id,
+                )?);
+                Ok(())
+            });
+        match request {
+            Ok(StartRequest::AlreadyActive(agent)) => return Ok(agent),
+            Ok(StartRequest::Admitted(_)) => {}
+            Err(error) => {
+                if let Some(session_id) = &opened {
+                    self.sessions.discard(agent_id, session_id);
+                }
+                return Err(error);
+            }
         }
+        let session_id = opened.expect("an admitted start opened its session");
         let events = Arc::new(SessionEvents {
             agent_id: agent_id.clone(),
             session_id: session_id.clone(),
+            interaction: agent.interaction(),
             correlation_id: correlation_id.clone(),
             sessions: Arc::clone(&self.sessions),
             agents: Arc::clone(&self.agents),
@@ -206,6 +350,9 @@ impl CortexApi {
                         agent_id: agent_id.clone(),
                         working_dir: project.root_path().to_path_buf(),
                         config: agent.config().clone(),
+                        interaction: agent.interaction(),
+                        // The card measures itself once attached and resizes.
+                        terminal_size: TerminalSize::default(),
                     },
                     events,
                     correlation_id,
@@ -218,10 +365,16 @@ impl CortexApi {
             self.sessions
                 .activate(agent_id, &session_id, correlation_id)
         })();
+        // Facts of this start apply only while its session is still the
+        // Agent's: a stop may end it and a new start may open another one
+        // (restart) before this thread gets here.
+        let still_this_start = |agent: &Agent| {
+            agent.state() == AgentState::Starting && self.sessions.is_current(agent_id, &session_id)
+        };
         match opened {
-            Ok(()) => match self.agents.transition_from(
+            Ok(()) => match self.agents.transition_if(
                 agent_id,
-                AgentState::Starting,
+                still_this_start,
                 AgentState::Ready,
                 "runtime ready",
                 None,
@@ -251,22 +404,25 @@ impl CortexApi {
                 }
             },
             Err(error) => {
-                // What the start created is gone before the Agent leaves
-                // STARTING (TODO 4.4).
+                // The process the start created is gone before the Agent
+                // leaves STARTING (TODO 4.4). The session is finished only
+                // after the transition: while it is registered no other start
+                // can open one, so FAILED cannot hit a newer start.
                 if let Some(session) = started
                     && let Err(stop_error) = session.stop(correlation_id)
                 {
                     self.log_runtime_problem("runtime.start_cleanup_failed", agent_id, &stop_error);
                 }
-                self.sessions.finish(agent_id, &session_id, correlation_id);
-                let failed = self.agents.transition_from(
+                let failed = self.agents.transition_if(
                     agent_id,
-                    AgentState::Starting,
+                    still_this_start,
                     AgentState::Failed,
                     "start failed",
                     Some(AgentFailure::from_error(&error)),
                     correlation_id,
-                )?;
+                );
+                self.sessions.finish(agent_id, &session_id, correlation_id);
+                let failed = failed?;
                 Err(match failed {
                     Some(_) => error,
                     None => stopped_while_starting(agent_id, correlation_id),
@@ -361,11 +517,14 @@ impl CortexApi {
 }
 
 /// Receives one session's events and brings them into the Core: output to
-/// the Agent's buffer, and an unrequested exit to `LOST`/`CRASHED`. Fenced by
-/// the session id, so a late event of an old session changes nothing.
+/// the Agent's buffer, terminal bytes to its session's terminal buffer, and an
+/// unrequested exit to `LOST`/`CRASHED` (to `STOPPED` for the orderly exit of a
+/// terminal). Fenced by the session id, so a late event of an old session
+/// changes nothing.
 struct SessionEvents {
     agent_id: AgentId,
     session_id: SessionId,
+    interaction: InteractionMode,
     /// The start's, which caused the session.
     correlation_id: CorrelationId,
     sessions: Arc<SessionRegistry>,
@@ -380,6 +539,10 @@ impl RuntimeEventSink for SessionEvents {
                 self.sessions
                     .record_output(&self.agent_id, &self.session_id, stream, &text);
             }
+            RuntimeEvent::Terminal(bytes) => {
+                self.sessions
+                    .record_terminal(&self.agent_id, &self.session_id, &bytes);
+            }
             RuntimeEvent::Exited(exit) => self.on_exit(exit),
         }
     }
@@ -388,8 +551,17 @@ impl RuntimeEventSink for SessionEvents {
 impl SessionEvents {
     /// An exit while the session opens or closes belongs to that start or
     /// stop. Of an `ACTIVE` session it is a crash: the Agent has no
-    /// `COMPLETED`, and stays `STOPPING` if a stop got there first.
+    /// `COMPLETED`, and stays `STOPPING` if a stop got there first. The one
+    /// exception is a terminal session whose CLI exits with code 0: the user
+    /// left it from the terminal, which is an orderly end, not a crash.
     fn on_exit(&self, exit: ProcessExit) {
+        if self.interaction == InteractionMode::Terminal
+            && exit.exit_code == Some(0)
+            && self.sessions.claim_ended(&self.agent_id, &self.session_id)
+        {
+            self.end_from_terminal();
+            return;
+        }
         let code = exit
             .exit_code
             .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
@@ -448,6 +620,49 @@ impl SessionEvents {
         self.sessions
             .finish(&self.agent_id, &self.session_id, &self.correlation_id);
     }
+
+    /// The session is `CLOSING` and its process is gone, and this thread owns
+    /// the closing (`claim_ended`): the Agent goes `READY → STOPPING → STOPPED`
+    /// like a stop would, unless a stop of the user or of the shutdown got to
+    /// the Agent first, which then decides how it ends and waits for this
+    /// session to finish. This never waits for anyone: the stop that lost the
+    /// session is waiting for this very exit report.
+    fn end_from_terminal(&self) {
+        const REASON: &str = "session ended from the terminal";
+        let stop = self
+            .agents
+            .request_stop(&self.agent_id, REASON, &self.correlation_id);
+        self.sessions
+            .finish(&self.agent_id, &self.session_id, &self.correlation_id);
+        match stop {
+            Ok(StopRequest::Stopping(_)) => {
+                if let Err(error) = self.agents.transition_from(
+                    &self.agent_id,
+                    AgentState::Stopping,
+                    AgentState::Stopped,
+                    REASON,
+                    None,
+                    &self.correlation_id,
+                ) {
+                    log_problem(
+                        self.log.as_ref(),
+                        "runtime.stop_not_recorded",
+                        &self.agent_id,
+                        &error,
+                    );
+                }
+            }
+            Ok(StopRequest::AlreadyStopping(_) | StopRequest::Inactive(_)) => {}
+            Err(error) => {
+                log_problem(
+                    self.log.as_ref(),
+                    "runtime.stop_not_recorded",
+                    &self.agent_id,
+                    &error,
+                );
+            }
+        }
+    }
 }
 
 /// A runtime problem no caller receives (shutdown, cleanup, a crash noticed
@@ -459,6 +674,21 @@ fn log_problem(log: &dyn LogPort, event: &'static str, agent_id: &AgentId, error
             .field("code", error.code())
             .field("message", error.message()),
     );
+}
+
+fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Agent \"{}\" ({}) is {} and cannot be restarted",
+            agent.display_name(),
+            agent.agent_id(),
+            agent.state().as_str(),
+        ),
+        correlation_id,
+    )
+    .with_remediation("Wait until the agent stops, then restart it.")
 }
 
 fn exited_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {

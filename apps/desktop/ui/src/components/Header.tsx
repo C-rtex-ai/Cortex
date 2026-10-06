@@ -1,31 +1,28 @@
+import type { ReactNode } from "react";
+
 import { Button } from "./Button";
 import styles from "./Header.module.css";
 
 interface HeaderProps {
-  /** `null` while the Agents are not loaded yet. */
-  agentCount: number | null;
-  consoleOpen: boolean;
-  canAdd: boolean;
-  onToggleConsole: () => void;
-  onAdd: () => void;
+  title: string;
+  /** Already formatted, e.g. "3 agents"; "—" while it is not known. */
+  count: string;
+  /** What the secondary button shows or hides: the active tab of the right panel (`PanelTab`). */
+  panelName: string;
+  panelOpen: boolean;
+  onTogglePanel: () => void;
+  /** The primary action of the screen. */
+  children: ReactNode;
 }
 
-export function Header({ agentCount, consoleOpen, canAdd, onToggleConsole, onAdd }: HeaderProps) {
-  const count = agentCount === null ? "—" : `${agentCount} ${agentCount === 1 ? "agent" : "agents"}`;
+export function Header({ title, count, panelName, panelOpen, onTogglePanel, children }: HeaderProps) {
   return (
     <header className={styles.header}>
-      <h1 className={styles.title}>Agents</h1>
+      <h1 className={styles.title}>{title}</h1>
       <span className={styles.count}>{count}</span>
       <div className={styles.actions}>
-        <Button onClick={onToggleConsole}>{consoleOpen ? "Hide console" : "Show console"}</Button>
-        <Button
-          variant="primary"
-          onClick={onAdd}
-          disabled={!canAdd}
-          title={canAdd ? undefined : "Waiting for the agents and projects from the Core"}
-        >
-          Add agent
-        </Button>
+        <Button onClick={onTogglePanel}>{`${panelOpen ? "Hide" : "Show"} ${panelName}`}</Button>
+        {children}
       </div>
     </header>
   );

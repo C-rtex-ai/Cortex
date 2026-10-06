@@ -33,17 +33,30 @@ impl CoreState {
     }
 
     pub fn status(&self) -> CoreStatusDto {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+        self.status_with_home(home.as_deref().and_then(std::ffi::OsStr::to_str))
+    }
+
+    /// `status` with the home directory that `data_dir_display` abbreviates.
+    pub fn status_with_home(&self, home: Option<&str>) -> CoreStatusDto {
         let version = env!("CARGO_PKG_VERSION");
         match &self.core {
-            Ok(core) => CoreStatusDto {
-                version,
-                phase: Some(core.api().phase().as_str()),
-                startup_error: None,
-            },
+            Ok(core) => {
+                let data_dir = core.data_dir().to_string_lossy().into_owned();
+                CoreStatusDto {
+                    version,
+                    phase: Some(core.api().phase().as_str()),
+                    startup_error: None,
+                    data_dir_display: Some(abbreviate_home(&data_dir, home)),
+                    data_dir: Some(data_dir),
+                }
+            }
             Err(startup_error) => CoreStatusDto {
                 version,
                 phase: None,
                 startup_error: Some(startup_error.clone()),
+                data_dir: None,
+                data_dir_display: None,
             },
         }
     }
@@ -79,5 +92,77 @@ impl CoreState {
 
     fn subscription(&self) -> std::sync::MutexGuard<'_, Option<Subscription>> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Writes the leading `home` of `path` as `~` (Windows paths compare without
+/// regard to case); a path that merely shares the text, like `C:\Users\artur2`
+/// next to `C:\Users\artur`, is left alone.
+fn abbreviate_home(path: &str, home: Option<&str>) -> String {
+    let home = home
+        .map(|home| home.trim_end_matches(['\\', '/']))
+        .filter(|home| !home.is_empty());
+    let Some(home) = home else {
+        return path.to_owned();
+    };
+    let Some(prefix) = path.get(..home.len()) else {
+        return path.to_owned();
+    };
+    let same = if cfg!(windows) {
+        prefix.eq_ignore_ascii_case(home)
+    } else {
+        prefix == home
+    };
+    let rest = &path[home.len()..];
+    if same && (rest.is_empty() || rest.starts_with(['\\', '/'])) {
+        format!("~{rest}")
+    } else {
+        path.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::abbreviate_home;
+
+    #[test]
+    fn the_home_directory_becomes_a_tilde() {
+        assert_eq!(
+            abbreviate_home(
+                r"C:\Users\artur\AppData\Local\Cortex",
+                Some(r"C:\Users\artur")
+            ),
+            r"~\AppData\Local\Cortex"
+        );
+        assert_eq!(
+            abbreviate_home("/home/artur/.local/share/Cortex", Some("/home/artur/")),
+            "~/.local/share/Cortex"
+        );
+        assert_eq!(
+            abbreviate_home(r"C:\Users\artur", Some(r"C:\Users\artur")),
+            "~"
+        );
+    }
+
+    #[test]
+    fn a_path_outside_the_home_or_without_a_home_is_unchanged() {
+        let outside = r"D:\Data\Cortex";
+        assert_eq!(abbreviate_home(outside, Some(r"C:\Users\artur")), outside);
+        assert_eq!(abbreviate_home(outside, None), outside);
+        assert_eq!(abbreviate_home(outside, Some("")), outside);
+        // Same text, different directory.
+        let sibling = r"C:\Users\artur2\Cortex";
+        assert_eq!(abbreviate_home(sibling, Some(r"C:\Users\artur")), sibling);
+        // A multi-byte character at the cut must not panic.
+        assert_eq!(abbreviate_home("é", Some("abc")), "é");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_match_the_home_without_regard_to_case() {
+        assert_eq!(
+            abbreviate_home(r"c:\users\ARTUR\Cortex", Some(r"C:\Users\artur")),
+            r"~\Cortex"
+        );
     }
 }

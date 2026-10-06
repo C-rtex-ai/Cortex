@@ -392,6 +392,7 @@ name = "cortex-application"
 version = "0.1.0"
 dependencies = [
  "cortex-domain",
+ "serde_json",
 ]
 
 [[package]]

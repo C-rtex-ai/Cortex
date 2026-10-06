@@ -1,5 +1,7 @@
 import type { CoreStatusDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
+import { NOT_AVAILABLE } from "../notAvailable";
+import { AccountMenu } from "./AccountMenu";
 import styles from "./Sidebar.module.css";
 
 const ICONS: Record<string, string> = {
@@ -26,10 +28,18 @@ const SECTIONS: { label: string; items: string[] }[] = [
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-/** Only Agents has a screen; the other items are placeholders until their Core part exists. */
-const AVAILABLE = "Agents";
+export type Screen = "agents" | "processes";
 
-export function Sidebar({ core }: { core: CoreStatusDto }) {
+/** Only these items have a screen; the others are placeholders until their Core part exists. */
+const SCREENS: Record<string, Screen> = { Agents: "agents", Processes: "processes" };
+
+interface SidebarProps {
+  core: CoreStatusDto;
+  screen: Screen;
+  onNavigate: (screen: Screen) => void;
+}
+
+export function Sidebar({ core, screen, onNavigate }: SidebarProps) {
   const ready = core.phase === "READY";
   return (
     <nav className={styles.sidebar} aria-label="Primary">
@@ -42,15 +52,18 @@ export function Sidebar({ core }: { core: CoreStatusDto }) {
           <div key={section.label}>
             <div className={styles.sectionLabel}>{section.label}</div>
             {section.items.map((name) => {
-              const available = name === AVAILABLE;
+              const target = SCREENS[name];
+              const available = target !== undefined;
+              const current = target === screen;
               return (
                 <button
                   key={name}
                   type="button"
-                  className={`${styles.item} ${available ? styles.selected : styles.unavailable}`}
-                  aria-current={available ? "page" : undefined}
+                  className={`${styles.item} ${current ? styles.selected : available ? styles.link : styles.unavailable}`}
+                  aria-current={current ? "page" : undefined}
                   aria-disabled={available ? undefined : true}
-                  title={available ? undefined : "Not available yet"}
+                  title={available ? undefined : NOT_AVAILABLE}
+                  onClick={available ? () => onNavigate(target) : undefined}
                 >
                   <svg
                     className={styles.icon}
@@ -74,12 +87,20 @@ export function Sidebar({ core }: { core: CoreStatusDto }) {
         ))}
       </div>
       <div className={styles.footer}>
-        <span className={styles.footerLabel}>CORE</span>
-        <span className={styles.status}>
-          <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
-          <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
-          <span className={styles.version}>v{core.version}</span>
-        </span>
+        <div className={styles.workspace}>
+          <div className={styles.workspaceHead}>
+            <span className={styles.footerLabel}>WORKSPACE</span>
+            <span className={styles.status} role="group" aria-label="Core status">
+              <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
+              <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
+              <span className={styles.version}>v{core.version}</span>
+            </span>
+          </div>
+          <span className={styles.path} title={core.data_dir ?? undefined}>
+            {core.data_dir_display ?? "—"}
+          </span>
+        </div>
+        <AccountMenu />
       </div>
     </nav>
   );

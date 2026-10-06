@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use crate::error::InvalidStateTransition;
-use crate::ids::{AgentId, SessionId};
+use crate::ids::{AgentId, ProcessId, SessionId};
+use crate::terminal::TerminalSize;
+use crate::time::Timestamp;
 
 /// Lifecycle of an OS process (Plan §9.5), owned by the Process Manager. The
 /// states are OS facts, not business intent.
@@ -101,6 +103,17 @@ pub struct ProcessOwner {
     pub agent_id: AgentId,
 }
 
+/// How a process is connected to Cortex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessIo {
+    /// stdin, stdout and stderr are pipes; output is read as lines, per stream.
+    Pipes,
+    /// The process runs in a pseudoconsole of this size, so it sees a real
+    /// terminal: its output is the console's raw VT byte stream and its input
+    /// is what Cortex writes to the console. stderr is not separate.
+    PseudoConsole(TerminalSize),
+}
+
 /// What to launch. The executable is already resolved; it is started
 /// directly, never through a shell (Plan §47.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +122,33 @@ pub struct ProcessSpec {
     pub args: Vec<String>,
     pub working_dir: PathBuf,
     pub owner: ProcessOwner,
+    pub io: ProcessIo,
+}
+
+/// A live process as the Process Manager reports it, for the Processes view.
+/// Memory is not measured: CPU and RAM come with S16/S24 (Plan §60.3 I-R5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessSnapshot {
+    pub process_id: ProcessId,
+    pub pid: u32,
+    /// The Cortex process that launched it.
+    pub parent_pid: u32,
+    /// Executable file name and arguments, bounded.
+    pub command: String,
+    pub owner: ProcessOwner,
+    pub state: ProcessState,
+    pub started_at: Timestamp,
+}
+
+/// What the Process Manager did at boot with the processes an earlier Cortex
+/// run left recorded (Plan §31.2 step 8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OrphanReconciliation {
+    /// Live processes of an earlier run whose tree was ended.
+    pub terminated: usize,
+    /// Records dropped without touching anything: the process was gone, or
+    /// its PID belongs to another program now.
+    pub dropped: usize,
 }
 
 #[cfg(test)]
