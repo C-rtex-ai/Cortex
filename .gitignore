@@ -4,3 +4,5 @@
 # Frontend toolchain
 /apps/desktop/ui/node_modules
 /apps/desktop/ui/dist
+/apps/landing/node_modules
+/apps/landing/dist

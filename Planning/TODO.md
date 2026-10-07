@@ -735,6 +735,8 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Fora do escopo:** novas funcionalidades, métricas inventadas, simulações de recursos inexistentes.
 
+**Registro de implementação (antecipada, 2026-10-07):** por prioridade do usuário, uma primeira versão foi feita antes das dependências (ADR 0007): `apps/landing`, estática, só com âncoras internas. Cobre 15.1, 15.2 e 15.4 para o estado atual do produto; **15.3 segue pendente** (links para documentação e instalação, que dependem da S14). A sessão permanece `[ ]`; ao fechá-la, atualizar a página com o estado então vigente.
+
 ## Fim da V1.5
 
 Concluídas S6–S15, o Cortex tem MCP, múltiplos runtimes, Tasks simples com tentativas, mensagens, skills, hooks/behaviors, routing básico, CLI, docs e landing. Estados de Agent/Task/Process ainda não têm a formalização e as garantias fortes da V2.
