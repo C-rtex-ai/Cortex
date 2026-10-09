@@ -33,9 +33,22 @@ impl Setup {
         }
     }
 
+    /// The options of a Core whose data directory has a configuration that
+    /// turns the MCP server off, unless the test wrote its own: its port is a
+    /// shared resource, and these tests are not about it.
     fn options(&self) -> BootOptions {
+        let data_dir = self.root.path().join("Cortex Data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let config = data_dir.join("config.json");
+        if !config.exists() {
+            fs::write(
+                &config,
+                r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+            )
+            .unwrap();
+        }
         BootOptions {
-            data_dir: Some(self.root.path().join("Cortex Data")),
+            data_dir: Some(data_dir),
         }
     }
 
@@ -186,8 +199,12 @@ fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediati
     let missing = setup.root.path().join("No Such Dir").join("claude.exe");
     fs::write(
         data_dir.join("config.json"),
-        json!({"schema_version": 1, "runtimes": {"claude-code": {"executable": missing}}})
-            .to_string(),
+        json!({
+            "schema_version": 1,
+            "runtimes": {"claude-code": {"executable": missing}},
+            "mcp": {"enabled": false}
+        })
+        .to_string(),
     )
     .unwrap();
     let core = start(setup.options()).unwrap();

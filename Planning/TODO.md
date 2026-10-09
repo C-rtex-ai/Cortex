@@ -374,7 +374,7 @@ Até a sessão correspondente, o elemento fica **visível porém inerte e rotula
 
 **Registro de implementação (ADR 0005; decisões confirmadas com o usuário):** idempotência conforme o Plan §7.3/§51.2: start em `STARTING/READY` e stop em Agent parado ou já em `STOPPING` devolvem o snapshot atual, sem esperar; `agent.state_conflict` continua para start/restart em `STOPPING`, `send` fora de `READY` e start interrompido por stop. Admissão atômica: `AgentManager::request_start` abre a Session (que reserva o slot) sob o lock de mutação; os fatos de um start são cercados pela Session dele (`transition_if` + `SessionRegistry::is_current`), e uma saída entre o handshake e a abertura da Session vira falha de start. `resources.max_active_processes` (padrão **6**, faixa 1–32); `ProcessSlots` com `ProcessReservation` liberada no `Drop` da entrada da Session; sem fila nem evento `resource.*`. Shutdown com paradas em paralelo e prazo global de 30 s. Recovery: `processes.json` gravado antes de retomar o processo suspenso (PID + hora de criação do SO + executável), órfão confirmado tem a árvore encerrada, Agents `STARTING/READY/STOPPING` → `CRASHED` (`recovery.cortex_restart`), `core.recovery_completed`. Contrato `RUNTIME_CONTRACT_VERSION = 1` e suite `cortex_domain::testing::runtime_contract` (FakeRuntime e Claude Code). UI: Restart (console e verso do card), `pid`, mini-terminal com a saída estruturada (lida só para Agents vivos), tela Processes (memória `—`). Validação: E2E na janela real com o Claude Code (criar, iniciar, Processes, enviar, restart, stop, crash forçado do Cortex → recovery, 2 Agents fechados sem órfãos, limite 1 recusado com remediação) e testes Rust/Vitest. A parte da 5.6 que o registro da S2 listava como faltante (Restart, `pid`, mini-terminal, Processes) foi entregue aqui; com o fechamento da S2 na mesma conversa (2.3, 2.6 e equivalência visual), **a V1.0 está concluída**.
 
-## [ ] Sessão 5.1 — Terminal interativo real nos Agent Cards
+## [x] Sessão 5.1 — Terminal interativo real nos Agent Cards
 
 **Plan:** §4.1, §10–12, §36–37, §47, §54.2, §57–59, §60, §65 · **Depende de:** S2, S4, S5 · **Paralela com:** S6, S7, S10 · **Precisa esperar:** S5
 
@@ -399,35 +399,37 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 ```
 
 **Tarefas**
-- [ ] 5.1.1 Inspecionar o Process Manager, a porta `ProcessPort`, o adapter Claude Code, o buffer/cursor `agent_output`, o IPC Tauri e a UI S2/S5; registrar no ADR da sessão o contrato escolhido, os limites observados e a biblioteca/emulador de terminal frontend já existente ou adotado. Reutilizar dependências presentes; qualquer dependência nova deve ser necessária e justificada.
-- [ ] 5.1.2 Definir uma porta estreita de I/O terminal vinculada à `session_id` e ao Process já pertencente à Session: bytes do terminal, escrita de input, atualização de dimensões e encerramento. A infraestrutura Windows cria o pseudoterminal com **ConPTY** e conecta o lado cliente ao processo existente; o Process Manager continua sendo o único dono de spawn, handles, árvore e encerramento. Não iniciar um segundo CLI/Process para desenhar o terminal.
+- [x] 5.1.1 Inspecionar o Process Manager, a porta `ProcessPort`, o adapter Claude Code, o buffer/cursor `agent_output`, o IPC Tauri e a UI S2/S5; registrar no ADR da sessão o contrato escolhido, os limites observados e a biblioteca/emulador de terminal frontend já existente ou adotado. Reutilizar dependências presentes; qualquer dependência nova deve ser necessária e justificada.
+- [x] 5.1.2 Definir uma porta estreita de I/O terminal vinculada à `session_id` e ao Process já pertencente à Session: bytes do terminal, escrita de input, atualização de dimensões e encerramento. A infraestrutura Windows cria o pseudoterminal com **ConPTY** e conecta o lado cliente ao processo existente; o Process Manager continua sendo o único dono de spawn, handles, árvore e encerramento. Não iniciar um segundo CLI/Process para desenhar o terminal.
   - Teste: contrato de porta valida vínculo e lifecycle; teste Windows com processo interativo real confirma criação, leitura, escrita, resize e encerramento sem handles/filhos órfãos.
-- [ ] 5.1.3 Preservar o handshake e o canal estruturado `stream-json` do Claude Code da S4, incluindo `initialize`, readiness, eventos normalizados, erros, saída/exit e `SendToAgent`. Separar bytes destinados à renderização de terminal do protocolo estruturado conforme o contrato real do adapter. O buffer circular/cursor e os DTOs existentes de `agent_output` permanecem válidos para console/logs, fallback e diagnóstico. **Não quebrar nem substituir o runtime NDJSON da S4 por PTY, texto bruto ou scraping da tela.** Qualquer mudança necessária ao protocolo exige justificativa técnica documentada, contrato versionado/migração, compatibilidade e testes de regressão; não é autorizada implicitamente por esta sessão. Se o CLI não oferecer integração simultânea dos dois canais no mesmo processo, registrar evidência e apresentar desenho compatível antes de alterar esse contrato.
+- [x] 5.1.3 Preservar o handshake e o canal estruturado `stream-json` do Claude Code da S4, incluindo `initialize`, readiness, eventos normalizados, erros, saída/exit e `SendToAgent`. Separar bytes destinados à renderização de terminal do protocolo estruturado conforme o contrato real do adapter. O buffer circular/cursor e os DTOs existentes de `agent_output` permanecem válidos para console/logs, fallback e diagnóstico. **Não quebrar nem substituir o runtime NDJSON da S4 por PTY, texto bruto ou scraping da tela.** Qualquer mudança necessária ao protocolo exige justificativa técnica documentada, contrato versionado/migração, compatibilidade e testes de regressão; não é autorizada implicitamente por esta sessão. Se o CLI não oferecer integração simultânea dos dois canais no mesmo processo, registrar evidência e apresentar desenho compatível antes de alterar esse contrato.
   - Teste: suite de regressão estruturada verifica handshake, entrada, eventos/respostas, stdout/stderr, truncamento/cursor e encerramento; terminal anexado não consome nem corrompe mensagens NDJSON.
-- [ ] 5.1.4 Usar o terminal emulator existente no frontend (por exemplo, xterm.js se já estiver adotado); encaminhar bytes e dimensões a ele para ANSI, cursor, cores, redraw e scrollback. Não implementar parser ANSI, máquina de cursor, layout/renderer de terminal ou escape handling manualmente na UI. React/IPC só adaptam lifecycle, foco, resize e transporte.
+- [x] 5.1.4 Usar o terminal emulator existente no frontend (por exemplo, xterm.js se já estiver adotado); encaminhar bytes e dimensões a ele para ANSI, cursor, cores, redraw e scrollback. Não implementar parser ANSI, máquina de cursor, layout/renderer de terminal ou escape handling manualmente na UI. React/IPC só adaptam lifecycle, foco, resize e transporte.
   - Teste: componente renderiza sequências ANSI/redraw via emulator, mantém interação isolada por Agent Card e não interpreta bytes como HTML.
-- [ ] 5.1.5 Integrar um terminal por Agent Card, sempre ligado ao `agent_id` e à Session ativa correta. Card sem Session/runtime incompatível mostra empty state e controle desabilitado honesto; seleção, flip do card, cards simultâneos e montagem/desmontagem não podem redirecionar bytes a outro Agent. A sessão pode ser aberta no card sem substituir a área de logs/console existente, que permanece disponível como saída estruturada.
+- [x] 5.1.5 Integrar um terminal por Agent Card, sempre ligado ao `agent_id` e à Session ativa correta. Card sem Session/runtime incompatível mostra empty state e controle desabilitado honesto; seleção, flip do card, cards simultâneos e montagem/desmontagem não podem redirecionar bytes a outro Agent. A sessão pode ser aberta no card sem substituir a área de logs/console existente, que permanece disponível como saída estruturada.
   - Teste: dois Agents simultâneos têm input/output isolados; seleção/remontagem e eventos atrasados de Session encerrada não vazam para o card atual.
-- [ ] 5.1.6 Transmitir output incremental em tempo real e input de teclado com backpressure e limites explícitos: tamanho de frame/chunk, fila, taxa, ring buffer/scrollback, retenção e coalescing quando seguro. Preservar ordem por Session; separar saída de terminal de logs estruturados; tratar pausa de UI/consumer lento sem crescimento ilimitado nem bloqueio do protocolo/control plane. Não persistir transcript bruto por padrão.
+- [x] 5.1.6 Transmitir output incremental em tempo real e input de teclado com backpressure e limites explícitos: tamanho de frame/chunk, fila, taxa, ring buffer/scrollback, retenção e coalescing quando seguro. Preservar ordem por Session; separar saída de terminal de logs estruturados; tratar pausa de UI/consumer lento sem crescimento ilimitado nem bloqueio do protocolo/control plane. Não persistir transcript bruto por padrão.
   - Teste: bursts, consumer lento, frame inválido/acima do limite e retomada mantêm limites, ordem e responsividade; descarte/truncamento é observável.
-- [ ] 5.1.7 Encaminhar resize do container do terminal em colunas/linhas válidas ao pseudoterminal, com debounce/coalescing e dimensões iniciais conservadoras; impedir dimensões zero ou excessivas. O emulator recebe a mesma geometria. Resize não reinicia Agent/Session nem cria outro Process.
+- [x] 5.1.7 Encaminhar resize do container do terminal em colunas/linhas válidas ao pseudoterminal, com debounce/coalescing e dimensões iniciais conservadoras; impedir dimensões zero ou excessivas. O emulator recebe a mesma geometria. Resize não reinicia Agent/Session nem cria outro Process.
   - Teste: resize repetido/coalescido muda dimensões do processo interativo; valores inválidos são rejeitados e nenhum Process adicional nasce.
-- [ ] 5.1.8 Definir lifecycle e corridas: anexar somente a Session `ACTIVE`; iniciar/limpar listeners e subscriptions uma vez; ao stop/restart/exit/crash/Agent removal/shutdown, fechar canais, cancelar tarefas, invalidar callbacks antigos e destruir recursos ConPTY/emulator sem interromper cleanup do Process Manager. Terminais não iniciam Processes extras; Session e Process seguem S4/S5 e shutdown segue drain. UI apresenta estado real e erro/remediação.
+- [x] 5.1.8 Definir lifecycle e corridas: anexar somente a Session `ACTIVE`; iniciar/limpar listeners e subscriptions uma vez; ao stop/restart/exit/crash/Agent removal/shutdown, fechar canais, cancelar tarefas, invalidar callbacks antigos e destruir recursos ConPTY/emulator sem interromper cleanup do Process Manager. Terminais não iniciam Processes extras; Session e Process seguem S4/S5 e shutdown segue drain. UI apresenta estado real e erro/remediação.
   - Teste: stop/crash/restart, desmontagem, falha IPC e shutdown durante stream limpam handles/handlers; callback de geração anterior é ignorado; nenhum órfão.
-- [ ] 5.1.9 Segurança: vincular cada comando/evento a Agent + Session autorizados e validar ownership no Core; não expor API de shell arbitrária que contorne o adapter/políticas; respeitar permissões, diretório de trabalho e modo de interação do runtime. Validar payload/tamanho/encoding e dimensões, limitar buffers/consumidores/conexões, aplicar backpressure, redigir segredos de logs e evitar HTML injection. Fail closed após Session fechada ou vínculo inválido.
+- [x] 5.1.9 Segurança: vincular cada comando/evento a Agent + Session autorizados e validar ownership no Core; não expor API de shell arbitrária que contorne o adapter/políticas; respeitar permissões, diretório de trabalho e modo de interação do runtime. Validar payload/tamanho/encoding e dimensões, limitar buffers/consumidores/conexões, aplicar backpressure, redigir segredos de logs e evitar HTML injection. Fail closed após Session fechada ou vínculo inválido.
   - Teste: Agent/Session divergente, sessão expirada, input/binário/tamanho inválido, flood e tentativa de acesso cruzado são rejeitados sem escrita ou vazamento.
-- [ ] 5.1.10 Documentar dependências/decisões, limitações de CLI/runtime, configuração e limites operacionais; distinguir terminal emulator interativo de logs/output estruturado. Cobrir unidade/contrato, IPC/UI, integração Windows/ConPTY real, concorrência/falhas e regressão ponta a ponta de S4/S5. Testar também ausência de CLI/PTY suportado com degradação explícita para console estruturado, sem fingir terminal.
+- [x] 5.1.10 Documentar dependências/decisões, limitações de CLI/runtime, configuração e limites operacionais; distinguir terminal emulator interativo de logs/output estruturado. Cobrir unidade/contrato, IPC/UI, integração Windows/ConPTY real, concorrência/falhas e regressão ponta a ponta de S4/S5. Testar também ausência de CLI/PTY suportado com degradação explícita para console estruturado, sem fingir terminal.
 
 **Validação:** abrir a app em Windows; criar dois Agents suportados; iniciar CLIs reais; ver TUI/ANSI e atualizações nos respectivos cards em tempo real; digitar e redimensionar; manter handshake/NDJSON e console/logs estruturados funcionais; parar, reiniciar, matar um CLI externamente, fechar card e encerrar o Cortex; verificar estado/mensagem correta, ausência de vazamento entre cards e zero handles/processos órfãos.
 
 **Critérios de conclusão**
-- [ ] Cada Card associado a Session suportada exibe e controla a sessão CLI real através do terminal emulator frontend existente, com input/output em tempo real e resize.
-- [ ] PTY usa ConPTY no Windows e é gerenciado pela infraestrutura/Process Manager para o Process da Session; nenhuma execução duplicada ou implementação manual de renderer ANSI.
-- [ ] Runtime estruturado NDJSON e APIs/buffers da S4 continuam compatíveis, cobertos por regressão; qualquer exceção tem justificativa, contrato versionado, compatibilidade e migração documentados.
-- [ ] Ownership, segurança, limites, backpressure, lifecycle e estados vazios/erro são observáveis e testados; dois Agents ficam isolados; encerramentos não deixam órfãos.
-- [ ] Fluxo real validado em Windows, documentação/ADR atualizados, S4/S5 regressam sem falha. A sessão permanece `[ ]` até todos os critérios e o Encerramento comum serem atendidos.
+- [x] Cada Card associado a Session suportada exibe e controla a sessão CLI real através do terminal emulator frontend existente, com input/output em tempo real e resize.
+- [x] PTY usa ConPTY no Windows e é gerenciado pela infraestrutura/Process Manager para o Process da Session; nenhuma execução duplicada ou implementação manual de renderer ANSI.
+- [x] Runtime estruturado NDJSON e APIs/buffers da S4 continuam compatíveis, cobertos por regressão; qualquer exceção tem justificativa, contrato versionado, compatibilidade e migração documentados.
+- [x] Ownership, segurança, limites, backpressure, lifecycle e estados vazios/erro são observáveis e testados; dois Agents ficam isolados; encerramentos não deixam órfãos.
+- [x] Fluxo real validado em Windows, documentação/ADR atualizados, S4/S5 regressam sem falha. A sessão permanece `[ ]` até todos os critérios e o Encerramento comum serem atendidos.
 
 **Fora do escopo:** novo runtime CLI ou novos adapters completos (S7/S18); substituir o contrato `AgentRuntime`; trocar NDJSON/stream-json por terminal scraping; executar shell arbitrário fora das permissões existentes; implementar terminal emulator/rendering ANSI próprio; histórico persistente ilimitado; Task/Execution, Orchestrator, permissões/autonomia novas ou mudança do design fora do slot do terminal.
+
+**Registro de implementação (ADR 0006; decisões confirmadas com o usuário, 2026-10-05):** a "Arquitetura pretendida" acima (o mesmo Process com PTY **e** o protocolo `stream-json`) é impossível com o Claude Code 2.1.289: `--input-format/--output-format stream-json` só existem com `-p` (headless, sem TUI) e a TUI interativa não tem canal estruturado; um segundo CLI é proibido (5.1.2). Evidência registrada e desenho compatível aprovado antes de qualquer mudança (5.1.3): **modo de interação por Agent** (`structured`, padrão, = runtime NDJSON da S4 inalterado; `terminal` = a TUI real do Claude Code num **ConPTY** no slot do terminal do card, via **@xterm/xterm** + `@xterm/addon-fit`, um Process por Session, sem console estruturado nem `send` nesse modo). Capability aditiva `interactive_terminal` (contrato v1 inalterado); ConPTY com `windows-sys` direto mantendo processo suspenso, Job Object, registro antes do resume e recovery; leitura por long-poll limitado (buffer de 1 MiB por Agent), escrita até 16 KiB, resize 20–400 × 5–200, tudo cercado pela Session atual e fail-closed. Saída com código 0 no modo terminal (ex.: `/exit`) leva o Agent a `STOPPED`; as demais, `CRASHED`. Revisão adversarial: 3 achados menores corrigidos (`.cmd/.bat` recusado no pseudoconsole, remediação por modo com o motivo da saída e drain da última tela ao sair de `READY`, ordem de fechamento nas falhas de spawn). Validação: Rust 307 testes, Vitest 241, E2E na janela real com o Claude Code (TUI no card, digitação, resize, `/exit` → `STOPPED`, kill externo → `CRASHED`, stop, shutdown sem órfãos, dois cards com entrada isolada) e regressão estruturada S2/S4/S5 (25/25). **Limitação:** o terminal tem o tamanho do slot do card do design (~43×12); a TUI funciona, mas apertada (ver ADR 0006).
 
 ---
 
@@ -437,7 +439,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Modelo na V1.5:** **Task** existe (ciclo simples `CREATED/READY/RUNNING/COMPLETED/FAILED/CANCELLED`) e é atribuída a **Agents existentes**. A **Execution** já é um conceito: cada tentativa fica na Task em uma estrutura **com os mesmos campos** de Execution (incluindo `execution_id`), para a S19 extraí-la como entidade de primeira classe sem mudar contratos externos. Event Bus em memória, persistência só de Domain State, sem journal. **Não antecipar:** Planner LLM, Graph Validator formal, Scheduler formal, Supervisor, spawning, permissões completas, Context Manager, worktrees, journal, Resource Manager completo.
 
-## [ ] Sessão 6 — MCP
+## [x] Sessão 6 — MCP
 
 **Plan:** §40, §24.8 · **Depende de:** V1.0 · **Paralela com:** S7, S10
 
@@ -448,27 +450,54 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 **Componentes afetados:** Presentation (MCP server), Cortex API (reuso), verificação de permissão básica (porta `PermissionCheck`), ponte de eventos.
 
 **Tarefas**
-- [ ] 6.1 Subir o MCP server como superfície do composition root, **sem** regra de negócio própria; falha ao subir o MCP não impede o startup do Core (I-L5).
+- [x] 6.1 Subir o MCP server como superfície do composition root, **sem** regra de negócio própria; falha ao subir o MCP não impede o startup do Core (I-L5).
   - Teste: simular falha do MCP — o Core inicia, loga o erro e a UI continua funcional.
-- [ ] 6.2 Contrato de tools: nome estável, schema explícito de entrada validado, saída legível e estável, **IDs dos recursos criados** no retorno, erros estruturados.
+- [x] 6.2 Contrato de tools: nome estável, schema explícito de entrada validado, saída legível e estável, **IDs dos recursos criados** no retorno, erros estruturados.
   - Teste: entrada inválida é rejeitada pelo schema com erro acionável.
-- [ ] 6.3 Tools iniciais: `agents.list`, `agents.create`, `agents.get_state`, `agents.send`, `agents.interrupt` (retorna `Unsupported` explícito quando o runtime não declara `interrupt`; nunca simula). `tasks.list` entra na S8.
+- [x] 6.3 Tools iniciais: `agents.list`, `agents.create`, `agents.get_state`, `agents.send`, `agents.interrupt` (retorna `Unsupported` explícito quando o runtime não declara `interrupt`; nunca simula). `tasks.list` entra na S8.
   - Teste: cada tool produz o mesmo efeito que o caso de uso equivalente chamado pela UI.
-- [ ] 6.4 Identificação do chamador: cada Session recebe uma credencial própria gerada pelo Cortex; o MCP resolve `caller = agent_id/session_id` ou `user`. Sem credencial válida a chamada é recusada.
+- [x] 6.4 Identificação do chamador: cada Session recebe uma credencial própria gerada pelo Cortex; o MCP resolve `caller = agent_id/session_id` ou `user`. Sem credencial válida a chamada é recusada.
   - Teste: chamada sem credencial, com credencial de Session fechada e com credencial válida.
-- [ ] 6.5 **Autorização básica** via porta `PermissionCheck` (allow/deny por tool e tipo de chamador); operações administrativas (`agents.create`) negadas por padrão a Agents; decisão registrada. O Permission System completo é da S23, que substituirá a implementação por trás da mesma porta.
+- [x] 6.5 **Autorização básica** via porta `PermissionCheck` (allow/deny por tool e tipo de chamador); operações administrativas (`agents.create`) negadas por padrão a Agents; decisão registrada. O Permission System completo é da S23, que substituirá a implementação por trás da mesma porta.
   - Teste: Agent chamador não consegue `agents.create`; usuário configurado consegue; toda negação gera registro.
-- [ ] 6.6 Ponte de eventos: clientes MCP podem consultar o estado de Agents; notificações de `agent.state_changed` com buffer limitado por cliente.
+- [x] 6.6 Ponte de eventos: clientes MCP podem consultar o estado de Agents; notificações de `agent.state_changed` com buffer limitado por cliente.
   - Teste: cliente lento não bloqueia o Core nem outros clientes.
 
 **Validação:** conectar um cliente MCP real (ou de teste) e executar listar → criar → obter estado → enviar → interromper em um Agent com runtime real da V1.0.
 
 **Critérios de conclusão**
-- [ ] Todas as tools passam por Cortex API → Core; nenhuma lógica duplicada.
-- [ ] Nada administrativo sem passar por `PermissionCheck`; credenciais por Session não aparecem em logs.
-- [ ] Falha do MCP não derruba o Core.
+- [x] Todas as tools passam por Cortex API → Core; nenhuma lógica duplicada.
+- [x] Nada administrativo sem passar por `PermissionCheck`; credenciais por Session não aparecem em logs.
+- [x] Falha do MCP não derruba o Core.
 
 **Fora do escopo:** tools de spawn/delegate/permission/context/resources/timeline (S9, S23, S24), Permission System completo, Autonomy, hooks, tasks.
+
+**Registro de implementação (ADR 0008; decisões confirmadas com o usuário, 2026-10-07):**
+- **Transporte e superfície.** MCP Streamable HTTP em `127.0.0.1` (`config.json` → `mcp: {enabled: true, port: 47821}`), só respostas JSON, sem SSE e sem dependência nova. Fica no crate `cortex-mcp` (Presentation, depende só do Application) e é iniciado pelo composition root junto do Core. Falha de bind ou de token só loga `mcp.start_failed` (I-L5).
+- **Tools.** Nomes `snake_case` do prompt do usuário, no lugar dos `agents.*` (as APIs Claude/OpenAI não aceitam ponto em nome de tool): `list_projects`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `stop_agent` e `poll_agent_events`. `start_agent` e `list_projects` foram acrescentados porque `send` exige `READY` e `create` precisa de um `project_id`.
+- **Divergências decididas com o usuário.**
+  - **`agents.interrupt` foi para a S7**: nenhum runtime declara a capability (7.1/7.5), então hoje a tool só devolveria `Unsupported`. A validação usou `stop`.
+  - **6.6 por polling com cursor** no feed de eventos de Agent do Core, um anel limitado em que publicar é O(1). Notificações MCP não foram implementadas: agentes LLM não as consomem.
+- **Autenticação e permissão no Core.** `CortexApi::authenticate` aceita o token do usuário (`mcp.json`) ou a credencial da Session. A credencial é emitida a cada start e entregue ao runtime por `CORTEX_MCP_URL`/`CORTEX_MCP_TOKEN` no ambiente do processo (pipes e ConPTY). Ela só vale com a Session `OPENING`/`ACTIVE`. Os casos de uso `*_as(ctx)` passam pela porta `PermissionCheck` (`BasicPermissions`: usuário pode tudo, Agent só lê). A UI usa o mesmo caminho.
+- **Registro das decisões.** Negação → `permission.denied` em `Warn`, com origem e caller. Escrita ou controle externo permitido → `permission.granted` em `Info`. Recusas de credencial são logadas no máximo uma vez a cada 10 s.
+- **Revisão adversarial.** 9 achados, todos corrigidos:
+  - sockets ociosos sem credencial bloqueavam o MCP: agora a conexão não autenticada mais antiga cede a vaga e o cabeçalho tem prazo de 5 s;
+  - um flood sem credencial rotacionava o log: agora há o throttle;
+  - ids sem limite de tamanho: agora 1–128;
+  - remediação que apontava ao Agent onde fica o token;
+  - cursor de eventos sem identidade de execução;
+  - erro de schema sem `correlation_id`;
+  - corpo truncado sem resposta, e `100-continue`;
+  - testes do desktop disputando a porta;
+  - docs.
+- **Validação.**
+  - 385 testes Rust e 21 do desktop; clippy e fmt limpos.
+  - E2E na app real com o Claude Code: cliente cru com 26 verificações, e o Claude Code 2.1.289 como **cliente MCP real** executando listar → criar → obter estado → iniciar → enviar → eventos → parar.
+  - Um Agent gerenciado chamou o Cortex de volta com a credencial da Session: a leitura foi permitida e `create_agent` voltou `authorization_error`, registrado.
+  - Fechamento com código 0, sem órfãos, porta fechada e nenhum segredo no log.
+- **Limitações.**
+  - Não há tool de leitura da saída do Agent: a resposta a `send_message` só aparece na UI.
+  - O Claude Code só aplica `permissions.allow` do projeto em pasta confiada.
 
 ## [ ] Sessão 7 — Runtime adapters
 

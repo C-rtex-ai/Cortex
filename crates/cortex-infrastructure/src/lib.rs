@@ -15,4 +15,5 @@ pub mod processes;
 mod pty;
 pub mod repositories;
 pub mod runtimes;
+pub mod secrets;
 pub mod storage;

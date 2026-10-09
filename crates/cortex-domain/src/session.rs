@@ -150,7 +150,7 @@ struct Entry {
     opened: bool,
     /// The main process ended while the session was still `OPENING`: it can
     /// no longer become `ACTIVE`.
-    exited_while_opening: bool,
+    exit_while_opening: Option<String>,
     /// Released when the entry is dropped.
     _reservation: ProcessReservation,
 }
@@ -237,7 +237,7 @@ impl SessionRegistry {
                 state: SessionState::Opening,
                 runtime: None,
                 opened: false,
-                exited_while_opening: false,
+                exit_while_opening: None,
                 _reservation: reservation,
             },
         );
@@ -300,18 +300,24 @@ impl SessionRegistry {
         {
             let mut registry = self.lock();
             let entry = opening(&mut registry, agent_id, session_id, correlation_id)?;
-            if entry.exited_while_opening {
+            if let Some(reason) = &entry.exit_while_opening {
+                // A terminal session that never opened was never shown.
+                let remediation = match entry.interaction {
+                    InteractionMode::Structured => entry.interaction.exit_remediation(),
+                    InteractionMode::Terminal => {
+                        "Its terminal never opened: run the runtime's command line in a terminal \
+                         of your own to see why it stops, then start the agent again."
+                    }
+                };
                 return Err(CortexError::new(
                     "runtime.exited_unexpectedly",
                     ErrorCategory::Integration,
                     format!(
-                        "The runtime process of agent {agent_id} ended before its session opened"
+                        "The runtime process of agent {agent_id} ended before its session opened: {reason}"
                     ),
                     correlation_id,
                 )
-                .with_remediation(
-                    "Look at the agent's output for the reason, then start it again.",
-                ));
+                .with_remediation(remediation));
             }
             let Some(runtime) = &entry.runtime else {
                 return Err(CortexError::new(
@@ -387,7 +393,7 @@ impl SessionRegistry {
                 return false;
             };
             if entry.state == SessionState::Opening {
-                entry.exited_while_opening = true;
+                entry.exit_while_opening = Some(reason.to_owned());
             }
             if entry.state != SessionState::Active {
                 return false;
@@ -459,6 +465,18 @@ impl SessionRegistry {
     /// newer one can appear between the check and the transition.
     pub fn is_current(&self, agent_id: &AgentId, session_id: &SessionId) -> bool {
         current(&self.lock(), agent_id, session_id).is_some()
+    }
+
+    /// Whether `session_id` is the Agent's current session and it is `OPENING`
+    /// or `ACTIVE`: the states in which its runtime may act. A session being
+    /// closed (`CLOSING`), `LOST`, finished or replaced by a newer one is not
+    /// live. The Application layer asks it before it honours the credential
+    /// of a Session (ADR 0008), so no path that ends a session has to revoke
+    /// anything.
+    pub fn is_live(&self, agent_id: &AgentId, session_id: &SessionId) -> bool {
+        current(&self.lock(), agent_id, session_id).is_some_and(|entry| {
+            matches!(entry.state, SessionState::Opening | SessionState::Active)
+        })
     }
 
     /// Blocks until the session is no longer registered.
@@ -876,6 +894,56 @@ mod tests {
         assert_eq!(lost.payload["session_id"], json!(first.as_str()));
         assert_eq!(lost.payload["process_id"], json!("process-1"));
         assert_eq!(lost.payload["reason"], json!("process exited"));
+    }
+
+    #[test]
+    fn a_session_is_live_only_while_it_is_opening_or_active() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let runtime = Arc::new(FakeRuntimeSession::new("process-1"));
+        let other_agent = AgentId::from_string("agent-2");
+        let stranger = SessionId::from_string("never-opened");
+        assert!(!registry.is_live(&agent, &stranger), "no session yet");
+
+        let opening = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        assert!(registry.is_live(&agent, &opening), "OPENING");
+        assert!(!registry.is_live(&agent, &stranger), "another session id");
+        assert!(!registry.is_live(&other_agent, &opening), "another agent");
+
+        registry
+            .attach(&agent, &opening, runtime.clone(), &cid())
+            .unwrap();
+        registry.activate(&agent, &opening, &cid()).unwrap();
+        assert!(registry.is_live(&agent, &opening), "ACTIVE");
+
+        let CloseTicket::Owned { .. } = registry.begin_close(&agent) else {
+            panic!("an ACTIVE session is closed by its stop");
+        };
+        assert!(!registry.is_live(&agent, &opening), "CLOSING");
+        registry.finish(&agent, &opening, &cid());
+        assert!(!registry.is_live(&agent, &opening), "finished");
+
+        let lost = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry.attach(&agent, &lost, runtime, &cid()).unwrap();
+        registry.activate(&agent, &lost, &cid()).unwrap();
+        assert!(registry.mark_lost(&agent, &lost, "exit", &cid()));
+        assert!(!registry.is_live(&agent, &lost), "LOST");
+        registry.finish(&agent, &lost, &cid());
+
+        let replaced = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        assert!(registry.is_live(&agent, &replaced));
+        assert!(
+            !registry.is_live(&agent, &lost),
+            "an earlier session of the Agent"
+        );
+        registry.discard(&agent, &replaced);
+        assert!(!registry.is_live(&agent, &replaced), "discarded");
     }
 
     #[test]

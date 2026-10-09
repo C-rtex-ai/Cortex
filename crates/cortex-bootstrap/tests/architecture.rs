@@ -23,6 +23,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cortex-application",
             "cortex-infrastructure",
             "cortex-runtime-claude-code",
+            "cortex-mcp",
         ],
     ),
     // Presentation reaches the Core only through the Cortex API and starts it
@@ -31,6 +32,9 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "cortex-desktop",
         &["cortex-application", "cortex-bootstrap"],
     ),
+    // The MCP server is a Presentation surface too, but the composition root
+    // starts it: it only knows the Cortex API.
+    ("cortex-mcp", &["cortex-application"]),
 ];
 
 /// The desktop framework is a Presentation concern.

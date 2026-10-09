@@ -235,11 +235,16 @@ impl AgentRepository for InMemoryAgentRepository {
     }
 }
 
-/// Records what was published instead of delivering it, so a test can assert
-/// on the events a component emits.
+type Subscribers = Vec<(u64, Arc<dyn EventSubscriber>)>;
+
+/// Records what was published, so a test can assert on the events a component
+/// emits, and hands each event to the subscribers on the publisher's thread,
+/// like the real bus (a subscriber's error is ignored).
 #[derive(Default)]
 pub struct RecordingEventBus {
     events: Mutex<Vec<Event>>,
+    subscribers: Arc<Mutex<Subscribers>>,
+    next_subscriber: AtomicU64,
 }
 
 impl RecordingEventBus {
@@ -259,11 +264,30 @@ impl RecordingEventBus {
 
 impl EventBusPort for RecordingEventBus {
     fn publish(&self, event: Event) {
-        lock(&self.events).push(event);
+        lock(&self.events).push(event.clone());
+        let subscribers: Vec<_> = lock(&self.subscribers)
+            .iter()
+            .map(|(_, subscriber)| Arc::clone(subscriber))
+            .collect();
+        for subscriber in subscribers {
+            let _ = subscriber.on_event(&event);
+        }
     }
 
-    fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription {
-        unimplemented!("RecordingEventBus only records published events and has no subscribers")
+    fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription {
+        let id = self.next_subscriber.fetch_add(1, Ordering::Relaxed);
+        lock(&self.subscribers).push((id, subscriber));
+        let subscribers = Arc::downgrade(&self.subscribers);
+        Subscription::new(move || {
+            if let Some(subscribers) = subscribers.upgrade() {
+                let removed = {
+                    let mut entries = lock(&subscribers);
+                    let index = entries.iter().position(|(entry_id, _)| *entry_id == id);
+                    index.map(|index| entries.remove(index))
+                };
+                drop(removed);
+            }
+        })
     }
 }
 
@@ -387,6 +411,7 @@ pub struct FakeRuntime {
     start: Mutex<FakeStart>,
     stop_delay: Mutex<Duration>,
     sessions: Mutex<Vec<Arc<FakeRuntimeSession>>>,
+    environments: Mutex<Vec<Vec<(String, String)>>>,
     peak_running: AtomicUsize,
 }
 
@@ -399,6 +424,7 @@ impl FakeRuntime {
             start: Mutex::new(FakeStart::Ready),
             stop_delay: Mutex::new(Duration::ZERO),
             sessions: Mutex::default(),
+            environments: Mutex::default(),
             peak_running: AtomicUsize::new(0),
         }
     }
@@ -426,6 +452,12 @@ impl FakeRuntime {
     /// Every session started so far, oldest first.
     pub fn sessions(&self) -> Vec<Arc<FakeRuntimeSession>> {
         lock(&self.sessions).clone()
+    }
+
+    /// The `(name, value)` environment each start request carried, oldest
+    /// first, also for the starts that failed.
+    pub fn environments(&self) -> Vec<Vec<(String, String)>> {
+        lock(&self.environments).clone()
     }
 
     /// Sessions whose process has not ended.
@@ -462,6 +494,13 @@ impl AgentRuntime for FakeRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         let start = *lock(&self.start);
+        lock(&self.environments).push(
+            request
+                .environment
+                .iter()
+                .map(|var| (var.name.clone(), var.value.expose().to_owned()))
+                .collect(),
+        );
         if start == FakeStart::FailToLaunch {
             return Err(CortexError::new(
                 "runtime.not_installed",

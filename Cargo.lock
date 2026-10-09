@@ -402,6 +402,7 @@ dependencies = [
  "cortex-application",
  "cortex-domain",
  "cortex-infrastructure",
+ "cortex-mcp",
  "cortex-runtime-claude-code",
  "serde_json",
  "tempfile",
@@ -439,6 +440,16 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cortex-mcp"
+version = "0.1.0"
+dependencies = [
+ "cortex-application",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
 ]
 
 [[package]]

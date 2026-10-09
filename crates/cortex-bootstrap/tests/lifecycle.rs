@@ -15,7 +15,19 @@ fn data_dir(root: &tempfile::TempDir) -> PathBuf {
     root.path().join("Cortex Data")
 }
 
+/// Starts the Core without the MCP server unless the test wrote a
+/// configuration of its own: its port (47821) belongs to whoever has it first,
+/// and these tests are about the lifecycle, not about the socket.
 fn boot(data_dir: &Path) -> Result<RunningCore, CortexError> {
+    let config_file = data_dir.join("config.json");
+    if !config_file.exists() {
+        fs::create_dir_all(data_dir).unwrap();
+        fs::write(
+            &config_file,
+            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+        )
+        .unwrap();
+    }
     start(BootOptions {
         data_dir: Some(data_dir.to_path_buf()),
     })
@@ -76,7 +88,7 @@ fn starts_ready_then_drains_and_stops_in_order() {
             .all(|record| &record["correlation_id"] == shutdown_id)
     );
     assert_ne!(startup_id, shutdown_id);
-    assert_eq!(records[1]["fields"]["source"], "created_with_defaults");
+    assert_eq!(records[1]["fields"]["source"], "file");
 }
 
 #[test]
@@ -141,7 +153,7 @@ fn invalid_config_fails_startup_with_an_actionable_error_and_releases_the_lock()
 
     fs::write(
         &config_file,
-        r#"{"schema_version": 1, "logging": {"level": "debug"}}"#,
+        r#"{"schema_version": 1, "logging": {"level": "debug"}, "mcp": {"enabled": false}}"#,
     )
     .unwrap();
     let core = boot(&data_dir).expect("starts once the config is fixed");

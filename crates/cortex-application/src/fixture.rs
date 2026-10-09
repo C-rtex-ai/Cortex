@@ -3,20 +3,23 @@
 //! and drive an Agent into states the use cases cannot reach yet.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::CorePhase;
-use cortex_domain::ports::{LogPort, LogRecord};
+use cortex_domain::permission::BasicPermissions;
+use cortex_domain::ports::{LogPort, LogRecord, SecretPort};
 use cortex_domain::resource::ProcessSlots;
+use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::testing::{
     FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntimeRegistry, InMemoryAgentRepository,
     InMemoryProjectRepository, RecordingEventBus, SequentialIds,
 };
 
-use crate::{ApiDependencies, CortexApi};
+use crate::{ApiDependencies, CortexApi, McpAccess};
 
 /// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
@@ -24,6 +27,22 @@ pub(crate) const RUNTIME: &str = "test-runtime";
 pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
+/// The MCP endpoint and user token of a fixture built `with_mcp`.
+pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
+pub(crate) const USER_TOKEN: &str = "user-token";
+
+/// `secret-1`, `secret-2`, ... in order.
+#[derive(Default)]
+pub(crate) struct SequentialSecrets(AtomicUsize);
+
+impl SecretPort for SequentialSecrets {
+    fn new_secret(&self) -> Secret {
+        Secret::new(format!(
+            "secret-{}",
+            self.0.fetch_add(1, Ordering::SeqCst) + 1
+        ))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct RecordingLog(Mutex<Vec<LogRecord>>);
@@ -62,6 +81,7 @@ pub(crate) struct Fixture {
     pub(crate) runtimes: Arc<FakeRuntimeRegistry>,
     pub(crate) processes: Arc<FakeProcessPort>,
     pub(crate) slots: Arc<ProcessSlots>,
+    pub(crate) clock: Arc<FakeClock>,
     /// An existing directory whose path contains spaces.
     pub(crate) root: PathBuf,
 }
@@ -82,8 +102,18 @@ impl Fixture {
         Self::ready(directories, PROCESS_LIMIT)
     }
 
+    /// Like `new`, with the MCP server on: `MCP_ENDPOINT`, `USER_TOKEN`, and
+    /// the Sessions get `secret-1`, `secret-2`, ... as credentials.
+    pub(crate) fn with_mcp() -> Self {
+        Self::ready_with(&[], PROCESS_LIMIT, true)
+    }
+
     fn ready(directories: &[PathBuf], limit: usize) -> Self {
-        let fixture = Self::starting_with(directories, limit);
+        Self::ready_with(directories, limit, false)
+    }
+
+    fn ready_with(directories: &[PathBuf], limit: usize, mcp: bool) -> Self {
+        let fixture = Self::build(directories, limit, mcp);
         let startup = CorrelationId::generate(&SequentialIds::new("startup"));
         fixture
             .api
@@ -96,10 +126,10 @@ impl Fixture {
 
     /// A Core still in `STARTING`, as `CortexApi::new` leaves it.
     pub(crate) fn starting() -> Self {
-        Self::starting_with(&[], PROCESS_LIMIT)
+        Self::build(&[], PROCESS_LIMIT, false)
     }
 
-    fn starting_with(directories: &[PathBuf], limit: usize) -> Self {
+    fn build(directories: &[PathBuf], limit: usize, mcp: bool) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
             .join("my project");
@@ -127,7 +157,7 @@ impl Fixture {
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
-            clock,
+            clock: clock.clone(),
             filesystem: Arc::new(FakeFilesystem::with_directories(
                 std::iter::once(root.clone()).chain(directories.iter().cloned()),
             )),
@@ -137,6 +167,12 @@ impl Fixture {
             runtimes: runtimes.clone(),
             processes: processes.clone(),
             events: bus.clone(),
+            secrets: Arc::new(SequentialSecrets::default()),
+            permissions: Arc::new(BasicPermissions),
+            mcp: mcp.then(|| McpAccess {
+                endpoint: MCP_ENDPOINT.to_owned(),
+                user_credential: Secret::new(USER_TOKEN),
+            }),
         });
         Self {
             api,
@@ -147,6 +183,7 @@ impl Fixture {
             runtimes,
             processes,
             slots,
+            clock,
             root,
         }
     }

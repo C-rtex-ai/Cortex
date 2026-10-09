@@ -22,6 +22,11 @@
 //!   in terminal mode, `Terminal`), then exactly one `Exited`, last, whoever
 //!   ended the process. A sink must not stop the session that reports to it.
 //! - Every CLI string (executable, flags, protocol) stays in the adapter.
+//! - `RuntimeStartRequest::environment` is forwarded unchanged to the
+//!   `ProcessSpec` of the runtime's process (ADR 0008): the Core decides which
+//!   variables the process gets (the Cortex MCP endpoint and the credential of
+//!   the Session, for one), the adapter adds none of its own for them and
+//!   turns none into CLI flags. A request without variables adds nothing.
 //!
 //! Interactive terminal (ADR 0006), an additive capability that keeps the
 //! contract at version 1. An adapter declares it with
@@ -51,7 +56,7 @@ use std::time::Duration;
 use crate::agent::{AgentConfig, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
-use crate::process::{OutputStream, ProcessExit};
+use crate::process::{EnvVar, OutputStream, ProcessExit};
 use crate::terminal::TerminalSize;
 
 /// The version of the `AgentRuntime` contract this Core implements.
@@ -105,6 +110,10 @@ pub struct RuntimeStartRequest {
     pub interaction: InteractionMode,
     /// The size of the console of a `Terminal` session; unused otherwise.
     pub terminal_size: TerminalSize,
+    /// Variables the runtime's process gets in addition to Cortex's
+    /// environment; forwarded unchanged to its `ProcessSpec`. They may hold a
+    /// credential: never log them.
+    pub environment: Vec<EnvVar>,
 }
 
 /// A started session. Every operation may block on the runtime, so none may

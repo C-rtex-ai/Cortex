@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::error::InvalidStateTransition;
 use crate::ids::{AgentId, ProcessId, SessionId};
+use crate::secret::Secret;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
 
@@ -114,6 +115,24 @@ pub enum ProcessIo {
     PseudoConsole(TerminalSize),
 }
 
+/// An environment variable added to a process (ADR 0008). The value is a
+/// [`Secret`] because it may carry a credential: it is shown by neither `Debug`
+/// nor a log. Two variables are equal when the names are and the values match
+/// (compared in constant time).
+#[derive(Debug, Clone)]
+pub struct EnvVar {
+    pub name: String,
+    pub value: Secret,
+}
+
+impl PartialEq for EnvVar {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.value.matches(other.value.expose())
+    }
+}
+
+impl Eq for EnvVar {}
+
 /// What to launch. The executable is already resolved; it is started
 /// directly, never through a shell (Plan §47.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +140,11 @@ pub struct ProcessSpec {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub working_dir: PathBuf,
+    /// Variables added to the environment the process inherits from Cortex,
+    /// replacing an inherited one of the same name (names are
+    /// case-insensitive on Windows). Never part of a log, of
+    /// [`ProcessSnapshot::command`] or of a persisted record.
+    pub environment: Vec<EnvVar>,
     pub owner: ProcessOwner,
     pub io: ProcessIo,
 }
@@ -204,6 +228,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_environment_variable_never_shows_its_value() {
+        let var = EnvVar {
+            name: "CORTEX_TOKEN".to_owned(),
+            value: Secret::new("sk-live-123"),
+        };
+
+        let shown = format!("{var:?}");
+
+        assert!(shown.contains("CORTEX_TOKEN"));
+        assert!(!shown.contains("sk-live-123"), "{shown}");
+        assert_eq!(var, var.clone());
+        assert_ne!(
+            var,
+            EnvVar {
+                name: "CORTEX_TOKEN".to_owned(),
+                value: Secret::new("other"),
+            }
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use cortex_domain::lifecycle::{AgentState, CorePhase};
 use cortex_domain::ports::{LogLevel, LogRecord};
 use serde_json::json;
 
-use crate::CortexApi;
+use crate::{CortexApi, Origin};
 
 const MODULE: &str = "application.recovery";
 /// Source of `core.recovery_completed`.
@@ -57,11 +57,11 @@ impl CortexApi {
                 ),
                 correlation_id,
             );
-            self.log_failure("recover", &error);
+            self.log_failure("recover", &error, Origin::Desktop, None);
             return Err(error);
         }
         self.reconcile(correlation_id)
-            .inspect_err(|error| self.log_failure("recover", error))
+            .inspect_err(|error| self.log_failure("recover", error, Origin::Desktop, None))
     }
 
     fn reconcile(&self, correlation_id: &CorrelationId) -> Result<RecoveryReport, CortexError> {

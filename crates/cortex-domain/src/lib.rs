@@ -10,6 +10,7 @@ pub mod ids;
 pub mod lifecycle;
 pub mod name;
 pub mod output;
+pub mod permission;
 pub mod ports;
 pub mod process;
 pub mod project;

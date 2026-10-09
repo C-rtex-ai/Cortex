@@ -31,9 +31,20 @@ impl Setup {
         }
     }
 
+    /// The data directory, with a configuration that turns the MCP server off
+    /// unless the test wrote its own: its port is a shared resource, and these
+    /// tests are not about it.
     fn data_dir(&self) -> PathBuf {
         let dir = self.root.path().join("Cortex Data");
         fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        if !config.exists() {
+            fs::write(
+                &config,
+                r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+            )
+            .unwrap();
+        }
         dir
     }
 
@@ -225,7 +236,12 @@ fn the_process_limit_comes_from_the_configuration() {
     let setup = Setup::new();
     fs::write(
         setup.data_dir().join("config.json"),
-        json!({"schema_version": 1, "resources": {"max_active_processes": 1}}).to_string(),
+        json!({
+            "schema_version": 1,
+            "resources": {"max_active_processes": 1},
+            "mcp": {"enabled": false}
+        })
+        .to_string(),
     )
     .unwrap();
     let fake = Arc::new(FakeRuntime::new(RUNTIME));
@@ -386,6 +402,7 @@ mod real_processes {
                         .map(str::to_owned)
                         .to_vec(),
                     working_dir: request.working_dir,
+                    environment: request.environment,
                     owner: ProcessOwner {
                         session_id: request.session_id,
                         agent_id: request.agent_id,
@@ -556,6 +573,7 @@ mod real_processes {
                     executable: cmd,
                     args: vec!["/d".to_owned()],
                     working_dir: request.working_dir,
+                    environment: request.environment,
                     owner: ProcessOwner {
                         session_id: request.session_id,
                         agent_id: request.agent_id,

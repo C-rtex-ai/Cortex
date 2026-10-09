@@ -1,0 +1,190 @@
+//! Authorization at the Core boundary (Plan §24.8, ADR 0008): what a kind of
+//! caller may ask the Core to do. The Application layer asks the
+//! [`PermissionCheck`] port before it runs a use case on behalf of a surface,
+//! so no surface decides anything itself. [`BasicPermissions`] is the whole
+//! policy of V1.5 (a matrix of caller kind × class of action); the Permission
+//! System of S23 replaces the implementation behind the same port.
+
+/// A use case a surface can ask for. `as_str` is the name the use case runs
+/// (and is logged) under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    ListProjects,
+    ListAgents,
+    GetAgent,
+    ReadAgentEvents,
+    CreateAgent,
+    SendToAgent,
+    StartAgent,
+    StopAgent,
+}
+
+impl Action {
+    pub const ALL: [Self; 8] = [
+        Self::ListProjects,
+        Self::ListAgents,
+        Self::GetAgent,
+        Self::ReadAgentEvents,
+        Self::CreateAgent,
+        Self::SendToAgent,
+        Self::StartAgent,
+        Self::StopAgent,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ListProjects => "list_projects",
+            Self::ListAgents => "list_agents",
+            Self::GetAgent => "get_agent",
+            Self::ReadAgentEvents => "agent_events",
+            Self::CreateAgent => "create_agent",
+            Self::SendToAgent => "send_to_agent",
+            Self::StartAgent => "start_agent",
+            Self::StopAgent => "stop_agent",
+        }
+    }
+
+    pub fn class(self) -> ActionClass {
+        match self {
+            Self::ListProjects | Self::ListAgents | Self::GetAgent | Self::ReadAgentEvents => {
+                ActionClass::Read
+            }
+            // Creating an Agent is administrative; sending reaches a runtime.
+            Self::CreateAgent | Self::SendToAgent => ActionClass::Write,
+            Self::StartAgent | Self::StopAgent => ActionClass::Control,
+        }
+    }
+}
+
+/// What an action does to the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionClass {
+    /// Changes nothing.
+    Read,
+    /// Creates or changes Cortex state, or delivers input to an Agent.
+    Write,
+    /// Starts or ends a runtime process.
+    Control,
+}
+
+impl ActionClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Control => "control",
+        }
+    }
+}
+
+/// Who is asking, as far as authorization is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerKind {
+    /// The person who owns the Cortex installation.
+    User,
+    /// An Agent, through the credential of its Session.
+    Agent,
+}
+
+impl CallerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+/// The authorization port. A decision is a pure function of its inputs for
+/// the implementation of V1.5; later ones may consult state, so `check` takes
+/// `&self` and must not block.
+pub trait PermissionCheck: Send + Sync {
+    fn check(&self, caller: CallerKind, action: Action) -> Decision;
+}
+
+/// The policy of V1.5: the user may do everything; an Agent may only read.
+/// Agents are denied `send_to_agent` because a message from one Agent to
+/// another would bypass the Message Bus (S9).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BasicPermissions;
+
+impl PermissionCheck for BasicPermissions {
+    fn check(&self, caller: CallerKind, action: Action) -> Decision {
+        match (caller, action.class()) {
+            (CallerKind::User, _) | (CallerKind::Agent, ActionClass::Read) => Decision::Allow,
+            (CallerKind::Agent, ActionClass::Write | ActionClass::Control) => Decision::Deny,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_are_named_after_their_use_cases_and_classified() {
+        let expected = [
+            (Action::ListProjects, "list_projects", ActionClass::Read),
+            (Action::ListAgents, "list_agents", ActionClass::Read),
+            (Action::GetAgent, "get_agent", ActionClass::Read),
+            (Action::ReadAgentEvents, "agent_events", ActionClass::Read),
+            (Action::CreateAgent, "create_agent", ActionClass::Write),
+            (Action::SendToAgent, "send_to_agent", ActionClass::Write),
+            (Action::StartAgent, "start_agent", ActionClass::Control),
+            (Action::StopAgent, "stop_agent", ActionClass::Control),
+        ];
+
+        assert_eq!(expected.len(), Action::ALL.len());
+        for (action, name, class) in expected {
+            assert!(Action::ALL.contains(&action), "{action:?} is in ALL");
+            assert_eq!(action.as_str(), name);
+            assert_eq!(action.class(), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_user_may_do_everything() {
+        for action in Action::ALL {
+            assert_eq!(
+                BasicPermissions.check(CallerKind::User, action),
+                Decision::Allow,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_may_only_read() {
+        for action in Action::ALL {
+            let expected = match action.class() {
+                ActionClass::Read => Decision::Allow,
+                ActionClass::Write | ActionClass::Control => Decision::Deny,
+            };
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Agent, action),
+                expected,
+                "{action:?}"
+            );
+        }
+        assert_eq!(
+            BasicPermissions.check(CallerKind::Agent, Action::CreateAgent),
+            Decision::Deny,
+            "creating an Agent is administrative"
+        );
+        assert_eq!(
+            BasicPermissions.check(CallerKind::Agent, Action::SendToAgent),
+            Decision::Deny,
+            "a message between Agents belongs to the Message Bus"
+        );
+        assert_eq!(
+            BasicPermissions.check(CallerKind::Agent, Action::ListAgents),
+            Decision::Allow
+        );
+    }
+}

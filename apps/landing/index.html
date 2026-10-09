@@ -321,8 +321,8 @@
               <p class="num">01</p>
               <h3>Add an agent</h3>
               <p>
-                Open New agent, name it, pick a project folder and, optionally, a model. The definition is saved and
-                survives restarts.
+                Open New agent, name it, choose a project (or create one from a folder) and, optionally, a model. The
+                definition is saved and survives restarts.
               </p>
             </li>
             <li>
@@ -467,6 +467,10 @@
                     <strong>Operational errors</strong>
                     <span>A message, a code and a suggested fix, for example when Claude Code is not found on PATH.</span>
                   </li>
+                  <li>
+                    <strong>MCP server</strong>
+                    <span>A local endpoint, protected by a token, where an external agent such as Claude Code lists projects and agents, creates, starts, messages and stops agents, and follows their state changes. An agent started by Cortex can read through it, not administer.</span>
+                  </li>
                 </ul>
               </section>
 
@@ -494,8 +498,7 @@
               <div class="group">
                 <p class="group-title">V1.5 · Orchestration and extensibility</p>
                 <ul class="items items-tight">
-                  <li>More runtimes through adapters, starting with Codex and OpenCode</li>
-                  <li>MCP server, so other agents can operate Cortex</li>
+                  <li>More runtimes through adapters, such as Codex and OpenCode</li>
                   <li>Tasks and basic orchestration</li>
                   <li>Messages between agents</li>
                   <li>Global skills, hooks and behaviours</li>
@@ -556,9 +559,9 @@
             <li>
               <div class="roadmap-head">
                 <h3>V1.5 · Orchestration</h3>
-                <span class="status">Planned</span>
+                <span class="status status-progress">In progress</span>
               </div>
-              <p>MCP, more runtimes, tasks, messages, skills, hooks, routing, CLI and docs.</p>
+              <p>The MCP server is available. More runtimes, tasks, messages, skills, hooks, routing, CLI and docs are next.</p>
             </li>
             <li>
               <div class="roadmap-head">

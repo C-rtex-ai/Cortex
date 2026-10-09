@@ -15,6 +15,9 @@ const CONFIG_SCHEMA_VERSION: u32 = 1;
 const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
 const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
+/// Lowest port the MCP server may be given besides `0` (the privileged ports
+/// are not for a per-user app).
+const MCP_MIN_PORT: u16 = 1024;
 
 /// Cortex configuration (Plan §6.6). Every field has a conservative default;
 /// unknown fields are rejected so that typos are reported instead of ignored.
@@ -23,6 +26,7 @@ const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
 pub struct CortexConfig {
     pub logging: LoggingConfig,
     pub resources: ResourcesConfig,
+    pub mcp: McpConfig,
     /// How to reach each runtime on this machine, by runtime id. Runtime
     /// configuration, distinct from the per-Agent `config`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -48,6 +52,27 @@ impl Default for ResourcesConfig {
     fn default() -> Self {
         Self {
             max_active_processes: 6,
+        }
+    }
+}
+
+/// The MCP server the Core hosts for external clients (ADR 0008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Whether the composition root starts the MCP server. Turning it off
+    /// also stops handing the Sessions their credential.
+    pub enabled: bool,
+    /// TCP port on `127.0.0.1`. `0` lets the system pick a free one (for
+    /// tests); otherwise 1024 to 65535.
+    pub port: u16,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 47821,
         }
     }
 }
@@ -183,6 +208,19 @@ fn validate(
         config_file,
         correlation_id,
     )?;
+    let port = config.mcp.port;
+    if port != 0 && port < MCP_MIN_PORT {
+        let reason = format!(
+            "must be 0 (a free port chosen by the system) or between {MCP_MIN_PORT} and 65535 \
+             (found {port})"
+        );
+        return Err(invalid(
+            config_file,
+            &reason,
+            Some("mcp.port"),
+            correlation_id,
+        ));
+    }
     for (runtime_id, runtime) in &config.runtimes {
         if let Err(rule) = RuntimeId::try_from(runtime_id.clone()) {
             let field = format!("runtimes.{runtime_id}");
@@ -294,7 +332,8 @@ mod tests {
             json!({
                 "schema_version": 1,
                 "logging": {"level": "info", "max_file_bytes": 5_242_880, "max_files": 3},
-                "resources": {"max_active_processes": 6}
+                "resources": {"max_active_processes": 6},
+                "mcp": {"enabled": true, "port": 47821}
             })
         );
         assert_eq!(load(dir.path()).unwrap().source, ConfigSource::File);
@@ -391,6 +430,75 @@ mod tests {
         );
         let unknown = load(dir.path()).unwrap_err();
         assert!(unknown.message().contains("max_processes"));
+    }
+
+    #[test]
+    fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), json!({"schema_version": 1}));
+        let defaults = load(dir.path()).unwrap().config.mcp;
+        assert_eq!(
+            defaults,
+            McpConfig {
+                enabled: true,
+                port: 47821
+            }
+        );
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "mcp": {"enabled": false}}),
+        );
+        let disabled = load(dir.path()).unwrap().config.mcp;
+        assert_eq!(
+            disabled,
+            McpConfig {
+                enabled: false,
+                port: 47821
+            }
+        );
+    }
+
+    #[test]
+    fn the_mcp_port_is_0_or_between_1024_and_65535() {
+        let dir = tempfile::tempdir().unwrap();
+        for accepted in [0, 1024, 47821, 65535] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "mcp": {"port": accepted}}),
+            );
+            assert_eq!(load(dir.path()).unwrap().config.mcp.port, accepted);
+        }
+
+        for refused in [1, 80, 1023, 65536, 70000] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "mcp": {"port": refused}}),
+            );
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.code(), "config.invalid", "{refused}");
+            assert!(
+                error.message().contains("`mcp.port`"),
+                "{}",
+                error.message()
+            );
+        }
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "mcp": {"port": 80}}),
+        );
+        let message = load(dir.path()).unwrap_err().message().to_owned();
+        assert!(
+            message.contains("between 1024 and 65535 (found 80)"),
+            "{message}"
+        );
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "mcp": {"host": "0.0.0.0"}}),
+        );
+        let unknown = load(dir.path()).unwrap_err();
+        assert!(unknown.message().contains("host"), "{}", unknown.message());
     }
 
     #[test]

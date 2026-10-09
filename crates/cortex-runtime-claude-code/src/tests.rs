@@ -204,6 +204,7 @@ impl Fixture {
             config: AgentConfig::parse(entries, &cid()).unwrap(),
             interaction,
             terminal_size: TerminalSize::default(),
+            environment: Vec::new(),
         }
     }
 
@@ -256,6 +257,7 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
     assert_eq!(spec.working_dir, fixture.dir.path());
     assert_eq!(spec.owner.session_id.as_str(), "session-1");
     assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert!(spec.environment.is_empty(), "the adapter adds no variable");
     let stdin = lock(&launched[0].process.stdin);
     assert_eq!(stdin.len(), 1);
     assert!(stdin[0].ends_with('\n'));
@@ -496,6 +498,8 @@ struct ScriptedProcess {
     exit: Mutex<Option<ProcessExit>>,
     /// The console size of a process launched in a pseudoconsole.
     console: Option<Mutex<TerminalSize>>,
+    /// The `(name, value)` variables it was launched with.
+    environment: Vec<(String, String)>,
 }
 
 impl ScriptedProcess {
@@ -533,10 +537,16 @@ impl ProcessPort for ScriptedProcesses {
             ProcessIo::Pipes => None,
             ProcessIo::PseudoConsole(size) => Some(Mutex::new(size)),
         };
+        let environment = spec
+            .environment
+            .iter()
+            .map(|var| (var.name.clone(), var.value.expose().to_owned()))
+            .collect();
         let process = Arc::new(ScriptedProcess {
             observer,
             exit: Mutex::new(None),
             console,
+            environment,
         });
         if self.dies_at_launch.load(Ordering::SeqCst) {
             process
@@ -673,7 +683,13 @@ impl RuntimeContractHarness for ClaudeCodeHarness {
             config: AgentConfig::default(),
             interaction,
             terminal_size: TerminalSize::default(),
+            environment: Vec::new(),
         }
+    }
+
+    fn launched_environment(&self) -> Option<Vec<(String, String)>> {
+        let launched = lock(&self.processes.launched);
+        Some(launched.last()?.environment.clone())
     }
 
     fn console_size(&self) -> TerminalSize {

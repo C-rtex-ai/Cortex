@@ -19,9 +19,10 @@ use cortex_domain::ports::{
     LogPort, LogRecord, ProcessHandle, ProcessObserver, ProcessPort, StoragePort,
 };
 use cortex_domain::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
+    EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
     ProcessState,
 };
+use cortex_domain::secret::Secret;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{FakeClock, RecordingEventBus, SequentialIds};
 use cortex_infrastructure::filesystem::LocalFilesystem;
@@ -186,6 +187,7 @@ impl Fixture {
             executable,
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             working_dir: self.dir.path().to_path_buf(),
+            environment: Vec::new(),
             owner: ProcessOwner {
                 session_id: SessionId::from_string("session-1"),
                 agent_id: AgentId::from_string("agent-1"),
@@ -618,6 +620,31 @@ fn a_process_whose_record_cannot_be_written_never_runs() {
         .expect("a process left behind would hold its working directory");
 }
 
+/// The same failure in a pseudoconsole: the spawn fails at once (closing the
+/// undrained console must not wait) and nothing of it is left.
+#[test]
+fn a_console_process_whose_record_cannot_be_written_never_runs() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.data.path().join("processes.json")).unwrap();
+    let (recorder, _exits) = Recorder::new();
+    let mut spec = fixture.spec(system32("cmd.exe"), &["/d"]);
+    spec.io = ProcessIo::PseudoConsole(size(80, 24));
+
+    let started = Instant::now();
+    let error = fixture
+        .processes
+        .spawn(spec, recorder, &cid())
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "process.record_failed");
+    assert!(started.elapsed() < WAIT, "the failed spawn returned");
+    assert!(fixture.bus.published().is_empty(), "nothing was started");
+    assert!(fixture.processes.processes().is_empty());
+    fs::remove_dir(fixture.dir.path())
+        .expect("a process left behind would hold its working directory");
+}
+
 #[test]
 fn recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing() {
     let fixture = Fixture::new();
@@ -900,6 +927,111 @@ fn a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_ex
         ["process.started", "process.crashed"]
     );
     assert!(fixture.records().is_empty());
+}
+
+// ---- Environment, ADR 0008 -----------------------------------------------
+
+const PROBE_VALUE: &str = "probe value 42";
+
+fn probe() -> Vec<EnvVar> {
+    vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new(PROBE_VALUE),
+    }]
+}
+
+/// The added variable reaches the process next to what it inherits, and is
+/// neither recorded nor listed.
+#[test]
+fn a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones() {
+    let fixture = Fixture::new();
+    let (recorder, exits) = Recorder::new();
+    let mut spec = fixture.spec(
+        system32("cmd.exe"),
+        &[
+            "/d",
+            "/c",
+            "echo [%CORTEX_PROBE%]&echo [%SystemRoot%]&ping -n 3 127.0.0.1 >nul",
+        ],
+    );
+    spec.environment = probe();
+
+    let _handle = fixture
+        .processes
+        .spawn(spec, recorder.clone(), &cid())
+        .unwrap();
+
+    let listed = fixture.processes.processes();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        !listed[0].command.contains(PROBE_VALUE),
+        "{}",
+        listed[0].command
+    );
+    assert!(
+        !fixture
+            .records()
+            .iter()
+            .any(|record| record.to_string().contains(PROBE_VALUE))
+    );
+    assert_eq!(exits.recv_timeout(WAIT).unwrap().exit_code, Some(0));
+    let system_root = std::env::var("SystemRoot").unwrap();
+    assert_eq!(
+        recorder.lines(OutputStream::Stdout),
+        [format!("[{PROBE_VALUE}]"), format!("[{system_root}]")]
+    );
+}
+
+#[test]
+fn a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones() {
+    let fixture = Fixture::new();
+    let (recorder, exits) = Recorder::new();
+    let mut spec = fixture.spec(
+        system32("cmd.exe"),
+        &["/d", "/c", "echo [%CORTEX_PROBE%]&echo [%SystemRoot%]"],
+    );
+    spec.io = ProcessIo::PseudoConsole(size(80, 24));
+    spec.environment = probe();
+
+    let _handle = fixture
+        .processes
+        .spawn(spec, recorder.clone(), &cid())
+        .unwrap();
+
+    assert_eq!(exits.recv_timeout(WAIT).unwrap().exit_code, Some(0));
+    let system_root = std::env::var("SystemRoot").unwrap();
+    wait_for_text(&recorder, "both variables", |text| {
+        let shown = plain(text);
+        shown.contains(&format!("[{PROBE_VALUE}]")) && shown.contains(&format!("[{system_root}]"))
+    });
+}
+
+#[test]
+fn a_variable_the_os_cannot_represent_is_refused_before_anything_starts() {
+    for (name, value) in [
+        ("", "x"),
+        ("A=B", "x"),
+        ("A\0B", "x"),
+        ("CORTEX_PROBE", "a\0b"),
+    ] {
+        let fixture = Fixture::new();
+        let (recorder, _exits) = Recorder::new();
+        let mut spec = fixture.spec(system32("cmd.exe"), &["/d", "/c", "exit 0"]);
+        spec.environment = vec![EnvVar {
+            name: name.to_owned(),
+            value: Secret::new(value),
+        }];
+
+        let error = fixture
+            .processes
+            .spawn(spec, recorder, &cid())
+            .err()
+            .unwrap();
+
+        assert_eq!(error.code(), "process.invalid_environment", "{name:?}");
+        assert!(fixture.bus.published().is_empty(), "nothing was started");
+        assert!(fixture.records().is_empty());
+    }
 }
 
 #[test]

@@ -31,7 +31,22 @@ fn project_dir(root: &tempfile::TempDir) -> PathBuf {
     dir
 }
 
+/// Writes a configuration that turns the MCP server off, unless there is one:
+/// its port is a shared resource, and these tests are not about it.
+fn without_mcp(data_dir: &Path) {
+    let config = data_dir.join("config.json");
+    if !config.exists() {
+        fs::create_dir_all(data_dir).unwrap();
+        fs::write(
+            &config,
+            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+        )
+        .unwrap();
+    }
+}
+
 fn boot(data_dir: &Path) -> RunningCore {
+    without_mcp(data_dir);
     start_with(
         BootOptions {
             data_dir: Some(data_dir.to_path_buf()),
@@ -322,6 +337,7 @@ fn shutdown_waits_for_the_command_in_flight_and_refuses_new_ones() {
 fn production_start_registers_only_claude_code() {
     let root = tempfile::tempdir().unwrap();
     let project_dir = project_dir(&root);
+    without_mcp(&data_dir(&root));
     let core = start(BootOptions {
         data_dir: Some(data_dir(&root)),
     })

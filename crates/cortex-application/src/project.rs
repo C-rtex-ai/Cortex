@@ -5,6 +5,9 @@ use cortex_domain::ids::{CorrelationId, ProjectId};
 use cortex_domain::name::DisplayName;
 use cortex_domain::project::Project;
 
+use cortex_domain::permission::Action;
+
+use crate::context::CallContext;
 use crate::{Access, CortexApi};
 
 impl CortexApi {
@@ -46,7 +49,11 @@ impl CortexApi {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, CortexError> {
-        self.run_use_case("list_projects", Access::Read, |correlation_id| {
+        self.list_projects_as(&CallContext::DESKTOP)
+    }
+
+    pub fn list_projects_as(&self, context: &CallContext) -> Result<Vec<Project>, CortexError> {
+        self.run_use_case_as(context, Action::ListProjects, |correlation_id| {
             self.projects.list(correlation_id)
         })
     }

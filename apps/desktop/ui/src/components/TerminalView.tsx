@@ -137,10 +137,17 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
       emulator.current?.term.write(SESSION_ENDED_NOTE);
       setStatus("ended");
     };
+    // The Agent left READY: the link of its last session drains what the CLI
+    // printed before ending. A new session replaces the old link at once, so a
+    // late byte of the old session never reaches the reset screen.
+    const previous = link.current;
     if (session === null) {
-      endSession();
+      if (previous) previous.finish();
+      else endSession();
       return;
     }
+    previous?.close();
+    link.current = null;
 
     const attach = (info: TerminalInfoDto) => {
       const size = { cols: info.cols, rows: info.rows };
@@ -187,8 +194,6 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
     );
     return () => {
       attaching = false;
-      link.current?.close();
-      link.current = null;
     };
   }, [agentId, session, terminal]);
 

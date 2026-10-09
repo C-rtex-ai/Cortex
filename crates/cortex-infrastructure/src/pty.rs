@@ -21,7 +21,7 @@ pub(crate) use stub::{Console, Process};
 
 #[cfg(windows)]
 mod os {
-    use std::ffi::{OsStr, c_void};
+    use std::ffi::{OsStr, OsString, c_void};
     use std::fs::File;
     use std::io;
     use std::mem::size_of;
@@ -98,13 +98,16 @@ mod os {
         }
 
         /// Creates `executable` with `args` in the console and in
-        /// `working_dir`, suspended; it inherits Cortex's environment and none
-        /// of its handles. The command line is quoted for the MSVC runtime.
+        /// `working_dir`, suspended; it inherits Cortex's environment, with
+        /// `environment` added (names and values the caller validated), and
+        /// none of its handles. The command line is quoted for the MSVC
+        /// runtime.
         pub(crate) fn spawn_suspended(
             &self,
             executable: &Path,
             args: &[String],
             working_dir: &Path,
+            environment: &[(&str, &str)],
         ) -> io::Result<Process> {
             let guard = lock(&self.handle);
             let console = guard
@@ -114,6 +117,7 @@ mod os {
             let application = wide(executable.as_os_str())?;
             let directory = wide(working_dir.as_os_str())?;
             let mut command = command_line(executable, args)?;
+            let block = environment_block(std::env::vars_os().collect(), environment);
             let mut attributes = AttributeList::new(console)?;
             let startup = STARTUPINFOEXW {
                 StartupInfo: STARTUPINFOW {
@@ -127,9 +131,10 @@ mod os {
                 lpAttributeList: attributes.as_ptr(),
             };
             let mut created = PROCESS_INFORMATION::default();
-            // SAFETY: every pointer is valid for the call; the strings are
-            // NUL-terminated; the attribute list holds the console, which the
-            // lock keeps open; handles are not inherited.
+            // SAFETY: every pointer is valid for the call; the strings and the
+            // environment block are NUL-terminated as the call requires; the
+            // attribute list holds the console, which the lock keeps open;
+            // handles are not inherited.
             let ok = unsafe {
                 CreateProcessW(
                     application.as_ptr(),
@@ -138,7 +143,9 @@ mod os {
                     ptr::null(),
                     0,
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                    ptr::null(),
+                    block
+                        .as_ref()
+                        .map_or(ptr::null(), |block| block.as_ptr().cast::<c_void>()),
                     directory.as_ptr(),
                     ptr::from_ref(&startup).cast(),
                     &mut created,
@@ -336,8 +343,77 @@ mod os {
         Ok(units)
     }
 
-    /// The NUL-terminated command line of `executable` and `args`.
+    /// The UTF-16 environment block of a child: `inherited` with `extra`
+    /// added, an inherited variable of the same name (compared without regard
+    /// to ASCII case, like Windows) replaced and a later `extra` replacing an
+    /// earlier one; sorted by name without regard to case, as Windows expects;
+    /// each `NAME=VALUE` NUL-terminated and the block ended by one more NUL.
+    /// `None` without `extra`: the child inherits Cortex's block untouched.
+    fn environment_block(
+        inherited: Vec<(OsString, OsString)>,
+        extra: &[(&str, &str)],
+    ) -> Option<Vec<u16>> {
+        if extra.is_empty() {
+            return None;
+        }
+        let added = extra.iter().rev().map(|(name, value)| {
+            (
+                name.encode_utf16().collect::<Vec<u16>>(),
+                value.encode_utf16().collect::<Vec<u16>>(),
+            )
+        });
+        let kept = inherited.into_iter().map(|(name, value)| {
+            (
+                name.encode_wide().collect::<Vec<u16>>(),
+                value.encode_wide().collect::<Vec<u16>>(),
+            )
+        });
+        // The last `extra` first, so whatever comes later with the same name
+        // (an earlier `extra`, an inherited variable) is skipped.
+        let mut variables: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+        for (name, value) in added.chain(kept) {
+            if !variables.iter().any(|(known, _)| same_name(known, &name)) {
+                variables.push((name, value));
+            }
+        }
+        variables.sort_by_cached_key(|(name, _)| uppercase(name));
+        let mut block = Vec::new();
+        for (name, value) in variables {
+            block.extend(name);
+            block.push(u16::from(b'='));
+            block.extend(value);
+            block.push(0);
+        }
+        block.push(0);
+        Some(block)
+    }
+
+    fn uppercase(name: &[u16]) -> Vec<u16> {
+        name.iter()
+            .map(|&unit| match u8::try_from(unit) {
+                Ok(byte) => u16::from(byte.to_ascii_uppercase()),
+                Err(_) => unit,
+            })
+            .collect()
+    }
+
+    fn same_name(a: &[u16], b: &[u16]) -> bool {
+        uppercase(a) == uppercase(b)
+    }
+
+    /// The NUL-terminated command line of `executable` and `args`. A batch
+    /// file is refused: `CreateProcessW` would run it through `cmd.exe`, whose
+    /// metacharacters the MSVC quoting below does not neutralize (Plan §47.5).
     fn command_line(executable: &Path, args: &[String]) -> io::Result<Vec<u16>> {
+        let batch = executable.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        });
+        if batch {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a batch file cannot run in a pseudoconsole: configure the runtime's .exe",
+            ));
+        }
         let mut line = Vec::new();
         for (index, arg) in std::iter::once(executable.as_os_str())
             .chain(args.iter().map(OsStr::new))
@@ -391,6 +467,59 @@ mod os {
     mod tests {
         use super::*;
 
+        fn variables(block: &[u16]) -> Vec<String> {
+            assert_eq!(&block[block.len() - 2..], [0, 0], "double-NUL terminated");
+            String::from_utf16(&block[..block.len() - 2])
+                .unwrap()
+                .split('\0')
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn inherited(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+            pairs
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .collect()
+        }
+
+        #[test]
+        fn without_extra_variables_the_child_inherits_the_block_untouched() {
+            assert_eq!(
+                environment_block(inherited(&[("PATH", "C:\\bin")]), &[]),
+                None
+            );
+        }
+
+        #[test]
+        fn extra_variables_replace_inherited_ones_whatever_the_case_and_the_block_is_sorted() {
+            let block = environment_block(
+                inherited(&[
+                    ("Path", "C:\\bin"),
+                    ("cortex_mcp_token", "inherited"),
+                    ("=C:", "C:\\work"),
+                    ("ZED", "z"),
+                ]),
+                &[
+                    ("CORTEX_MCP_URL", "http://127.0.0.1:1/mcp"),
+                    ("CORTEX_MCP_TOKEN", "first"),
+                    ("CORTEX_MCP_TOKEN", "second"),
+                ],
+            )
+            .unwrap();
+
+            assert_eq!(
+                variables(&block),
+                [
+                    "=C:=C:\\work",
+                    "CORTEX_MCP_TOKEN=second",
+                    "CORTEX_MCP_URL=http://127.0.0.1:1/mcp",
+                    "Path=C:\\bin",
+                    "ZED=z",
+                ]
+            );
+        }
+
         fn quoted(executable: &str, args: &[&str]) -> String {
             let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
             let line = command_line(Path::new(executable), &args).unwrap();
@@ -434,6 +563,15 @@ mod os {
         }
 
         #[test]
+        fn a_batch_file_is_refused_whatever_the_case_of_its_extension() {
+            for executable in [r"C:\npm\claude.cmd", r"C:\tools\run.BAT"] {
+                let error =
+                    command_line(Path::new(executable), &["--model".to_owned()]).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{executable}");
+            }
+        }
+
+        #[test]
         fn an_argument_with_a_nul_is_refused() {
             let error = command_line(Path::new("x.exe"), &["a\0b".to_owned()]).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
@@ -469,6 +607,7 @@ mod stub {
             _executable: &Path,
             _args: &[String],
             _working_dir: &Path,
+            _environment: &[(&str, &str)],
         ) -> io::Result<Process> {
             unreachable!("no console exists outside Windows")
         }

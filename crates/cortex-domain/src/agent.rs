@@ -117,6 +117,19 @@ pub enum InteractionMode {
     Terminal,
 }
 
+impl InteractionMode {
+    /// Where the operator reads why the runtime ended by itself: the
+    /// remediation of `runtime.exited_unexpectedly` (ADR 0006).
+    pub fn exit_remediation(self) -> &'static str {
+        match self {
+            Self::Structured => "Look at the agent's output for the reason, then start it again.",
+            Self::Terminal => {
+                "Look at the agent's terminal in its card for the reason, then start it again."
+            }
+        }
+    }
+}
+
 /// Why an Agent entered `FAILED` or `CRASHED`: the stable code and the
 /// operator message of the error that caused it, bounded, never an output
 /// dump. Kept until the next start.

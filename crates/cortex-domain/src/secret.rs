@@ -3,6 +3,7 @@ use std::fmt;
 /// A sensitive value (token, API key, password). It is never shown by `Debug`
 /// and becomes `LogValue::Redacted` when logged; reading it requires an
 /// explicit [`Secret::expose`].
+#[derive(Clone)]
 pub struct Secret(String);
 
 impl Secret {
@@ -12,6 +13,22 @@ impl Secret {
 
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// Whether `candidate` is this secret. Values of the same length are
+    /// compared in constant time, so the answer does not reveal how many
+    /// leading bytes were right; a different length is told apart at once,
+    /// which only discloses the length of a secret that has a fixed one.
+    pub fn matches(&self, candidate: &str) -> bool {
+        let (secret, candidate) = (self.0.as_bytes(), candidate.as_bytes());
+        if secret.len() != candidate.len() {
+            return false;
+        }
+        let difference = secret
+            .iter()
+            .zip(candidate)
+            .fold(0_u8, |difference, (a, b)| difference | (a ^ b));
+        std::hint::black_box(difference) == 0
     }
 }
 
@@ -31,5 +48,26 @@ mod tests {
 
         assert_eq!(format!("{secret:?}"), "Secret([REDACTED])");
         assert_eq!(secret.expose(), "sk-live-123");
+    }
+
+    #[test]
+    fn matches_only_the_exact_value() {
+        let secret = Secret::new("sk-live-123");
+
+        assert!(secret.matches("sk-live-123"));
+        assert!(!secret.matches("sk-live-124"));
+        assert!(!secret.matches("Sk-live-123"));
+        assert!(!secret.matches("sk-live-12"));
+        assert!(!secret.matches("sk-live-1234"));
+        assert!(!secret.matches(""));
+    }
+
+    #[test]
+    fn a_clone_is_the_same_secret_and_stays_redacted() {
+        let secret = Secret::new("sk-live-123");
+        let copy = secret.clone();
+
+        assert!(copy.matches(secret.expose()));
+        assert_eq!(format!("{copy:?}"), "Secret([REDACTED])");
     }
 }

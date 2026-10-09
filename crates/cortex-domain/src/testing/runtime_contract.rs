@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use crate::agent::InteractionMode;
 use crate::ids::{CorrelationId, SessionId};
-use crate::process::{ProcessExit, ProcessState};
+use crate::process::{EnvVar, ProcessExit, ProcessState};
 use crate::runtime::{
     AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeEvent, RuntimeEventSink, RuntimeSession,
     RuntimeStartRequest,
 };
+use crate::secret::Secret;
 use crate::terminal::TerminalSize;
 use crate::testing::SequentialIds;
 
@@ -44,6 +45,13 @@ pub trait RuntimeContractHarness {
     /// failing exit code; returns once the adapter has reported it.
     fn crash_latest_session(&self);
 
+    /// The `(name, value)` environment the process of the most recently
+    /// started session was launched with, as asked of the Process Manager;
+    /// `None` when the harness cannot observe it, which skips that check.
+    fn launched_environment(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+
     /// The size of the console of the most recently started terminal session,
     /// as its process sees it. Only a harness of an adapter that declares
     /// `interactive_terminal` implements it, and it must also have the console
@@ -59,6 +67,7 @@ pub fn run<H: RuntimeContractHarness>(new_harness: impl Fn() -> H) {
     serves_a_session_from_start_to_stop(&new_harness());
     stop_is_idempotent(&new_harness());
     send_after_stop_is_a_structured_error(&new_harness());
+    forwards_the_start_environment(&new_harness());
     a_failing_start_leaves_no_process(&new_harness());
     an_unrequested_exit_is_reported_once_and_last(&new_harness());
     if new_harness().runtime().capabilities().interactive_terminal {
@@ -180,6 +189,34 @@ pub fn a_terminal_session_that_crashes_reports_its_exit_once_and_last(
         events.len(),
         "nothing follows the exit"
     );
+}
+
+/// The variables of the start request reach the process, unchanged: the Core
+/// uses them to hand a Session its credential (ADR 0008).
+pub fn forwards_the_start_environment(harness: &dyn RuntimeContractHarness) {
+    const NAME: &str = "CORTEX_CONTRACT_PROBE";
+    const VALUE: &str = "probe value=1";
+    let mut start = request(harness);
+    start.environment = vec![EnvVar {
+        name: NAME.to_owned(),
+        value: Secret::new(VALUE),
+    }];
+    let session = harness
+        .runtime()
+        .start(start, Arc::new(RecordingSink::default()), &cid())
+        .expect("a valid request opens a session");
+    session
+        .wait_ready(READY_TIMEOUT, &cid())
+        .expect("the session becomes ready");
+
+    if let Some(environment) = harness.launched_environment() {
+        assert_eq!(
+            environment,
+            [(NAME.to_owned(), VALUE.to_owned())],
+            "the adapter forwards the request's environment, and adds none of its own"
+        );
+    }
+    session.stop(&cid()).expect("stop ends the session");
 }
 
 /// A second `stop` returns the same exit and reports nothing more.
@@ -415,7 +452,12 @@ mod tests {
                 config: AgentConfig::default(),
                 interaction,
                 terminal_size: TerminalSize::default(),
+                environment: Vec::new(),
             }
+        }
+
+        fn launched_environment(&self) -> Option<Vec<(String, String)>> {
+            self.runtime.environments().last().cloned()
         }
 
         fn console_size(&self) -> TerminalSize {
@@ -492,6 +534,46 @@ mod tests {
         }
 
         serves_a_terminal_session_from_start_to_stop(&Stubborn(FakeHarness::terminal_capable()));
+    }
+
+    /// The environment check is not vacuous: an adapter whose process does not
+    /// get the request's variables fails it.
+    #[test]
+    #[should_panic(expected = "the adapter forwards the request's environment")]
+    fn an_adapter_that_drops_the_environment_fails_the_suite() {
+        struct Dropping(FakeHarness);
+
+        impl RuntimeContractHarness for Dropping {
+            fn runtime(&self) -> &dyn AgentRuntime {
+                self.0.runtime()
+            }
+
+            fn start_request(
+                &self,
+                session_id: SessionId,
+                interaction: InteractionMode,
+            ) -> RuntimeStartRequest {
+                self.0.start_request(session_id, interaction)
+            }
+
+            fn live_processes(&self) -> usize {
+                self.0.live_processes()
+            }
+
+            fn fail_next_start(&self) {
+                self.0.fail_next_start();
+            }
+
+            fn crash_latest_session(&self) {
+                self.0.crash_latest_session();
+            }
+
+            fn launched_environment(&self) -> Option<Vec<(String, String)>> {
+                Some(Vec::new())
+            }
+        }
+
+        forwards_the_start_environment(&Dropping(FakeHarness::new(RUNTIME_CONTRACT_VERSION)));
     }
 
     /// The suite is not vacuous: an adapter of another version fails it.

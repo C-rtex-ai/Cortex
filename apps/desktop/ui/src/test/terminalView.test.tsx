@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TerminalSliceDto } from "../api/types";
+import { FINAL_READS } from "../state/terminalLink";
 import { FakeCore, base64, deferred, errorDto, makeAgent } from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
@@ -344,22 +345,48 @@ describe("Terminal in the card front", () => {
     expect(within(card("alpha")).queryByRole("status")).toBeNull();
   });
 
-  it("stops reading and writing when the Agent leaves READY, and ignores the bytes that come after", async () => {
+  it("keeps the last words of the CLI when the Agent leaves READY, without sending input, then marks the end", async () => {
     const { core, agents } = coreWith("alpha");
+    const id = agents[0].agent_id;
     await renderApp(core);
     const term = await attached("alpha");
-    core.terminalOutput(agents[0].agent_id, "alive");
+    core.terminalOutput(id, "alive");
     await waitFor(() => expect(shown(term)).toBe("alive"));
 
-    await act(async () => core.transition(agents[0].agent_id, "CRASHED"));
-    const reads = core.callsTo("readTerminal").length;
-    core.terminalOutput(agents[0].agent_id, "ghost");
+    await act(async () => core.transition(id, "CRASHED"));
+    // What the CLI printed before its session ended is drained, keys are not sent.
+    core.terminalOutput(id, " last words");
     term.type("ls\r");
+    core.endTerminal(id);
+    await waitFor(() => expect(shown(term)).toBe(`alive last words\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`));
+    const reads = core.callsTo("readTerminal").length;
     await settle();
 
-    expect(shown(term)).toBe(`alive\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`);
     expect(core.callsTo("readTerminal")).toHaveLength(reads);
     expect(core.callsTo("writeTerminal")).toEqual([]);
+  });
+
+  it("gives up draining after a bounded number of reads when the session never says it ended", async () => {
+    const { core, agents } = coreWith("alpha");
+    const id = agents[0].agent_id;
+    await renderApp(core);
+    const term = await attached("alpha");
+    core.terminalOutput(id, "alive");
+    await waitFor(() => expect(shown(term)).toBe("alive"));
+    // From now on every read answers at once with nothing, never `ended`.
+    let reads = 0;
+    core.readTerminal = async (_agentId, _sessionId, after) => {
+      reads += 1;
+      return { data: "", next: after ?? 0, dropped: 0, ended: false };
+    };
+
+    await act(async () => core.transition(id, "CRASHED"));
+    // Answers the read that was already waiting (the Core bounds every wait).
+    core.terminalOutput(id, "!");
+
+    await waitFor(() => expect(shown(term)).toBe(`alive!\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`));
+    await settle();
+    expect(reads).toBeLessThanOrEqual(FINAL_READS);
   });
 
   it("drops the late result of an old session after a restart and starts the new one on a clean screen", async () => {

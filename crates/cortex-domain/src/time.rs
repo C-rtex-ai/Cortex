@@ -11,6 +11,10 @@ impl Timestamp {
         Self(millis)
     }
 
+    pub fn as_unix_millis(self) -> i64 {
+        self.0
+    }
+
     /// RFC 3339 in UTC with millisecond precision, e.g. `2026-10-03T21:05:09.042Z`.
     pub fn to_rfc3339(self) -> String {
         let seconds = self.0.div_euclid(1000);

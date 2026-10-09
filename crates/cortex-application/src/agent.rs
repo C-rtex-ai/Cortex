@@ -6,6 +6,9 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::name::DisplayName;
 
+use cortex_domain::permission::Action;
+
+use crate::context::CallContext;
 use crate::terminal::ensure_terminal_capable;
 use crate::{Access, CortexApi};
 
@@ -32,7 +35,16 @@ pub struct UpdateAgentRequest {
 impl CortexApi {
     /// Creates the Agent in `CREATED`; nothing is started.
     pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError> {
-        self.run_use_case("create_agent", Access::Write, |correlation_id| {
+        self.create_agent_as(&CallContext::DESKTOP, request)
+    }
+
+    /// `create_agent` for `context`, an administrative (write) action.
+    pub fn create_agent_as(
+        &self,
+        context: &CallContext,
+        request: CreateAgentRequest,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::CreateAgent, |correlation_id| {
             let display_name =
                 DisplayName::parse(&request.display_name, "display_name", correlation_id)?;
             let runtime_id = RuntimeId::parse(&request.runtime_id, correlation_id)?;
@@ -65,13 +77,25 @@ impl CortexApi {
     }
 
     pub fn get_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
-        self.run_use_case("get_agent", Access::Read, |correlation_id| {
+        self.get_agent_as(&CallContext::DESKTOP, agent_id)
+    }
+
+    pub fn get_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::GetAgent, |correlation_id| {
             self.agents.get(agent_id, correlation_id)
         })
     }
 
     pub fn list_agents(&self) -> Result<Vec<Agent>, CortexError> {
-        self.run_use_case("list_agents", Access::Read, |correlation_id| {
+        self.list_agents_as(&CallContext::DESKTOP)
+    }
+
+    pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError> {
+        self.run_use_case_as(context, Action::ListAgents, |correlation_id| {
             self.agents.list(correlation_id)
         })
     }

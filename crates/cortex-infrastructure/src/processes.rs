@@ -159,6 +159,7 @@ impl ProcessPort for LocalProcesses {
         observer: Arc<dyn ProcessObserver>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        validate_environment(&spec, correlation_id)?;
         let job = job::Job::new().map_err(|error| job_failed(&spec, error, correlation_id))?;
         let launched = match spec.io {
             ProcessIo::Pipes => launch_piped(&spec, &job, correlation_id)?,
@@ -293,15 +294,20 @@ impl LocalProcesses {
             executable: identity.executable,
             started_at: process.started_at,
         };
+        // On the failures below the output pipes are closed before `process`
+        // (and so its pseudoconsole) is dropped: closing a console whose output
+        // nobody drains may wait for it on some Windows builds.
         if let Err(error) = self.records.modify(correlation_id, |records| {
             records.push(record);
             Ok(())
         }) {
             main.discard();
+            drop(streams);
             return Err(record_failed(spec, error, correlation_id));
         }
         if let Err(error) = main.resume() {
             main.discard();
+            drop(streams);
             self.forget_record(&process, correlation_id);
             return Err(job_failed(spec, error, correlation_id));
         }
@@ -733,6 +739,11 @@ fn launch_piped(
     command
         .args(&spec.args)
         .current_dir(&spec.working_dir)
+        .envs(
+            spec.environment
+                .iter()
+                .map(|var| (&var.name, var.value.expose())),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -782,8 +793,18 @@ fn launch_in_console(
 ) -> Result<Launched, CortexError> {
     let (console, input, output) =
         pty::Console::create(size).map_err(|error| spawn_failed(spec, error, correlation_id))?;
+    let environment: Vec<(&str, &str)> = spec
+        .environment
+        .iter()
+        .map(|var| (var.name.as_str(), var.value.expose()))
+        .collect();
     let process = console
-        .spawn_suspended(&spec.executable, &spec.args, &spec.working_dir)
+        .spawn_suspended(
+            &spec.executable,
+            &spec.args,
+            &spec.working_dir,
+            &environment,
+        )
         .map_err(|error| spawn_failed(spec, error, correlation_id))?;
     if let Err(error) = job.assign_handle(process.handle()) {
         process.discard();
@@ -928,6 +949,32 @@ fn unreadable_records(error: CortexError, correlation_id: &CorrelationId) -> Cor
          still alive.",
     )
     .with_cause(error)
+}
+
+/// Refuses, before anything is created, a variable the OS cannot represent:
+/// an empty name, or one with `=` or NUL, or a value with NUL. The Core builds
+/// the environment, so this is a defect; neither the value nor the name of a
+/// refused variable is part of the error.
+fn validate_environment(
+    spec: &ProcessSpec,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let invalid = spec.environment.iter().any(|var| {
+        var.name.is_empty() || var.name.contains(['=', '\0']) || var.value.expose().contains('\0')
+    });
+    if invalid {
+        return Err(CortexError::new(
+            "process.invalid_environment",
+            ErrorCategory::Internal,
+            format!(
+                "An environment variable for {} has an empty name, a name with '=' or NUL, or \
+                 a value with NUL",
+                spec.executable.display()
+            ),
+            correlation_id,
+        ));
+    }
+    Ok(())
 }
 
 fn spawn_failed(

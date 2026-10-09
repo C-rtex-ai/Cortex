@@ -134,6 +134,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                 executable,
                 args,
                 working_dir: request.working_dir,
+                environment: request.environment,
                 owner: ProcessOwner {
                     session_id: request.session_id,
                     agent_id: request.agent_id,

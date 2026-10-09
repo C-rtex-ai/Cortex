@@ -8,14 +8,21 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::event::event_types;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    ProjectRepository, RuntimeRegistryPort,
+    ProjectRepository, RuntimeRegistryPort, SecretPort,
 };
 use cortex_domain::session::SessionRegistry;
 use serde_json::{Value, json};
 
+use crate::credentials::{RefusedCredentials, SessionCredentials};
+use crate::events::AgentEventFeed;
+
 mod agent;
+mod context;
+mod credentials;
+mod events;
 #[cfg(test)]
 mod fixture;
 mod project;
@@ -24,6 +31,7 @@ mod runtime;
 mod terminal;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
+pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
@@ -34,6 +42,8 @@ pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, Pr
 pub use cortex_domain::project::Project;
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
+pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
+pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use recovery::RecoveryReport;
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
@@ -61,6 +71,13 @@ pub struct ApiDependencies {
     /// The Process Manager the runtime adapters launch through.
     pub processes: Arc<dyn ProcessPort>,
     pub events: Arc<dyn EventBusPort>,
+    /// Source of the Sessions' credentials.
+    pub secrets: Arc<dyn SecretPort>,
+    /// What each kind of caller may do (ADR 0008).
+    pub permissions: Arc<dyn PermissionCheck>,
+    /// The Cortex MCP server; `None` when it is off or did not start, and then
+    /// no Session gets a credential.
+    pub mcp: Option<McpAccess>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -79,11 +96,21 @@ pub struct CortexApi {
     runtimes: Arc<dyn RuntimeRegistryPort>,
     processes: Arc<dyn ProcessPort>,
     events: Arc<dyn EventBusPort>,
+    secrets: Arc<dyn SecretPort>,
+    permissions: Arc<dyn PermissionCheck>,
+    mcp: Option<McpAccess>,
+    credentials: SessionCredentials,
+    refused_credentials: RefusedCredentials,
+    agent_events: Arc<AgentEventFeed>,
+    /// Keeps `agent_events` fed for the life of the API.
+    _agent_events_feed: Subscription,
 }
 
 impl CortexApi {
     /// Creates the API in `STARTING`; the composition root advances it.
     pub fn new(deps: ApiDependencies) -> Self {
+        let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
+        let feed = deps.events.subscribe(agent_events.clone());
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -100,6 +127,13 @@ impl CortexApi {
             runtimes: deps.runtimes,
             processes: deps.processes,
             events: deps.events,
+            secrets: deps.secrets,
+            permissions: deps.permissions,
+            mcp: deps.mcp,
+            credentials: SessionCredentials::default(),
+            refused_credentials: RefusedCredentials::default(),
+            agent_events,
+            _agent_events_feed: feed,
         }
     }
 
@@ -183,6 +217,51 @@ impl CortexApi {
         access: Access,
         body: impl FnOnce(&CorrelationId) -> Result<T, CortexError>,
     ) -> Result<T, CortexError> {
+        self.admit(access, body, |error| {
+            self.log_failure(operation, error, Origin::Desktop, None);
+        })
+    }
+
+    /// Runs the use case `action` for `context` (ADR 0008): admitted like any
+    /// use case (`Read` for read actions, `Write` for the others), then
+    /// authorized by the `PermissionCheck` port, then run. Every surface
+    /// reaches the use cases it shares through here, the desktop included, so
+    /// none of them decides what a caller may do.
+    fn run_use_case_as<T>(
+        &self,
+        context: &CallContext,
+        action: Action,
+        body: impl FnOnce(&CorrelationId) -> Result<T, CortexError>,
+    ) -> Result<T, CortexError> {
+        let access = match action.class() {
+            ActionClass::Read => Access::Read,
+            ActionClass::Write | ActionClass::Control => Access::Write,
+        };
+        self.admit(
+            access,
+            |correlation_id| {
+                self.authorize(context, action, correlation_id)?;
+                body(correlation_id)
+            },
+            |error| {
+                self.log_failure(
+                    action.as_str(),
+                    error,
+                    context.origin(),
+                    Some(context.caller()),
+                );
+            },
+        )
+    }
+
+    /// Admits the use case for `access` and runs it; `log` reports its
+    /// failure, unless the Core was `STOPPED` and refused it at the door.
+    fn admit<T>(
+        &self,
+        access: Access,
+        body: impl FnOnce(&CorrelationId) -> Result<T, CortexError>,
+        log: impl FnOnce(&CortexError),
+    ) -> Result<T, CortexError> {
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
         let (_in_flight, phase) = self.enter(&correlation_id)?;
         let admitted = match (access, phase) {
@@ -191,7 +270,39 @@ impl CortexApi {
         };
         admitted
             .and_then(|()| body(&correlation_id))
-            .inspect_err(|error| self.log_failure(operation, error))
+            .inspect_err(log)
+    }
+
+    /// A denial is the use case's error (`permission.denied`), logged like any
+    /// failure; a write or control action an external surface was allowed is
+    /// recorded as `permission.granted`.
+    fn authorize(
+        &self,
+        context: &CallContext,
+        action: Action,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let caller = context.caller();
+        match self.permissions.check(caller.kind(), action) {
+            Decision::Deny => Err(permission_denied(caller, action, correlation_id)),
+            Decision::Allow => {
+                if context.origin() != Origin::Desktop && action.class() != ActionClass::Read {
+                    self.log.log(
+                        LogRecord::new(
+                            LogLevel::Info,
+                            API_MODULE,
+                            "permission.granted",
+                            correlation_id,
+                        )
+                        .field("operation", action.as_str())
+                        .field("class", action.class().as_str())
+                        .field("origin", context.origin().as_str())
+                        .field("caller", caller.describe()),
+                    );
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Counts the caller as a use case in flight, which keeps the Core from
@@ -226,30 +337,17 @@ impl CortexApi {
         });
     }
 
-    fn log_failure(&self, operation: &'static str, error: &CortexError) {
-        let level = match error.category() {
-            ErrorCategory::User => LogLevel::Warn,
-            ErrorCategory::Integration | ErrorCategory::Internal => LogLevel::Error,
-        };
-        let mut record = LogRecord::new(
-            level,
-            API_MODULE,
-            "api.command_failed",
-            error.correlation_id(),
-        )
-        .field("operation", operation)
-        .field("code", error.code())
-        .field("message", error.message());
-        let mut causes = Vec::new();
-        let mut cause = error.source();
-        while let Some(current) = cause {
-            causes.push(current.to_string());
-            cause = current.source();
-        }
-        if !causes.is_empty() {
-            record = record.field("cause", causes.join(": "));
-        }
-        self.log.log(record);
+    /// A failure from a surface other than the desktop also names the surface
+    /// and, once known, the caller; the desktop's records keep their shape.
+    fn log_failure(
+        &self,
+        operation: &'static str,
+        error: &CortexError,
+        origin: Origin,
+        caller: Option<&Caller>,
+    ) {
+        self.log
+            .log(failure_record(operation, error, origin, caller));
     }
 
     fn admission(&self) -> MutexGuard<'_, Admission> {
@@ -257,6 +355,44 @@ impl CortexApi {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The `api.command_failed` record of a use case.
+fn failure_record(
+    operation: &str,
+    error: &CortexError,
+    origin: Origin,
+    caller: Option<&Caller>,
+) -> LogRecord {
+    let level = match error.category() {
+        ErrorCategory::User => LogLevel::Warn,
+        ErrorCategory::Integration | ErrorCategory::Internal => LogLevel::Error,
+    };
+    let mut record = LogRecord::new(
+        level,
+        API_MODULE,
+        "api.command_failed",
+        error.correlation_id(),
+    )
+    .field("operation", operation)
+    .field("code", error.code())
+    .field("message", error.message());
+    let mut causes = Vec::new();
+    let mut cause = error.source();
+    while let Some(current) = cause {
+        causes.push(current.to_string());
+        cause = current.source();
+    }
+    if !causes.is_empty() {
+        record = record.field("cause", causes.join(": "));
+    }
+    if origin != Origin::Desktop {
+        record = record.field("origin", origin.as_str());
+        if let Some(caller) = caller {
+            record = record.field("caller", caller.describe());
+        }
+    }
+    record
 }
 
 /// The Core phase and how many use cases were admitted and have not finished.
@@ -289,6 +425,35 @@ fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError {
         correlation_id,
     )
     .with_remediation("The Core is starting or shutting down; retry once it is running.")
+}
+
+fn permission_denied(
+    caller: &Caller,
+    action: Action,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    // An Agent is told to ask the user, never where a stronger credential is.
+    let (who, remediation) = match caller {
+        Caller::User => (
+            "The user".to_owned(),
+            "The permission policy denies this action to every caller.",
+        ),
+        Caller::Agent { agent_id, .. } => (
+            format!("Agent {agent_id}"),
+            "Only the user may do this: ask them to do it in Cortex.",
+        ),
+    };
+    CortexError::new(
+        "permission.denied",
+        ErrorCategory::User,
+        format!(
+            "{who} may not {} (a {} action)",
+            action.as_str(),
+            action.class().as_str()
+        ),
+        correlation_id,
+    )
+    .with_remediation(remediation)
 }
 
 fn phase_event(phase: CorePhase) -> &'static str {

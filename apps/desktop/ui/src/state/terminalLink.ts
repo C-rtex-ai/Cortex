@@ -9,6 +9,11 @@ const MIN_ROWS = 5;
 const MAX_ROWS = 200;
 /** The most bytes of input one `write_terminal` takes. */
 const MAX_INPUT_BYTES = 16 * 1024;
+/**
+ * How many more reads a finishing link makes (each waits at most the Core's
+ * long-poll bound) before it gives up on hearing the session end.
+ */
+export const FINAL_READS = 8;
 /** How long the box must keep its size before the Core is told. */
 export const RESIZE_DEBOUNCE_MS = 150;
 
@@ -82,6 +87,9 @@ function takeChunk(text: string, maxBytes: number): string {
  */
 export class TerminalLink {
   private closed = false;
+  /** The Agent left `READY`: no more input or resizes, only the last bytes. */
+  private finishing = false;
+  private readsLeft = Number.POSITIVE_INFINITY;
   private cursor: number | null = null;
   /** Keystrokes of the current animation frame, and any that came while a write was in flight. */
   private typed = "";
@@ -114,6 +122,12 @@ export class TerminalLink {
     while (!this.closed) {
       await this.untilVisible();
       if (this.closed) return;
+      if (this.readsLeft <= 0) {
+        this.close();
+        this.events.onEnded();
+        return;
+      }
+      this.readsLeft -= 1;
       let slice: TerminalSliceDto;
       let bytes: Uint8Array;
       try {
@@ -138,7 +152,7 @@ export class TerminalLink {
 
   /** Queues keystrokes; they are sent in order, at most 16 KiB per call, one call at a time. */
   send(data: string): void {
-    if (this.closed || data === "") return;
+    if (this.closed || this.finishing || data === "") return;
     this.typed += data;
     this.frame ??= requestAnimationFrame(() => {
       this.frame = null;
@@ -152,7 +166,7 @@ export class TerminalLink {
    * already has is not sent again.
    */
   fit(immediately = false): void {
-    if (this.closed) return;
+    if (this.closed || this.finishing) return;
     const measured = this.screen.measure();
     if (!measured || !Number.isFinite(measured.cols) || !Number.isFinite(measured.rows)) return;
     const size = {
@@ -170,6 +184,19 @@ export class TerminalLink {
     };
     if (immediately) settle();
     else this.resizeTimer = setTimeout(settle, RESIZE_DEBOUNCE_MS);
+  }
+
+  /**
+   * The Agent left `READY`: input and resizes stop, and reading goes on until
+   * the Core says the session ended (at most `FINAL_READS` more reads), so the
+   * last screen, which often says why the CLI stopped, stays visible.
+   */
+  finish(): void {
+    if (this.closed || this.finishing) return;
+    this.finishing = true;
+    this.readsLeft = FINAL_READS;
+    this.typed = "";
+    clearTimeout(this.resizeTimer);
   }
 
   /** Stops reading, drops what was typed and not yet sent, and ignores every later answer. */

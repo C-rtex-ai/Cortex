@@ -26,15 +26,22 @@ impl Harness {
         Self::start_with_config(|_| None)
     }
 
-    /// Writes `config.json` (when `config` returns one) before the Core starts.
-    /// `config` receives the temporary root.
+    /// Writes `config.json` (the one `config` returns, or the defaults) before
+    /// the Core starts. `config` receives the temporary root. Unless it says
+    /// otherwise, the MCP server is off: these Cores must not compete for the
+    /// port of a real Cortex.
     pub fn start_with_config(config: impl FnOnce(&Path) -> Option<Value>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let data_dir = root.path().join("Cortex Data");
-        if let Some(config) = config(root.path()) {
-            fs::create_dir_all(&data_dir).unwrap();
-            fs::write(data_dir.join("config.json"), config.to_string()).unwrap();
+        let mut config =
+            config(root.path()).unwrap_or_else(|| serde_json::json!({ "schema_version": 1 }));
+        if let Some(fields) = config.as_object_mut() {
+            fields
+                .entry("mcp")
+                .or_insert_with(|| serde_json::json!({ "enabled": false }));
         }
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("config.json"), config.to_string()).unwrap();
         let core = Arc::new(
             cortex_bootstrap::start(BootOptions {
                 data_dir: Some(data_dir),

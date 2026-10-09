@@ -5,6 +5,7 @@ members = [
     "crates/cortex-application",
     "crates/cortex-infrastructure",
     "crates/cortex-bootstrap",
+    "crates/cortex-mcp",
     "crates/cortex-runtime-claude-code",
     "apps/desktop/src-tauri",
 ]
@@ -21,11 +22,12 @@ cortex-domain = { path = "crates/cortex-domain" }
 cortex-application = { path = "crates/cortex-application" }
 cortex-infrastructure = { path = "crates/cortex-infrastructure" }
 cortex-bootstrap = { path = "crates/cortex-bootstrap" }
+cortex-mcp = { path = "crates/cortex-mcp" }
 cortex-runtime-claude-code = { path = "crates/cortex-runtime-claude-code" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

@@ -1,0 +1,113 @@
+//! Who asks the Core for a use case, and through which surface (ADR 0008).
+//! The Core resolves the caller from a credential and decides what it may do;
+//! a surface only passes the context along.
+
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
+use cortex_domain::permission::CallerKind;
+
+use crate::{CortexApi, failure_record};
+
+/// The surface a call came in through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Desktop,
+    Mcp,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+/// Who is asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// The person who owns this Cortex installation.
+    User,
+    /// An Agent, through the credential of one of its Sessions.
+    Agent {
+        agent_id: AgentId,
+        session_id: SessionId,
+    },
+}
+
+impl Caller {
+    pub fn kind(&self) -> CallerKind {
+        match self {
+            Self::User => CallerKind::User,
+            Self::Agent { .. } => CallerKind::Agent,
+        }
+    }
+
+    /// `user` or `agent:<agent_id>`, for log records.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::User => "user".to_owned(),
+            Self::Agent { agent_id, .. } => format!("agent:{agent_id}"),
+        }
+    }
+}
+
+/// The caller of a use case and the surface it came through. It has no public
+/// constructor: [`crate::CortexApi::authenticate`] creates the one of an
+/// external surface, and the desktop's is private to the Core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallContext {
+    origin: Origin,
+    caller: Caller,
+}
+
+impl CallContext {
+    /// The desktop window: its user, the owner of the installation.
+    pub(crate) const DESKTOP: Self = Self {
+        origin: Origin::Desktop,
+        caller: Caller::User,
+    };
+
+    pub(crate) fn new(origin: Origin, caller: Caller) -> Self {
+        Self { origin, caller }
+    }
+
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    pub fn caller(&self) -> &Caller {
+        &self.caller
+    }
+}
+
+impl CortexApi {
+    /// Refuses a call whose arguments do not fit the surface's schema, before
+    /// any use case runs: `validation.invalid_arguments`, with a correlation
+    /// id of its own, logged like a failed use case under `operation` (the
+    /// surface's name for the call).
+    pub fn reject_arguments(
+        &self,
+        context: &CallContext,
+        operation: &str,
+        message: String,
+        remediation: String,
+    ) -> CortexError {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let error = CortexError::new(
+            "validation.invalid_arguments",
+            ErrorCategory::User,
+            message,
+            &correlation_id,
+        )
+        .with_remediation(remediation);
+        self.log.log(failure_record(
+            operation,
+            &error,
+            context.origin(),
+            Some(context.caller()),
+        ));
+        error
+    }
+}

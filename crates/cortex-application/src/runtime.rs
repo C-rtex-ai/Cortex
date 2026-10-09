@@ -28,7 +28,13 @@ use cortex_domain::runtime::{
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
 
+use cortex_domain::permission::Action;
+use cortex_domain::process::EnvVar;
+use cortex_domain::secret::Secret;
+
 use crate::agent::{project_not_found, runtime_not_registered};
+use crate::context::CallContext;
+use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use crate::terminal::ensure_terminal_capable;
 use crate::{Access, CortexApi};
 
@@ -51,7 +57,16 @@ impl CortexApi {
     /// stop interrupts the start; with `resource.limit_reached`, leaving the
     /// Agent as it was, when no process slot is free.
     pub fn start_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
-        self.run_use_case("start_agent", Access::Write, |correlation_id| {
+        self.start_agent_as(&CallContext::DESKTOP, agent_id)
+    }
+
+    /// `start_agent` for `context`, a control action.
+    pub fn start_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::StartAgent, |correlation_id| {
             self.start_session(agent_id, "start requested", correlation_id)
         })
     }
@@ -62,7 +77,16 @@ impl CortexApi {
     /// another stop already owns (`STOPPING`), without waiting: that stop
     /// decides how it ends.
     pub fn stop_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
-        self.run_use_case("stop_agent", Access::Write, |correlation_id| {
+        self.stop_agent_as(&CallContext::DESKTOP, agent_id)
+    }
+
+    /// `stop_agent` for `context`, a control action.
+    pub fn stop_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::StopAgent, |correlation_id| {
             match self
                 .agents
                 .request_stop(agent_id, "stop requested", correlation_id)?
@@ -110,7 +134,17 @@ impl CortexApi {
     /// mode takes none: `runtime.unsupported_in_terminal_mode`, its terminal is
     /// the interface.
     pub fn send_to_agent(&self, agent_id: &AgentId, input: &str) -> Result<(), CortexError> {
-        self.run_use_case("send_to_agent", Access::Write, |correlation_id| {
+        self.send_to_agent_as(&CallContext::DESKTOP, agent_id, input)
+    }
+
+    /// `send_to_agent` for `context`, a write action.
+    pub fn send_to_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+        input: &str,
+    ) -> Result<(), CortexError> {
+        self.run_use_case_as(context, Action::SendToAgent, |correlation_id| {
             if input.trim().is_empty() || input.chars().count() > MAX_INPUT_CHARS {
                 return Err(CortexError::new(
                     "validation.invalid_input",
@@ -157,6 +191,28 @@ impl CortexApi {
             self.agents.get(agent_id, correlation_id)?;
             Ok(self.sessions.output(agent_id, after))
         })
+    }
+
+    /// What the runtime of a new Session gets in its environment (ADR 0008):
+    /// the endpoint of the Cortex MCP server and a credential of the Session's
+    /// own, issued here. Nothing while the MCP server is off.
+    fn session_environment(&self, agent_id: &AgentId, session_id: &SessionId) -> Vec<EnvVar> {
+        let Some(mcp) = &self.mcp else {
+            return Vec::new();
+        };
+        let credential = self.secrets.new_secret();
+        self.credentials
+            .issue(credential.clone(), agent_id, session_id, &self.sessions);
+        vec![
+            EnvVar {
+                name: MCP_URL_ENV.to_owned(),
+                value: Secret::new(mcp.endpoint.clone()),
+            },
+            EnvVar {
+                name: MCP_TOKEN_ENV.to_owned(),
+                value: credential,
+            },
+        ]
     }
 
     /// Shutdown step between `DRAINING` and `STOPPED` (Plan §6.6, §51.11): no
@@ -332,6 +388,7 @@ impl CortexApi {
             }
         }
         let session_id = opened.expect("an admitted start opened its session");
+        let environment = self.session_environment(agent_id, &session_id);
         let events = Arc::new(SessionEvents {
             agent_id: agent_id.clone(),
             session_id: session_id.clone(),
@@ -353,6 +410,7 @@ impl CortexApi {
                         interaction: agent.interaction(),
                         // The card measures itself once attached and resizes.
                         terminal_size: TerminalSize::default(),
+                        environment,
                     },
                     events,
                     correlation_id,
@@ -385,7 +443,7 @@ impl CortexApi {
                 // Agent is CRASHED) or a stop took the session over.
                 Ok(None) => Err(
                     if self.agents.get(agent_id, correlation_id)?.state() == AgentState::Crashed {
-                        exited_while_starting(agent_id, correlation_id)
+                        exited_while_starting(agent_id, agent.interaction(), correlation_id)
                     } else {
                         stopped_while_starting(agent_id, correlation_id)
                     },
@@ -583,7 +641,7 @@ impl SessionEvents {
             format!("The runtime process ended without being asked to (exit code {code})"),
             &self.correlation_id,
         )
-        .with_remediation("Look at the agent's output for the reason, then start it again.");
+        .with_remediation(self.interaction.exit_remediation());
         let failure = AgentFailure::from_error(&cause);
         // STARTING first: the start may not have stored READY yet, and
         // checking READY first could miss the crash if it does so in between.
@@ -691,14 +749,18 @@ fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
     .with_remediation("Wait until the agent stops, then restart it.")
 }
 
-fn exited_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
+fn exited_while_starting(
+    agent_id: &AgentId,
+    interaction: InteractionMode,
+    correlation_id: &CorrelationId,
+) -> CortexError {
     CortexError::new(
         "runtime.exited_unexpectedly",
         ErrorCategory::Integration,
         format!("The runtime of agent {agent_id} ended right after it became ready"),
         correlation_id,
     )
-    .with_remediation("Look at the agent's output for the reason, then start it again.")
+    .with_remediation(interaction.exit_remediation())
 }
 
 fn stopped_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {

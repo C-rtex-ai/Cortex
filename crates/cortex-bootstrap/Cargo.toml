@@ -12,6 +12,7 @@ cortex-domain.workspace = true
 cortex-application.workspace = true
 cortex-infrastructure.workspace = true
 cortex-runtime-claude-code.workspace = true
+cortex-mcp.workspace = true
 
 [dev-dependencies]
 cortex-domain = { workspace = true, features = ["testing"] }

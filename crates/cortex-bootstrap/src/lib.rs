@@ -6,12 +6,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use cortex_application::{ApiDependencies, CortexApi};
+use cortex_application::{ApiDependencies, CortexApi, McpAccess};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
 };
@@ -19,7 +21,7 @@ use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::session::SessionRegistry;
 use cortex_infrastructure::clock::SystemClock;
-use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig};
+use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::CortexDirs;
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::LocalFilesystem;
@@ -29,11 +31,16 @@ use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::processes::LocalProcesses;
 use cortex_infrastructure::repositories::{FileAgentRepository, FileProjectRepository};
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
+use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::storage::FileStorage;
+use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 
 const MODULE: &str = "bootstrap";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long the shutdown waits for the MCP threads to end. They only finish
+/// writing into sockets that are already closed, so this is generous.
+const MCP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 pub struct BootOptions {
@@ -71,7 +78,11 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
 /// implement the runtime contract version of this Core; the others are logged
 /// as `runtime.contract_unsupported` and skipped), runs the boot recovery
 /// (Plan §31.2) and moves the lifecycle to `READY`. Anything acquired before a
-/// failure is released before the error is returned.
+/// failure is released before the error is returned. With the MCP server
+/// enabled (ADR 0008), its socket is bound and the token of the user read
+/// before the Core is wired, and it starts serving once the Core is `READY`;
+/// if any of that fails, the failure is logged and the Core runs without MCP
+/// (I-L5).
 pub fn start_with(
     options: BootOptions,
     runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
@@ -112,6 +123,19 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
     );
+
+    let secrets = Arc::new(RandomSecrets);
+    let mcp = prepare_mcp(
+        &loaded.config.mcp,
+        storage.as_ref(),
+        secrets.as_ref(),
+        log.as_ref(),
+        &correlation_id,
+    );
+    let (mcp_listener, mcp_access) = match mcp {
+        Some((listener, access)) => (Some(listener), Some(access)),
+        None => (None, None),
+    };
 
     let events: Arc<dyn EventBusPort> = Arc::new(InMemoryEventBus::new(log.clone()));
     let agents = Arc::new(AgentManager::new(
@@ -157,7 +181,7 @@ pub fn start_with(
     });
     let runtimes = StaticRuntimeRegistry::new(adapters);
     let api = Arc::new(CortexApi::new(ApiDependencies {
-        log,
+        log: log.clone(),
         ids: ids.clone(),
         clock,
         filesystem,
@@ -167,15 +191,120 @@ pub fn start_with(
         runtimes: Arc::new(runtimes),
         processes,
         events,
+        secrets,
+        permissions: Arc::new(BasicPermissions),
+        mcp: mcp_access,
     }));
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
+    // The Core is READY: it can answer what the clients ask.
+    let mcp = mcp_listener.and_then(|listener| {
+        let port = listener.port();
+        match McpServer::start(listener, Arc::clone(&api)) {
+            Ok(server) => {
+                log.log(
+                    LogRecord::new(LogLevel::Info, MODULE, "mcp.started", &correlation_id)
+                        .field("endpoint", server.endpoint()),
+                );
+                Some(server)
+            }
+            Err(error) => {
+                let cause = error.to_string();
+                log_mcp_start_failed(
+                    log.as_ref(),
+                    &correlation_id,
+                    port,
+                    "mcp.accept_thread_failed",
+                    &cause,
+                    None,
+                );
+                None
+            }
+        }
+    });
     Ok(RunningCore {
         api,
         ids,
         data_dir: dirs.data_dir().to_path_buf(),
         instance_lock: Mutex::new(Some(instance_lock)),
+        mcp,
+        log,
     })
+}
+
+/// Binds the socket of the MCP server and reads the token of the user, or
+/// says why it cannot: either failure is logged and the Core goes on without
+/// MCP (I-L5). Whatever was acquired before a failure is dropped here, so a
+/// port is never left bound by a server that will not run.
+fn prepare_mcp(
+    config: &McpConfig,
+    storage: &FileStorage,
+    secrets: &RandomSecrets,
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+) -> Option<(McpListener, McpAccess)> {
+    if !config.enabled {
+        return None;
+    }
+    let listener = match McpListener::bind(config.port) {
+        Ok(listener) => listener,
+        Err(error) => {
+            let cause = error.to_string();
+            log_mcp_start_failed(
+                log,
+                correlation_id,
+                config.port,
+                "mcp.bind_failed",
+                &cause,
+                Some("Free the port or choose another one in `mcp.port` of config.json."),
+            );
+            return None;
+        }
+    };
+    let user_credential = match secrets::load_or_create_user_token(
+        storage,
+        &storage.record_path(MCP_RECORD),
+        secrets,
+        correlation_id,
+    ) {
+        Ok(token) => token,
+        Err(error) => {
+            log_mcp_start_failed(
+                log,
+                correlation_id,
+                config.port,
+                error.code(),
+                error.message(),
+                error.remediation(),
+            );
+            return None;
+        }
+    };
+    let access = McpAccess {
+        endpoint: listener.endpoint(),
+        user_credential,
+    };
+    Some((listener, access))
+}
+
+/// `mcp.start_failed`: the operator's only sign that the MCP server is not
+/// running. It carries a code and a cause, never the token.
+fn log_mcp_start_failed(
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+    port: u16,
+    code: &str,
+    cause: &str,
+    remediation: Option<&str>,
+) {
+    let mut record = LogRecord::new(LogLevel::Error, MODULE, "mcp.start_failed", correlation_id)
+        .field("port", u32::from(port))
+        .field("code", code)
+        .field("cause", cause);
+    if let Some(remediation) = remediation {
+        record = record.field("remediation", remediation);
+    }
+    log.log(record);
 }
 
 /// A Core that reached `READY`. It owns the data directory until
@@ -185,6 +314,9 @@ pub struct RunningCore {
     ids: Arc<dyn IdPort>,
     data_dir: PathBuf,
     instance_lock: Mutex<Option<InstanceLock>>,
+    /// The MCP server, when it is enabled and started.
+    mcp: Option<McpServer>,
+    log: Arc<dyn LogPort>,
 }
 
 impl RunningCore {
@@ -198,10 +330,19 @@ impl RunningCore {
         &self.data_dir
     }
 
-    /// Drains and stops the Core, then releases the data directory. From the
+    /// `http://127.0.0.1:<port>/mcp`, with the port actually bound, or `None`
+    /// when the MCP server is off or did not start.
+    pub fn mcp_endpoint(&self) -> Option<&str> {
+        self.mcp.as_ref().map(McpServer::endpoint)
+    }
+
+    /// Drains and stops the Core, then releases the data directory. The MCP
+    /// server stops accepting first and closes its connections. From the
     /// drain on, new commands are refused and every running Agent is stopped,
     /// so no runtime process outlives the Core (I-L2); use cases already
-    /// admitted finish; once stopped, every call is refused. Never call it
+    /// admitted finish (those of the MCP clients included); once stopped,
+    /// every call is refused. The MCP threads are awaited last: they only
+    /// have sockets already closed left to write to. Never call it
     /// from an event subscriber: it would wait for the use case delivering
     /// the event. Idempotent: calls after the first one return `Ok` without
     /// effects.
@@ -214,11 +355,23 @@ impl RunningCore {
             return Ok(());
         };
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        if let Some(mcp) = &self.mcp {
+            mcp.stop_accepting();
+        }
         self.api
             .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
         self.api.stop_running_agents(&correlation_id);
         self.api
             .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;
+        if let Some(mcp) = &self.mcp {
+            let (level, event) = if mcp.join(MCP_JOIN_TIMEOUT) {
+                (LogLevel::Info, "mcp.stopped")
+            } else {
+                (LogLevel::Warn, "mcp.shutdown_incomplete")
+            };
+            self.log
+                .log(LogRecord::new(level, MODULE, event, &correlation_id));
+        }
         drop(lock);
         Ok(())
     }

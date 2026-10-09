@@ -32,6 +32,13 @@ pub trait IdPort: Send + Sync {
     fn new_id(&self) -> String;
 }
 
+/// Source of fresh secrets (tokens, credentials): unpredictable and unique,
+/// from a cryptographically secure generator, injected so the Core is
+/// deterministic in tests.
+pub trait SecretPort: Send + Sync {
+    fn new_secret(&self) -> Secret;
+}
+
 /// Severity of a log record, from most to least severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
