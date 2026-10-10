@@ -93,11 +93,17 @@ fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription) {
     (events, subscription)
 }
 
+/// The events of the commands under test. The health checks the boot starts
+/// in the background (`runtime.health_changed`, ADR 0009) land at any moment
+/// and are not theirs.
 fn published(events: &Mutex<Vec<Event>>) -> Vec<Event> {
     events
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .iter()
+        .filter(|event| event.event_type != "runtime.health_changed")
+        .cloned()
+        .collect()
 }
 
 fn event_types(events: &[Event]) -> Vec<&'static str> {

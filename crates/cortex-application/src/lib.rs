@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::credentials::{RefusedCredentials, SessionCredentials};
 use crate::events::AgentEventFeed;
+use crate::runtimes::RuntimeHealthBoard;
 
 mod agent;
 mod context;
@@ -28,6 +29,7 @@ mod fixture;
 mod project;
 mod recovery;
 mod runtime;
+mod runtimes;
 mod terminal;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
@@ -45,6 +47,7 @@ pub use cortex_domain::time::Timestamp;
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use recovery::RecoveryReport;
+pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
@@ -104,6 +107,7 @@ pub struct CortexApi {
     agent_events: Arc<AgentEventFeed>,
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
+    runtime_health: Arc<RuntimeHealthBoard>,
 }
 
 impl CortexApi {
@@ -111,6 +115,12 @@ impl CortexApi {
     pub fn new(deps: ApiDependencies) -> Self {
         let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
         let feed = deps.events.subscribe(agent_events.clone());
+        let runtime_health = Arc::new(RuntimeHealthBoard::new(
+            deps.events.clone(),
+            deps.clock.clone(),
+            deps.ids.clone(),
+            deps.log.clone(),
+        ));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -134,6 +144,7 @@ impl CortexApi {
             refused_credentials: RefusedCredentials::default(),
             agent_events,
             _agent_events_feed: feed,
+            runtime_health,
         }
     }
 

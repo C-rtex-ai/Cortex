@@ -78,7 +78,7 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
       </div>
       <div className={styles.actions}>
         <span className={styles.meta}>
-          {runtimeLabel(agent.runtime_id)} · {project?.name ?? "—"}
+          {runtimeLabel(agent.runtime_id, state.runtimes)} · {project?.name ?? "—"}
         </span>
         <AgentControls agent={agent} primaryStart />
       </div>

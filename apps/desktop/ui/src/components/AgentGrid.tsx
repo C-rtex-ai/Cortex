@@ -1,4 +1,4 @@
-import type { AgentDto } from "../api/types";
+import type { AgentDto, RuntimeDto } from "../api/types";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { AgentCard } from "./AgentCard";
@@ -6,17 +6,17 @@ import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./AgentGrid.module.css";
 
-function matches(agent: AgentDto, query: string): boolean {
+function matches(agent: AgentDto, query: string, runtimes: RuntimeDto[]): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
-  return [agent.display_name, agent.agent_id, agent.runtime_id, runtimeLabel(agent.runtime_id)].some((field) =>
-    field.toLowerCase().includes(needle),
+  return [agent.display_name, agent.agent_id, agent.runtime_id, runtimeLabel(agent.runtime_id, runtimes)].some(
+    (field) => field.toLowerCase().includes(needle),
   );
 }
 
 export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }) {
   const { state, selectAgent, dismissSyncError, reload } = useAgents();
-  const visible = state.agents.filter((agent) => matches(agent, query));
+  const visible = state.agents.filter((agent) => matches(agent, query, state.runtimes));
 
   let content;
   if (state.loadError) {

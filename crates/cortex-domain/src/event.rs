@@ -63,9 +63,9 @@ impl Drop for Subscription {
     }
 }
 
-/// Every `agent.*`, `session.*`, `process.*` and `core.*` event type the Core
-/// emits (Plan §18.2), the only place that spells them out. The V1.0 catalog
-/// has no formal versioning.
+/// Every `agent.*`, `session.*`, `process.*`, `runtime.*` and `core.*` event
+/// type the Core emits (Plan §18.2), the only place that spells them out. The
+/// V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -82,11 +82,16 @@ pub mod event_types {
     pub const SESSION_OPENED: &str = "session.opened";
     pub const SESSION_CLOSED: &str = "session.closed";
     pub const SESSION_LOST: &str = "session.lost";
+    /// A turn of the session ended with a result (ADR 0009); there is no
+    /// `agent.completed` (Plan §18.2).
+    pub const SESSION_TURN_COMPLETED: &str = "session.turn_completed";
+    pub const SESSION_TURN_FAILED: &str = "session.turn_failed";
     pub const PROCESS_STARTED: &str = "process.started";
     pub const PROCESS_EXITED: &str = "process.exited";
     pub const PROCESS_CRASHED: &str = "process.crashed";
     pub const PROCESS_KILLED: &str = "process.killed";
     pub const PROCESS_ORPHAN_DETECTED: &str = "process.orphan_detected";
+    pub const RUNTIME_HEALTH_CHANGED: &str = "runtime.health_changed";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

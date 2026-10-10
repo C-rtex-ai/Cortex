@@ -16,10 +16,13 @@ use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
 use crate::resource::{ProcessReservation, ProcessSlots};
-use crate::runtime::RuntimeSession;
+use crate::runtime::{RuntimeSession, TurnOutcome};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 
 const SOURCE: &str = "SessionRegistry";
+/// The most characters of a turn's result or failure message an event
+/// carries; the full text is in the Agent's output.
+const MAX_TURN_TEXT_CHARS: usize = 4_096;
 
 /// State of a Runtime Session (Plan §9.6).
 ///
@@ -517,6 +520,51 @@ impl SessionRegistry {
         }
     }
 
+    /// Publishes how a turn of the Agent's current, `ACTIVE` session ended
+    /// (`session.turn_completed` or `session.turn_failed`, ADR 0009). A turn
+    /// of a session that is not current, or that is opening or closing, is
+    /// nobody's result and is dropped. The text is cut to
+    /// `MAX_TURN_TEXT_CHARS`.
+    pub fn record_turn(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        outcome: &TurnOutcome,
+        correlation_id: &CorrelationId,
+    ) {
+        {
+            let registry = self.lock();
+            let Some(entry) = current(&registry, agent_id, session_id) else {
+                return;
+            };
+            if entry.state != SessionState::Active {
+                return;
+            }
+            let mut payload = json!({
+                "session_id": entry.session_id.as_str(),
+                "agent_id": agent_id.as_str(),
+                "runtime_id": entry.runtime_id.as_str(),
+            });
+            let event_type = match outcome {
+                TurnOutcome::Completed { result } => {
+                    if let Some(result) = result {
+                        let (text, truncated) = bounded(result);
+                        payload["result"] = json!(text);
+                        payload["result_truncated"] = json!(truncated);
+                    }
+                    event_types::SESSION_TURN_COMPLETED
+                }
+                TurnOutcome::Failed { cause } => {
+                    payload["cause"] = json!(cause.kind.as_str());
+                    payload["message"] = json!(bounded(&cause.message).0);
+                    event_types::SESSION_TURN_FAILED
+                }
+            };
+            self.enqueue(event_type, correlation_id, payload);
+        }
+        self.flush();
+    }
+
     /// The Agent's output after `after`, from its current and earlier sessions.
     pub fn output(&self, agent_id: &AgentId, after: Option<u64>) -> OutputSlice {
         self.lock()
@@ -733,12 +781,23 @@ fn session_payload(
         "session_id": entry.session_id.as_str(),
         "agent_id": agent_id.as_str(),
         "runtime_id": entry.runtime_id.as_str(),
-        "process_id": runtime.process_id().as_str(),
     });
+    // A per-turn session has no process between turns.
+    if let Some(process_id) = runtime.process_id() {
+        payload["process_id"] = json!(process_id.as_str());
+    }
     if let Some(reason) = reason {
         payload["reason"] = json!(reason);
     }
     payload
+}
+
+/// `text` cut to `MAX_TURN_TEXT_CHARS`, and whether it was cut.
+fn bounded(text: &str) -> (String, bool) {
+    match text.char_indices().nth(MAX_TURN_TEXT_CHARS) {
+        Some((end, _)) => (text[..end].to_owned(), true),
+        None => (text.to_owned(), false),
+    }
 }
 
 #[cfg(test)]
@@ -894,6 +953,65 @@ mod tests {
         assert_eq!(lost.payload["session_id"], json!(first.as_str()));
         assert_eq!(lost.payload["process_id"], json!("process-1"));
         assert_eq!(lost.payload["reason"], json!("process exited"));
+    }
+
+    #[test]
+    fn a_turn_is_published_only_for_the_current_active_session() {
+        use crate::runtime::{TurnFailure, TurnFailureKind};
+
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let runtime = Arc::new(FakeRuntimeSession::new("process-1"));
+        let completed = TurnOutcome::Completed {
+            result: Some("é".repeat(MAX_TURN_TEXT_CHARS + 1)),
+        };
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry
+            .attach(&agent, &session, runtime.clone(), &cid())
+            .unwrap();
+        registry.record_turn(&agent, &session, &completed, &cid());
+        assert!(
+            !types(&bus).contains(&event_types::SESSION_TURN_COMPLETED),
+            "an OPENING session has no turns to report"
+        );
+        registry.activate(&agent, &session, &cid()).unwrap();
+        bus.clear();
+
+        registry.record_turn(&agent, &session, &completed, &cid());
+        registry.record_turn(
+            &agent,
+            &SessionId::from_string("an-older-session"),
+            &completed,
+            &cid(),
+        );
+        registry.record_turn(
+            &agent,
+            &session,
+            &TurnOutcome::Failed {
+                cause: TurnFailure {
+                    kind: TurnFailureKind::Interrupted,
+                    message: "Interrupted".to_owned(),
+                },
+            },
+            &cid(),
+        );
+
+        let published = bus.published();
+        assert_eq!(
+            types(&bus),
+            [
+                event_types::SESSION_TURN_COMPLETED,
+                event_types::SESSION_TURN_FAILED
+            ]
+        );
+        let result = published[0].payload["result"].as_str().unwrap();
+        assert_eq!(result.chars().count(), MAX_TURN_TEXT_CHARS);
+        assert_eq!(published[0].payload["result_truncated"], true);
+        assert_eq!(published[0].payload["session_id"], session.as_str());
+        assert_eq!(published[1].payload["cause"], "interrupted");
+        assert_eq!(published[1].payload["message"], "Interrupted");
     }
 
     #[test]
@@ -1134,7 +1252,7 @@ mod tests {
         else {
             panic!("the start that is waiting for its runtime must be cut short");
         };
-        assert_eq!(runtime.process_id().as_str(), "p");
+        assert_eq!(runtime.process_id().unwrap().as_str(), "p");
     }
 
     #[test]

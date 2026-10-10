@@ -17,7 +17,7 @@
     <meta property="og:title" content="Cortex: one interface for your AI coding agents" />
     <meta
       property="og:description"
-      content="A Windows desktop control plane for AI coding agents. Claude Code runs today; more runtimes are planned. Early development."
+      content="A Windows desktop control plane for AI coding agents. Claude Code, Codex and OpenCode run today; more runtimes are planned. Early development."
     />
     <meta property="og:url" content="https://cortex.vercel.app/" />
     <meta property="og:image" content="https://cortex.vercel.app/og.png" />
@@ -70,7 +70,10 @@
               Cortex is a desktop control plane for coding agents. Add an agent, start it, send it instructions and watch
               its output and processes from one workspace, instead of one terminal per tool.
             </p>
-            <p class="lede-note">Claude Code runs today. Codex, OpenCode and other CLIs are planned.</p>
+            <p class="lede-note">
+              Claude Code, Codex and OpenCode run today (Codex and OpenCode agents are created through the MCP server
+              for now). Other CLIs are planned.
+            </p>
             <div class="actions">
               <a class="btn btn-primary" href="#how">See how it works</a>
               <a class="btn" href="#features">What's built and what's planned</a>
@@ -81,8 +84,8 @@
             <h2 class="panel-head" id="ledger-title">Runtime status</h2>
             <ul class="rows">
               <li><span>Claude Code</span><span class="status status-available">Available</span></li>
-              <li><span>Codex</span><span class="status">Planned</span></li>
-              <li><span>OpenCode</span><span class="status">Planned</span></li>
+              <li><span>Codex</span><span class="status status-available">Available</span></li>
+              <li><span>OpenCode</span><span class="status status-available">Available</span></li>
               <li><span>Other compatible CLIs</span><span class="status">Planned</span></li>
             </ul>
             <p class="panel-foot">Planned means on the roadmap, not shipped.</p>
@@ -225,8 +228,8 @@
             </li>
             <li>
               <p class="flow-tag">Agents</p>
-              <h3>Claude Code today</h3>
-              <p>Coding agents run as processes on your machine. More runtimes are planned.</p>
+              <h3>Claude Code, Codex and OpenCode today</h3>
+              <p>Coding agents run as processes on your machine. Other runtimes are planned.</p>
             </li>
             <li>
               <p class="flow-tag">Result</p>
@@ -280,8 +283,8 @@
                 <tr>
                   <td>Different CLIs</td>
                   <td>Learn each one</td>
-                  <td class="col-cortex">One adapter contract per runtime; one adapter (Claude Code) exists today</td>
-                  <td><span class="status">Planned</span></td>
+                  <td class="col-cortex">One adapter contract per runtime; adapters for Claude Code, Codex and OpenCode exist today</td>
+                  <td><span class="status status-available">Available</span></td>
                 </tr>
                 <tr>
                   <td>Coordination between agents</td>
@@ -365,8 +368,8 @@
             <p class="eyebrow">Agents</p>
             <h2 id="agents-title">The agents Cortex works with</h2>
             <p>
-              Cortex talks to each CLI through a runtime adapter. Only Claude Code has one today; the other rows are
-              planned, not available.
+              Cortex talks to each CLI through a runtime adapter. Claude Code, Codex and OpenCode have one today;
+              other CLIs are planned, not available.
             </p>
           </div>
 
@@ -393,15 +396,22 @@
                 </tr>
                 <tr>
                   <td>Codex</td>
-                  <td class="mono">—</td>
-                  <td><span class="status">Planned</span></td>
-                  <td>On the roadmap. No adapter yet.</td>
+                  <td class="mono">codex</td>
+                  <td><span class="status status-available">Available</span></td>
+                  <td>
+                    Needs the <span class="mono">codex.exe</span> CLI on your PATH or set in the configuration, logged in.
+                    Each instruction runs as one Codex process that resumes the same conversation, in a read-only
+                    sandbox. Agents are created through the MCP server; the New agent dialog creates Claude Code agents.
+                  </td>
                 </tr>
                 <tr>
                   <td>OpenCode</td>
-                  <td class="mono">—</td>
-                  <td><span class="status">Planned</span></td>
-                  <td>On the roadmap. No adapter yet.</td>
+                  <td class="mono">opencode</td>
+                  <td><span class="status status-available">Available</span></td>
+                  <td>
+                    Found on your PATH, in an npm install or set in the configuration. One OpenCode process per session,
+                    and actions that need approval are denied. Agents are created through the MCP server.
+                  </td>
                 </tr>
                 <tr>
                   <td>Other compatible CLIs</td>
@@ -469,7 +479,7 @@
                   </li>
                   <li>
                     <strong>MCP server</strong>
-                    <span>A local endpoint, protected by a token, where an external agent such as Claude Code lists projects and agents, creates, starts, messages and stops agents, and follows their state changes. An agent started by Cortex can read through it, not administer.</span>
+                    <span>A local endpoint, protected by a token, where an external agent such as Claude Code lists projects, runtimes and agents, creates, starts, messages, interrupts and stops agents, and follows their state changes and the result of each turn. An agent started by Cortex can read through it, not administer.</span>
                   </li>
                 </ul>
               </section>
@@ -498,7 +508,7 @@
               <div class="group">
                 <p class="group-title">V1.5 · Orchestration and extensibility</p>
                 <ul class="items items-tight">
-                  <li>More runtimes through adapters, such as Codex and OpenCode</li>
+                  <li>Other runtimes through the same adapter contract</li>
                   <li>Tasks and basic orchestration</li>
                   <li>Messages between agents</li>
                   <li>Global skills, hooks and behaviours</li>
@@ -561,7 +571,10 @@
                 <h3>V1.5 · Orchestration</h3>
                 <span class="status status-progress">In progress</span>
               </div>
-              <p>The MCP server is available. More runtimes, tasks, messages, skills, hooks, routing, CLI and docs are next.</p>
+              <p>
+                The MCP server and the Codex and OpenCode adapters are available. Tasks, messages, skills, hooks,
+                routing, CLI and docs are next.
+              </p>
             </li>
             <li>
               <div class="roadmap-head">

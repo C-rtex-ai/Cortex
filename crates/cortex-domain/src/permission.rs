@@ -17,10 +17,12 @@ pub enum Action {
     SendToAgent,
     StartAgent,
     StopAgent,
+    InterruptAgent,
+    ListRuntimes,
 }
 
 impl Action {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -29,6 +31,8 @@ impl Action {
         Self::SendToAgent,
         Self::StartAgent,
         Self::StopAgent,
+        Self::InterruptAgent,
+        Self::ListRuntimes,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -41,17 +45,22 @@ impl Action {
             Self::SendToAgent => "send_to_agent",
             Self::StartAgent => "start_agent",
             Self::StopAgent => "stop_agent",
+            Self::InterruptAgent => "interrupt_agent",
+            Self::ListRuntimes => "list_runtimes",
         }
     }
 
     pub fn class(self) -> ActionClass {
         match self {
-            Self::ListProjects | Self::ListAgents | Self::GetAgent | Self::ReadAgentEvents => {
-                ActionClass::Read
-            }
+            Self::ListProjects
+            | Self::ListAgents
+            | Self::GetAgent
+            | Self::ReadAgentEvents
+            | Self::ListRuntimes => ActionClass::Read,
             // Creating an Agent is administrative; sending reaches a runtime.
             Self::CreateAgent | Self::SendToAgent => ActionClass::Write,
-            Self::StartAgent | Self::StopAgent => ActionClass::Control,
+            // Interrupting ends the runtime's current work (ADR 0009).
+            Self::StartAgent | Self::StopAgent | Self::InterruptAgent => ActionClass::Control,
         }
     }
 }
@@ -138,6 +147,12 @@ mod tests {
             (Action::SendToAgent, "send_to_agent", ActionClass::Write),
             (Action::StartAgent, "start_agent", ActionClass::Control),
             (Action::StopAgent, "stop_agent", ActionClass::Control),
+            (
+                Action::InterruptAgent,
+                "interrupt_agent",
+                ActionClass::Control,
+            ),
+            (Action::ListRuntimes, "list_runtimes", ActionClass::Read),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());

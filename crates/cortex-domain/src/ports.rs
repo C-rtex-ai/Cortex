@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
-use crate::error::CortexError;
+use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
 use crate::process::{
@@ -241,11 +241,14 @@ pub trait AgentRepository: Send + Sync {
 }
 
 /// Runtimes (agent adapters) Agents can be created for and started with. It
-/// only resolves `runtime_id → adapter`; sessions and processes are owned
-/// elsewhere.
+/// only resolves `runtime_id → adapter` and lists the adapters (capability
+/// discovery, ADR 0009); sessions, processes and health are owned elsewhere.
 pub trait RuntimeRegistryPort: Send + Sync {
     /// The adapter registered as `runtime_id`.
     fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>>;
+
+    /// Every registered adapter, ordered by `runtime_id`.
+    fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>>;
 
     fn is_registered(&self, runtime_id: &RuntimeId) -> bool {
         self.runtime(runtime_id).is_some()
@@ -295,6 +298,22 @@ pub trait ProcessHandle: Send + Sync {
     /// Writes to the process's stdin, or to its pseudoconsole's input; the
     /// write may block while the process does not read.
     fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// Closes the stdin of a `Pipes` process, so it reads end-of-file and the
+    /// process keeps running (a per-turn CLI reads its whole input that way).
+    /// Idempotent. A handle that cannot do it refuses with
+    /// `process.stdin_not_closable`.
+    fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        Err(CortexError::new(
+            "process.stdin_not_closable",
+            ErrorCategory::Internal,
+            format!(
+                "The stdin of process {} cannot be closed",
+                self.process_id()
+            ),
+            correlation_id,
+        ))
+    }
 
     /// Resizes the pseudoconsole of the process: `process.not_a_terminal` for
     /// a process launched with `Pipes`, and an error once the console closed.

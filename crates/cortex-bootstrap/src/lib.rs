@@ -35,6 +35,8 @@ use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::storage::FileStorage;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
+use cortex_runtime_codex::CodexRuntime;
+use cortex_runtime_opencode::OpenCodeRuntime;
 
 const MODULE: &str = "bootstrap";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,22 +56,37 @@ pub struct RuntimeContext<'a> {
     pub config: &'a CortexConfig,
 }
 
-/// Starts the Core with the production runtimes: Claude Code (ADR 0003).
+/// Starts the Core with the production runtimes: Claude Code (ADR 0003),
+/// Codex and OpenCode (ADR 0009).
 pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
     start_with(options, production_runtimes)
 }
 
 /// The adapters production registers. A runtime that is not installed is
-/// still registered: it fails when an Agent starts, never the Core (I-L5).
+/// still registered: its health says so and an Agent's start fails, never the
+/// Core (I-L5). Each takes `runtimes.<id>.executable` from the configuration.
 pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>> {
-    let claude_code = ClaudeCodeRuntime::new(
-        Arc::clone(&context.processes),
+    let executable = |runtime_id: &str| {
         context
             .config
-            .runtime_executable(cortex_runtime_claude_code::RUNTIME_ID)
-            .map(Path::to_path_buf),
-    );
-    vec![Arc::new(claude_code)]
+            .runtime_executable(runtime_id)
+            .map(Path::to_path_buf)
+    };
+    let processes = || Arc::clone(&context.processes);
+    vec![
+        Arc::new(ClaudeCodeRuntime::new(
+            processes(),
+            executable(cortex_runtime_claude_code::RUNTIME_ID),
+        )),
+        Arc::new(CodexRuntime::new(
+            processes(),
+            executable(cortex_runtime_codex::RUNTIME_ID),
+        )),
+        Arc::new(OpenCodeRuntime::new(
+            processes(),
+            executable(cortex_runtime_opencode::RUNTIME_ID),
+        )),
+    ]
 }
 
 /// Starts the Core: resolves the data directory, takes the single-instance
@@ -197,6 +214,8 @@ pub fn start_with(
     }));
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
+    // In the background: a missing or slow runtime never delays the boot.
+    api.refresh_runtime_health();
     // The Core is READY: it can answer what the clients ask.
     let mcp = mcp_listener.and_then(|listener| {
         let port = listener.port();

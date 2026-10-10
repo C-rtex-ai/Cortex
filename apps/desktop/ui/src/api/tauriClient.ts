@@ -19,6 +19,7 @@ export const tauriClient: CortexClient = {
   coreStatus: () => call("core_status"),
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
+  listRuntimes: () => call("list_runtimes"),
   listAgents: () => call("list_agents"),
   getAgent: (agentId) => call("get_agent", { agentId }),
   createAgent: (request) => call("create_agent", { request }),

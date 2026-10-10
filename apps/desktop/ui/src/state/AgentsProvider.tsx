@@ -80,8 +80,12 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
   const load = useCallback(async () => {
     dispatch({ type: "loadStarted" });
     try {
-      const [projects, agents] = await Promise.all([client.listProjects(), client.listAgents()]);
-      dispatch({ type: "loaded", projects, agents });
+      const [projects, runtimes, agents] = await Promise.all([
+        client.listProjects(),
+        client.listRuntimes(),
+        client.listAgents(),
+      ]);
+      dispatch({ type: "loaded", projects, runtimes, agents });
     } catch (reason) {
       dispatch({ type: "loadFailed", error: toErrorDto(reason) });
     }

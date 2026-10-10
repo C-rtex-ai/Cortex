@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::Barrier;
 use std::thread;
 
+use cortex_domain::event::event_types;
 use cortex_domain::ids::ProcessId;
 use cortex_domain::process::{OutputStream, ProcessOwner, ProcessState};
-use cortex_domain::testing::{FakeRuntime, FakeStart};
+use cortex_domain::testing::{FakeRuntime, FakeRuntimeSession, FakeStart, FakeTurns};
 use cortex_domain::time::Timestamp;
 
 use super::*;
 use crate::CreateAgentRequest;
-use crate::fixture::{Fixture, RUNTIME};
+use crate::fixture::{Fixture, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
 
 /// The events published before a test starts its own: the `agent.created` of
 /// its Agent.
@@ -780,4 +781,149 @@ fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining
         .advance_lifecycle(cortex_domain::lifecycle::CorePhase::Draining, &draining)
         .unwrap();
     assert_eq!(fixture.api.list_processes().unwrap(), [snapshot]);
+}
+
+/// The turn ends the Core published, in order, as (type, payload).
+fn turn_events(fixture: &Fixture) -> Vec<(&'static str, serde_json::Value)> {
+    fixture
+        .bus
+        .published()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.event_type,
+                event_types::SESSION_TURN_COMPLETED | event_types::SESSION_TURN_FAILED
+            )
+        })
+        .map(|event| (event.event_type, event.payload))
+        .collect()
+}
+
+/// The fake session of the latest start on `runtime_id`.
+fn latest_session(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntimeSession> {
+    fixture
+        .runtimes
+        .fake(runtime_id)
+        .sessions()
+        .pop()
+        .expect("a session was started")
+}
+
+#[test]
+fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+
+    fixture.api.send_to_agent(id, "hello").unwrap();
+    latest_session(&fixture, TURN_RUNTIME).set_turns(FakeTurns::Fail("boom".to_owned()));
+    fixture.api.send_to_agent(id, "again").unwrap();
+
+    let turns = turn_events(&fixture);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].0, event_types::SESSION_TURN_COMPLETED);
+    assert_eq!(turns[0].1["result"], "echo: hello");
+    assert_eq!(turns[0].1["agent_id"], id.as_str());
+    assert_eq!(turns[0].1["runtime_id"], TURN_RUNTIME);
+    assert_eq!(turns[1].0, event_types::SESSION_TURN_FAILED);
+    assert_eq!(turns[1].1["cause"], "runtime_error");
+    assert_eq!(turns[1].1["message"], "boom");
+    assert_eq!(
+        fixture.api.get_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+#[test]
+fn interrupting_ends_the_running_turn_and_keeps_the_session() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    let session = latest_session(&fixture, TURN_RUNTIME);
+    session.set_turns(FakeTurns::Hold);
+    fixture.api.send_to_agent(id, "long work").unwrap();
+
+    let busy = fixture.api.send_to_agent(id, "more").unwrap_err();
+    let interrupted = fixture.api.interrupt_agent(id).unwrap();
+    session.set_turns(FakeTurns::Complete);
+    fixture.api.send_to_agent(id, "next").unwrap();
+
+    assert_eq!(busy.code(), "runtime.turn_in_progress");
+    assert_eq!(interrupted.state(), AgentState::Ready);
+    let turns = turn_events(&fixture);
+    assert_eq!(turns[0].0, event_types::SESSION_TURN_FAILED);
+    assert_eq!(turns[0].1["cause"], "interrupted");
+    assert_eq!(turns[1].0, event_types::SESSION_TURN_COMPLETED);
+    assert_eq!(session.stops(), 0, "the session was not stopped");
+    assert_eq!(
+        fixture.api.interrupt_agent(id).unwrap().state(),
+        AgentState::Ready,
+        "interrupting with no turn running does nothing"
+    );
+}
+
+#[test]
+fn interrupting_a_runtime_without_the_capability_is_refused_explicitly() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+
+    let refused = fixture.api.interrupt_agent(id).unwrap_err();
+
+    assert_eq!(refused.code(), "runtime.capability_missing");
+    assert_eq!(refused.category(), ErrorCategory::User);
+    assert!(refused.message().contains(RUNTIME));
+    assert!(refused.remediation().is_some());
+    assert_eq!(
+        fixture.api.get_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+    assert_eq!(runtime(&fixture).sessions()[0].stops(), 0);
+}
+
+#[test]
+fn interrupting_an_agent_that_is_not_ready_is_a_state_conflict() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+
+    let refused = fixture.api.interrupt_agent(agent.agent_id()).unwrap_err();
+
+    assert_eq!(refused.code(), "agent.state_conflict");
+    assert!(fixture.runtimes.fake(TURN_RUNTIME).sessions().is_empty());
+}
+
+#[test]
+fn a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns() {
+    let fixture = Fixture::with_limit(1);
+    let per_turn = fixture.agent_on(PER_TURN_RUNTIME);
+    let other = fixture.agent_on(RUNTIME);
+    let fake = fixture.runtimes.fake(PER_TURN_RUNTIME);
+
+    fixture.api.start_agent(per_turn.agent_id()).unwrap();
+    assert_eq!(fake.running(), 0, "ready without a process");
+    for input in ["one", "two"] {
+        fixture
+            .api
+            .send_to_agent(per_turn.agent_id(), input)
+            .unwrap();
+        assert_eq!(fake.running(), 0, "no process between turns");
+    }
+    let refused = fixture.api.start_agent(other.agent_id()).unwrap_err();
+    fixture.api.stop_agent(per_turn.agent_id()).unwrap();
+    fixture.api.start_agent(other.agent_id()).unwrap();
+
+    assert_eq!(
+        turn_events(&fixture)
+            .iter()
+            .filter(|(event_type, _)| *event_type == event_types::SESSION_TURN_COMPLETED)
+            .count(),
+        2
+    );
+    assert_eq!(
+        refused.code(),
+        "resource.limit_reached",
+        "the per-turn session holds its slot between turns"
+    );
 }

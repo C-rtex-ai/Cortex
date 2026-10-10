@@ -28,6 +28,12 @@ impl RuntimeRegistryPort for StaticRuntimeRegistry {
     fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>> {
         self.runtimes.get(runtime_id).cloned()
     }
+
+    fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>> {
+        let mut runtimes: Vec<_> = self.runtimes.values().cloned().collect();
+        runtimes.sort_by(|a, b| a.runtime_id().as_str().cmp(b.runtime_id().as_str()));
+        runtimes
+    }
 }
 
 #[cfg(test)]
@@ -52,6 +58,12 @@ mod tests {
         let resolved = registry.runtime(&runtime("test-runtime")).unwrap();
         assert_eq!(resolved.runtime_id(), &runtime("test-runtime"));
         assert!(registry.runtime(&runtime("codex")).is_none());
+        let listed: Vec<_> = registry
+            .runtimes()
+            .iter()
+            .map(|runtime| runtime.runtime_id().as_str().to_owned())
+            .collect();
+        assert_eq!(listed, ["claude-code", "test-runtime"], "ordered by id");
     }
 
     #[test]

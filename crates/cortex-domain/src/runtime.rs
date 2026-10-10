@@ -1,53 +1,87 @@
-//! Contract between the Core and an agent runtime (Plan §10.3), in its
-//! minimal V1.0 form, version [`RUNTIME_CONTRACT_VERSION`]. Everything
-//! specific to a CLI (executable, flags, protocol, output format) lives only in
-//! the adapter that implements it; the Core sees sessions, readiness and
-//! normalized events, never raw CLI output.
+//! Contract between the Core and an agent runtime (Plan §10.3), version
+//! [`RUNTIME_CONTRACT_VERSION`]. Everything specific to a CLI (executable,
+//! flags, protocol, message names, output format) lives only in the adapter
+//! that implements it; the Core sees identity, declared capabilities, health,
+//! sessions, readiness and normalized events, never raw CLI output.
 //!
-//! This is the extension point for new adapters (S7): implement
-//! [`AgentRuntime`] and [`RuntimeSession`] without any change to the Core, and
-//! prove it with the reusable suite `testing::runtime_contract`. The contract:
+//! A new runtime is added by implementing [`AgentRuntime`] and
+//! [`RuntimeSession`], registering the adapter in the composition root and
+//! passing the reusable suite `testing::runtime_contract`, without any change
+//! to the Core (Plan §10.5). The contract:
 //!
-//! - `start` validates the Agent's config, launches the runtime through the
-//!   `ProcessPort` and returns once the process exists. A failure leaves no
+//! - `identity`, `capabilities` and `models` are declarations: fixed for the
+//!   adapter (only the detected CLI version may appear later), cheap, never
+//!   blocking. Every capability defaults to not supported; an operation whose
+//!   capability is not declared is refused with `runtime.capability_missing`
+//!   ([`capability_missing`]), never simulated.
+//! - `health` says whether the runtime can start now and why not, with a
+//!   remediation. It launches no process; the Core calls it off every lock,
+//!   with its own timeout, and never from a write use case.
+//! - `start` validates the Agent's config, then returns once the runtime is
+//!   launched through the `ProcessPort`: the session's process for a
+//!   [`ProcessStrategy::Persistent`] runtime, or what proves readiness, if
+//!   anything, for a [`ProcessStrategy::PerTurn`] one. A failure leaves no
 //!   process behind.
 //! - `wait_ready` blocks until the runtime proves it accepts input; only `Ok`
 //!   means ready, and nothing is `READY` before it.
-//! - `send` delivers one input; after the session ended it is a structured
-//!   error, never a hang or a panic.
+//! - `send` delivers one input, which starts a turn. After the session ended
+//!   it is a structured error, never a hang or a panic. A runtime that does
+//!   not declare `interactive_input` refuses an input while a turn runs with
+//!   `runtime.turn_in_progress` ([`turn_in_progress`]).
+//! - `interrupt` ends the current turn without ending the session, only for a
+//!   runtime that declares `interrupt`; with no turn running it does nothing.
 //! - `stop` is idempotent: cooperative first, then the forced end of the whole
-//!   process tree after a grace period, returning how the process ended. The
-//!   same exit is returned every time.
+//!   process tree after a grace period. It returns how the process it ended
+//!   ended (`None` when the session had none running: a per-turn session
+//!   between turns), the same every time.
 //! - Events reach the `RuntimeEventSink` in order: any number of `Output` (or,
-//!   in terminal mode, `Terminal`), then exactly one `Exited`, last, whoever
-//!   ended the process. A sink must not stop the session that reports to it.
-//! - Every CLI string (executable, flags, protocol) stays in the adapter.
+//!   in terminal mode, `Terminal`) and `TurnEnded`, then exactly one `Exited`,
+//!   last, whoever ended the session. `Exited` means the session ended, not
+//!   that some process did: the processes of a per-turn session come and go
+//!   without it. A sink must not stop the session that reports to it.
+//! - `TurnEnded` comes once per turn, only from a runtime that declares
+//!   `turn_completion`, after the turn's output and, for a per-turn session,
+//!   once the turn's process is gone.
 //! - `RuntimeStartRequest::environment` is forwarded unchanged to the
-//!   `ProcessSpec` of the runtime's process (ADR 0008): the Core decides which
-//!   variables the process gets (the Cortex MCP endpoint and the credential of
-//!   the Session, for one), the adapter adds none of its own for them and
-//!   turns none into CLI flags. A request without variables adds nothing.
+//!   `ProcessSpec` of every process of the session (ADR 0008): the Core
+//!   decides which variables the process gets (the Cortex MCP endpoint and
+//!   the credential of the Session, for one) and the adapter turns none of
+//!   them into CLI flags. An adapter may add variables of its own that
+//!   configure its CLI (ADR 0009), never under a name the request uses.
+//! - Errors are `CortexError`s with stable codes: `runtime.not_installed`,
+//!   `runtime.invalid_config`, `runtime.start_failed`,
+//!   `runtime.capability_missing`, `runtime.unsupported_in_terminal_mode`,
+//!   `runtime.turn_in_progress`, `runtime.interrupt_failed`, and the
+//!   `process.*` codes of the Process Manager. An exit is a `ProcessExit`.
 //!
-//! Interactive terminal (ADR 0006), an additive capability that keeps the
-//! contract at version 1. An adapter declares it with
-//! [`RuntimeCapabilities::interactive_terminal`]; the default is not
-//! supported. A session started with [`InteractionMode::Terminal`] runs the
-//! CLI's own interface in a pseudoconsole of `terminal_size`, in the same
-//! single process a structured session has:
+//! Process strategy (ADR 0009). A `Persistent` session has one process, alive
+//! from `start` to `stop`, that takes every input. A `PerTurn` session runs one
+//! process per turn, launched by `send` and gone before the next turn starts,
+//! each with the session as its owner and inside the session's process slot;
+//! between turns it has no process. Either way the Process Manager launches,
+//! records and ends them.
+//!
+//! Interactive terminal (ADR 0006). An adapter declares it with
+//! [`RuntimeCapabilities::interactive_terminal`]. A session started with
+//! [`InteractionMode::Terminal`] runs the CLI's own interface in a
+//! pseudoconsole of `terminal_size`, in the session's single process:
 //!
 //! - `wait_ready` proves the CLI is up and drawing its terminal;
 //! - the session's output is `Terminal` events carrying the console's raw
-//!   bytes, never `Output`; a structured session never produces `Terminal`;
+//!   bytes, never `Output` nor `TurnEnded`; a structured session never
+//!   produces `Terminal`;
 //! - `terminal()` gives the session's [`RuntimeTerminal`] to write input and
 //!   resize; a structured session has none;
-//! - `send` is refused with `runtime.unsupported_in_terminal_mode`: the
-//!   terminal is the interface;
+//! - `send` and `interrupt` are refused with
+//!   `runtime.unsupported_in_terminal_mode`: the terminal is the interface;
 //! - readiness, `stop` and the single final `Exited` are those of the contract
 //!   above.
 //!
 //! A version change is a change of this contract: the composition root
 //! registers only adapters that declare the version the Core implements.
-//! `health` is not part of version 1: nothing consumes it before S7 (7.5).
+//! Version 2 (ADR 0009) added identity, models, health, interrupt, turn
+//! completion and the per-turn strategy, and made the session's process
+//! optional (`process_id`, `stop`, `Exited`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,14 +94,92 @@ use crate::process::{EnvVar, OutputStream, ProcessExit};
 use crate::terminal::TerminalSize;
 
 /// The version of the `AgentRuntime` contract this Core implements.
-pub const RUNTIME_CONTRACT_VERSION: u32 = 1;
+pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
 
-/// What an adapter can do beyond the base contract. Every capability defaults
-/// to not supported, so a new one never breaks an existing adapter.
+/// Who an adapter is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeIdentity {
+    pub runtime_id: RuntimeId,
+    /// The runtime's name for people, e.g. in the UI.
+    pub display_name: String,
+    /// The version of the adapter itself.
+    pub adapter_version: String,
+    /// The CLI's version once the adapter has seen it (from a session's
+    /// handshake, for example); `None` until then or if the CLI never says.
+    pub cli_version: Option<String>,
+}
+
+/// How a runtime's sessions use processes (Plan §11.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProcessStrategy {
+    /// One long-lived process per session takes every input.
+    #[default]
+    Persistent,
+    /// One short process per turn; none between turns.
+    PerTurn,
+}
+
+impl ProcessStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Persistent => "persistent",
+            Self::PerTurn => "per_turn",
+        }
+    }
+}
+
+/// What an adapter declares it supports beyond the base contract (state
+/// `declared`, Plan §23.3; `confirmed` comes with the Capability Registry).
+/// Every capability defaults to not supported, so a new one never breaks an
+/// existing adapter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RuntimeCapabilities {
     /// Sessions can run in [`InteractionMode::Terminal`].
     pub interactive_terminal: bool,
+    /// An input sent while a turn runs is accepted (queued by the runtime),
+    /// not refused with `runtime.turn_in_progress`.
+    pub interactive_input: bool,
+    /// `interrupt` ends the current turn and keeps the session.
+    pub interrupt: bool,
+    /// Output reaches the Core while a turn runs, not only at its end.
+    pub streaming: bool,
+    /// Every turn ends with a `TurnEnded` event. A runtime without it gives
+    /// no signal that a turn is over.
+    pub turn_completion: bool,
+    pub process_strategy: ProcessStrategy,
+}
+
+impl RuntimeCapabilities {
+    /// The names of the declared capabilities, in a fixed order.
+    pub fn declared(&self) -> Vec<&'static str> {
+        [
+            (self.interactive_terminal, "interactive_terminal"),
+            (self.interactive_input, "interactive_input"),
+            (self.interrupt, "interrupt"),
+            (self.streaming, "streaming"),
+            (self.turn_completion, "turn_completion"),
+        ]
+        .into_iter()
+        .filter_map(|(declared, name)| declared.then_some(name))
+        .collect()
+    }
+}
+
+/// What a runtime declares about models. The catalog of models is not part of
+/// this version (S18/S22).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelSupport {
+    /// The Agent config's `model` entry chooses the model.
+    pub selectable: bool,
+    /// What a model value looks like, for the person choosing one.
+    pub hint: Option<String>,
+}
+
+/// A runtime that can start now, and what was checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthReport {
+    /// What the check found, for people (e.g. where the executable is).
+    pub detail: String,
 }
 
 /// One kind of agent runtime, implemented by an adapter and registered in the
@@ -79,17 +191,29 @@ pub trait AgentRuntime: Send + Sync {
     /// if it equals [`RUNTIME_CONTRACT_VERSION`].
     fn contract_version(&self) -> u32;
 
-    /// What the adapter supports beyond the base contract; the Core refuses
-    /// to create or start an Agent whose mode needs a capability it lacks.
+    /// Who the adapter is; `identity().runtime_id` equals `runtime_id()`.
+    fn identity(&self) -> RuntimeIdentity;
+
+    /// What the adapter supports beyond the base contract. The Core refuses
+    /// an operation whose capability is not declared.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities::default()
     }
 
+    /// What the Agent config's `model` entry means for this runtime.
+    fn models(&self) -> ModelSupport {
+        ModelSupport::default()
+    }
+
+    /// Whether the runtime can start now: `Err` with the cause and its
+    /// remediation (`runtime.not_installed`, for one) when it cannot. Launches
+    /// no process and returns in bounded time; the Core still bounds it.
+    fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>;
+
     /// Opens a Runtime Session: validates the Agent's config for this runtime,
-    /// launches the runtime through the Process Manager and returns once its
-    /// process exists, without waiting for readiness. A failure leaves no
-    /// process behind. `events` receives the session's output and the exit of
-    /// its process.
+    /// launches what the strategy needs through the Process Manager and
+    /// returns without waiting for readiness. A failure leaves no process
+    /// behind. `events` receives the session's output, turn ends and its end.
     fn start(
         &self,
         request: RuntimeStartRequest,
@@ -110,17 +234,19 @@ pub struct RuntimeStartRequest {
     pub interaction: InteractionMode,
     /// The size of the console of a `Terminal` session; unused otherwise.
     pub terminal_size: TerminalSize,
-    /// Variables the runtime's process gets in addition to Cortex's
-    /// environment; forwarded unchanged to its `ProcessSpec`. They may hold a
-    /// credential: never log them.
+    /// Variables every process of the session gets in addition to Cortex's
+    /// environment; forwarded unchanged to their `ProcessSpec`. They may hold
+    /// a credential: never log them.
     pub environment: Vec<EnvVar>,
 }
 
-/// A started session. Every operation may block on the runtime, so none may
-/// be called while holding a Core lock.
+/// A started session. Every operation but `process_id` may block on the
+/// runtime, so none may be called while holding a Core lock.
 pub trait RuntimeSession: Send + Sync {
-    /// The session's main process; a session has at most one (Plan §4.1).
-    fn process_id(&self) -> &ProcessId;
+    /// The process running the session now: the session's only process for a
+    /// persistent runtime, the current turn's (or readiness check's) for a
+    /// per-turn one, `None` between turns. Never blocks.
+    fn process_id(&self) -> Option<ProcessId>;
 
     /// Blocks until the runtime proves that it accepts input (its handshake),
     /// its process exits, or `timeout` passes. Only `Ok` means ready.
@@ -130,9 +256,22 @@ pub trait RuntimeSession: Send + Sync {
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError>;
 
-    /// Delivers one user input to the runtime. Refused with
-    /// [`unsupported_in_terminal_mode`] in a terminal session.
+    /// Delivers one user input to the runtime, starting a turn. Refused with
+    /// [`unsupported_in_terminal_mode`] in a terminal session, and with
+    /// [`turn_in_progress`] while a turn runs unless the runtime declares
+    /// `interactive_input`.
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// Ends the current turn without ending the session: the turn then ends
+    /// with a `TurnEnded` failed as interrupted. Does nothing when no turn
+    /// runs. Only for a runtime that declares `interrupt`.
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        Err(capability_missing(
+            "this runtime",
+            "interrupt",
+            correlation_id,
+        ))
+    }
 
     /// The terminal of a `Terminal` session; `None` for a structured one.
     fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
@@ -141,8 +280,8 @@ pub trait RuntimeSession: Send + Sync {
 
     /// Ends the session: the runtime's cooperative stop, then the forced end
     /// of its process tree after a grace period. Idempotent: it returns how
-    /// the process ended.
-    fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError>;
+    /// the process it ended ended, `None` when none was running.
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>;
 }
 
 /// The input side of a terminal session, bound to its process: the output side
@@ -159,15 +298,84 @@ pub trait RuntimeTerminal: Send + Sync {
     -> Result<(), CortexError>;
 }
 
-/// The error of `send` on a terminal session.
+/// The error of `send` and `interrupt` on a terminal session.
 pub fn unsupported_in_terminal_mode(correlation_id: &CorrelationId) -> CortexError {
     CortexError::new(
         "runtime.unsupported_in_terminal_mode",
         ErrorCategory::User,
-        "A terminal agent takes no structured input",
+        "A terminal agent takes no structured input or interrupt",
         correlation_id,
     )
     .with_remediation("Type in the agent terminal.")
+}
+
+/// An operation that needs `capability`, which `runtime` does not declare.
+pub fn capability_missing(
+    runtime: &str,
+    capability: &str,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "runtime.capability_missing",
+        ErrorCategory::User,
+        format!("Runtime \"{runtime}\" does not support `{capability}`"),
+        correlation_id,
+    )
+    .with_remediation(format!(
+        "Use a runtime that declares `{capability}` (see its capabilities), or stop the agent instead."
+    ))
+}
+
+/// An input sent while a turn runs, to a runtime without `interactive_input`.
+pub fn turn_in_progress(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.turn_in_progress",
+        ErrorCategory::User,
+        "The agent is still working on the previous input",
+        correlation_id,
+    )
+    .with_remediation("Wait for the current turn to end, or interrupt it, then send again.")
+}
+
+/// How a turn ended (TODO 7.2): the base of the completion of a Task (S8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    /// The runtime finished the input; `result` is its final answer when it
+    /// reports one.
+    Completed {
+        result: Option<String>,
+    },
+    Failed {
+        cause: TurnFailure,
+    },
+}
+
+/// Why a turn failed, normalized by the adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFailure {
+    pub kind: TurnFailureKind,
+    /// What the runtime said, for people.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnFailureKind {
+    /// `interrupt` ended it.
+    Interrupted,
+    /// The runtime reported an error for the turn.
+    RuntimeError,
+    /// The turn's process ended without a result (per-turn runtimes).
+    ProcessExited,
+}
+
+impl TurnFailureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interrupted => "interrupted",
+            Self::RuntimeError => "runtime_error",
+            Self::ProcessExited => "process_exited",
+        }
+    }
 }
 
 /// What a session reports to the Core, normalized by the adapter.
@@ -178,12 +386,42 @@ pub enum RuntimeEvent {
     /// Raw bytes of the console of a terminal session, in order; their
     /// boundaries mean nothing.
     Terminal(Vec<u8>),
-    /// The session's main process ended; nothing follows.
-    Exited(ProcessExit),
+    /// A turn ended; only from a runtime that declares `turn_completion`.
+    TurnEnded(TurnOutcome),
+    /// The session ended; nothing follows. How its process ended, `None` when
+    /// it had none running (a per-turn session between turns).
+    Exited(Option<ProcessExit>),
 }
 
 /// Receives a session's events in order, on adapter or Process Manager
 /// threads. It must not call `stop` on the session that reports.
 pub trait RuntimeEventSink: Send + Sync {
     fn on_event(&self, event: RuntimeEvent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_declared_by_default() {
+        let capabilities = RuntimeCapabilities::default();
+
+        assert!(capabilities.declared().is_empty());
+        assert_eq!(capabilities.process_strategy, ProcessStrategy::Persistent);
+        assert!(!ModelSupport::default().selectable);
+    }
+
+    #[test]
+    fn declared_names_follow_the_flags() {
+        let capabilities = RuntimeCapabilities {
+            interrupt: true,
+            turn_completion: true,
+            process_strategy: ProcessStrategy::PerTurn,
+            ..RuntimeCapabilities::default()
+        };
+
+        assert_eq!(capabilities.declared(), ["interrupt", "turn_completion"]);
+        assert_eq!(capabilities.process_strategy.as_str(), "per_turn");
+    }
 }

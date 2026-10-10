@@ -322,6 +322,51 @@ fn input_reaches_the_process_and_a_graceful_stop_closes_its_stdin() {
 }
 
 #[test]
+fn closing_stdin_makes_the_process_read_end_of_input_and_exit_by_itself() {
+    let fixture = Fixture::new();
+    let (handle, recorder, exits) = fixture.spawn("findstr.exe", &["^"]);
+
+    handle.write_stdin(b"the whole input\r\n", &cid()).unwrap();
+    handle.close_stdin(&cid()).unwrap();
+
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(exit.exit_code, Some(0));
+    assert_eq!(recorder.lines(OutputStream::Stdout), ["the whole input"]);
+    handle
+        .close_stdin(&cid())
+        .expect("closing again, even after the exit, is harmless");
+    let write = handle.write_stdin(b"late\r\n", &cid()).unwrap_err();
+    assert_eq!(write.code(), "process.write_failed");
+    assert_eq!(handle.stop(GRACE, &cid()).unwrap(), exit);
+    assert_eq!(fixture.event_types(), ["process.started", "process.exited"]);
+}
+
+#[test]
+fn closing_stdin_does_not_end_a_process_that_keeps_running_and_stop_still_ends_it() {
+    let fixture = Fixture::new();
+    let (handle, _recorder, exits) =
+        fixture.spawn("cmd.exe", &["/d", "/c", "ping -n 60 127.0.0.1 >nul"]);
+    let shell = fixture.started_pid();
+
+    handle.close_stdin(&cid()).unwrap();
+    handle
+        .close_stdin(&cid())
+        .expect("closing twice is harmless");
+
+    assert!(
+        exits.recv_timeout(Duration::from_millis(500)).is_err(),
+        "a closed stdin is not an exit"
+    );
+    assert!(is_alive(shell));
+    let write = handle.write_stdin(b"late\r\n", &cid()).unwrap_err();
+    assert_eq!(write.code(), "process.write_failed");
+    let exit = handle.stop(Duration::from_millis(200), &cid()).unwrap();
+    assert_eq!(exit.state, ProcessState::Killed);
+    assert!(!is_alive(shell));
+}
+
+#[test]
 fn a_process_that_ignores_the_graceful_stop_is_killed_with_its_whole_tree() {
     let fixture = Fixture::new();
     let (handle, _recorder, exits) =
@@ -1107,6 +1152,18 @@ fn a_pipes_process_is_not_a_terminal_and_cannot_be_resized() {
     handle.stop(GRACE, &cid()).unwrap();
 
     assert_eq!(error.code(), "process.not_a_terminal");
+}
+
+#[test]
+fn the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working() {
+    let fixture = Fixture::new();
+    let (handle, _recorder, _exits) = fixture.spawn_in_console("cmd.exe", &["/d"], size(80, 24));
+
+    let error = handle.close_stdin(&cid()).unwrap_err();
+
+    assert_eq!(error.code(), "process.stdin_not_closable");
+    handle.write_stdin(b"\r", &cid()).unwrap();
+    handle.stop(Duration::from_millis(300), &cid()).unwrap();
 }
 
 #[test]

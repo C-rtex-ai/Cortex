@@ -33,11 +33,14 @@ fn boot(data_dir: &Path) -> Result<RunningCore, CortexError> {
     })
 }
 
+/// The log records, without the health checks the boot starts in the
+/// background (`runtime.health_changed`, ADR 0009): they land at any moment.
 fn logged(data_dir: &Path) -> Vec<Value> {
     fs::read_to_string(data_dir.join("logs").join("cortex.log"))
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["event"] != "runtime.health_changed")
         .collect()
 }
 

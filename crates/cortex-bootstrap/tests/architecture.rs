@@ -1,8 +1,11 @@
-//! Architecture test (Plan §6.5): fails when a crate depends on a layer it must
-//! not know. Crate dependencies are what the compiler lets a crate import, so
-//! checking them checks every import.
+//! Architecture tests: fail when a crate depends on a layer it must not know
+//! (Plan §6.5; crate dependencies are what the compiler lets a crate import,
+//! so checking them checks every import), and when a CLI's executable, flag or
+//! protocol message appears outside its runtime adapter (TODO 7.7).
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
@@ -16,6 +19,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // A runtime adapter only translates (Plan §6.5, §10.4): it reaches the
     // Core and the Process Manager through Domain ports, never another adapter.
     ("cortex-runtime-claude-code", &["cortex-domain"]),
+    ("cortex-runtime-codex", &["cortex-domain"]),
+    ("cortex-runtime-opencode", &["cortex-domain"]),
     (
         "cortex-bootstrap",
         &[
@@ -23,6 +28,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cortex-application",
             "cortex-infrastructure",
             "cortex-runtime-claude-code",
+            "cortex-runtime-codex",
+            "cortex-runtime-opencode",
             "cortex-mcp",
         ],
     ),
@@ -104,4 +111,172 @@ fn layers_depend_only_on_what_the_dependency_rule_allows() {
             }
         }
     }
+}
+
+// ------------------------------------------- CLI strings stay in adapters --
+
+/// What only a runtime adapter may spell out (TODO 7.7, ADR 0009): the
+/// executables, flags, protocol message names and configuration variables of
+/// the CLIs. A runtime id (`claude-code`) is Core data and is not here, and
+/// neither are product names in prose: the check is about CLI mechanics.
+const CLI_STRINGS: &[&str] = &[
+    // Executables.
+    "claude.exe",
+    "codex.exe",
+    "opencode.exe",
+    "opencode.cmd",
+    // Subcommands and flags.
+    "--input-format",
+    "--output-format",
+    "stream-json",
+    "--permission-prompts",
+    "--verbose",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "--model",
+    "--json",
+    "--cd",
+    "--cwd",
+    "\"exec\"",
+    "\"acp\"",
+    "login status",
+    // Protocol messages and fields.
+    "control_request",
+    "control_response",
+    "error_during_execution",
+    "aborted_streaming",
+    "thread.started",
+    "turn.completed",
+    "turn.failed",
+    "item.completed",
+    "agent_message",
+    "session/new",
+    "session/prompt",
+    "session/cancel",
+    "session/request_permission",
+    "session/set_config_option",
+    "stopReason",
+    // CLI configuration.
+    "OPENCODE_PERMISSION",
+];
+
+/// The production sources outside the adapters, relative to the repository
+/// root: every crate but `cortex-runtime-*`, the desktop host and its UI.
+/// Tests are out of scope (they may use real CLI command lines as data, and
+/// the integration tests drive the real CLIs): `tests` and `test` directories,
+/// `tests.rs` files and the trailing `#[cfg(test)] mod tests` of a file.
+fn production_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let crate_dir = entry.unwrap().path();
+        let name = crate_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with("cortex-runtime-") {
+            collect(&crate_dir.join("src"), &["rs"], &mut files);
+        }
+    }
+    collect(
+        &root.join("apps/desktop/src-tauri/src"),
+        &["rs"],
+        &mut files,
+    );
+    collect(
+        &root.join("apps/desktop/ui/src"),
+        &["ts", "tsx"],
+        &mut files,
+    );
+    files
+}
+
+fn collect(dir: &Path, extensions: &[&str], files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "tests" && name != "test" {
+                collect(&path, extensions, files);
+            }
+        } else if name != "tests.rs"
+            && path
+                .extension()
+                .is_some_and(|extension| extensions.iter().any(|wanted| extension == *wanted))
+        {
+            files.push(path);
+        }
+    }
+}
+
+/// The CLI strings in `source`, one `line: string` per hit, skipping every
+/// `#[cfg(test)] mod tests` module (up to the brace that closes it at its own
+/// indentation).
+fn cli_strings_in(source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut hits = Vec::new();
+    let mut closing: Option<String> = None;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(end) = &closing {
+            if line.trim_end() == end {
+                closing = None;
+            }
+            continue;
+        }
+        let next = lines.get(index + 1).copied().unwrap_or_default();
+        if line.trim() == "#[cfg(test)]" && next.trim_start().starts_with("mod tests") {
+            let indent = &next[..next.len() - next.trim_start().len()];
+            closing = Some(format!("{indent}}}"));
+            continue;
+        }
+        for cli in CLI_STRINGS.iter().filter(|cli| line.contains(**cli)) {
+            hits.push(format!("{}: {cli}", index + 1));
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_cli_string_lives_outside_the_runtime_adapters() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = production_sources(&root);
+    assert!(
+        sources.len() > 50,
+        "the scan found the sources: {}",
+        sources.len()
+    );
+
+    let hits: Vec<String> = sources
+        .iter()
+        .flat_map(|path| {
+            let source = fs::read_to_string(path).unwrap();
+            cli_strings_in(&source)
+                .into_iter()
+                .map(move |hit| format!("{}:{hit}", path.display()))
+        })
+        .collect();
+
+    assert!(
+        hits.is_empty(),
+        "CLI details belong in a runtime adapter crate (ADR 0009):\n{}",
+        hits.join("\n")
+    );
+}
+
+/// The check is not vacuous: a flag in Core code is found, while the same
+/// text in a trailing test module is not.
+#[test]
+fn the_cli_string_check_finds_a_flag_in_production_code_only() {
+    let core = "fn start() {\n    let args = [\"-p\", \"--permission-prompts\", \"none\"];\n}\n";
+    let tested = "mod os {\n    #[cfg(test)]\n    mod tests {\n        const LINE: &str = \"claude.exe -p\";\n    }\n    const FLAG: &str = \"--sandbox\";\n}\n";
+
+    assert_eq!(cli_strings_in(core), ["2: --permission-prompts"]);
+    assert_eq!(
+        cli_strings_in(tested),
+        ["6: --sandbox"],
+        "only the code outside the test module counts"
+    );
 }

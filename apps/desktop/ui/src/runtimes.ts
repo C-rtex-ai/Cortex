@@ -1,15 +1,17 @@
+import type { RuntimeDto } from "./api/types";
+
+/** The runtime the New agent dialog creates Agents for; an id is Core data, not a CLI detail (ADR 0009). */
 export const DEFAULT_RUNTIME_ID = "claude-code";
 
-const RUNTIME_LABELS = new Map([[DEFAULT_RUNTIME_ID, "Claude Code"]]);
-
-/** What the `model` entry of an Agent's config means for a runtime (ADR 0003: Claude Code accepts only `model`). */
-const MODEL_HINTS = new Map([[DEFAULT_RUNTIME_ID, "Model name or alias passed to Claude Code, e.g. sonnet"]]);
-
-/** The Core does not list runtimes yet; an unknown id is shown as is. */
-export function runtimeLabel(runtimeId: string): string {
-  return RUNTIME_LABELS.get(runtimeId) ?? runtimeId;
+/** The runtime's name as the Core lists it; an id the Core does not list is shown as is. */
+export function runtimeLabel(runtimeId: string, runtimes: RuntimeDto[]): string {
+  return runtimes.find((runtime) => runtime.runtime_id === runtimeId)?.display_name ?? runtimeId;
 }
 
-export function runtimeModelHint(runtimeId: string): string {
-  return MODEL_HINTS.get(runtimeId) ?? "Model name or alias passed to the runtime";
+/** What the `model` entry of an Agent's config means for a runtime, as its adapter declares it. */
+export function runtimeModelHint(runtimeId: string, runtimes: RuntimeDto[]): string {
+  return (
+    runtimes.find((runtime) => runtime.runtime_id === runtimeId)?.model_hint ??
+    "Model name or alias passed to the runtime"
+  );
 }

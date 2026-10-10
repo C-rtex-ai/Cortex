@@ -22,6 +22,15 @@ export interface CoreStatusDto {
   data_dir_display: string | null;
 }
 
+/** A registered runtime (ADR 0009). `health` is `unknown` until the Core checked it. */
+export interface RuntimeDto {
+  runtime_id: string;
+  display_name: string;
+  model_hint: string | null;
+  capabilities: string[];
+  health: "unknown" | "available" | "unavailable";
+}
+
 export interface ProjectDto {
   project_id: string;
   name: string;

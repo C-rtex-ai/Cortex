@@ -3,16 +3,26 @@
 //! sees an `AgentRuntime`; the process is launched and ended by the Process
 //! Manager through `ProcessPort`, never by this crate.
 //!
-//! Protocol, verified against Claude Code 2.1.289 (ADR 0003):
+//! Protocol, verified against Claude Code 2.1.295 (ADR 0003, ADR 0009):
 //! - one long-lived process per session:
 //!   `claude -p --input-format stream-json --output-format stream-json
 //!   --verbose --permission-prompts none [--model <model>]`, in the Project root;
 //! - readiness: an `initialize` control request, answered by a
-//!   `control_response` without calling the model;
-//! - input: one `{"type":"user",...}` JSON line per message;
+//!   `control_response` without calling the model (its payload holds the
+//!   user's account, which is never read);
+//! - input: one `{"type":"user",...}` JSON line per message; a message sent
+//!   while a turn runs is queued by the CLI;
 //! - output: JSON lines; `assistant` text blocks are the output for the user,
-//!   a `result` with `is_error` reports a failed turn, the rest is not needed
-//!   yet;
+//!   the first message of a session is followed by `system`/`init`, whose
+//!   `claude_code_version` is the CLI's version;
+//! - turn end: every turn ends with exactly one `result`: `is_error` false is
+//!   a completed turn (`result` is its final text), `is_error` true a failed
+//!   one (`result` may be missing; `terminal_reason: "aborted_streaming"` is a
+//!   turn ended by an interrupt);
+//! - interrupt: a `control_request` with `{"subtype":"interrupt"}`, answered at
+//!   once by a `control_response` with the same `request_id`; the running turn
+//!   then ends with an aborted `result` and the session takes the next input
+//!   (an interrupt while idle is answered and does nothing);
 //! - stop: closing stdin makes it exit with code 0.
 //!
 //! Terminal mode (ADR 0006), the same executable in a pseudoconsole:
@@ -25,8 +35,10 @@
 //! (`--permission-prompts` only applies to `-p`). Stop closes the console
 //! (the CLI gets its close event), then the tree is ended after the grace.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -37,8 +49,9 @@ use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
-    RuntimeSession, RuntimeStartRequest, RuntimeTerminal, unsupported_in_terminal_mode,
+    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
+    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
+    RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
 };
 use cortex_domain::terminal::TerminalSize;
 use serde_json::{Value, json};
@@ -48,8 +61,14 @@ pub const RUNTIME_ID: &str = "claude-code";
 /// shim, which would need a shell (Plan §47.5): its path must be configured.
 const EXECUTABLE: &str = "claude.exe";
 const READY_REQUEST_ID: &str = "cortex-initialize";
+/// Interrupt requests are `cortex-interrupt-<n>`, `n` counting from 1.
+const INTERRUPT_REQUEST_PREFIX: &str = "cortex-interrupt-";
 /// Claude Code exits within a second of its stdin closing.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// The CLI answers an interrupt request at once; this is how long to wait.
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// What the user sees, and the failure says, for a turn ended by an interrupt.
+const TURN_INTERRUPTED: &str = "Turn interrupted.";
 /// The only Agent config key this runtime understands.
 const MODEL_KEY: &str = "model";
 /// Characters of the last stderr line kept to explain a failed startup.
@@ -59,6 +78,9 @@ pub struct ClaudeCodeRuntime {
     runtime_id: RuntimeId,
     executable: Option<PathBuf>,
     processes: Arc<dyn ProcessPort>,
+    /// The CLI's version, once a session's handshake has told it.
+    cli_version: Arc<Mutex<Option<String>>>,
+    interrupt_timeout: Duration,
 }
 
 impl ClaudeCodeRuntime {
@@ -70,6 +92,8 @@ impl ClaudeCodeRuntime {
                 .expect("the runtime id is a valid slug"),
             executable,
             processes,
+            cli_version: Arc::new(Mutex::new(None)),
+            interrupt_timeout: INTERRUPT_TIMEOUT,
         }
     }
 
@@ -109,9 +133,40 @@ impl AgentRuntime for ClaudeCodeRuntime {
         RUNTIME_CONTRACT_VERSION
     }
 
+    fn identity(&self) -> RuntimeIdentity {
+        RuntimeIdentity {
+            runtime_id: self.runtime_id.clone(),
+            display_name: "Claude Code".to_owned(),
+            adapter_version: env!("CARGO_PKG_VERSION").to_owned(),
+            cli_version: lock(&self.cli_version).clone(),
+        }
+    }
+
+    fn models(&self) -> ModelSupport {
+        ModelSupport {
+            selectable: true,
+            hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
+        }
+    }
+
+    fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+        let executable = self.resolve_executable(correlation_id)?;
+        Ok(HealthReport {
+            detail: format!("{} found", executable.display()),
+        })
+    }
+
     fn capabilities(&self) -> RuntimeCapabilities {
+        // A structured session is one persistent process that queues the input
+        // sent during a turn, reports each turn's end and takes an interrupt;
+        // a terminal session has none of those, only the console.
         RuntimeCapabilities {
             interactive_terminal: true,
+            interactive_input: true,
+            interrupt: true,
+            streaming: true,
+            turn_completion: true,
+            ..RuntimeCapabilities::default()
         }
     }
 
@@ -128,7 +183,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             arguments(&request.config, correlation_id)?
         };
         let executable = self.resolve_executable(correlation_id)?;
-        let protocol = Arc::new(Protocol::new(events));
+        let protocol = Arc::new(Protocol::new(events, Arc::clone(&self.cli_version)));
         let process = self.processes.spawn(
             ProcessSpec {
                 executable,
@@ -154,6 +209,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                 process,
                 protocol,
                 interaction: request.interaction,
+                interrupt_timeout: self.interrupt_timeout,
             }));
         }
         if let Err(error) = process.write_stdin(&json_line(&initialize_request()), correlation_id) {
@@ -166,6 +222,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             process,
             protocol,
             interaction: request.interaction,
+            interrupt_timeout: self.interrupt_timeout,
         }))
     }
 }
@@ -240,6 +297,14 @@ fn user_message(text: &str) -> Value {
     })
 }
 
+fn interrupt_request(request_id: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {"subtype": "interrupt"},
+    })
+}
+
 fn json_line(value: &Value) -> Vec<u8> {
     let mut line = value.to_string().into_bytes();
     line.push(b'\n');
@@ -253,12 +318,31 @@ enum Translated {
     Ready,
     /// The initialize request was refused, with the reason.
     Refused(String),
+    /// The answer to an interrupt request: `error` is the CLI's reason when
+    /// it refused.
+    InterruptAnswer {
+        request_id: String,
+        error: Option<String>,
+    },
+    /// The CLI's version, from the session's first message.
+    CliVersion(String),
     /// Text for the user.
     Output(Vec<String>),
+    /// A turn ended.
+    Turn(TurnEnd),
     /// Not used by Cortex yet.
     Nothing,
     /// Not protocol JSON: kept as it is, so nothing is lost silently.
     Unparsed,
+}
+
+/// How a `result` message ended a turn.
+#[derive(Debug, PartialEq, Eq)]
+enum TurnEnd {
+    /// The turn finished; its final text, when the CLI gives one.
+    Completed(Option<String>),
+    /// The turn failed; `aborted` when the CLI says an interrupt ended it.
+    Failed { reason: String, aborted: bool },
 }
 
 fn translate(line: &str) -> Translated {
@@ -271,19 +355,35 @@ fn translate(line: &str) -> Translated {
     match message["type"].as_str() {
         Some("control_response") => {
             let response = &message["response"];
-            if response["request_id"] != READY_REQUEST_ID {
-                Translated::Nothing
-            } else if response["subtype"] == "success" {
-                Translated::Ready
+            let reason = || {
+                response["error"]
+                    .as_str()
+                    .unwrap_or("no reason given")
+                    .to_owned()
+            };
+            if response["request_id"] == READY_REQUEST_ID {
+                if response["subtype"] == "success" {
+                    Translated::Ready
+                } else {
+                    Translated::Refused(reason())
+                }
+            } else if let Some(request_id) = response["request_id"]
+                .as_str()
+                .filter(|id| id.starts_with(INTERRUPT_REQUEST_PREFIX))
+            {
+                Translated::InterruptAnswer {
+                    request_id: request_id.to_owned(),
+                    error: (response["subtype"] != "success").then(reason),
+                }
             } else {
-                Translated::Refused(
-                    response["error"]
-                        .as_str()
-                        .unwrap_or("no reason given")
-                        .to_owned(),
-                )
+                Translated::Nothing
             }
         }
+        Some("system") if message["subtype"] == "init" => message["claude_code_version"]
+            .as_str()
+            .map_or(Translated::Nothing, |version| {
+                Translated::CliVersion(version.to_owned())
+            }),
         Some("assistant") => Translated::Output(
             message["message"]["content"]
                 .as_array()
@@ -295,12 +395,24 @@ fn translate(line: &str) -> Translated {
                 .map(str::to_owned)
                 .collect(),
         ),
-        Some("result") if message["is_error"] == true => {
-            let reason = message["result"]
-                .as_str()
-                .or_else(|| message["subtype"].as_str())
-                .unwrap_or("unknown error");
-            Translated::Output(vec![format!("Turn failed: {reason}")])
+        Some("result") => {
+            let failed = message["is_error"] == true
+                || message["subtype"]
+                    .as_str()
+                    .is_some_and(|subtype| subtype != "success");
+            Translated::Turn(if failed {
+                let reason = message["result"]
+                    .as_str()
+                    .filter(|result| !result.trim().is_empty())
+                    .or_else(|| message["subtype"].as_str())
+                    .unwrap_or("unknown error");
+                TurnEnd::Failed {
+                    reason: reason.to_owned(),
+                    aborted: message["terminal_reason"] == "aborted_streaming",
+                }
+            } else {
+                TurnEnd::Completed(message["result"].as_str().map(str::to_owned))
+            })
         }
         _ => Translated::Nothing,
     }
@@ -315,22 +427,154 @@ enum Readiness {
     Exited(ProcessExit),
 }
 
+/// The turns of a session, to tell an interrupted one from a failed one.
+#[derive(Debug, Default)]
+struct Turns {
+    /// Inputs sent whose turn has not ended.
+    running: usize,
+    /// An interrupt was sent while a turn ran: the next failure is its doing.
+    interrupted: bool,
+}
+
+/// The interrupt requests of a session and the answers the CLI gave.
+#[derive(Debug, Default)]
+struct Interrupts {
+    /// Requests sent so far; numbers the next one.
+    issued: u64,
+    /// Each request in flight (`None`) or answered (`Err` is the CLI's reason).
+    answers: BTreeMap<String, Option<Result<(), String>>>,
+    /// The process ended: no answer will come.
+    ended: bool,
+}
+
 /// Reads the session's process output, on Process Manager threads.
 struct Protocol {
     events: Arc<dyn RuntimeEventSink>,
     readiness: Mutex<Readiness>,
     changed: Condvar,
     last_stderr: Mutex<Option<String>>,
+    turns: Mutex<Turns>,
+    interrupts: Mutex<Interrupts>,
+    interrupt_changed: Condvar,
+    /// The runtime's, shared by its sessions.
+    cli_version: Arc<Mutex<Option<String>>>,
 }
 
 impl Protocol {
-    fn new(events: Arc<dyn RuntimeEventSink>) -> Self {
+    fn new(events: Arc<dyn RuntimeEventSink>, cli_version: Arc<Mutex<Option<String>>>) -> Self {
         Self {
             events,
             readiness: Mutex::new(Readiness::Waiting),
             changed: Condvar::new(),
             last_stderr: Mutex::new(None),
+            turns: Mutex::new(Turns::default()),
+            interrupts: Mutex::new(Interrupts::default()),
+            interrupt_changed: Condvar::new(),
+            cli_version,
         }
+    }
+
+    /// An input is about to be written: a turn will end for it.
+    fn turn_started(&self) {
+        lock(&self.turns).running += 1;
+    }
+
+    /// The input could not be written after all.
+    fn turn_not_started(&self) {
+        let mut turns = lock(&self.turns);
+        turns.running = turns.running.saturating_sub(1);
+    }
+
+    /// A turn ended: reports it after its output. A failure is an interrupt's
+    /// doing when the CLI says so, or when one was sent while the turn ran.
+    fn turn_ended(&self, stream: OutputStream, end: TurnEnd) {
+        let interrupted = {
+            let mut turns = lock(&self.turns);
+            turns.running = turns.running.saturating_sub(1);
+            mem::take(&mut turns.interrupted)
+        };
+        let outcome = match end {
+            TurnEnd::Completed(result) => TurnOutcome::Completed { result },
+            TurnEnd::Failed { reason, aborted } => {
+                let cause = if aborted || interrupted {
+                    TurnFailure {
+                        kind: TurnFailureKind::Interrupted,
+                        message: TURN_INTERRUPTED.to_owned(),
+                    }
+                } else {
+                    TurnFailure {
+                        kind: TurnFailureKind::RuntimeError,
+                        message: reason,
+                    }
+                };
+                let shown = if cause.kind == TurnFailureKind::Interrupted {
+                    cause.message.clone()
+                } else {
+                    format!("Turn failed: {}", cause.message)
+                };
+                self.output(stream, shown);
+                TurnOutcome::Failed { cause }
+            }
+        };
+        self.events.on_event(RuntimeEvent::TurnEnded(outcome));
+    }
+
+    /// Numbers and registers an interrupt request about to be written, and
+    /// notes that it is meant for the running turn, if there is one. `None`
+    /// when the process ended.
+    fn interrupt_started(&self) -> Option<String> {
+        let mut interrupts = lock(&self.interrupts);
+        if interrupts.ended {
+            return None;
+        }
+        interrupts.issued += 1;
+        let request_id = format!("{INTERRUPT_REQUEST_PREFIX}{}", interrupts.issued);
+        interrupts.answers.insert(request_id.clone(), None);
+        drop(interrupts);
+        let mut turns = lock(&self.turns);
+        turns.interrupted = turns.running > 0;
+        Some(request_id)
+    }
+
+    fn interrupt_answer(&self, request_id: &str, error: Option<String>) {
+        let mut interrupts = lock(&self.interrupts);
+        if let Some(answer) = interrupts.answers.get_mut(request_id) {
+            *answer = Some(error.map_or(Ok(()), Err));
+            self.interrupt_changed.notify_all();
+        }
+    }
+
+    /// Waits for the answer to `request_id`; `Err` carries why there is none
+    /// or what the CLI refused with. A refused or lost interrupt is not the
+    /// reason of the failure of a later turn.
+    fn await_interrupt(&self, request_id: &str, timeout: Duration) -> Result<(), String> {
+        let interrupts = lock(&self.interrupts);
+        let (mut interrupts, _) = self
+            .interrupt_changed
+            .wait_timeout_while(interrupts, timeout, |interrupts| {
+                !interrupts.ended && matches!(interrupts.answers.get(request_id), Some(None))
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        let answer = interrupts.answers.remove(request_id).flatten();
+        let ended = interrupts.ended;
+        drop(interrupts);
+        let answer = answer.unwrap_or_else(|| {
+            Err(if ended {
+                "the session ended".to_owned()
+            } else {
+                format!("no answer within {} s", timeout.as_secs())
+            })
+        });
+        if answer.is_err() {
+            lock(&self.turns).interrupted = false;
+        }
+        answer
+    }
+
+    /// An interrupt request that could not be written.
+    fn interrupt_not_sent(&self, request_id: &str) {
+        lock(&self.interrupts).answers.remove(request_id);
+        lock(&self.turns).interrupted = false;
     }
 
     /// Records the outcome of the startup unless one is already known.
@@ -372,11 +616,16 @@ impl ProcessObserver for Protocol {
         match translate(line) {
             Translated::Ready => self.settle(Readiness::Ready),
             Translated::Refused(reason) => self.settle(Readiness::Refused(reason)),
+            Translated::InterruptAnswer { request_id, error } => {
+                self.interrupt_answer(&request_id, error);
+            }
+            Translated::CliVersion(version) => *lock(&self.cli_version) = Some(version),
             Translated::Output(lines) => {
                 for text in lines {
                     self.output(stream, text);
                 }
             }
+            Translated::Turn(end) => self.turn_ended(stream, end),
             Translated::Nothing => {}
             Translated::Unparsed => self.output(stream, line.to_owned()),
         }
@@ -392,7 +641,9 @@ impl ProcessObserver for Protocol {
 
     fn on_exit(&self, exit: &ProcessExit) {
         self.settle(Readiness::Exited(*exit));
-        self.events.on_event(RuntimeEvent::Exited(*exit));
+        lock(&self.interrupts).ended = true;
+        self.interrupt_changed.notify_all();
+        self.events.on_event(RuntimeEvent::Exited(Some(*exit)));
     }
 }
 
@@ -400,11 +651,12 @@ struct ClaudeCodeSession {
     process: Box<dyn ProcessHandle>,
     protocol: Arc<Protocol>,
     interaction: InteractionMode,
+    interrupt_timeout: Duration,
 }
 
 impl RuntimeSession for ClaudeCodeSession {
-    fn process_id(&self) -> &ProcessId {
-        self.process.process_id()
+    fn process_id(&self) -> Option<ProcessId> {
+        Some(self.process.process_id().clone())
     }
 
     fn wait_ready(
@@ -444,16 +696,51 @@ impl RuntimeSession for ClaudeCodeSession {
         if self.interaction == InteractionMode::Terminal {
             return Err(unsupported_in_terminal_mode(correlation_id));
         }
-        self.process
-            .write_stdin(&json_line(&user_message(input)), correlation_id)
+        // The CLI queues an input that arrives during a turn, so any input is
+        // accepted; the turn it starts ends with its own `result`.
+        self.protocol.turn_started();
+        let sent = self
+            .process
+            .write_stdin(&json_line(&user_message(input)), correlation_id);
+        if sent.is_err() {
+            self.protocol.turn_not_started();
+        }
+        sent
+    }
+
+    /// Writes the interrupt request and waits for the CLI to accept it. The
+    /// turn itself then ends with a `TurnEnded` failed as interrupted, which
+    /// the observer reports as for any other `result`.
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.interaction == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
+        let Some(request_id) = self.protocol.interrupt_started() else {
+            return Err(interrupt_failed(
+                "the session has ended".to_owned(),
+                correlation_id,
+            ));
+        };
+        let line = json_line(&interrupt_request(&request_id));
+        if let Err(error) = self.process.write_stdin(&line, correlation_id) {
+            self.protocol.interrupt_not_sent(&request_id);
+            return Err(interrupt_failed(
+                "the request could not be written".to_owned(),
+                correlation_id,
+            )
+            .with_cause(error));
+        }
+        self.protocol
+            .await_interrupt(&request_id, self.interrupt_timeout)
+            .map_err(|reason| interrupt_failed(reason, correlation_id))
     }
 
     fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
         (self.interaction == InteractionMode::Terminal).then_some(self as &dyn RuntimeTerminal)
     }
 
-    fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
-        self.process.stop(STOP_GRACE, correlation_id)
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.process.stop(STOP_GRACE, correlation_id).map(Some)
     }
 }
 
@@ -481,6 +768,16 @@ fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError 
     .with_remediation(
         "Run `claude` in a terminal in the project directory to check that it starts and is logged in.",
     )
+}
+
+fn interrupt_failed(reason: String, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.interrupt_failed",
+        ErrorCategory::Integration,
+        format!("Claude Code did not take the interrupt: {reason}"),
+        correlation_id,
+    )
+    .with_remediation("The turn keeps running; try again, or stop the agent.")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

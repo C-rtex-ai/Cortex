@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, CallContext, CortexApi, CortexError,
-    CreateAgentRequest, InteractionMode, Project, ProjectId,
+    CreateAgentRequest, InteractionMode, Project, ProjectId, RuntimeView,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -34,6 +34,14 @@ pub(crate) fn catalog() -> Value {
             Hints::Read,
         ),
         tool(
+            "list_runtimes",
+            "List the runtimes agents can run on: the runtime_id create_agent needs, what each \
+             one declares it supports (capabilities, process strategy, model) and whether it \
+             can start now (health, with a remediation when it cannot).",
+            schema(json!({}), &[]),
+            Hints::Read,
+        ),
+        tool(
             "list_agents",
             "List every agent with its state.",
             schema(json!({}), &[]),
@@ -53,7 +61,7 @@ pub(crate) fn catalog() -> Value {
                 json!({
                     "display_name": { "type": "string", "description": "Name shown for the agent." },
                     "project_id": id_schema("Project the agent works in (see list_projects)."),
-                    "runtime_id": { "type": "string", "description": "Id of a registered runtime." },
+                    "runtime_id": { "type": "string", "description": "Id of a registered runtime (see list_runtimes)." },
                     "config": {
                         "type": "object",
                         "description": "Optional runtime settings, as text values.",
@@ -74,8 +82,10 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "send_message",
-            "Send a message to a READY agent. The reply is not returned: it appears in the \
-             agent's output in the Cortex window.",
+            "Send a message to a READY agent; it starts a turn. The reply is not returned \
+             here: when the turn ends, poll_agent_events reports session.turn_completed with \
+             the result (or session.turn_failed), and the full output appears in the Cortex \
+             window.",
             schema(
                 json!({
                     "agent_id": agent_id(),
@@ -86,6 +96,15 @@ pub(crate) fn catalog() -> Value {
             Hints::Write,
         ),
         tool(
+            "interrupt_agent",
+            "Interrupt the current turn of a READY agent without ending its session; the turn \
+             then ends as session.turn_failed with cause interrupted. Does nothing when no turn \
+             runs. Fails with an unsupported error when the agent's runtime cannot interrupt \
+             (see the capabilities in list_runtimes).",
+            schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
+            Hints::Control,
+        ),
+        tool(
             "stop_agent",
             "Stop an agent and end its session. Stopping a stopped agent is not an error.",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
@@ -93,9 +112,10 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "poll_agent_events",
-            "Read the agent events (created, state changed, removed) after a cursor. Pass the \
-             next_after of the previous call as after; omit it to read from the oldest event \
-             kept. dropped counts the events that were lost because the cursor was too old.",
+            "Read the agent events (created, state changed, removed, and the end of each turn \
+             with its result) after a cursor. Pass the next_after of the previous call as \
+             after; omit it to read from the oldest event kept. dropped counts the events that \
+             were lost because the cursor was too old.",
             schema(
                 json!({
                     "after": {
@@ -273,6 +293,10 @@ pub(crate) fn call(
             let projects = api.list_projects_as(context).map_err(Failure::core)?;
             Ok(json!({ "projects": projects.iter().map(project).collect::<Vec<_>>() }))
         }),
+        "list_runtimes" => parse::<NoArguments>(name, arguments).and_then(|_| {
+            let runtimes = api.list_runtimes_as(context).map_err(Failure::core)?;
+            Ok(json!({ "runtimes": runtimes.iter().map(runtime).collect::<Vec<_>>() }))
+        }),
         "list_agents" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let agents = api.list_agents_as(context).map_err(Failure::core)?;
             Ok(json!({ "agents": agents.iter().map(agent).collect::<Vec<_>>() }))
@@ -311,6 +335,13 @@ pub(crate) fn call(
             api.send_to_agent_as(context, &agent_id, &input.message)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
             Ok(json!({ "agent_id": input.agent_id.0, "delivered": true }))
+        }),
+        "interrupt_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
+            let agent_id = AgentId::from_string(input.agent_id.0.as_str());
+            let interrupted = api
+                .interrupt_agent_as(context, &agent_id)
+                .map_err(Failure::on_agent(&input.agent_id.0))?;
+            Ok(json!({ "agent": agent(&interrupted), "interrupted": true }))
         }),
         "stop_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
@@ -400,6 +431,42 @@ fn agent(agent: &Agent) -> Value {
     dto
 }
 
+/// A runtime as clients see it; capabilities are in state `declared`.
+fn runtime(view: &RuntimeView) -> Value {
+    let health = &view.health;
+    let mut health_dto = json!({ "state": health.state.as_str() });
+    if let Some(at) = health.checked_at {
+        health_dto["checked_at"] = json!(at.to_rfc3339());
+    }
+    for (field, value) in [
+        ("detail", &health.detail),
+        ("code", &health.code),
+        ("message", &health.message),
+        ("remediation", &health.remediation),
+    ] {
+        if let Some(value) = value {
+            health_dto[field] = json!(value);
+        }
+    }
+    let mut dto = json!({
+        "runtime_id": view.runtime_id,
+        "display_name": view.display_name,
+        "adapter_version": view.adapter_version,
+        "process_strategy": view.process_strategy,
+        "capabilities": view.capabilities,
+        "capability_state": "declared",
+        "model": { "selectable": view.model_selectable },
+        "health": health_dto,
+    });
+    if let Some(version) = &view.cli_version {
+        dto["cli_version"] = json!(version);
+    }
+    if let Some(hint) = &view.model_hint {
+        dto["model"]["hint"] = json!(hint);
+    }
+    dto
+}
+
 fn events(slice: &AgentEventSlice) -> Value {
     json!({
         "events": slice.events.iter().map(event).collect::<Vec<_>>(),
@@ -413,6 +480,8 @@ fn event(event: &AgentEvent) -> Value {
         AgentChange::Created => "agent.created",
         AgentChange::StateChanged { .. } => "agent.state_changed",
         AgentChange::Removed => "agent.removed",
+        AgentChange::TurnCompleted { .. } => "session.turn_completed",
+        AgentChange::TurnFailed { .. } => "session.turn_failed",
     };
     let mut dto = json!({
         "seq": event.seq,
@@ -420,19 +489,34 @@ fn event(event: &AgentEvent) -> Value {
         "agent_id": event.agent_id.as_str(),
         "at": event.timestamp.to_rfc3339(),
     });
-    if let AgentChange::StateChanged {
-        from,
-        to,
-        reason,
-        failure_code,
-    } = &event.change
-    {
-        dto["from"] = from.as_str().into();
-        dto["to"] = to.as_str().into();
-        dto["reason"] = reason.as_str().into();
-        if let Some(code) = failure_code {
-            dto["failure_code"] = code.as_str().into();
+    match &event.change {
+        AgentChange::StateChanged {
+            from,
+            to,
+            reason,
+            failure_code,
+        } => {
+            dto["from"] = from.as_str().into();
+            dto["to"] = to.as_str().into();
+            dto["reason"] = reason.as_str().into();
+            if let Some(code) = failure_code {
+                dto["failure_code"] = code.as_str().into();
+            }
         }
+        AgentChange::TurnCompleted {
+            result,
+            result_truncated,
+        } => {
+            if let Some(result) = result {
+                dto["result"] = result.as_str().into();
+                dto["result_truncated"] = (*result_truncated).into();
+            }
+        }
+        AgentChange::TurnFailed { cause, message } => {
+            dto["cause"] = cause.as_str().into();
+            dto["message"] = message.as_str().into();
+        }
+        AgentChange::Created | AgentChange::Removed => {}
     }
     dto
 }
@@ -460,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_the_eight_tools_in_order() {
+    fn the_catalog_has_the_ten_tools_in_order() {
         let names: Vec<String> = tools()
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
@@ -469,11 +553,13 @@ mod tests {
             names,
             [
                 "list_projects",
+                "list_runtimes",
                 "list_agents",
                 "get_agent_status",
                 "create_agent",
                 "start_agent",
                 "send_message",
+                "interrupt_agent",
                 "stop_agent",
                 "poll_agent_events",
             ]
@@ -519,6 +605,7 @@ mod tests {
         let hints = |name: &str| named(name)["annotations"].clone();
         for read in [
             "list_projects",
+            "list_runtimes",
             "list_agents",
             "get_agent_status",
             "poll_agent_events",
@@ -536,7 +623,7 @@ mod tests {
                 "{write}"
             );
         }
-        for control in ["start_agent", "stop_agent"] {
+        for control in ["start_agent", "interrupt_agent", "stop_agent"] {
             assert_eq!(
                 hints(control),
                 json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}),

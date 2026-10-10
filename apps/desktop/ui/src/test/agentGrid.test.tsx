@@ -63,6 +63,26 @@ describe("Agents grid", () => {
     expect(beta.getByText("CREATED · codex · —")).toBeInTheDocument();
   });
 
+  it("names a runtime as the Core lists it, and a runtime it does not list by its id", async () => {
+    const codex = makeAgent({ display_name: "gamma", runtime_id: "codex" });
+    const unknown = makeAgent({ display_name: "delta", runtime_id: "retired-runtime" });
+    const core = new FakeCore({ projects: [makeProject({ name: "cortex" })], agents: [codex, unknown] });
+    core.runtimes.push({
+      runtime_id: "codex",
+      display_name: "Codex",
+      model_hint: null,
+      capabilities: ["interrupt", "streaming", "turn_completion"],
+      health: "unavailable",
+    });
+    const { user } = await renderApp(core);
+
+    expect(within(card("gamma")).getByText(/^CREATED · Codex · /)).toBeInTheDocument();
+    expect(within(card("delta")).getByText(/^CREATED · retired-runtime · /)).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Search agents" }), "codex");
+    expect(screen.queryByRole("group", { name: "delta" })).not.toBeInTheDocument();
+    expect(card("gamma")).toBeInTheDocument();
+  });
+
   it("keeps what has no source yet visible and inert on the card front, with no sample data", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     await renderApp(core);

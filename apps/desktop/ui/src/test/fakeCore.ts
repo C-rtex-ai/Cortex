@@ -11,6 +11,7 @@ import type {
   OutputSliceDto,
   ProcessDto,
   ProjectDto,
+  RuntimeDto,
   TerminalInfoDto,
   TerminalSliceDto,
 } from "../api/types";
@@ -110,6 +111,16 @@ export class FakeCore implements CortexClient {
     data_dir_display: "~\\AppData\\Local\\Cortex",
   };
   projects: ProjectDto[] = [];
+  /** What the Core lists; the default runtime with the name and hint its adapter declares. */
+  runtimes: RuntimeDto[] = [
+    {
+      runtime_id: "claude-code",
+      display_name: "Claude Code",
+      model_hint: "Model name or alias passed to Claude Code, e.g. sonnet",
+      capabilities: ["interactive_terminal", "interactive_input", "interrupt", "streaming", "turn_completion"],
+      health: "available",
+    },
+  ];
   agents: AgentDto[] = [];
   processes: ProcessDto[] = [];
   output = new Map<string, OutputLineDto[]>();
@@ -169,6 +180,11 @@ export class FakeCore implements CortexClient {
   async listProjects() {
     this.record("listProjects");
     return this.projects.map((project) => ({ ...project }));
+  }
+
+  async listRuntimes() {
+    this.record("listRuntimes");
+    return this.runtimes.map((runtime) => ({ ...runtime }));
   }
 
   async createProject(request: CreateProjectRequest) {

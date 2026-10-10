@@ -1,8 +1,9 @@
 //! The feed of Agent events a surface polls (TODO 6.6, ADR 0008): a bounded
-//! copy of `agent.created`, `agent.state_changed` and `agent.removed` as
-//! stable Application types, never the Event Bus or its payloads. Publishing
-//! only appends under a short lock, so a client that never polls slows
-//! nothing down: the oldest events are dropped, and counted.
+//! copy of `agent.created`, `agent.state_changed`, `agent.removed` and the
+//! turn ends of its sessions (`session.turn_completed`/`turn_failed`, ADR
+//! 0009) as stable Application types, never the Event Bus or its payloads.
+//! Publishing only appends under a short lock, so a client that never polls
+//! slows nothing down: the oldest events are dropped, and counted.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -41,6 +42,18 @@ pub enum AgentChange {
         failure_code: Option<String>,
     },
     Removed,
+    /// A turn of the Agent's session ended with a result (cut to 4 096
+    /// characters, `result_truncated` then).
+    TurnCompleted {
+        result: Option<String>,
+        result_truncated: bool,
+    },
+    /// A turn failed; `cause` is `interrupted`, `runtime_error` or
+    /// `process_exited`.
+    TurnFailed {
+        cause: String,
+        message: String,
+    },
 }
 
 /// The events after a cursor. `dropped` counts those the cursor missed
@@ -132,6 +145,20 @@ impl EventSubscriber for AgentEventFeed {
             event_types::AGENT_STATE_CHANGED => {
                 state_change(&event.payload).ok_or_else(|| malformed(event))?
             }
+            event_types::SESSION_TURN_COMPLETED => AgentChange::TurnCompleted {
+                result: event.payload["result"].as_str().map(str::to_owned),
+                result_truncated: event.payload["result_truncated"] == true,
+            },
+            event_types::SESSION_TURN_FAILED => AgentChange::TurnFailed {
+                cause: event.payload["cause"]
+                    .as_str()
+                    .ok_or_else(|| malformed(event))?
+                    .to_owned(),
+                message: event.payload["message"]
+                    .as_str()
+                    .ok_or_else(|| malformed(event))?
+                    .to_owned(),
+            },
             _ => return Ok(()),
         };
         let agent_id = event.payload["agent_id"]
@@ -260,6 +287,49 @@ mod tests {
             Timestamp::from_unix_millis(5_000)
         );
         assert_eq!((slice.dropped, slice.next_after), (0, Some(2)));
+    }
+
+    #[test]
+    fn copies_the_turn_ends_of_the_agents_sessions() {
+        let feed = AgentEventFeed::default();
+
+        feed.on_event(&event(
+            event_types::SESSION_TURN_COMPLETED,
+            json!({"agent_id": "a1", "session_id": "s1", "runtime_id": "r",
+                   "result": "OK", "result_truncated": false}),
+        ))
+        .unwrap();
+        feed.on_event(&event(
+            event_types::SESSION_TURN_FAILED,
+            json!({"agent_id": "a1", "session_id": "s1", "runtime_id": "r",
+                   "cause": "interrupted", "message": "Interrupted"}),
+        ))
+        .unwrap();
+        let broken = feed.on_event(&event(
+            event_types::SESSION_TURN_FAILED,
+            json!({"agent_id": "a1"}),
+        ));
+
+        let changes: Vec<_> = feed
+            .since(None)
+            .events
+            .into_iter()
+            .map(|event| event.change)
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                AgentChange::TurnCompleted {
+                    result: Some("OK".to_owned()),
+                    result_truncated: false,
+                },
+                AgentChange::TurnFailed {
+                    cause: "interrupted".to_owned(),
+                    message: "Interrupted".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(broken.unwrap_err().code(), "event.malformed_payload");
     }
 
     #[test]

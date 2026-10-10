@@ -48,6 +48,7 @@ fn main() -> ExitCode {
                 commands::core_status,
                 commands::list_projects,
                 commands::create_project,
+                commands::list_runtimes,
                 commands::list_agents,
                 commands::get_agent,
                 commands::create_agent,

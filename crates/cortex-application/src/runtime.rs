@@ -22,7 +22,7 @@ use cortex_domain::output::OutputSlice;
 use cortex_domain::ports::{LogLevel, LogPort, LogRecord};
 use cortex_domain::process::{ProcessExit, ProcessSnapshot};
 use cortex_domain::runtime::{
-    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest,
+    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, capability_missing,
     unsupported_in_terminal_mode,
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
@@ -176,6 +176,61 @@ impl CortexApi {
                     .with_remediation("Start the agent and wait until it is READY.")
                 })?;
             runtime.send(input, correlation_id)
+        })
+    }
+
+    /// Ends the current turn of a `READY` Agent without ending its session
+    /// (Plan §10.3; ADR 0009): the turn then ends as interrupted
+    /// (`session.turn_failed`). With no turn running it does nothing. Refused
+    /// with `runtime.capability_missing` when the Agent's runtime does not
+    /// declare `interrupt` (never simulated), with
+    /// `runtime.unsupported_in_terminal_mode` for a terminal Agent, and with
+    /// `agent.state_conflict` unless the Agent is `READY`.
+    pub fn interrupt_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
+        self.interrupt_agent_as(&CallContext::DESKTOP, agent_id)
+    }
+
+    /// `interrupt_agent` for `context`, a control action.
+    pub fn interrupt_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::InterruptAgent, |correlation_id| {
+            let agent = self.agents.get(agent_id, correlation_id)?;
+            let runtime = self
+                .runtimes
+                .runtime(agent.runtime_id())
+                .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
+            if !runtime.capabilities().interrupt {
+                return Err(capability_missing(
+                    agent.runtime_id().as_str(),
+                    "interrupt",
+                    correlation_id,
+                ));
+            }
+            if agent.interaction() == InteractionMode::Terminal {
+                return Err(unsupported_in_terminal_mode(correlation_id));
+            }
+            let session = (agent.state() == AgentState::Ready)
+                .then(|| self.sessions.active_runtime(agent_id))
+                .flatten()
+                .ok_or_else(|| {
+                    CortexError::new(
+                        "agent.state_conflict",
+                        ErrorCategory::User,
+                        format!(
+                            "Agent \"{}\" ({}) is {} and has no turn to interrupt",
+                            agent.display_name(),
+                            agent.agent_id(),
+                            agent.state().as_str()
+                        ),
+                        correlation_id,
+                    )
+                    .with_remediation("Interrupt only a READY agent.")
+                })?;
+            session.interrupt(correlation_id)?;
+            Ok(agent)
         })
     }
 
@@ -601,6 +656,14 @@ impl RuntimeEventSink for SessionEvents {
                 self.sessions
                     .record_terminal(&self.agent_id, &self.session_id, &bytes);
             }
+            RuntimeEvent::TurnEnded(outcome) => {
+                self.sessions.record_turn(
+                    &self.agent_id,
+                    &self.session_id,
+                    &outcome,
+                    &self.correlation_id,
+                );
+            }
             RuntimeEvent::Exited(exit) => self.on_exit(exit),
         }
     }
@@ -612,21 +675,24 @@ impl SessionEvents {
     /// `COMPLETED`, and stays `STOPPING` if a stop got there first. The one
     /// exception is a terminal session whose CLI exits with code 0: the user
     /// left it from the terminal, which is an orderly end, not a crash.
-    fn on_exit(&self, exit: ProcessExit) {
+    fn on_exit(&self, exit: Option<ProcessExit>) {
         if self.interaction == InteractionMode::Terminal
-            && exit.exit_code == Some(0)
+            && exit.is_some_and(|exit| exit.exit_code == Some(0))
             && self.sessions.claim_ended(&self.agent_id, &self.session_id)
         {
             self.end_from_terminal();
             return;
         }
         let code = exit
-            .exit_code
+            .and_then(|exit| exit.exit_code)
             .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
-        let reason = format!(
-            "runtime process ended ({}, exit code {code})",
-            exit.state.as_str()
-        );
+        let reason = match exit {
+            Some(exit) => format!(
+                "runtime process ended ({}, exit code {code})",
+                exit.state.as_str()
+            ),
+            None => "runtime session ended".to_owned(),
+        };
         if !self.sessions.mark_lost(
             &self.agent_id,
             &self.session_id,

@@ -1,0 +1,1091 @@
+//! Runtime adapter for OpenCode (Plan §10, §11; ADR 0009): the only place that
+//! knows the `opencode` executable, its flags and the Agent Client Protocol
+//! (ACP) it speaks. The Core sees an `AgentRuntime`; the process is launched and
+//! ended by the Process Manager through `ProcessPort`, never by this crate.
+//!
+//! Protocol, verified against OpenCode 1.18.33:
+//! - one long-lived process per session: `opencode acp --cwd <project root>`,
+//!   in the Project root. ACP is JSON-RPC 2.0, one JSON object per line on
+//!   stdin and stdout;
+//! - readiness: `initialize` (protocol version 1, no client capability; answered
+//!   in about a second without calling a model, with `agentInfo.version`), then
+//!   `session/new` (`cwd`, no MCP server), then, if the Agent config chooses a
+//!   model, `session/set_config_option` with `configId: "model"` (an unknown
+//!   model is refused with `-32602`);
+//! - input: `session/prompt` with one text block. The prompt is a turn: its
+//!   response ends it, with a `stopReason` (`end_turn`, `cancelled`,
+//!   `max_tokens`, ...) or a JSON-RPC error. Only one prompt runs at a time;
+//! - output: `session/update` notifications. `agent_message_chunk` carries
+//!   fragments of the answer (not lines), which are the output for the user;
+//!   thoughts, tool calls, usage and the rest are not needed yet;
+//! - interrupt: the `session/cancel` notification makes the pending prompt
+//!   answer `cancelled` within milliseconds, and the session takes the next
+//!   prompt;
+//! - permissions: by default the build mode edits files without asking, so the
+//!   process gets `OPENCODE_PERMISSION` (an adapter variable) making edits,
+//!   commands and web fetches ask, and every `session/request_permission` the
+//!   CLI sends is answered with its reject option: until Cortex has its
+//!   Permission System (V2), anything that would need approval is denied. Any
+//!   other request of the CLI to the client (`fs/*`, `terminal/*`) is refused as
+//!   not supported;
+//! - stop: closing stdin makes it exit with code 0.
+//!
+//! Executable: a configured path, else `opencode.exe` in `PATH`, else the
+//! native binary of an npm global install, which only puts a `opencode.cmd`
+//! shim in `PATH` (a `.cmd` needs a shell, Plan §47.5, so it is never run): the
+//! `node_modules\opencode-ai\bin\opencode.exe` next to that shim.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
+
+use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
+use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
+use cortex_domain::process::{
+    EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
+};
+use cortex_domain::runtime::{
+    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
+    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
+    TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
+};
+use cortex_domain::secret::Secret;
+use serde_json::{Value, json};
+
+pub const RUNTIME_ID: &str = "opencode";
+const EXECUTABLE: &str = "opencode.exe";
+/// What an npm global install puts in `PATH`.
+const NPM_SHIM: &str = "opencode.cmd";
+/// Where that install keeps the native binary, relative to the shim.
+const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
+/// OpenCode exits within a second of its stdin closing.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// The only Agent config key this runtime understands.
+const MODEL_KEY: &str = "model";
+/// The ACP version the adapter speaks.
+const PROTOCOL_VERSION: u64 = 1;
+/// JSON-RPC "invalid params": what an unknown model is refused with.
+const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC "method not found".
+const METHOD_NOT_FOUND: i64 = -32601;
+/// The CLI's own variable for its permission rules (its config as JSON).
+const PERMISSION_VARIABLE: &str = "OPENCODE_PERMISSION";
+/// Edits, commands and web fetches ask instead of running; the adapter then
+/// rejects what is asked.
+const PERMISSION_POLICY: &str = r#"{"edit":"ask","bash":"ask","webfetch":"ask"}"#;
+/// Characters of the last stderr line kept to explain a failed startup.
+/// How much of the start of an unreadable line is searched for the `id` and
+/// `method` of a request.
+const TRUNCATED_HEAD_CHARS: usize = 512;
+const MAX_STDERR_CHARS: usize = 300;
+
+pub struct OpenCodeRuntime {
+    runtime_id: RuntimeId,
+    executable: Option<PathBuf>,
+    processes: Arc<dyn ProcessPort>,
+    /// What a session's handshake said, once one did.
+    cli_version: Arc<Mutex<Option<String>>>,
+}
+
+impl OpenCodeRuntime {
+    /// `executable` is the configured path; `None` looks `opencode.exe` up in
+    /// `PATH` (and in an npm global install) at every start and health check.
+    pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self {
+        Self {
+            runtime_id: RuntimeId::try_from(RUNTIME_ID.to_owned())
+                .expect("the runtime id is a valid slug"),
+            executable,
+            processes,
+            cli_version: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
+        let path = env::var_os("PATH");
+        locate(self.executable.as_deref(), path.as_deref()).map_err(|message| {
+            CortexError::new(
+                "runtime.not_installed",
+                ErrorCategory::Integration,
+                message,
+                correlation_id,
+            )
+            .with_remediation(format!(
+                "Install OpenCode, or set `runtimes.{RUNTIME_ID}.executable` in Cortex's config.json \
+                 to the full path of {EXECUTABLE} (with npm, it is node_modules\\opencode-ai\\bin\\{EXECUTABLE} \
+                 next to the {NPM_SHIM} shim)."
+            ))
+        })
+    }
+}
+
+impl AgentRuntime for OpenCodeRuntime {
+    fn runtime_id(&self) -> &RuntimeId {
+        &self.runtime_id
+    }
+
+    fn contract_version(&self) -> u32 {
+        RUNTIME_CONTRACT_VERSION
+    }
+
+    fn identity(&self) -> RuntimeIdentity {
+        RuntimeIdentity {
+            runtime_id: self.runtime_id.clone(),
+            display_name: "OpenCode".to_owned(),
+            adapter_version: env!("CARGO_PKG_VERSION").to_owned(),
+            cli_version: lock(&self.cli_version).clone(),
+        }
+    }
+
+    /// One prompt at a time (no `interactive_input`) and no terminal mode: what
+    /// it can do is stream its answer, end a turn on request, and say when a
+    /// turn is over.
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities {
+            interrupt: true,
+            streaming: true,
+            turn_completion: true,
+            ..RuntimeCapabilities::default()
+        }
+    }
+
+    fn models(&self) -> ModelSupport {
+        ModelSupport {
+            selectable: true,
+            hint: Some(
+                "provider/model, as listed by `opencode models`, e.g. opencode/big-pickle"
+                    .to_owned(),
+            ),
+        }
+    }
+
+    fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+        let executable = self.resolve_executable(correlation_id)?;
+        Ok(HealthReport {
+            detail: format!("{} found", executable.display()),
+        })
+    }
+
+    fn start(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        if request.interaction == InteractionMode::Terminal {
+            return Err(capability_missing(
+                RUNTIME_ID,
+                "interactive_terminal",
+                correlation_id,
+            ));
+        }
+        let model = model_setting(&request.config, correlation_id)?;
+        let executable = self.resolve_executable(correlation_id)?;
+        let cwd = request.working_dir.to_string_lossy().into_owned();
+        let protocol = Arc::new(Protocol::new(
+            events,
+            model,
+            cwd.clone(),
+            Arc::clone(&self.cli_version),
+            correlation_id.clone(),
+        ));
+        let process: Arc<dyn ProcessHandle> = Arc::from(self.processes.spawn(
+            ProcessSpec {
+                executable,
+                args: vec!["acp".to_owned(), "--cwd".to_owned(), cwd],
+                working_dir: request.working_dir,
+                environment: with_permission_policy(request.environment),
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                io: ProcessIo::Pipes,
+            },
+            protocol.clone(),
+            correlation_id,
+        )?);
+        protocol.attach(&process);
+        let handshake = protocol.call(
+            Call::Initialize,
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false,
+                },
+            }),
+            correlation_id,
+        );
+        if let Err(error) = handshake {
+            // It ended before reading anything (a bad flag, for example):
+            // reported like an exit during the handshake, with its reason.
+            let exit = process.stop(STOP_GRACE, correlation_id)?;
+            return Err(start_failed(protocol.exit_reason(&exit), correlation_id).with_cause(error));
+        }
+        Ok(Box::new(OpenCodeSession {
+            process,
+            protocol,
+            exchange: Mutex::new(()),
+        }))
+    }
+}
+
+/// The model the Agent's config chooses, if any; `model` is the only entry
+/// the runtime understands.
+fn model_setting(
+    config: &AgentConfig,
+    correlation_id: &CorrelationId,
+) -> Result<Option<String>, CortexError> {
+    let mut model = None;
+    for (key, value) in config.iter() {
+        if key != MODEL_KEY || value.trim().is_empty() {
+            return Err(CortexError::new(
+                "runtime.invalid_config",
+                ErrorCategory::User,
+                format!("OpenCode does not accept the agent config entry {key:?} = {value:?}"),
+                correlation_id,
+            )
+            .with_remediation(format!(
+                "OpenCode agents accept only `{MODEL_KEY}` (provider/model, as listed by `opencode models`, \
+                 e.g. \"opencode/big-pickle\"); remove the other entries."
+            )));
+        }
+        model = Some(value.trim().to_owned());
+    }
+    Ok(model)
+}
+
+/// The request's variables, unchanged, plus the adapter's permission rules
+/// unless the request brings its own under that name.
+fn with_permission_policy(mut environment: Vec<EnvVar>) -> Vec<EnvVar> {
+    if !environment
+        .iter()
+        .any(|var| var.name.eq_ignore_ascii_case(PERMISSION_VARIABLE))
+    {
+        environment.push(EnvVar {
+            name: PERMISSION_VARIABLE.to_owned(),
+            value: Secret::new(PERMISSION_POLICY),
+        });
+    }
+    environment
+}
+
+/// The executable: the configured file, or the first one `PATH` offers; the
+/// error says what was looked for.
+fn locate(configured: Option<&Path>, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    if let Some(configured) = configured {
+        if !configured.is_file() {
+            return Err(format!(
+                "The configured OpenCode executable {} does not exist",
+                configured.display()
+            ));
+        }
+        let extension = configured.extension().and_then(OsStr::to_str);
+        if extension
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+        {
+            return Err(format!(
+                "The configured OpenCode executable {} is a script, which needs a shell",
+                configured.display()
+            ));
+        }
+        return Ok(configured.to_owned());
+    }
+    path.and_then(find_in_path)
+        .ok_or_else(|| format!("OpenCode ({EXECUTABLE}) was not found in PATH"))
+}
+
+/// The first `opencode.exe` in a `PATH` value; failing that, the native binary
+/// an npm global install keeps beside its `opencode.cmd` shim.
+fn find_in_path(path: &OsStr) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = env::split_paths(path).collect();
+    dirs.iter()
+        .map(|dir| dir.join(EXECUTABLE))
+        .find(|candidate| candidate.is_file())
+        .or_else(|| {
+            dirs.iter()
+                .filter(|dir| dir.join(NPM_SHIM).is_file())
+                .map(|dir| {
+                    NPM_NATIVE
+                        .iter()
+                        .fold(dir.clone(), |dir, part| dir.join(part))
+                })
+                .map(|dir| dir.join(EXECUTABLE))
+                .find(|candidate| candidate.is_file())
+        })
+}
+
+fn json_line(value: &Value) -> Vec<u8> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// What the adapter is waiting for the answer to; ACP answers carry only an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Initialize,
+    NewSession,
+    SetModel,
+    Prompt,
+}
+
+/// The `error` of a JSON-RPC response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+/// What one stdout line means to Cortex.
+#[derive(Debug, PartialEq)]
+enum Incoming {
+    /// The answer to one of the adapter's requests.
+    Response {
+        id: u64,
+        outcome: Result<Value, RpcError>,
+    },
+    /// A fragment of the agent's answer.
+    AgentText {
+        session_id: Option<String>,
+        text: String,
+    },
+    /// A request of the CLI to the client, which wants an answer with `id`.
+    AgentRequest {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    /// Not used by Cortex yet.
+    Nothing,
+    /// Not protocol JSON: kept as it is, so nothing is lost silently.
+    Unparsed,
+}
+
+fn parse(line: &str) -> Incoming {
+    if line.trim().is_empty() {
+        return Incoming::Nothing;
+    }
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return truncated_request(line).unwrap_or(Incoming::Unparsed);
+    };
+    if !message.is_object() {
+        return Incoming::Unparsed;
+    }
+    match (message["method"].as_str(), message.get("id")) {
+        (Some("session/update"), None) => agent_text(&message["params"]),
+        (Some(method), Some(id)) => Incoming::AgentRequest {
+            id: id.clone(),
+            method: method.to_owned(),
+            params: message["params"].clone(),
+        },
+        (Some(_), None) => Incoming::Nothing,
+        (None, Some(id)) => match id.as_u64() {
+            Some(id) => Incoming::Response {
+                id,
+                outcome: if message["error"].is_object() {
+                    Err(RpcError {
+                        code: message["error"]["code"].as_i64().unwrap_or_default(),
+                        message: message["error"]["message"]
+                            .as_str()
+                            .unwrap_or("no reason given")
+                            .to_owned(),
+                    })
+                } else {
+                    Ok(message["result"].clone())
+                },
+            },
+            None => Incoming::Nothing,
+        },
+        (None, None) => Incoming::Unparsed,
+    }
+}
+
+/// A request of the CLI too long to be read whole (the Process Manager keeps
+/// only the start of a very long line), e.g. a permission request carrying a
+/// big file: its `id` and `method`, read from the start of the line, so it is
+/// still answered (without its parameters, a permission is refused) and the
+/// turn does not wait for an answer forever. `None` for anything else.
+fn truncated_request(line: &str) -> Option<Incoming> {
+    let head: String = line.chars().take(TRUNCATED_HEAD_CHARS).collect();
+    if !head.trim_start().starts_with('{') {
+        return None;
+    }
+    let method = value_after(&head, "\"method\":")?
+        .strip_prefix('"')?
+        .split('"')
+        .next()?
+        .to_owned();
+    let id = value_after(&head, "\"id\":")?;
+    let id = match id.strip_prefix('"') {
+        Some(text) => Value::String(text.split('"').next()?.to_owned()),
+        None => {
+            let digits: String = id.chars().take_while(char::is_ascii_digit).collect();
+            Value::from(digits.parse::<u64>().ok()?)
+        }
+    };
+    Some(Incoming::AgentRequest {
+        id,
+        method,
+        params: Value::Null,
+    })
+}
+
+/// What follows `key` in `text`, without leading spaces.
+fn value_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.find(key).map(|at| text[at + key.len()..].trim_start())
+}
+
+/// The text of an `agent_message_chunk` update; every other update is nothing.
+fn agent_text(params: &Value) -> Incoming {
+    let update = &params["update"];
+    match (
+        update["sessionUpdate"].as_str(),
+        update["content"]["type"].as_str(),
+        update["content"]["text"].as_str(),
+    ) {
+        (Some("agent_message_chunk"), Some("text"), Some(text)) => Incoming::AgentText {
+            session_id: params["sessionId"].as_str().map(str::to_owned),
+            text: text.to_owned(),
+        },
+        _ => Incoming::Nothing,
+    }
+}
+
+/// How the response to a prompt ends its turn, and the line to show for a
+/// failure the CLI reported. `text` is everything the agent said in the turn.
+fn turn_outcome(text: String, response: Result<Value, RpcError>) -> (Option<String>, TurnOutcome) {
+    let failed = |kind, message: String| TurnOutcome::Failed {
+        cause: TurnFailure { kind, message },
+    };
+    match response {
+        Ok(result) => match result["stopReason"].as_str() {
+            Some("end_turn") => (
+                None,
+                TurnOutcome::Completed {
+                    result: (!text.is_empty()).then_some(text),
+                },
+            ),
+            Some("cancelled") => (
+                None,
+                failed(
+                    TurnFailureKind::Interrupted,
+                    "The turn was interrupted".to_owned(),
+                ),
+            ),
+            reason => (
+                None,
+                failed(
+                    TurnFailureKind::RuntimeError,
+                    format!("OpenCode stopped the turn: {}", reason.unwrap_or("unknown")),
+                ),
+            ),
+        },
+        Err(error) => (
+            Some(format!("Turn failed: {}", error.message)),
+            failed(TurnFailureKind::RuntimeError, error.message),
+        ),
+    }
+}
+
+/// The answer to a request of the CLI, and the line telling the user what was
+/// denied. Only permission requests are served, and always by rejecting: the
+/// reject-once option, else reject-always, else a cancelled outcome. After an
+/// interrupt the outcome is cancelled (ACP's rule) and nothing is reported.
+fn answer_request(
+    id: &Value,
+    method: &str,
+    params: &Value,
+    interrupted: bool,
+) -> (Value, Option<String>) {
+    if method != "session/request_permission" {
+        return (
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": METHOD_NOT_FOUND, "message": "Method not supported"},
+            }),
+            None,
+        );
+    }
+    let option = (!interrupted)
+        .then(|| reject_option(&params["options"]))
+        .flatten();
+    let outcome = match option {
+        Some(option_id) => json!({"outcome": "selected", "optionId": option_id}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    (
+        json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}}),
+        (!interrupted).then(|| denied_line(&params["toolCall"])),
+    )
+}
+
+fn reject_option(options: &Value) -> Option<String> {
+    let options = options.as_array()?;
+    ["reject_once", "reject_always"]
+        .into_iter()
+        .find_map(|kind| {
+            options
+                .iter()
+                .find(|option| option["kind"] == kind)
+                .and_then(|option| option["optionId"].as_str())
+                .map(str::to_owned)
+        })
+}
+
+fn denied_line(tool_call: &Value) -> String {
+    let kind = tool_call["kind"].as_str().filter(|kind| !kind.is_empty());
+    let title = tool_call["title"]
+        .as_str()
+        .filter(|title| !title.is_empty());
+    match (kind, title) {
+        (Some(kind), Some(title)) => format!("Denied {kind}: {title}"),
+        (None, Some(title)) => format!("Denied: {title}"),
+        (Some(kind), None) => format!("Denied {kind}"),
+        (None, None) => "Denied: a request for approval".to_owned(),
+    }
+}
+
+/// Appends `fragment` to `buffer` and takes out the lines it completed,
+/// without their line ends; the unfinished rest stays in `buffer`.
+fn take_lines(buffer: &mut String, fragment: &str) -> Vec<String> {
+    buffer.push_str(fragment);
+    let mut lines = Vec::new();
+    while let Some(end) = buffer.find('\n') {
+        let rest = buffer.split_off(end + 1);
+        buffer.pop();
+        if buffer.ends_with('\r') {
+            buffer.pop();
+        }
+        lines.push(std::mem::replace(buffer, rest));
+    }
+    lines
+}
+
+/// Startup progress of a session.
+#[derive(Debug, Clone)]
+enum Readiness {
+    Waiting,
+    Ready,
+    /// A step of the handshake was refused, with the message to show.
+    Refused(String),
+    /// The CLI does not accept the configured model, with the message to show.
+    UnknownModel(String),
+    Exited(ProcessExit),
+}
+
+/// The prompt that is running.
+struct Turn {
+    request_id: u64,
+    /// Everything the agent said in the turn.
+    text: String,
+    /// The unfinished line of it.
+    line: String,
+    interrupted: bool,
+}
+
+struct State {
+    readiness: Readiness,
+    next_id: u64,
+    calls: BTreeMap<u64, Call>,
+    session_id: Option<String>,
+    turn: Option<Turn>,
+    /// The process exited: nothing is written to it anymore.
+    ended: bool,
+    last_stderr: Option<String>,
+}
+
+/// Reads the session's process output, on Process Manager threads, and writes
+/// what it asks of the client. It never holds a lock while writing or while
+/// reporting an event.
+struct Protocol {
+    events: Arc<dyn RuntimeEventSink>,
+    /// The model to select once the session exists.
+    model: Option<String>,
+    cwd: String,
+    cli_version: Arc<Mutex<Option<String>>>,
+    /// The correlation of the start, for what the observer writes by itself.
+    correlation_id: CorrelationId,
+    /// The session owns the process: a weak handle, so that the observer the
+    /// Process Manager holds does not keep it alive.
+    process: OnceLock<Weak<dyn ProcessHandle>>,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Protocol {
+    fn new(
+        events: Arc<dyn RuntimeEventSink>,
+        model: Option<String>,
+        cwd: String,
+        cli_version: Arc<Mutex<Option<String>>>,
+        correlation_id: CorrelationId,
+    ) -> Self {
+        Self {
+            events,
+            model,
+            cwd,
+            cli_version,
+            correlation_id,
+            process: OnceLock::new(),
+            state: Mutex::new(State {
+                readiness: Readiness::Waiting,
+                next_id: 1,
+                calls: BTreeMap::new(),
+                session_id: None,
+                turn: None,
+                ended: false,
+                last_stderr: None,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn attach(&self, process: &Arc<dyn ProcessHandle>) {
+        let _ = self.process.set(Arc::downgrade(process));
+    }
+
+    fn write(&self, message: &Value, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let process = self.process.get().and_then(Weak::upgrade).ok_or_else(|| {
+            CortexError::new(
+                "runtime.send_failed",
+                ErrorCategory::Integration,
+                "The OpenCode process is gone",
+                correlation_id,
+            )
+        })?;
+        process.write_stdin(&json_line(message), correlation_id)
+    }
+
+    /// Sends a request whose answer `call` names.
+    fn call(
+        &self,
+        call: Call,
+        method: &str,
+        params: Value,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let id = lock(&self.state).register(call);
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.write(&request, correlation_id).inspect_err(|_| {
+            lock(&self.state).calls.remove(&id);
+        })
+    }
+
+    /// The next step of the handshake. A failed write means the process is
+    /// going away, which its exit then reports.
+    fn advance(&self, call: Call, method: &str, params: Value) {
+        let _ = self.call(call, method, params, &self.correlation_id);
+    }
+
+    /// Records the outcome of the startup unless one is already known.
+    fn settle(&self, outcome: Readiness) {
+        let mut state = lock(&self.state);
+        if matches!(state.readiness, Readiness::Waiting) {
+            state.readiness = outcome;
+            self.changed.notify_all();
+        }
+    }
+
+    fn output(&self, stream: OutputStream, text: String) {
+        self.events.on_event(RuntimeEvent::Output { stream, text });
+    }
+
+    /// Why the process ended before it was ready, with its last stderr line.
+    fn exit_reason(&self, exit: &ProcessExit) -> String {
+        let code = exit
+            .exit_code
+            .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
+        match lock(&self.state).last_stderr.as_deref() {
+            Some(stderr) => format!("OpenCode exited during startup (exit code {code}): {stderr}"),
+            None => format!("OpenCode exited during startup (exit code {code})"),
+        }
+    }
+
+    /// Registers the turn an input starts and returns its request id and the
+    /// session it belongs to.
+    fn begin_turn(&self, correlation_id: &CorrelationId) -> Result<(u64, String), CortexError> {
+        let mut state = lock(&self.state);
+        if state.ended {
+            return Err(send_failed("the session has ended", correlation_id));
+        }
+        let session_id = match (&state.readiness, &state.session_id) {
+            (Readiness::Ready, Some(session_id)) => session_id.clone(),
+            _ => return Err(send_failed("the session is not ready", correlation_id)),
+        };
+        if state.turn.is_some() {
+            return Err(turn_in_progress(correlation_id));
+        }
+        let id = state.register(Call::Prompt);
+        state.turn = Some(Turn {
+            request_id: id,
+            text: String::new(),
+            line: String::new(),
+            interrupted: false,
+        });
+        Ok((id, session_id))
+    }
+
+    /// The input could not be written: there is no turn.
+    fn abort_turn(&self, id: u64) {
+        let mut state = lock(&self.state);
+        state.calls.remove(&id);
+        if state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.request_id == id)
+        {
+            state.turn = None;
+        }
+    }
+
+    /// The session to cancel in, if a prompt runs; `Ok(None)` when none does.
+    fn begin_interrupt(&self) -> Result<Option<String>, &'static str> {
+        let mut state = lock(&self.state);
+        if state.ended {
+            return Err("the session has ended");
+        }
+        let Some(turn) = state.turn.as_mut() else {
+            return Ok(None);
+        };
+        turn.interrupted = true;
+        Ok(state.session_id.clone())
+    }
+
+    fn on_response(&self, id: u64, outcome: Result<Value, RpcError>) {
+        let call = lock(&self.state).calls.remove(&id);
+        match call {
+            Some(Call::Initialize) => self.initialized(outcome),
+            Some(Call::NewSession) => self.session_opened(outcome),
+            Some(Call::SetModel) => self.model_set(outcome),
+            Some(Call::Prompt) => self.turn_finished(id, outcome),
+            None => {}
+        }
+    }
+
+    fn initialized(&self, outcome: Result<Value, RpcError>) {
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                return self.settle(Readiness::Refused(format!(
+                    "OpenCode refused its initialization: {}",
+                    error.message
+                )));
+            }
+        };
+        if result["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
+            return self.settle(Readiness::Refused(format!(
+                "OpenCode speaks ACP version {}, not {PROTOCOL_VERSION}",
+                result["protocolVersion"]
+            )));
+        }
+        if let Some(version) = result["agentInfo"]["version"].as_str() {
+            *lock(&self.cli_version) = Some(version.to_owned());
+        }
+        self.advance(
+            Call::NewSession,
+            "session/new",
+            json!({"cwd": self.cwd, "mcpServers": []}),
+        );
+    }
+
+    fn session_opened(&self, outcome: Result<Value, RpcError>) {
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                return self.settle(Readiness::Refused(format!(
+                    "OpenCode could not open a session: {}",
+                    error.message
+                )));
+            }
+        };
+        let Some(session_id) = result["sessionId"].as_str() else {
+            return self.settle(Readiness::Refused(
+                "OpenCode opened a session without an id".to_owned(),
+            ));
+        };
+        lock(&self.state).session_id = Some(session_id.to_owned());
+        match &self.model {
+            Some(model) => self.advance(
+                Call::SetModel,
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": MODEL_KEY, "value": model}),
+            ),
+            None => self.settle(Readiness::Ready),
+        }
+    }
+
+    fn model_set(&self, outcome: Result<Value, RpcError>) {
+        let model = self.model.as_deref().unwrap_or_default();
+        match outcome {
+            Ok(_) => self.settle(Readiness::Ready),
+            Err(error) if error.code == INVALID_PARAMS => {
+                self.settle(Readiness::UnknownModel(format!(
+                    "OpenCode does not accept the model {model:?}: {}",
+                    error.message
+                )));
+            }
+            Err(error) => self.settle(Readiness::Refused(format!(
+                "OpenCode could not select the model {model:?}: {}",
+                error.message
+            ))),
+        }
+    }
+
+    /// The prompt was answered: the turn is over. The turn is released before
+    /// its end is reported, so that a subscriber may send the next input.
+    fn turn_finished(&self, id: u64, outcome: Result<Value, RpcError>) {
+        let turn = {
+            let mut state = lock(&self.state);
+            match state.turn.take() {
+                Some(turn) if turn.request_id == id => turn,
+                other => {
+                    state.turn = other;
+                    return;
+                }
+            }
+        };
+        if !turn.line.is_empty() {
+            self.output(OutputStream::Stdout, turn.line);
+        }
+        let (failure, outcome) = turn_outcome(turn.text, outcome);
+        if let Some(line) = failure {
+            self.output(OutputStream::Stdout, line);
+        }
+        self.events.on_event(RuntimeEvent::TurnEnded(outcome));
+    }
+
+    fn on_agent_text(&self, session_id: Option<&str>, text: &str) {
+        let lines = {
+            let mut state = lock(&self.state);
+            // Only the session the adapter opened is the user's.
+            if state.session_id.as_deref() != session_id {
+                return;
+            }
+            match state.turn.as_mut() {
+                Some(turn) => {
+                    turn.text.push_str(text);
+                    take_lines(&mut turn.line, text)
+                }
+                None => text.lines().map(str::to_owned).collect(),
+            }
+        };
+        for line in lines {
+            self.output(OutputStream::Stdout, line);
+        }
+    }
+
+    fn on_agent_request(&self, id: &Value, method: &str, params: &Value) {
+        let interrupted = lock(&self.state)
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.interrupted);
+        let (answer, denied) = answer_request(id, method, params, interrupted);
+        if let Some(line) = denied {
+            self.output(OutputStream::Stdout, line);
+        }
+        // A failed write means the process is going away, which its exit reports.
+        let _ = self.write(&answer, &self.correlation_id);
+    }
+}
+
+impl State {
+    fn register(&mut self, call: Call) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.calls.insert(id, call);
+        id
+    }
+}
+
+impl ProcessObserver for Protocol {
+    fn on_output(&self, stream: OutputStream, line: &str) {
+        if stream == OutputStream::Stderr {
+            if !line.trim().is_empty() {
+                lock(&self.state).last_stderr = Some(line.chars().take(MAX_STDERR_CHARS).collect());
+            }
+            self.output(stream, line.to_owned());
+            return;
+        }
+        match parse(line) {
+            Incoming::Response { id, outcome } => self.on_response(id, outcome),
+            Incoming::AgentText { session_id, text } => {
+                self.on_agent_text(session_id.as_deref(), &text);
+            }
+            Incoming::AgentRequest { id, method, params } => {
+                self.on_agent_request(&id, &method, &params);
+            }
+            Incoming::Nothing => {}
+            Incoming::Unparsed => self.output(stream, line.to_owned()),
+        }
+    }
+
+    /// A pipes-only runtime: it never has a console.
+    fn on_terminal_output(&self, _bytes: &[u8]) {}
+
+    /// The session ended. A turn that was running ends with it, without a
+    /// `TurnEnded`: the end of the session says it.
+    fn on_exit(&self, exit: &ProcessExit) {
+        let rest = {
+            let mut state = lock(&self.state);
+            state.ended = true;
+            state.calls.clear();
+            if matches!(state.readiness, Readiness::Waiting) {
+                state.readiness = Readiness::Exited(*exit);
+            }
+            self.changed.notify_all();
+            state.turn.take().map(|turn| turn.line)
+        };
+        if let Some(rest) = rest.filter(|rest| !rest.is_empty()) {
+            self.output(OutputStream::Stdout, rest);
+        }
+        self.events.on_event(RuntimeEvent::Exited(Some(*exit)));
+    }
+}
+
+struct OpenCodeSession {
+    process: Arc<dyn ProcessHandle>,
+    protocol: Arc<Protocol>,
+    /// Held while a prompt is registered and written, and while a cancel is
+    /// decided and written, so the CLI reads them in the order the turn
+    /// state saw them: a cancel never overtakes the prompt it cancels, nor
+    /// reaches a prompt sent after the one it was meant for.
+    exchange: Mutex<()>,
+}
+
+impl RuntimeSession for OpenCodeSession {
+    fn process_id(&self) -> Option<ProcessId> {
+        Some(self.process.process_id().clone())
+    }
+
+    fn wait_ready(
+        &self,
+        timeout: Duration,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let state = lock(&self.protocol.state);
+        let (state, _) = self
+            .protocol
+            .changed
+            .wait_timeout_while(state, timeout, |state| {
+                matches!(state.readiness, Readiness::Waiting)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        let outcome = state.readiness.clone();
+        drop(state);
+        let message = match outcome {
+            Readiness::Ready => return Ok(()),
+            Readiness::Waiting => format!(
+                "OpenCode was not ready within {} s (initialization and session)",
+                timeout.as_secs()
+            ),
+            Readiness::Refused(message) => message,
+            Readiness::UnknownModel(message) => {
+                return Err(CortexError::new(
+                    "runtime.invalid_config",
+                    ErrorCategory::User,
+                    message,
+                    correlation_id,
+                )
+                .with_remediation(format!(
+                    "Set the agent's `{MODEL_KEY}` to a model listed by `opencode models` \
+                     (provider/model, e.g. \"opencode/big-pickle\")."
+                )));
+            }
+            Readiness::Exited(exit) => self.protocol.exit_reason(&exit),
+        };
+        Err(start_failed(message, correlation_id))
+    }
+
+    fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let _exchange = lock(&self.exchange);
+        let (id, session_id) = self.protocol.begin_turn(correlation_id)?;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": input}],
+            },
+        });
+        self.protocol
+            .write(&request, correlation_id)
+            .inspect_err(|_| {
+                self.protocol.abort_turn(id);
+            })
+    }
+
+    /// Cancels the running prompt; the turn then ends with a `TurnEnded` failed
+    /// as interrupted, which the observer reports from the prompt's response.
+    /// The adapter answers every permission request at once, so none is left
+    /// pending for the cancellation to resolve.
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let _exchange = lock(&self.exchange);
+        let session_id = match self.protocol.begin_interrupt() {
+            Ok(Some(session_id)) => session_id,
+            Ok(None) => return Ok(()),
+            Err(reason) => return Err(interrupt_failed(reason, correlation_id)),
+        };
+        let cancel = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        });
+        self.protocol
+            .write(&cancel, correlation_id)
+            .map_err(|error| {
+                interrupt_failed("the request could not be written", correlation_id)
+                    .with_cause(error)
+            })
+    }
+
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.process.stop(STOP_GRACE, correlation_id).map(Some)
+    }
+}
+
+fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.start_failed",
+        ErrorCategory::Integration,
+        message,
+        correlation_id,
+    )
+    .with_remediation(
+        "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.",
+    )
+}
+
+fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.send_failed",
+        ErrorCategory::Integration,
+        format!("OpenCode cannot take the input: {reason}"),
+        correlation_id,
+    )
+    .with_remediation("Stop the agent and start it again.")
+}
+
+fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.interrupt_failed",
+        ErrorCategory::Integration,
+        format!("OpenCode did not take the interrupt: {reason}"),
+        correlation_id,
+    )
+    .with_remediation("The turn keeps running; try again, or stop the agent.")
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;

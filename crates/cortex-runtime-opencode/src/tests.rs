@@ -1,0 +1,1640 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cortex_domain::ids::{AgentId, SessionId};
+use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
+use cortex_domain::terminal::TerminalSize;
+use cortex_domain::testing::SequentialIds;
+use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
+
+use super::*;
+
+fn cid() -> CorrelationId {
+    CorrelationId::generate(&SequentialIds::new("corr"))
+}
+
+/// Records what the adapter asks of the Process Manager.
+#[derive(Default)]
+struct FakeProcesses {
+    launched: Mutex<Vec<Launched>>,
+    /// The stderr line of a process that ends as soon as it is launched.
+    dies_at_launch: Mutex<Option<&'static str>>,
+}
+
+struct Launched {
+    spec: ProcessSpec,
+    observer: Arc<dyn ProcessObserver>,
+    process: Arc<FakeProcess>,
+}
+
+#[derive(Default)]
+struct FakeProcess {
+    stdin: Mutex<Vec<String>>,
+    stops: Mutex<Vec<Duration>>,
+    ended: Mutex<Option<ProcessExit>>,
+}
+
+impl FakeProcesses {
+    fn launched(&self) -> MutexGuard<'_, Vec<Launched>> {
+        lock(&self.launched)
+    }
+
+    /// The observer and process of the only launch.
+    fn only(&self) -> (Arc<dyn ProcessObserver>, Arc<FakeProcess>) {
+        let launched = self.launched();
+        assert_eq!(launched.len(), 1);
+        (launched[0].observer.clone(), launched[0].process.clone())
+    }
+}
+
+impl ProcessPort for FakeProcesses {
+    fn spawn(
+        &self,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        let process = Arc::new(FakeProcess::default());
+        if let Some(stderr) = *lock(&self.dies_at_launch) {
+            let exit = ProcessExit {
+                state: ProcessState::Crashed,
+                exit_code: Some(1),
+            };
+            observer.on_output(OutputStream::Stderr, stderr);
+            observer.on_exit(&exit);
+            *lock(&process.ended) = Some(exit);
+        }
+        self.launched().push(Launched {
+            spec,
+            observer,
+            process: process.clone(),
+        });
+        Ok(Box::new(FakeHandle {
+            process_id: ProcessId::from_string("process-1"),
+            process,
+        }))
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        Vec::new()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        Ok(OrphanReconciliation::default())
+    }
+}
+
+struct FakeHandle {
+    process_id: ProcessId,
+    process: Arc<FakeProcess>,
+}
+
+impl ProcessHandle for FakeHandle {
+    fn process_id(&self) -> &ProcessId {
+        &self.process_id
+    }
+
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if lock(&self.process.ended).is_some() {
+            return Err(CortexError::new(
+                "process.write_failed",
+                ErrorCategory::Integration,
+                "The pipe is closed",
+                correlation_id,
+            ));
+        }
+        lock(&self.process.stdin).push(String::from_utf8(data.to_vec()).unwrap());
+        Ok(())
+    }
+
+    fn resize_terminal(
+        &self,
+        _size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Err(CortexError::new(
+            "process.not_a_terminal",
+            ErrorCategory::Internal,
+            "Not a terminal",
+            correlation_id,
+        ))
+    }
+
+    fn stop(
+        &self,
+        grace: Duration,
+        _correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError> {
+        lock(&self.process.stops).push(grace);
+        Ok(lock(&self.process.ended).unwrap_or(ProcessExit {
+            state: ProcessState::Exited,
+            exit_code: Some(0),
+        }))
+    }
+}
+
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<RuntimeEvent>>);
+
+impl RecordingSink {
+    fn events(&self) -> Vec<RuntimeEvent> {
+        lock(&self.0).clone()
+    }
+
+    /// The text of the output events, with the stream.
+    fn output(&self) -> Vec<(OutputStream, String)> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::Output { stream, text } => Some((stream, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text of the stdout lines.
+    fn stdout(&self) -> Vec<String> {
+        self.output()
+            .into_iter()
+            .filter(|(stream, _)| *stream == OutputStream::Stdout)
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn turns(&self) -> Vec<TurnOutcome> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::TurnEnded(outcome) => Some(outcome),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl RuntimeEventSink for RecordingSink {
+    fn on_event(&self, event: RuntimeEvent) {
+        lock(&self.0).push(event);
+    }
+}
+
+struct Fixture {
+    processes: Arc<FakeProcesses>,
+    sink: Arc<RecordingSink>,
+    runtime: OpenCodeRuntime,
+    /// Holds the fake executable and serves as the project directory.
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("Open Code ")
+            .tempdir()
+            .unwrap();
+        let executable = dir.path().join(EXECUTABLE);
+        fs::write(&executable, b"").unwrap();
+        let processes = Arc::new(FakeProcesses::default());
+        Self {
+            runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
+            processes,
+            sink: Arc::new(RecordingSink::default()),
+            dir,
+        }
+    }
+
+    fn request(&self, config: &[(&str, &str)]) -> RuntimeStartRequest {
+        let entries: BTreeMap<String, String> = config
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        RuntimeStartRequest {
+            session_id: SessionId::from_string("session-1"),
+            agent_id: AgentId::from_string("agent-1"),
+            working_dir: self.dir.path().to_path_buf(),
+            config: AgentConfig::parse(entries, &cid()).unwrap(),
+            interaction: InteractionMode::Structured,
+            terminal_size: TerminalSize::default(),
+            environment: Vec::new(),
+        }
+    }
+
+    fn start(&self, config: &[(&str, &str)]) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime
+            .start(self.request(config), self.sink.clone(), &cid())
+    }
+
+    /// A started session whose handshake the test plays, step by step.
+    fn live(&self, config: &[(&str, &str)]) -> Live {
+        let session = self.start(config).unwrap();
+        let (observer, process) = self.processes.only();
+        Live {
+            session,
+            observer,
+            process,
+        }
+    }
+
+    /// A session that completed its handshake: `initialize` (request 1),
+    /// `session/new` (2) and, for a model, `session/set_config_option` (3).
+    fn ready(&self, config: &[(&str, &str)]) -> Live {
+        let live = self.live(config);
+        live.reply(result(
+            1,
+            json!({"protocolVersion": 1, "agentInfo": {"version": "1.2.3"}}),
+        ));
+        live.reply(result(2, json!({"sessionId": SESSION})));
+        if config.iter().any(|(key, _)| *key == "model") {
+            live.reply(result(3, json!({"configOptions": []})));
+        }
+        live.session
+            .wait_ready(Duration::from_secs(5), &cid())
+            .unwrap();
+        live
+    }
+}
+
+const SESSION: &str = "ses_1";
+
+struct Live {
+    session: Box<dyn RuntimeSession>,
+    observer: Arc<dyn ProcessObserver>,
+    process: Arc<FakeProcess>,
+}
+
+impl Live {
+    fn reply(&self, message: Value) {
+        self.observer
+            .on_output(OutputStream::Stdout, &message.to_string());
+    }
+
+    /// The JSON messages written to the process so far.
+    fn stdin(&self) -> Vec<Value> {
+        lock(&self.process.stdin)
+            .iter()
+            .map(|line| {
+                assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+                serde_json::from_str(line).unwrap()
+            })
+            .collect()
+    }
+
+    /// The id of the last `session/prompt` written.
+    fn prompt_id(&self) -> u64 {
+        self.stdin()
+            .iter()
+            .rev()
+            .find(|message| message["method"] == "session/prompt")
+            .expect("a prompt was written")["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn text(&self, text: &str) {
+        self.reply(chunk(SESSION, text));
+    }
+
+    fn end_turn(&self) {
+        self.reply(result(
+            self.prompt_id(),
+            json!({"stopReason": "end_turn", "usage": {}}),
+        ));
+    }
+}
+
+fn result(id: u64, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn failure(id: u64, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn chunk(session_id: &str, text: &str) -> Value {
+    update(
+        session_id,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+    )
+}
+
+fn update(session_id: &str, update: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}})
+}
+
+fn permission_request(id: Value, options: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "call_1", "title": "C:\\project\\hello.txt", "kind": "edit"},
+            "options": options,
+        },
+    })
+}
+
+fn all_options() -> Value {
+    json!([
+        {"optionId": "once", "kind": "allow_once", "name": "Allow once"},
+        {"optionId": "always", "kind": "allow_always", "name": "Always allow"},
+        {"optionId": "reject", "kind": "reject_once", "name": "Reject"},
+    ])
+}
+
+// ---- Launch and executable ----
+
+#[test]
+fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first() {
+    let fixture = Fixture::new();
+
+    let live = fixture.live(&[]);
+
+    let launched = fixture.processes.launched();
+    let spec = &launched[0].spec;
+    let project = fixture.dir.path();
+    assert_eq!(spec.executable, project.join("opencode.exe"));
+    assert_eq!(spec.args, ["acp", "--cwd", &project.to_string_lossy()]);
+    assert_eq!(spec.io, ProcessIo::Pipes);
+    assert_eq!(spec.working_dir, project);
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert_eq!(
+        live.stdin(),
+        [json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false,
+                },
+            },
+        })]
+    );
+}
+
+#[test]
+fn the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission_rules() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.environment = vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new("probe=1"),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    let environment: Vec<_> = launched[0]
+        .spec
+        .environment
+        .iter()
+        .map(|var| (var.name.as_str(), var.value.expose()))
+        .collect();
+    assert_eq!(
+        environment,
+        [
+            ("CORTEX_PROBE", "probe=1"),
+            (
+                "OPENCODE_PERMISSION",
+                r#"{"edit":"ask","bash":"ask","webfetch":"ask"}"#
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_permission_variable_in_the_request_is_not_overridden() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.environment = vec![EnvVar {
+        name: "opencode_permission".to_owned(),
+        value: Secret::new("{}"),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    assert_eq!(launched[0].spec.environment.len(), 1);
+    assert_eq!(launched[0].spec.environment[0].value.expose(), "{}");
+}
+
+#[test]
+fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching() {
+    let fixture = Fixture::new();
+
+    for config in [&[("permission_mode", "bypass")][..], &[("model", "  ")][..]] {
+        let error = fixture.start(config).err().unwrap();
+        assert_eq!(error.code(), "runtime.invalid_config");
+        assert_eq!(error.category(), ErrorCategory::User);
+        assert!(error.remediation().unwrap().contains("`model`"));
+    }
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn a_terminal_session_is_refused_before_launching() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.interaction = InteractionMode::Terminal;
+
+    let error = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.capability_missing");
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched() {
+    let fixture = Fixture::new();
+    let runtime = OpenCodeRuntime::new(
+        fixture.processes.clone(),
+        Some(fixture.dir.path().join("missing").join("opencode.exe")),
+    );
+
+    let error = runtime
+        .start(fixture.request(&[]), fixture.sink.clone(), &cid())
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.not_installed");
+    assert_eq!(error.category(), ErrorCategory::Integration);
+    assert!(error.message().contains("missing"));
+    assert!(
+        error
+            .remediation()
+            .unwrap()
+            .contains("`runtimes.opencode.executable`")
+    );
+    assert!(fixture.processes.launched().is_empty());
+    assert_eq!(
+        runtime.health(&cid()).unwrap_err().code(),
+        "runtime.not_installed"
+    );
+}
+
+#[test]
+fn a_configured_script_is_not_an_executable() {
+    let fixture = Fixture::new();
+    let shim = fixture.dir.path().join("opencode.cmd");
+    fs::write(&shim, b"").unwrap();
+    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), Some(shim));
+
+    let error = runtime.health(&cid()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.not_installed");
+    assert!(error.message().contains("needs a shell"));
+}
+
+#[test]
+fn health_resolves_the_executable_without_launching_anything() {
+    let fixture = Fixture::new();
+
+    let report = fixture.runtime.health(&cid()).unwrap();
+
+    assert!(report.detail.contains("opencode.exe"));
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn the_executable_is_the_first_opencode_exe_in_path() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let third = tempfile::tempdir().unwrap();
+    fs::write(second.path().join("opencode.exe"), b"").unwrap();
+    fs::write(third.path().join("opencode.exe"), b"").unwrap();
+    let path: OsString = env::join_paths([first.path(), second.path(), third.path()]).unwrap();
+
+    assert_eq!(
+        find_in_path(&path),
+        Some(second.path().join("opencode.exe"))
+    );
+    assert_eq!(
+        find_in_path(&env::join_paths([first.path()]).unwrap()),
+        None
+    );
+}
+
+#[test]
+fn without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used() {
+    let bare = tempfile::tempdir().unwrap();
+    let npm = tempfile::tempdir().unwrap();
+    fs::write(npm.path().join("opencode.cmd"), b"").unwrap();
+    fs::write(npm.path().join("opencode"), b"").unwrap();
+    let native_dir = npm
+        .path()
+        .join("node_modules")
+        .join("opencode-ai")
+        .join("bin");
+    let path: OsString = env::join_paths([bare.path(), npm.path()]).unwrap();
+
+    assert_eq!(
+        find_in_path(&path),
+        None,
+        "a shim without its native binary is nothing to run"
+    );
+    fs::create_dir_all(&native_dir).unwrap();
+    fs::write(native_dir.join("opencode.exe"), b"").unwrap();
+    assert_eq!(find_in_path(&path), Some(native_dir.join("opencode.exe")));
+
+    let direct = tempfile::tempdir().unwrap();
+    fs::write(direct.path().join("opencode.exe"), b"").unwrap();
+    let both: OsString = env::join_paths([npm.path(), direct.path()]).unwrap();
+    assert_eq!(
+        find_in_path(&both),
+        Some(direct.path().join("opencode.exe")),
+        "an opencode.exe in PATH wins over the npm layout"
+    );
+}
+
+// ---- Handshake ----
+
+#[test]
+fn ready_only_once_initialize_and_the_session_are_answered_and_the_cli_version_is_known() {
+    let fixture = Fixture::new();
+    let live = fixture.live(&[]);
+    assert_eq!(fixture.runtime.identity().cli_version, None);
+
+    let early = live
+        .session
+        .wait_ready(Duration::from_millis(10), &cid())
+        .unwrap_err();
+    assert_eq!(early.code(), "runtime.start_failed");
+    assert!(early.message().contains("not ready"));
+
+    live.reply(result(
+        1,
+        json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "1.18.33"}}),
+    ));
+    assert!(
+        live.session
+            .wait_ready(Duration::from_millis(10), &cid())
+            .is_err(),
+        "a session is still to be opened"
+    );
+    assert_eq!(
+        live.stdin()[1],
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": {"cwd": fixture.dir.path().to_string_lossy(), "mcpServers": []},
+        })
+    );
+    live.reply(result(
+        2,
+        json!({"sessionId": SESSION, "configOptions": []}),
+    ));
+
+    live.session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap();
+    assert_eq!(live.stdin().len(), 2, "no model: nothing else is asked");
+    assert_eq!(
+        fixture.runtime.identity().cli_version.as_deref(),
+        Some("1.18.33")
+    );
+}
+
+#[test]
+fn the_configured_model_is_selected_before_the_session_is_ready() {
+    let fixture = Fixture::new();
+    let live = fixture.live(&[("model", " opencode/big-pickle ")]);
+    live.reply(result(1, json!({"protocolVersion": 1})));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+
+    assert_eq!(
+        live.stdin()[2],
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/set_config_option",
+            "params": {"sessionId": SESSION, "configId": "model", "value": "opencode/big-pickle"},
+        })
+    );
+    assert!(
+        live.session
+            .wait_ready(Duration::from_millis(10), &cid())
+            .is_err()
+    );
+    live.reply(result(3, json!({"configOptions": []})));
+    live.session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap();
+}
+
+#[test]
+fn an_unknown_model_is_an_invalid_config_with_the_cli_message() {
+    let fixture = Fixture::new();
+    let live = fixture.live(&[("model", "nonexistent/model")]);
+    live.reply(result(1, json!({"protocolVersion": 1})));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+
+    live.reply(failure(
+        3,
+        -32602,
+        "Invalid params: model not found: nonexistent/model",
+    ));
+
+    let error = live
+        .session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert_eq!(error.category(), ErrorCategory::User);
+    assert!(
+        error
+            .message()
+            .contains("model not found: nonexistent/model")
+    );
+    assert!(error.remediation().unwrap().contains("opencode models"));
+}
+
+/// What the CLI answers during the handshake, played by a test.
+type Step = &'static dyn Fn(&Live);
+
+#[test]
+fn a_refused_handshake_step_is_a_start_failure_with_its_reason() {
+    let cases: [(Step, &str); 5] = [
+        (
+            &|live| live.reply(failure(1, -32603, "Internal error: boom")),
+            "OpenCode refused its initialization: Internal error: boom",
+        ),
+        (
+            &|live| live.reply(result(1, json!({"protocolVersion": 2}))),
+            "OpenCode speaks ACP version 2, not 1",
+        ),
+        (
+            &|live| {
+                live.reply(result(1, json!({"protocolVersion": 1})));
+                live.reply(failure(2, -32000, "Authentication required"));
+            },
+            "OpenCode could not open a session: Authentication required",
+        ),
+        (
+            &|live| {
+                live.reply(result(1, json!({"protocolVersion": 1})));
+                live.reply(result(2, json!({})));
+            },
+            "OpenCode opened a session without an id",
+        ),
+        (
+            &|live| {
+                live.reply(result(1, json!({"protocolVersion": 1})));
+                live.reply(result(2, json!({"sessionId": SESSION})));
+                live.reply(failure(3, -32603, "no providers"));
+            },
+            "OpenCode could not select the model \"m/x\": no providers",
+        ),
+    ];
+    for (step, message) in cases {
+        let fixture = Fixture::new();
+        let live = fixture.live(&[("model", "m/x")]);
+
+        step(&live);
+
+        let error = live
+            .session
+            .wait_ready(Duration::from_secs(5), &cid())
+            .unwrap_err();
+        assert_eq!(error.code(), "runtime.start_failed");
+        assert_eq!(error.message(), message);
+        assert!(error.remediation().is_some());
+    }
+}
+
+#[test]
+fn an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line() {
+    let fixture = Fixture::new();
+    let live = fixture.live(&[]);
+    let exit = ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    };
+
+    live.observer
+        .on_output(OutputStream::Stderr, "error: unknown option '--x'");
+    live.observer.on_output(OutputStream::Stderr, "");
+    live.observer.on_exit(&exit);
+
+    let error = live
+        .session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert_eq!(
+        error.message(),
+        "OpenCode exited during startup (exit code 1): error: unknown option '--x'"
+    );
+    assert_eq!(
+        fixture.sink.events().last(),
+        Some(&RuntimeEvent::Exited(Some(exit)))
+    );
+}
+
+/// The process may end before it reads the initialize request: the start fails
+/// the same way as an exit during the handshake, never as a write error.
+#[test]
+fn a_process_that_ends_at_launch_fails_the_start_with_its_reason_and_is_stopped() {
+    let fixture = Fixture::new();
+    *lock(&fixture.processes.dies_at_launch) = Some("error: unknown option '--x'");
+
+    let error = fixture.start(&[]).err().unwrap();
+
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(
+        error.message(),
+        "OpenCode exited during startup (exit code 1): error: unknown option '--x'"
+    );
+    let (_, process) = fixture.processes.only();
+    assert_eq!(*lock(&process.stops), [STOP_GRACE]);
+}
+
+// ---- Output and turns ----
+
+#[test]
+fn fragments_of_the_answer_are_lines_and_the_rest_comes_before_the_turn_end() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("hi", &cid()).unwrap();
+
+    live.text("Hel");
+    assert!(fixture.sink.stdout().is_empty(), "no line is complete yet");
+    live.text("lo\nWor");
+    live.text("ld\r\n\nlast");
+    live.reply(update(SESSION, json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "usage_update", "used": 1}),
+    ));
+    assert_eq!(fixture.sink.stdout(), ["Hello", "World", ""]);
+    live.end_turn();
+
+    assert_eq!(fixture.sink.stdout(), ["Hello", "World", "", "last"]);
+    let events = fixture.sink.events();
+    assert_eq!(
+        events.last(),
+        Some(&RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+            result: Some("Hello\nWorld\r\n\nlast".to_owned()),
+        })),
+        "the unfinished line was reported before the turn ended"
+    );
+    assert_eq!(fixture.sink.turns().len(), 1);
+}
+
+#[test]
+fn a_turn_that_said_nothing_completes_without_a_result() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("hi", &cid()).unwrap();
+
+    live.end_turn();
+
+    assert_eq!(
+        fixture.sink.turns(),
+        [TurnOutcome::Completed { result: None }]
+    );
+}
+
+#[test]
+fn a_prompt_is_one_text_block_in_the_opened_session_and_each_has_its_own_id() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    live.session.send("Say \"hi\"\nthen stop", &cid()).unwrap();
+    let first = live.prompt_id();
+    live.end_turn();
+    live.session.send("again", &cid()).unwrap();
+
+    assert_eq!(
+        live.stdin()[2],
+        json!({
+            "jsonrpc": "2.0",
+            "id": first,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": SESSION,
+                "prompt": [{"type": "text", "text": "Say \"hi\"\nthen stop"}],
+            },
+        })
+    );
+    assert!(live.prompt_id() > first);
+    assert_eq!(fixture.sink.turns().len(), 1, "the second turn is running");
+}
+
+#[test]
+fn the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    let turns = [
+        result(0, json!({"stopReason": "cancelled"})),
+        result(0, json!({"stopReason": "max_tokens"})),
+        result(0, json!({})),
+        failure(0, -32603, "Internal error: model unavailable"),
+    ];
+
+    for mut response in turns {
+        live.session.send("work", &cid()).unwrap();
+        response["id"] = live.prompt_id().into();
+        live.reply(response);
+    }
+
+    let failed = |kind, message: &str| TurnOutcome::Failed {
+        cause: TurnFailure {
+            kind,
+            message: message.to_owned(),
+        },
+    };
+    assert_eq!(
+        fixture.sink.turns(),
+        [
+            failed(TurnFailureKind::Interrupted, "The turn was interrupted"),
+            failed(
+                TurnFailureKind::RuntimeError,
+                "OpenCode stopped the turn: max_tokens"
+            ),
+            failed(
+                TurnFailureKind::RuntimeError,
+                "OpenCode stopped the turn: unknown"
+            ),
+            failed(
+                TurnFailureKind::RuntimeError,
+                "Internal error: model unavailable"
+            ),
+        ]
+    );
+    assert_eq!(
+        fixture.sink.stdout(),
+        ["Turn failed: Internal error: model unavailable"]
+    );
+}
+
+#[test]
+fn an_input_during_a_turn_is_refused_until_the_turn_ends() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("first", &cid()).unwrap();
+
+    let refused = live.session.send("second", &cid()).unwrap_err();
+
+    assert_eq!(refused.code(), "runtime.turn_in_progress");
+    assert_eq!(live.stdin().len(), 3, "the second input was not written");
+    live.end_turn();
+    live.session.send("second", &cid()).unwrap();
+    assert_eq!(live.stdin().len(), 4);
+}
+
+#[test]
+fn an_input_that_cannot_be_written_starts_no_turn() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    *lock(&live.process.ended) = Some(ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    });
+
+    let failed = live.session.send("lost", &cid()).unwrap_err();
+    assert_eq!(failed.code(), "process.write_failed");
+
+    *lock(&live.process.ended) = None;
+    live.session
+        .send("retry", &cid())
+        .expect("the failed input left no turn behind");
+}
+
+#[test]
+fn an_input_before_the_session_is_ready_is_refused() {
+    let fixture = Fixture::new();
+    let live = fixture.live(&[]);
+
+    let error = live.session.send("too early", &cid()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.send_failed");
+    assert_eq!(live.stdin().len(), 1);
+}
+
+/// The next input can be sent from the subscriber of the turn's end.
+#[test]
+fn the_turn_is_released_before_its_end_is_reported() {
+    struct Chaining {
+        session: OnceLock<Arc<dyn RuntimeSession>>,
+        sent: Mutex<Vec<Result<(), &'static str>>>,
+    }
+    impl RuntimeEventSink for Chaining {
+        fn on_event(&self, event: RuntimeEvent) {
+            if matches!(event, RuntimeEvent::TurnEnded(_)) {
+                let sent = self.session.get().unwrap().send("next", &cid());
+                lock(&self.sent).push(sent.map_err(|error| error.code()));
+            }
+        }
+    }
+    let fixture = Fixture::new();
+    let sink = Arc::new(Chaining {
+        session: OnceLock::new(),
+        sent: Mutex::new(Vec::new()),
+    });
+    let session: Arc<dyn RuntimeSession> = Arc::from(
+        fixture
+            .runtime
+            .start(fixture.request(&[]), sink.clone(), &cid())
+            .unwrap(),
+    );
+    assert!(sink.session.set(session.clone()).is_ok());
+    let (observer, process) = fixture.processes.only();
+    let live = Live {
+        session: Box::new(Forward(session)),
+        observer,
+        process,
+    };
+    live.reply(result(1, json!({"protocolVersion": 1})));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+    live.session.send("first", &cid()).unwrap();
+
+    live.end_turn();
+
+    assert_eq!(*lock(&sink.sent), [Ok(())]);
+    assert_eq!(live.stdin().len(), 4);
+}
+
+/// A session behind an `Arc`, for the test that needs to share it.
+struct Forward(Arc<dyn RuntimeSession>);
+
+impl RuntimeSession for Forward {
+    fn process_id(&self) -> Option<ProcessId> {
+        self.0.process_id()
+    }
+
+    fn wait_ready(&self, timeout: Duration, cid: &CorrelationId) -> Result<(), CortexError> {
+        self.0.wait_ready(timeout, cid)
+    }
+
+    fn send(&self, input: &str, cid: &CorrelationId) -> Result<(), CortexError> {
+        self.0.send(input, cid)
+    }
+
+    fn stop(&self, cid: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.0.stop(cid)
+    }
+}
+
+#[test]
+fn what_is_not_the_answer_of_the_opened_session_is_not_output() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("hi", &cid()).unwrap();
+
+    live.reply(chunk("ses_other", "from a child session\n"));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "title": "write"}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}}),
+    ));
+    live.reply(json!({"jsonrpc": "2.0", "method": "some/notification", "params": {}}));
+    live.reply(result(99, json!({"stopReason": "end_turn"})));
+    live.observer.on_output(OutputStream::Stdout, "");
+    live.observer.on_output(OutputStream::Stdout, "plain text");
+    live.observer.on_output(OutputStream::Stdout, "42");
+    live.observer.on_output(OutputStream::Stderr, "a warning");
+
+    assert_eq!(
+        fixture.sink.output(),
+        [
+            (OutputStream::Stdout, "plain text".to_owned()),
+            (OutputStream::Stdout, "42".to_owned()),
+            (OutputStream::Stderr, "a warning".to_owned()),
+        ]
+    );
+    assert!(fixture.sink.turns().is_empty());
+}
+
+// ---- Interrupt ----
+
+#[test]
+fn interrupt_does_nothing_without_a_running_prompt() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    live.session.interrupt(&cid()).unwrap();
+
+    assert_eq!(live.stdin().len(), 2, "nothing was written");
+}
+
+#[test]
+fn interrupt_cancels_the_prompt_and_the_turn_ends_when_the_cli_says_so() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("long work", &cid()).unwrap();
+    live.text("partial");
+
+    live.session.interrupt(&cid()).unwrap();
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": SESSION}}),
+        "a notification: it has no id"
+    );
+    assert!(fixture.sink.turns().is_empty(), "the CLI reports the end");
+    live.reply(result(live.prompt_id(), json!({"stopReason": "cancelled"})));
+    assert!(matches!(
+        fixture.sink.turns().as_slice(),
+        [TurnOutcome::Failed { cause }] if cause.kind == TurnFailureKind::Interrupted
+    ));
+    assert_eq!(fixture.sink.stdout(), ["partial"]);
+    live.session.send("next", &cid()).unwrap();
+}
+
+#[test]
+fn interrupt_after_the_session_ended_or_with_a_closed_pipe_is_a_structured_error() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("work", &cid()).unwrap();
+    *lock(&live.process.ended) = Some(ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    });
+
+    let unwritten = live.session.interrupt(&cid()).unwrap_err();
+    assert_eq!(unwritten.code(), "runtime.interrupt_failed");
+
+    live.observer.on_exit(&ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    });
+    let ended = live.session.interrupt(&cid()).unwrap_err();
+    assert_eq!(ended.code(), "runtime.interrupt_failed");
+    assert!(ended.message().contains("ended"));
+}
+
+// ---- Permissions and other requests of the CLI ----
+
+#[test]
+fn a_permission_request_is_rejected_at_once_and_the_user_is_told() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("make a file", &cid()).unwrap();
+
+    live.reply(permission_request(json!(0), all_options()));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+    );
+    assert_eq!(
+        fixture.sink.stdout(),
+        ["Denied edit: C:\\project\\hello.txt"]
+    );
+    live.end_turn();
+    assert!(matches!(
+        fixture.sink.turns().as_slice(),
+        [TurnOutcome::Completed { .. }]
+    ));
+}
+
+#[test]
+fn the_id_of_a_request_is_answered_as_it_came_and_reject_always_is_the_fallback() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    live.reply(permission_request(
+        json!("perm-7"),
+        json!([
+            {"optionId": "once", "kind": "allow_once", "name": "Allow"},
+            {"optionId": "never", "kind": "reject_always", "name": "Never"},
+        ]),
+    ));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": "perm-7", "result": {"outcome": {"outcome": "selected", "optionId": "never"}}})
+    );
+}
+
+#[test]
+fn without_a_reject_option_the_outcome_is_cancelled() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    live.reply(permission_request(
+        json!(3),
+        json!([{"optionId": "once", "kind": "allow_once", "name": "Allow"}]),
+    ));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": 3, "result": {"outcome": {"outcome": "cancelled"}}})
+    );
+    assert_eq!(fixture.sink.stdout().len(), 1, "it was denied all the same");
+}
+
+#[test]
+fn a_permission_request_after_an_interrupt_is_cancelled_without_a_denial() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("work", &cid()).unwrap();
+    live.session.interrupt(&cid()).unwrap();
+
+    live.reply(permission_request(json!(1), all_options()));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}})
+    );
+    assert!(fixture.sink.stdout().is_empty());
+}
+
+#[test]
+fn any_other_request_of_the_cli_is_not_supported() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    for (id, method) in [
+        (5, "fs/read_text_file"),
+        (6, "terminal/create"),
+        (7, "x/unknown"),
+    ] {
+        live.reply(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"path": "a"}}));
+
+        assert_eq!(
+            live.stdin().last().unwrap(),
+            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not supported"}})
+        );
+    }
+    assert!(fixture.sink.output().is_empty());
+}
+
+// ---- End of the session ----
+
+#[test]
+fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    let exit = live.session.stop(&cid()).unwrap();
+
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
+    assert_eq!(*lock(&live.process.stops), [STOP_GRACE]);
+    assert_eq!(live.session.process_id().unwrap().as_str(), "process-1");
+}
+
+#[test]
+fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("work", &cid()).unwrap();
+    live.text("done th");
+    let exit = ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    };
+
+    live.observer.on_exit(&exit);
+
+    let events = fixture.sink.events();
+    assert_eq!(
+        events,
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "done th".to_owned(),
+            },
+            RuntimeEvent::Exited(Some(exit)),
+        ],
+        "no TurnEnded: the end of the session says it"
+    );
+    assert_eq!(
+        live.session.send("late", &cid()).unwrap_err().code(),
+        "runtime.send_failed"
+    );
+    live.reply(result(live.prompt_id(), json!({"stopReason": "end_turn"})));
+    assert_eq!(fixture.sink.events().len(), 2, "nothing follows the exit");
+}
+
+// ---- Protocol translation ----
+
+#[test]
+fn parse_tells_responses_updates_requests_and_noise_apart() {
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        Incoming::Response {
+            id: 3,
+            outcome: Ok(json!({"stopReason": "end_turn"})),
+        }
+    );
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"boom"}}"#),
+        Incoming::Response {
+            id: 4,
+            outcome: Err(RpcError {
+                code: -32603,
+                message: "boom".to_owned(),
+            }),
+        }
+    );
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","id":4,"error":{}}"#),
+        Incoming::Response {
+            id: 4,
+            outcome: Err(RpcError {
+                code: 0,
+                message: "no reason given".to_owned(),
+            }),
+        }
+    );
+    assert_eq!(
+        parse(&chunk("s", "hi").to_string()),
+        Incoming::AgentText {
+            session_id: Some("s".to_owned()),
+            text: "hi".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","id":"x","method":"fs/read_text_file","params":{"a":1}}"#),
+        Incoming::AgentRequest {
+            id: json!("x"),
+            method: "fs/read_text_file".to_owned(),
+            params: json!({"a": 1}),
+        }
+    );
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","method":"other"}"#),
+        Incoming::Nothing
+    );
+    assert_eq!(
+        parse(r#"{"jsonrpc":"2.0","id":"s","result":{}}"#),
+        Incoming::Nothing
+    );
+    assert_eq!(parse("  "), Incoming::Nothing);
+    assert_eq!(parse("not json"), Incoming::Unparsed);
+    assert_eq!(parse("[1]"), Incoming::Unparsed);
+    assert_eq!(parse(r#"{"hello":1}"#), Incoming::Unparsed);
+}
+
+#[test]
+fn take_lines_keeps_the_unfinished_rest() {
+    let mut buffer = String::new();
+
+    assert_eq!(take_lines(&mut buffer, "a"), Vec::<String>::new());
+    assert_eq!(take_lines(&mut buffer, "b\nc\r"), ["ab"]);
+    assert_eq!(take_lines(&mut buffer, "\n\n\nd"), ["c", "", ""]);
+    assert_eq!(buffer, "d");
+    assert_eq!(take_lines(&mut buffer, "\n"), ["d"]);
+    assert_eq!(buffer, "");
+}
+
+#[test]
+fn the_denial_line_names_what_was_asked() {
+    let line = |tool_call| denied_line(&tool_call);
+
+    assert_eq!(
+        line(json!({"kind": "execute", "title": "rm -rf x"})),
+        "Denied execute: rm -rf x"
+    );
+    assert_eq!(line(json!({"title": "write"})), "Denied: write");
+    assert_eq!(line(json!({"kind": "fetch"})), "Denied fetch");
+    assert_eq!(line(json!({})), "Denied: a request for approval");
+}
+
+// ---- The contract suite ----
+
+/// A Process Manager double that behaves like OpenCode where the contract
+/// looks: it answers the handshake, ends a prompt as the harness scripts it,
+/// answers a cancel, ends its process when asked and reports every exit to the
+/// observer before `stop` returns.
+#[derive(Default)]
+struct ScriptedProcesses {
+    launched: Mutex<Vec<Arc<ScriptedProcess>>>,
+    owners: Mutex<Vec<ProcessOwner>>,
+    /// How prompts end, for the processes launched and the ones to come.
+    script: Arc<Mutex<Option<TurnScript>>>,
+    /// Processes launched from now on end at once, like a bad flag.
+    dies_at_launch: AtomicBool,
+}
+
+struct ScriptedProcess {
+    observer: Arc<dyn ProcessObserver>,
+    exit: Mutex<Option<ProcessExit>>,
+    script: Arc<Mutex<Option<TurnScript>>>,
+    /// The prompt that runs until it is cancelled.
+    held: Mutex<Option<u64>>,
+    /// The `(name, value)` variables it was launched with.
+    environment: Vec<(String, String)>,
+}
+
+impl ScriptedProcess {
+    /// Ends the process once and reports it; later calls return that exit.
+    fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit {
+        let exit = {
+            let mut exit = lock(&self.exit);
+            if let Some(exit) = *exit {
+                return exit;
+            }
+            let ended = ProcessExit {
+                state,
+                exit_code: Some(exit_code),
+            };
+            *exit = Some(ended);
+            ended
+        };
+        self.observer.on_exit(&exit);
+        exit
+    }
+
+    fn is_alive(&self) -> bool {
+        lock(&self.exit).is_none()
+    }
+
+    fn say(&self, message: &Value) {
+        self.observer
+            .on_output(OutputStream::Stdout, &message.to_string());
+    }
+}
+
+impl ProcessPort for ScriptedProcesses {
+    fn spawn(
+        &self,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        let environment = spec
+            .environment
+            .iter()
+            .map(|var| (var.name.clone(), var.value.expose().to_owned()))
+            .collect();
+        let process = Arc::new(ScriptedProcess {
+            observer,
+            exit: Mutex::new(None),
+            script: self.script.clone(),
+            held: Mutex::new(None),
+            environment,
+        });
+        lock(&self.owners).push(spec.owner);
+        if self.dies_at_launch.load(Ordering::SeqCst) {
+            process
+                .observer
+                .on_output(OutputStream::Stderr, "error: unknown option");
+            process.end(ProcessState::Crashed, 1);
+        }
+        lock(&self.launched).push(process.clone());
+        Ok(Box::new(ScriptedHandle {
+            process_id: ProcessId::from_string("scripted-process"),
+            process,
+        }))
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        Vec::new()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        Ok(OrphanReconciliation::default())
+    }
+}
+
+struct ScriptedHandle {
+    process_id: ProcessId,
+    process: Arc<ScriptedProcess>,
+}
+
+impl ProcessHandle for ScriptedHandle {
+    fn process_id(&self) -> &ProcessId {
+        &self.process_id
+    }
+
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if !self.process.is_alive() {
+            return Err(CortexError::new(
+                "process.write_failed",
+                ErrorCategory::Integration,
+                "The pipe is closed",
+                correlation_id,
+            ));
+        }
+        let message: Value = serde_json::from_slice(data).expect("the adapter writes JSON lines");
+        let id = message["id"].as_u64().unwrap_or_default();
+        let process = &self.process;
+        match message["method"].as_str() {
+            Some("initialize") => process.say(&result(
+                id,
+                json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "9.9.9"}}),
+            )),
+            Some("session/new") => process.say(&result(id, json!({"sessionId": "ses_contract"}))),
+            Some("session/set_config_option") => {
+                process.say(&result(id, json!({"configOptions": []})));
+            }
+            Some("session/prompt") => {
+                let script = lock(&process.script).unwrap_or(TurnScript::Complete);
+                match script {
+                    TurnScript::Complete => {
+                        process.say(&chunk("ses_contract", "Hello\nwor"));
+                        process.say(&chunk("ses_contract", "ld"));
+                        process.say(&result(id, json!({"stopReason": "end_turn"})));
+                    }
+                    TurnScript::Fail => {
+                        process.say(&failure(id, -32603, "Internal error: scripted failure"));
+                    }
+                    TurnScript::Hold => *lock(&process.held) = Some(id),
+                }
+            }
+            Some("session/cancel") => {
+                let held = lock(&process.held).take();
+                if let Some(id) = held {
+                    process.say(&result(id, json!({"stopReason": "cancelled"})));
+                }
+            }
+            other => panic!("the adapter wrote an unexpected message: {other:?}"),
+        }
+        Ok(())
+    }
+
+    fn resize_terminal(
+        &self,
+        _size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Err(CortexError::new(
+            "process.not_a_terminal",
+            ErrorCategory::Internal,
+            "Not a terminal",
+            correlation_id,
+        ))
+    }
+
+    fn stop(
+        &self,
+        _grace: Duration,
+        _correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError> {
+        Ok(self.process.end(ProcessState::Exited, 0))
+    }
+}
+
+/// The adapter over the scripted Process Manager, for the contract suite.
+struct OpenCodeHarness {
+    runtime: OpenCodeRuntime,
+    processes: Arc<ScriptedProcesses>,
+    /// Holds the fake executable and serves as the project directory.
+    dir: tempfile::TempDir,
+}
+
+impl OpenCodeHarness {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("Open Code ")
+            .tempdir()
+            .unwrap();
+        let executable = dir.path().join(EXECUTABLE);
+        fs::write(&executable, b"").unwrap();
+        let processes = Arc::new(ScriptedProcesses::default());
+        Self {
+            runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
+            processes,
+            dir,
+        }
+    }
+}
+
+impl RuntimeContractHarness for OpenCodeHarness {
+    fn runtime(&self) -> &dyn AgentRuntime {
+        &self.runtime
+    }
+
+    fn start_request(
+        &self,
+        session_id: SessionId,
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            session_id,
+            agent_id: AgentId::from_string("agent-1"),
+            working_dir: self.dir.path().to_path_buf(),
+            config: AgentConfig::default(),
+            interaction,
+            terminal_size: TerminalSize::default(),
+            environment: Vec::new(),
+        }
+    }
+
+    fn launched_environment(&self) -> Option<Vec<(String, String)>> {
+        let launched = lock(&self.processes.launched);
+        Some(launched.last()?.environment.clone())
+    }
+
+    fn launched_owners(&self) -> Option<Vec<ProcessOwner>> {
+        Some(lock(&self.processes.owners).clone())
+    }
+
+    fn live_processes(&self) -> usize {
+        lock(&self.processes.launched)
+            .iter()
+            .filter(|process| process.is_alive())
+            .count()
+    }
+
+    fn fail_next_start(&self) {
+        self.processes.dies_at_launch.store(true, Ordering::SeqCst);
+    }
+
+    fn crash_latest_session(&self) {
+        let launched = lock(&self.processes.launched);
+        launched
+            .last()
+            .expect("a session was started")
+            .end(ProcessState::Crashed, 1);
+    }
+
+    fn set_turns(&self, script: TurnScript) {
+        *lock(&self.processes.script) = Some(script);
+    }
+
+    fn without_executable(&self) -> Option<Box<dyn AgentRuntime>> {
+        Some(Box::new(OpenCodeRuntime::new(
+            self.processes.clone(),
+            Some(self.dir.path().join("missing").join(EXECUTABLE)),
+        )))
+    }
+}
+
+#[test]
+fn the_adapter_satisfies_the_runtime_contract() {
+    runtime_contract::run(OpenCodeHarness::new);
+}
+
+#[test]
+fn the_adapter_declares_only_what_the_integration_provides() {
+    let fixture = Fixture::new();
+
+    let capabilities = fixture.runtime.capabilities();
+
+    assert_eq!(
+        capabilities.declared(),
+        ["interrupt", "streaming", "turn_completion"]
+    );
+    assert_eq!(
+        capabilities.process_strategy,
+        cortex_domain::runtime::ProcessStrategy::Persistent
+    );
+    let models = fixture.runtime.models();
+    assert!(models.selectable);
+    assert!(models.hint.unwrap().contains("opencode/big-pickle"));
+    let identity = fixture.runtime.identity();
+    assert_eq!(identity.display_name, "OpenCode");
+    assert_eq!(identity.adapter_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(fixture.runtime.contract_version(), RUNTIME_CONTRACT_VERSION);
+}
+
+/// A permission request whose line was cut (the Process Manager keeps the
+/// start of a very long line) is still refused, so the turn goes on.
+#[test]
+fn a_truncated_permission_request_is_still_answered_with_a_refusal() {
+    let cut = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{{\"toolCall\":{{\"rawInput\":{{\"content\":\"{}",
+        "x".repeat(4096)
+    );
+
+    let Incoming::AgentRequest { id, method, params } = parse(&cut) else {
+        panic!("a cut request is still a request");
+    };
+    let (answer, denied) = answer_request(&id, &method, &params, false);
+
+    assert_eq!(id, json!(7));
+    assert_eq!(method, "session/request_permission");
+    assert_eq!(
+        answer,
+        json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "cancelled"}}})
+    );
+    assert_eq!(denied.as_deref(), Some("Denied: a request for approval"));
+    let other = "{\"jsonrpc\":\"2.0\",\"id\":\"r-1\",\"method\":\"fs/write_text_file\",\"params\":{\"content\":\"xx";
+    let Incoming::AgentRequest { id, method, .. } = parse(other) else {
+        panic!("a cut request is still a request");
+    };
+    assert_eq!((id, method.as_str()), (json!("r-1"), "fs/write_text_file"));
+    assert!(matches!(
+        parse("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"x"),
+        Incoming::Unparsed
+    ));
+    assert!(matches!(parse("not json at all"), Incoming::Unparsed));
+}

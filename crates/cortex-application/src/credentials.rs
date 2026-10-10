@@ -406,6 +406,7 @@ mod tests {
             AgentState::Ready
         );
         assert!(fixture.api.agent_events_as(&caller, None).is_ok());
+        assert!(fixture.api.list_runtimes_as(&caller).is_ok());
 
         let denied = [
             (
@@ -426,6 +427,10 @@ mod tests {
             (
                 "stop_agent",
                 fixture.api.stop_agent_as(&caller, id).map(drop),
+            ),
+            (
+                "interrupt_agent",
+                fixture.api.interrupt_agent_as(&caller, id).map(drop),
             ),
         ];
 
@@ -543,6 +548,8 @@ mod tests {
                 AgentChange::StateChanged { to, .. } => to.as_str(),
                 AgentChange::Created => "created",
                 AgentChange::Removed => "removed",
+                AgentChange::TurnCompleted { .. } => "turn completed",
+                AgentChange::TurnFailed { .. } => "turn failed",
             })
             .collect();
         assert_eq!(

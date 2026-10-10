@@ -66,6 +66,8 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 const TREE_EMPTY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often `stop` tries again to close a stdin that a writer is using.
 const STDIN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+/// How long `close_stdin` waits for a writer that is using the pipe.
+const CLOSE_STDIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct LocalProcesses {
     events: Arc<dyn EventBusPort>,
@@ -443,16 +445,21 @@ impl Shared {
 
     /// Closing stdin is the cooperative stop request. A writer may hold the
     /// pipe for a moment, or for good if the process stopped reading; then
-    /// only the forced end applies.
-    fn close_stdin(&self, deadline: Instant) {
+    /// only the forced end applies. `false` when the pipe could not be closed
+    /// before `deadline`; a process that ended meanwhile has nothing left to
+    /// close.
+    fn close_stdin(&self, deadline: Instant) -> bool {
         loop {
             if let Ok(mut stdin) = self.stdin.try_lock() {
                 stdin.take();
-                return;
+                return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || self.wait_exit(left.min(STDIN_RETRY_INTERVAL)).is_some() {
-                return;
+            if left.is_zero() {
+                return false;
+            }
+            if self.wait_exit(left.min(STDIN_RETRY_INTERVAL)).is_some() {
+                return true;
             }
         }
     }
@@ -464,7 +471,8 @@ impl Shared {
     /// period still bounds the stop. The output keeps being read meanwhile.
     fn request_exit(self: &Arc<Self>, deadline: Instant) {
         if self.console.is_none() {
-            return self.close_stdin(deadline);
+            self.close_stdin(deadline);
+            return;
         }
         let process = Arc::clone(self);
         // A thread that cannot start leaves the forced end to the stop.
@@ -510,6 +518,34 @@ impl ProcessHandle for LocalProcess {
             .with_remediation("The process has probably ended; check the agent's state.")
             .with_cause(error)
         })
+    }
+
+    fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let process = &self.0;
+        if process.console.is_some() {
+            return Err(CortexError::new(
+                "process.stdin_not_closable",
+                ErrorCategory::Internal,
+                format!(
+                    "Process {} (pid {}) runs in a pseudoconsole: it has no stdin to close",
+                    process.process_id, process.pid
+                ),
+                correlation_id,
+            ));
+        }
+        if process.close_stdin(Instant::now() + CLOSE_STDIN_TIMEOUT) {
+            return Ok(());
+        }
+        Err(CortexError::new(
+            "process.stdin_not_closable",
+            ErrorCategory::Integration,
+            format!(
+                "Could not close the stdin of process {} (pid {}): a write to it is stuck",
+                process.process_id, process.pid
+            ),
+            correlation_id,
+        )
+        .with_remediation("The process stopped reading its input; stop it instead."))
     }
 
     fn resize_terminal(

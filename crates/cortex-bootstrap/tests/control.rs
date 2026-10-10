@@ -13,7 +13,8 @@ use cortex_bootstrap::{BootOptions, RunningCore, start_with};
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::{CorrelationId, RuntimeId};
 use cortex_domain::runtime::{
-    AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeEventSink, RuntimeSession, RuntimeStartRequest,
+    AgentRuntime, HealthReport, RUNTIME_CONTRACT_VERSION, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest,
 };
 use cortex_domain::testing::FakeRuntime;
 use serde_json::{Value, json};
@@ -280,6 +281,14 @@ impl AgentRuntime for FromTheFuture {
         RUNTIME_CONTRACT_VERSION + 1
     }
 
+    fn identity(&self) -> RuntimeIdentity {
+        self.0.identity()
+    }
+
+    fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+        self.0.health(correlation_id)
+    }
+
     fn start(
         &self,
         request: RuntimeStartRequest,
@@ -386,6 +395,21 @@ mod real_processes {
             RUNTIME_CONTRACT_VERSION
         }
 
+        fn identity(&self) -> RuntimeIdentity {
+            RuntimeIdentity {
+                runtime_id: self.runtime_id.clone(),
+                display_name: self.runtime_id.to_string(),
+                adapter_version: "test".to_owned(),
+                cli_version: None,
+            }
+        }
+
+        fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+            Ok(HealthReport {
+                detail: "cmd.exe".to_owned(),
+            })
+        }
+
         fn start(
             &self,
             request: RuntimeStartRequest,
@@ -424,15 +448,15 @@ mod real_processes {
         fn on_terminal_output(&self, _bytes: &[u8]) {}
 
         fn on_exit(&self, exit: &ProcessExit) {
-            self.0.on_event(RuntimeEvent::Exited(*exit));
+            self.0.on_event(RuntimeEvent::Exited(Some(*exit)));
         }
     }
 
     struct PingSession(Box<dyn ProcessHandle>);
 
     impl RuntimeSession for PingSession {
-        fn process_id(&self) -> &ProcessId {
-            self.0.process_id()
+        fn process_id(&self) -> Option<ProcessId> {
+            Some(self.0.process_id().clone())
         }
 
         fn wait_ready(
@@ -447,8 +471,8 @@ mod real_processes {
             self.0.write_stdin(input.as_bytes(), correlation_id)
         }
 
-        fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
-            self.0.stop(GRACE, correlation_id)
+        fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+            self.0.stop(GRACE, correlation_id).map(Some)
         }
     }
 
@@ -552,9 +576,25 @@ mod real_processes {
             RUNTIME_CONTRACT_VERSION
         }
 
+        fn identity(&self) -> RuntimeIdentity {
+            RuntimeIdentity {
+                runtime_id: self.runtime_id.clone(),
+                display_name: self.runtime_id.to_string(),
+                adapter_version: "test".to_owned(),
+                cli_version: None,
+            }
+        }
+
+        fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+            Ok(HealthReport {
+                detail: "cmd.exe".to_owned(),
+            })
+        }
+
         fn capabilities(&self) -> RuntimeCapabilities {
             RuntimeCapabilities {
                 interactive_terminal: true,
+                ..RuntimeCapabilities::default()
             }
         }
 
@@ -612,7 +652,7 @@ mod real_processes {
         }
 
         fn on_exit(&self, exit: &ProcessExit) {
-            self.events.on_event(RuntimeEvent::Exited(*exit));
+            self.events.on_event(RuntimeEvent::Exited(Some(*exit)));
         }
     }
 
@@ -622,8 +662,8 @@ mod real_processes {
     }
 
     impl RuntimeSession for ConsoleSession {
-        fn process_id(&self) -> &ProcessId {
-            self.process.process_id()
+        fn process_id(&self) -> Option<ProcessId> {
+            Some(self.process.process_id().clone())
         }
 
         fn wait_ready(
@@ -656,8 +696,8 @@ mod real_processes {
             Some(self)
         }
 
-        fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
-            self.process.stop(GRACE, correlation_id)
+        fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+            self.process.stop(GRACE, correlation_id).map(Some)
         }
     }
 

@@ -499,7 +499,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
   - Não há tool de leitura da saída do Agent: a resposta a `send_message` só aparece na UI.
   - O Claude Code só aplica `permissions.allow` do projeto em pasta confiada.
 
-## [ ] Sessão 7 — Runtime adapters
+## [x] Sessão 7 — Runtime adapters
 
 **Plan:** §10, §11, §23 (declarada), §47.7 · **Depende de:** S4, S5 · **Paralela com:** S6, S10
 
@@ -510,27 +510,60 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 **Componentes afetados:** `AgentRuntime` v1, adapters, registry de runtimes, capability discovery, saúde, normalização de eventos.
 
 **Tarefas**
-- [ ] 7.1 Evoluir `AgentRuntime` (da S5) para **v1**: `identity`, `capabilities`, `models`, `start` (e `attach` quando houver sessões existentes), `send`, `stop`, `interrupt?`, `health`, eventos normalizados, resultado padronizado de erro e exit; `contract_version`; operação não suportada = `Unsupported` explícito.
+- [x] 7.1 Evoluir `AgentRuntime` (da S5) para **v1**: `identity`, `capabilities`, `models`, `start` (e `attach` quando houver sessões existentes), `send`, `stop`, `interrupt?`, `health`, eventos normalizados, resultado padronizado de erro e exit; `contract_version`; operação não suportada = `Unsupported` explícito.
   - Teste: suite de contrato comum executada contra o adapter falso e contra cada adapter real.
-- [ ] 7.2 Evento de conclusão normalizado: o adapter emite `RuntimeEvent{completed|failed, result?, cause?}` ao fim de um turno/trabalho (base para a conclusão de Tasks na S8); CLIs sem sinal de conclusão declaram a limitação na capability.
+- [x] 7.2 Evento de conclusão normalizado: o adapter emite `RuntimeEvent{completed|failed, result?, cause?}` ao fim de um turno/trabalho (base para a conclusão de Tasks na S8); CLIs sem sinal de conclusão declaram a limitação na capability.
   - Teste: adapter falso emite os dois desfechos; o Core os recebe sem conhecer o CLI.
-- [ ] 7.3 Adapters reais de **Claude Code** e **Codex** (se instalados) e **OpenCode** opcional (ausente não é erro). Adapters só traduzem argumentos, transporte e saída; nenhuma lógica de scheduler/policy.
+- [x] 7.3 Adapters reais de **Claude Code** e **Codex** (se instalados) e **OpenCode** opcional (ausente não é erro). Adapters só traduzem argumentos, transporte e saída; nenhuma lógica de scheduler/policy.
   - Teste: integração real por adapter quando o CLI existe; sem o CLI, o teste é marcado como ignorado com motivo.
-- [ ] 7.4 Estratégia de processo declarada pelo adapter (`persistent` ou `per_turn`): em `per_turn` uma Session pode usar vários Processes em sequência, cada um com o mesmo owner (a Session).
+- [x] 7.4 Estratégia de processo declarada pelo adapter (`persistent` ou `per_turn`): em `per_turn` uma Session pode usar vários Processes em sequência, cada um com o mesmo owner (a Session).
   - Teste: Session em `per_turn` roda 2 turnos sem Process remanescente entre eles.
-- [ ] 7.5 **Capability discovery** (estado `declared`): capacidades que o adapter diz suportar (`interactive_input`, `interrupt`, `streaming`, `git`, `file_edit`, `resume`…) e `health` com timeout que **não bloqueia** o Core; mudança publica `runtime.health_changed`.
+- [x] 7.5 **Capability discovery** (estado `declared`): capacidades que o adapter diz suportar (`interactive_input`, `interrupt`, `streaming`, `git`, `file_edit`, `resume`…) e `health` com timeout que **não bloqueia** o Core; mudança publica `runtime.health_changed`.
   - Teste: health lento não trava a UI; CLI ausente retorna `unavailable` com remediação.
-- [ ] 7.6 Registry de runtimes (`RuntimeRegistry`) usado por `CreateAgent` para validar `runtime_id` (evolução da `RuntimeRegistryPort` criada na S3, sem segundo mecanismo).
+- [x] 7.6 Registry de runtimes (`RuntimeRegistry`) usado por `CreateAgent` para validar `runtime_id` (evolução da `RuntimeRegistryPort` criada na S3, sem segundo mecanismo).
   - Teste: runtime desconhecido rejeitado; adapter ausente não impede a inicialização do Cortex.
-- [ ] 7.7 Verificação automatizada de que **nenhum** código fora de adapters contém strings/flags de CLI específicas.
+- [x] 7.7 Verificação automatizada de que **nenhum** código fora de adapters contém strings/flags de CLI específicas.
 
 **Validação:** criar Agents de dois runtimes diferentes (se disponíveis) e executar o mesmo roteiro start → send → saída → stop por ambos.
 
 **Critérios de conclusão**
-- [ ] Core não testa strings de CLI; um novo adapter entra implementando o contrato e passando a suite.
-- [ ] Capabilities refletem suporte declarado; `Unsupported` explícito; ausência de um CLI não é fatal.
+- [x] Core não testa strings de CLI; um novo adapter entra implementando o contrato e passando a suite.
+- [x] Capabilities refletem suporte declarado; `Unsupported` explícito; ausência de um CLI não é fatal.
 
 **Fora do escopo:** `pause/resume/logs/models` completos e capability `confirmed` (S18/S22), session binding com Execution (S18/S19), routing, custo.
+
+**Registro de implementação (ADR 0009; decisões confirmadas com o usuário, 2026-10-09):**
+
+- **Decisões.**
+  - Adapters: Claude Code (persistente, evoluído), **Codex `per_turn`** (`exec --json` + `resume <thread_id>`) e **OpenCode persistente via ACP** (`opencode acp`), escolhidos depois de sondar os três CLIs instalados.
+  - **Contrato v2**, porque `per_turn` muda operações obrigatórias (`process_id`, `stop` e `Exited` passam a admitir "sem processo"). O adapter do Claude Code e o fake foram migrados; o resto é aditivo.
+  - Sem UI nova: os outros runtimes são criados pelo MCP, e a UI só passa a mostrar nome e dica de modelo vindos do Core.
+  - Tool `interrupt_agent` (classe `control`).
+- **Contrato (7.1).**
+  - Acréscimos: `identity`, `models` (só declaração), `health` (sem processo), `interrupt` (padrão `runtime.capability_missing`), capabilities `declared` (`interactive_terminal`, `interactive_input`, `interrupt`, `streaming`, `turn_completion`) e `process_strategy`.
+  - `stop → Option<ProcessExit>` e `Exited(Option)` = "a Session acabou".
+  - Erros padronizados: `runtime.capability_missing`, `runtime.turn_in_progress`, `runtime.interrupt_failed`.
+  - A suite `testing::runtime_contract` evoluiu por grupo de capability e roda contra o fake (persistente, terminal, com turnos, `per_turn`) e os três adapters.
+- **Conclusão (7.2):** `TurnEnded{Completed{result?} | Failed{cause}}` → `session.turn_completed` / `session.turn_failed`, só da Session atual `ACTIVE`, também no `poll_agent_events` do MCP. Nada de `BUSY`, Task ou Execution.
+- **Processo (7.4):** os turnos `per_turn` são lançados pelo `ProcessPort` com o owner da Session, dentro da reserva de slot dela, em `processes.json`, e nenhum sobra entre turnos. `ProcessHandle::close_stdin` é aditivo na porta.
+- **Health (7.5):** check em thread própria, limitado a 5 s, fora de locks e de casos de uso de escrita. Roda no boot e quando a listagem está velha (> 60 s); `runtime.health_changed` na mudança; CLI ausente → `unavailable` com remediação. `list_runtimes` existe no Core, no MCP e no desktop.
+- **Registry (7.6):** `RuntimeRegistryPort::runtimes()`, sem segundo mecanismo. Os três adapters são sempre registrados e um CLI ausente não impede o boot.
+- **7.7:** `architecture.rs` falha com executável, flag, mensagem de protocolo ou variável de CLI fora dos crates `cortex-runtime-*`. O `runtime_id` como dado é permitido e os testes ficam fora do escopo; um teste prova que a varredura detecta.
+- **Revisão crítica.**
+  - Concorrência: 3 achados corrigidos com teste (ordem `TurnEnded`/`Exited` no `stop` do Codex; ordem prompt/cancel no OpenCode; pedido de permissão truncado no OpenCode).
+  - Arquitetura: itens 1 a 9 limpos; 3 achados corrigidos (`kind` do MCP para `runtime.turn_in_progress`, lista da 7.7 ampliada, remediação do Codex por causa).
+- **Validação.**
+  - Rust 503 testes (7 ignorados, CLIs reais), desktop 22, Vitest 243; fmt/clippy limpos. Testes reais opt-in de Claude Code, Codex e OpenCode passando.
+  - E2E na app real pela via MCP: Claude Code 2.1.296 17/17, Codex 0.162.1 20/20 (`per_turn` sem processo entre turnos, interrupt real, `resume`) e OpenCode 1.18.33 com modelo gratuito: criar → start → send → saída → interrupt → turno seguinte → stop.
+  - Regressão V1.0 na janela real 10/10: estruturado pelo diálogo e console; terminal com a TUI real no card.
+  - Claude Code como cliente MCP real listando os runtimes.
+  - Fechamento com código 0, sem órfãos, `processes.json` vazio e nenhum segredo no log.
+- **Limitações.**
+  - O auto-update standalone do Codex removeu o `codex.exe` do `PATH` durante a sessão. Ficou `unavailable` com remediação, e o roteiro passou com `runtimes.codex.executable`.
+  - Os três runtimes não editam arquivos até o Permission System (V2).
+  - O interrupt do Codex encerra a árvore do turno.
+  - Sem seletor de runtime nem botão de interrupt na UI.
+  - Capabilities `confirmed`, catálogo de modelos e `attach` ficam na S18/S22.
 
 ## [ ] Sessão 8 — Orquestração básica
 

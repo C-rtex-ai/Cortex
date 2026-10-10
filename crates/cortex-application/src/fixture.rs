@@ -2,10 +2,12 @@
 //! and to the shared `AgentManager`, so it can inspect what the use cases did
 //! and drive an Agent into states the use cases cannot reach yet.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use cortex_domain::agent::{Agent, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::CorePhase;
@@ -15,16 +17,20 @@ use cortex_domain::resource::ProcessSlots;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::testing::{
-    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntimeRegistry, InMemoryAgentRepository,
-    InMemoryProjectRepository, RecordingEventBus, SequentialIds,
+    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
+    InMemoryAgentRepository, InMemoryProjectRepository, RecordingEventBus, SequentialIds,
 };
 
-use crate::{ApiDependencies, CortexApi, McpAccess};
+use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess};
 
 /// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
 /// A second runtime, which supports the interactive terminal.
 pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
+/// A third runtime, which reports turn ends and can interrupt them.
+pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
+/// A fourth one, like the third but with one process per turn.
+pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
 /// The MCP endpoint and user token of a fixture built `with_mcp`.
@@ -124,6 +130,24 @@ impl Fixture {
         fixture
     }
 
+    /// A new structured Agent of `runtime_id`, in the fixture's Project
+    /// (created on first use).
+    pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent {
+        let project = match self.api.list_projects().unwrap().into_iter().next() {
+            Some(project) => project,
+            None => self.api.create_project("Cortex", &self.root).unwrap(),
+        };
+        self.api
+            .create_agent(CreateAgentRequest {
+                display_name: format!("Agent on {runtime_id}"),
+                project_id: project.project_id().clone(),
+                runtime_id: runtime_id.to_owned(),
+                config: BTreeMap::new(),
+                interaction: InteractionMode::Structured,
+            })
+            .unwrap()
+    }
+
     /// A Core still in `STARTING`, as `CortexApi::new` leaves it.
     pub(crate) fn starting() -> Self {
         Self::build(&[], PROCESS_LIMIT, false)
@@ -151,8 +175,12 @@ impl Fixture {
             ids.clone(),
             slots.clone(),
         ));
-        let runtimes =
-            Arc::new(FakeRuntimeRegistry::with([RUNTIME]).with_terminal(TERMINAL_RUNTIME));
+        let runtimes = Arc::new(
+            FakeRuntimeRegistry::with([RUNTIME])
+                .with_terminal(TERMINAL_RUNTIME)
+                .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
+                .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME)),
+        );
         let processes = Arc::new(FakeProcessPort::new());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),

@@ -1,4 +1,4 @@
-import type { AgentDto, ErrorDto, OutputLineDto, OutputSliceDto, ProjectDto } from "../api/types";
+import type { AgentDto, ErrorDto, OutputLineDto, OutputSliceDto, ProjectDto, RuntimeDto } from "../api/types";
 
 /** Lines kept per Agent in the console; older ones are counted as dropped. */
 export const OUTPUT_LINE_LIMIT = 2000;
@@ -19,6 +19,8 @@ export interface AgentsState {
   /** The live-update path (events, snapshot refresh) failed. */
   syncError: ErrorDto | null;
   projects: ProjectDto[];
+  /** The runtimes the Core registered, for their names and model hints. */
+  runtimes: RuntimeDto[];
   /** Latest Core snapshot per Agent, in creation order. */
   agents: AgentDto[];
   selectedId: string | null;
@@ -31,7 +33,7 @@ export interface AgentsState {
 
 export type AgentsAction =
   | { type: "loadStarted" }
-  | { type: "loaded"; projects: ProjectDto[]; agents: AgentDto[] }
+  | { type: "loaded"; projects: ProjectDto[]; runtimes: RuntimeDto[]; agents: AgentDto[] }
   | { type: "loadFailed"; error: ErrorDto }
   | { type: "syncFailed"; error: ErrorDto }
   | { type: "syncErrorDismissed" }
@@ -49,6 +51,7 @@ export const initialAgentsState: AgentsState = {
   loadError: null,
   syncError: null,
   projects: [],
+  runtimes: [],
   agents: [],
   selectedId: null,
   pending: {},
@@ -120,6 +123,7 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
         loaded: true,
         loadError: null,
         projects: action.projects,
+        runtimes: action.runtimes,
         agents: action.agents.reduce(upsertAgent, state.agents),
       };
     case "loadFailed":

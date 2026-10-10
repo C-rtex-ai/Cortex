@@ -18,7 +18,10 @@ pub(crate) fn kind(error: &CortexError) -> &'static str {
 fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
     match code {
         "agent.not_found" | "project.not_found" | "agent.runtime_not_registered" => "not_found",
-        "agent.state_conflict" | "core.not_ready" | "resource.limit_reached" => "state_conflict",
+        "agent.state_conflict"
+        | "core.not_ready"
+        | "resource.limit_reached"
+        | "runtime.turn_in_progress" => "state_conflict",
         "runtime.unsupported_in_terminal_mode" | "runtime.capability_missing" => "unsupported",
         "permission.denied" => AUTHORIZATION_ERROR,
         _ if code.starts_with("auth.") => AUTHORIZATION_ERROR,
@@ -75,6 +78,11 @@ mod tests {
             ("core.not_ready", ErrorCategory::User, "state_conflict"),
             (
                 "resource.limit_reached",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            (
+                "runtime.turn_in_progress",
                 ErrorCategory::User,
                 "state_conflict",
             ),

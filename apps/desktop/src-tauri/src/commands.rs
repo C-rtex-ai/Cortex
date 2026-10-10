@@ -13,8 +13,8 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::dto::{
-    AgentDto, CoreStatusDto, ErrorDto, OutputSliceDto, ProcessDto, ProjectDto, TerminalInfoDto,
-    TerminalSliceDto,
+    AgentDto, CoreStatusDto, ErrorDto, OutputSliceDto, ProcessDto, ProjectDto, RuntimeDto,
+    TerminalInfoDto, TerminalSliceDto,
 };
 use crate::state::CoreState;
 
@@ -61,6 +61,17 @@ pub async fn create_project(
         .call(move |api| {
             api.create_project(&request.name, Path::new(&request.root_path))
                 .map(|project| ProjectDto::from(&project))
+        })
+        .await
+}
+
+/// The registered runtimes; their health is never checked on this call.
+#[tauri::command]
+pub async fn list_runtimes(state: State<'_, CoreState>) -> Result<Vec<RuntimeDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_runtimes()
+                .map(|runtimes| runtimes.iter().map(RuntimeDto::from).collect())
         })
         .await
 }
@@ -394,6 +405,40 @@ mod tests {
             ]
         );
         assert!(block_on(list_projects(harness.state())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_runtimes_names_every_production_runtime_as_its_adapter_declares() {
+        let harness = Harness::start();
+
+        let runtimes = block_on(list_runtimes(harness.state())).unwrap();
+
+        let json = serde_json::to_value(&runtimes).unwrap();
+        let names: Vec<_> = runtimes
+            .iter()
+            .map(|runtime| (runtime.runtime_id.as_str(), runtime.display_name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("claude-code", "Claude Code"),
+                ("codex", "Codex"),
+                ("opencode", "OpenCode")
+            ]
+        );
+        assert_eq!(
+            json[0]["model_hint"],
+            "Model name or alias passed to Claude Code, e.g. sonnet"
+        );
+        assert!(
+            ["unknown", "available", "unavailable"].contains(&json[0]["health"].as_str().unwrap())
+        );
+        assert!(
+            json[1]["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("interrupt"))
+        );
     }
 
     #[test]

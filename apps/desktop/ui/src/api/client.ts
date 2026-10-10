@@ -7,6 +7,7 @@ import type {
   OutputSliceDto,
   ProcessDto,
   ProjectDto,
+  RuntimeDto,
   TerminalInfoDto,
   TerminalSliceDto,
 } from "./types";
@@ -25,6 +26,7 @@ export interface CortexClient {
   coreStatus(): Promise<CoreStatusDto>;
   listProjects(): Promise<ProjectDto[]>;
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  listRuntimes(): Promise<RuntimeDto[]>;
   listAgents(): Promise<AgentDto[]>;
   getAgent(agentId: string): Promise<AgentDto>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;

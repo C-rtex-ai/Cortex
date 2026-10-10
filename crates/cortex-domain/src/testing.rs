@@ -21,8 +21,10 @@ use crate::process::{
 };
 use crate::project::Project;
 use crate::runtime::{
-    AgentRuntime, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
-    RuntimeSession, RuntimeStartRequest, RuntimeTerminal, unsupported_in_terminal_mode,
+    AgentRuntime, HealthReport, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
+    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
+    RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
+    capability_missing, turn_in_progress, unsupported_in_terminal_mode,
 };
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
@@ -357,21 +359,23 @@ impl FakeRuntimeRegistry {
         }
     }
 
-    /// Also registers, as `runtime_id`, a fake that supports the interactive
-    /// terminal.
-    pub fn with_terminal(mut self, runtime_id: &str) -> Self {
-        self.runtimes
-            .push(Arc::new(FakeRuntime::terminal_capable(runtime_id)));
+    /// Adds a terminal-capable fake as `runtime_id`.
+    pub fn with_terminal(self, runtime_id: &str) -> Self {
+        self.with_runtime(FakeRuntime::terminal_capable(runtime_id))
+    }
+
+    /// Adds `runtime`, built by one of the [`FakeRuntime`] constructors.
+    pub fn with_runtime(mut self, runtime: FakeRuntime) -> Self {
+        self.runtimes.push(Arc::new(runtime));
         self
     }
 
-    /// The fake registered as `runtime_id`, to script and inspect it.
     pub fn fake(&self, runtime_id: &str) -> Arc<FakeRuntime> {
         self.runtimes
             .iter()
             .find(|runtime| runtime.runtime_id.as_str() == runtime_id)
             .cloned()
-            .expect("the runtime is registered in the fake registry")
+            .expect("the fake runtime is registered")
     }
 }
 
@@ -381,6 +385,16 @@ impl RuntimeRegistryPort for FakeRuntimeRegistry {
             .iter()
             .find(|runtime| runtime.runtime_id == *runtime_id)
             .map(|runtime| Arc::clone(runtime) as Arc<dyn AgentRuntime>)
+    }
+
+    fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>> {
+        let mut runtimes: Vec<Arc<dyn AgentRuntime>> = self
+            .runtimes
+            .iter()
+            .map(|runtime| Arc::clone(runtime) as Arc<dyn AgentRuntime>)
+            .collect();
+        runtimes.sort_by(|a, b| a.runtime_id().as_str().cmp(b.runtime_id().as_str()));
+        runtimes
     }
 }
 
@@ -401,15 +415,34 @@ pub enum FakeStart {
     Hang,
 }
 
+/// How the turns of a fake that declares `turn_completion` end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeTurns {
+    /// Each turn completes right after its echo, with the echo as its result.
+    Complete,
+    /// Each turn fails with this message right after its echo.
+    Fail(String),
+    /// Each turn keeps running until [`FakeRuntimeSession::complete_turn`],
+    /// `interrupt`, a crash or `stop` ends it.
+    Hold,
+}
+
 /// Deterministic runtime without processes: the base of the runtime contract
 /// tests. Its sessions echo every input as `echo: <input>` on stdout. One made
 /// with [`FakeRuntime::terminal_capable`] also runs terminal sessions: ready
-/// once they print their first bytes, echoing what is written to them.
+/// once they print their first bytes, echoing what is written to them. One
+/// made with [`FakeRuntime::with_turns`] or [`FakeRuntime::per_turn`] also
+/// reports the end of each turn and can interrupt it; a per-turn one has a
+/// pretend process only while a turn runs.
 pub struct FakeRuntime {
     runtime_id: RuntimeId,
     capabilities: RuntimeCapabilities,
     start: Mutex<FakeStart>,
     stop_delay: Mutex<Duration>,
+    turns: Mutex<FakeTurns>,
+    health: Mutex<Option<String>>,
+    health_delay: Mutex<Duration>,
+    health_checks: AtomicUsize,
     sessions: Mutex<Vec<Arc<FakeRuntimeSession>>>,
     environments: Mutex<Vec<Vec<(String, String)>>>,
     peak_running: AtomicUsize,
@@ -417,12 +450,21 @@ pub struct FakeRuntime {
 
 impl FakeRuntime {
     pub fn new(runtime_id: &str) -> Self {
+        Self::declaring(runtime_id, RuntimeCapabilities::default())
+    }
+
+    /// A fake that declares exactly `capabilities`.
+    pub fn declaring(runtime_id: &str, capabilities: RuntimeCapabilities) -> Self {
         let correlation_id = CorrelationId::generate(&SequentialIds::new("fake"));
         Self {
             runtime_id: RuntimeId::parse(runtime_id, &correlation_id).unwrap(),
-            capabilities: RuntimeCapabilities::default(),
+            capabilities,
             start: Mutex::new(FakeStart::Ready),
             stop_delay: Mutex::new(Duration::ZERO),
+            turns: Mutex::new(FakeTurns::Complete),
+            health: Mutex::new(None),
+            health_delay: Mutex::new(Duration::ZERO),
+            health_checks: AtomicUsize::new(0),
             sessions: Mutex::default(),
             environments: Mutex::default(),
             peak_running: AtomicUsize::new(0),
@@ -431,11 +473,39 @@ impl FakeRuntime {
 
     /// A fake that declares the `interactive_terminal` capability.
     pub fn terminal_capable(runtime_id: &str) -> Self {
-        Self {
-            capabilities: RuntimeCapabilities {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
                 interactive_terminal: true,
+                ..RuntimeCapabilities::default()
             },
-            ..Self::new(runtime_id)
+        )
+    }
+
+    /// A persistent fake that reports the end of each turn and can interrupt
+    /// it.
+    pub fn with_turns(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            Self::turn_capabilities(ProcessStrategy::Persistent),
+        )
+    }
+
+    /// A per-turn fake: one pretend process per turn, none between turns.
+    pub fn per_turn(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            Self::turn_capabilities(ProcessStrategy::PerTurn),
+        )
+    }
+
+    fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities {
+        RuntimeCapabilities {
+            interrupt: true,
+            streaming: true,
+            turn_completion: true,
+            process_strategy,
+            ..RuntimeCapabilities::default()
         }
     }
 
@@ -443,10 +513,31 @@ impl FakeRuntime {
         *lock(&self.start) = start;
     }
 
+    /// How the turns of the sessions started from now on end.
+    pub fn set_turns(&self, turns: FakeTurns) {
+        *lock(&self.turns) = turns;
+    }
+
     /// How long the `stop` of the sessions started from now on takes, like a
     /// runtime that needs its grace period.
     pub fn set_stop_delay(&self, delay: Duration) {
         *lock(&self.stop_delay) = delay;
+    }
+
+    /// From now on `health` fails with `runtime.not_installed` and `reason`;
+    /// `None` makes it healthy again.
+    pub fn set_unavailable(&self, reason: Option<&str>) {
+        *lock(&self.health) = reason.map(str::to_owned);
+    }
+
+    /// How long `health` takes from now on, like a slow check.
+    pub fn set_health_delay(&self, delay: Duration) {
+        *lock(&self.health_delay) = delay;
+    }
+
+    /// How many times `health` was called.
+    pub fn health_checks(&self) -> usize {
+        self.health_checks.load(Ordering::SeqCst)
     }
 
     /// Every session started so far, oldest first.
@@ -460,7 +551,8 @@ impl FakeRuntime {
         lock(&self.environments).clone()
     }
 
-    /// Sessions whose process has not ended.
+    /// Pretend processes alive: one per persistent session that has not
+    /// ended, one per running turn of a per-turn session.
     pub fn running(&self) -> usize {
         self.sessions()
             .iter()
@@ -483,8 +575,41 @@ impl AgentRuntime for FakeRuntime {
         RUNTIME_CONTRACT_VERSION
     }
 
+    fn identity(&self) -> RuntimeIdentity {
+        RuntimeIdentity {
+            runtime_id: self.runtime_id.clone(),
+            display_name: format!("Fake {}", self.runtime_id),
+            adapter_version: "0.0.0-test".to_owned(),
+            cli_version: None,
+        }
+    }
+
     fn capabilities(&self) -> RuntimeCapabilities {
         self.capabilities
+    }
+
+    fn models(&self) -> ModelSupport {
+        ModelSupport {
+            selectable: true,
+            hint: Some("Any model name".to_owned()),
+        }
+    }
+
+    fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
+        self.health_checks.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(*lock(&self.health_delay));
+        match lock(&self.health).clone() {
+            None => Ok(HealthReport {
+                detail: "the fake runtime is always there".to_owned(),
+            }),
+            Some(reason) => Err(CortexError::new(
+                "runtime.not_installed",
+                ErrorCategory::Integration,
+                reason,
+                correlation_id,
+            )
+            .with_remediation("Install the fake runtime.")),
+        }
     }
 
     fn start(
@@ -514,6 +639,8 @@ impl AgentRuntime for FakeRuntime {
             process_id: ProcessId::from_string(format!("process-of-{}", request.session_id)),
             start,
             interaction: request.interaction,
+            capabilities: self.capabilities,
+            turns: Mutex::new(lock(&self.turns).clone()),
             stop_delay: *lock(&self.stop_delay),
             events: Some(events),
             state: Mutex::new(FakeProcess {
@@ -534,11 +661,13 @@ impl AgentRuntime for FakeRuntime {
     }
 }
 
-/// A fake session and its pretend process.
+/// A fake session and its pretend process (or, per turn, processes).
 pub struct FakeRuntimeSession {
     process_id: ProcessId,
     start: FakeStart,
     interaction: InteractionMode,
+    capabilities: RuntimeCapabilities,
+    turns: Mutex<FakeTurns>,
     stop_delay: Duration,
     events: Option<Arc<dyn RuntimeEventSink>>,
     state: Mutex<FakeProcess>,
@@ -547,7 +676,12 @@ pub struct FakeRuntimeSession {
 
 #[derive(Default)]
 struct FakeProcess {
-    exit: Option<ProcessExit>,
+    /// How the session ended, once it did: what `stop` returns.
+    ended: Option<Option<ProcessExit>>,
+    /// The turn running now, and its pretend process for a per-turn session.
+    turn: Option<ProcessId>,
+    /// Turns started so far.
+    turns: usize,
     inputs: Vec<String>,
     /// What was typed into the terminal, one entry per write.
     writes: Vec<Vec<u8>>,
@@ -564,11 +698,22 @@ impl FakeRuntimeSession {
             process_id: ProcessId::from_string(process_id),
             start: FakeStart::Ready,
             interaction: InteractionMode::Structured,
+            capabilities: RuntimeCapabilities::default(),
+            turns: Mutex::new(FakeTurns::Complete),
             stop_delay: Duration::ZERO,
             events: None,
             state: Mutex::default(),
             changed: Condvar::new(),
         }
+    }
+
+    /// How the next turns of this session end.
+    pub fn set_turns(&self, turns: FakeTurns) {
+        *lock(&self.turns) = turns;
+    }
+
+    fn per_turn(&self) -> bool {
+        self.capabilities.process_strategy == ProcessStrategy::PerTurn
     }
 
     pub fn inputs(&self) -> Vec<String> {
@@ -595,19 +740,48 @@ impl FakeRuntimeSession {
         lock(&self.state).stops
     }
 
+    /// Whether a pretend process is alive: the session's until it ended, or,
+    /// per turn, the running turn's.
     pub fn is_running(&self) -> bool {
-        lock(&self.state).exit.is_none()
+        let process = lock(&self.state);
+        if self.per_turn() {
+            process.turn.is_some()
+        } else {
+            process.ended.is_none()
+        }
+    }
+
+    /// Whether a turn is running.
+    pub fn turn_running(&self) -> bool {
+        lock(&self.state).turn.is_some()
     }
 
     /// The process ends without being asked to: `EXITED` for code 0,
-    /// `CRASHED` otherwise.
+    /// `CRASHED` otherwise. For a persistent session that ends the session;
+    /// for a per-turn one it fails the running turn (`process_exited`) and the
+    /// session goes on.
     pub fn exit_by_itself(&self, code: i32) {
         let state = if code == 0 {
             ProcessState::Exited
         } else {
             ProcessState::Crashed
         };
-        self.end(state, code);
+        if self.per_turn() {
+            if lock(&self.state).turn.take().is_some() {
+                self.changed.notify_all();
+                self.end_turn(TurnOutcome::Failed {
+                    cause: TurnFailure {
+                        kind: TurnFailureKind::ProcessExited,
+                        message: format!("The turn's process ended with code {code}"),
+                    },
+                });
+            }
+            return;
+        }
+        self.end(Some(ProcessExit {
+            state,
+            exit_code: Some(code),
+        }));
     }
 
     pub fn emit_output(&self, stream: OutputStream, text: &str) {
@@ -617,24 +791,37 @@ impl FakeRuntimeSession {
         });
     }
 
-    /// Ends the process once and reports the exit outside the lock, like the
-    /// Process Manager does before `stop` returns.
-    fn end(&self, state: ProcessState, code: i32) -> ProcessExit {
+    /// Ends the held turn as completed, with `result`. Does nothing when no
+    /// turn runs.
+    pub fn complete_turn(&self, result: &str) {
+        if lock(&self.state).turn.take().is_some() {
+            self.changed.notify_all();
+            self.end_turn(TurnOutcome::Completed {
+                result: Some(result.to_owned()),
+            });
+        }
+    }
+
+    /// Ends the session once and reports it outside the lock, like the
+    /// Process Manager does before `stop` returns. A per-turn session's
+    /// running turn ends with it, unreported: the session is over.
+    fn end(&self, exit: Option<ProcessExit>) -> Option<ProcessExit> {
         let exit = {
             let mut process = lock(&self.state);
-            if let Some(exit) = process.exit {
-                return exit;
+            if let Some(ended) = process.ended {
+                return ended;
             }
-            let exit = ProcessExit {
-                state,
-                exit_code: Some(code),
-            };
-            process.exit = Some(exit);
+            process.turn = None;
+            process.ended = Some(exit);
             exit
         };
         self.changed.notify_all();
         self.report(RuntimeEvent::Exited(exit));
         exit
+    }
+
+    fn end_turn(&self, outcome: TurnOutcome) {
+        self.report(RuntimeEvent::TurnEnded(outcome));
     }
 
     fn report(&self, event: RuntimeEvent) {
@@ -648,7 +835,7 @@ impl FakeRuntimeSession {
 struct FakeSessionHandle(Arc<FakeRuntimeSession>);
 
 impl RuntimeSession for FakeSessionHandle {
-    fn process_id(&self) -> &ProcessId {
+    fn process_id(&self) -> Option<ProcessId> {
         self.0.process_id()
     }
 
@@ -664,18 +851,26 @@ impl RuntimeSession for FakeSessionHandle {
         self.0.send(input, correlation_id)
     }
 
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.0.interrupt(correlation_id)
+    }
+
     fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
         self.0.terminal()
     }
 
-    fn stop(&self, correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.0.stop(correlation_id)
     }
 }
 
 impl RuntimeSession for FakeRuntimeSession {
-    fn process_id(&self) -> &ProcessId {
-        &self.process_id
+    fn process_id(&self) -> Option<ProcessId> {
+        if self.per_turn() {
+            lock(&self.state).turn.clone()
+        } else {
+            Some(self.process_id.clone())
+        }
     }
 
     fn wait_ready(
@@ -691,6 +886,12 @@ impl RuntimeSession for FakeRuntimeSession {
                 correlation_id,
             )
         };
+        let crashed = || {
+            Some(ProcessExit {
+                state: ProcessState::Crashed,
+                exit_code: Some(1),
+            })
+        };
         // A terminal session is ready once it printed its first bytes.
         if self.interaction == InteractionMode::Terminal
             && matches!(self.start, FakeStart::Ready | FakeStart::ExitAfterReady)
@@ -700,11 +901,11 @@ impl RuntimeSession for FakeRuntimeSession {
         match self.start {
             FakeStart::Ready | FakeStart::FailToLaunch => Ok(()),
             FakeStart::ExitAfterReady => {
-                self.end(ProcessState::Crashed, 1);
+                self.end(crashed());
                 Ok(())
             }
             FakeStart::ExitDuringStartup => {
-                self.end(ProcessState::Crashed, 1);
+                self.end(crashed());
                 Err(start_failed(
                     "The runtime exited during startup with code 1",
                 ))
@@ -713,10 +914,10 @@ impl RuntimeSession for FakeRuntimeSession {
                 let process = lock(&self.state);
                 let (process, waited) = self
                     .changed
-                    .wait_timeout_while(process, timeout, |process| process.exit.is_none())
+                    .wait_timeout_while(process, timeout, |process| process.ended.is_none())
                     .unwrap_or_else(PoisonError::into_inner);
                 Err(start_failed(
-                    if waited.timed_out() && process.exit.is_none() {
+                    if waited.timed_out() && process.ended.is_none() {
                         "The runtime did not become ready in time"
                     } else {
                         "The runtime exited before it was ready"
@@ -726,23 +927,72 @@ impl RuntimeSession for FakeRuntimeSession {
         }
     }
 
+    /// Echoes the input. With `turn_completion` the input is a turn, which
+    /// ends as [`FakeTurns`] says; a second input while one runs is refused.
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         if self.interaction == InteractionMode::Terminal {
             return Err(unsupported_in_terminal_mode(correlation_id));
         }
         {
             let mut process = lock(&self.state);
-            if process.exit.is_some() {
+            if process.ended.is_some() {
                 return Err(CortexError::new(
                     "runtime.send_failed",
                     ErrorCategory::Integration,
-                    "The runtime process has ended",
+                    "The runtime session has ended",
                     correlation_id,
                 ));
             }
+            if self.capabilities.turn_completion {
+                if process.turn.is_some() && !self.capabilities.interactive_input {
+                    return Err(turn_in_progress(correlation_id));
+                }
+                process.turns += 1;
+                process.turn = Some(ProcessId::from_string(format!(
+                    "{}-turn-{}",
+                    self.process_id, process.turns
+                )));
+            }
             process.inputs.push(input.to_owned());
         }
-        self.emit_output(OutputStream::Stdout, &format!("echo: {input}"));
+        let echo = format!("echo: {input}");
+        self.emit_output(OutputStream::Stdout, &echo);
+        if self.capabilities.turn_completion {
+            let turns = lock(&self.turns).clone();
+            match &turns {
+                FakeTurns::Complete => self.complete_turn(&echo),
+                FakeTurns::Fail(message) => {
+                    if lock(&self.state).turn.take().is_some() {
+                        self.end_turn(TurnOutcome::Failed {
+                            cause: TurnFailure {
+                                kind: TurnFailureKind::RuntimeError,
+                                message: message.clone(),
+                            },
+                        });
+                    }
+                }
+                FakeTurns::Hold => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if !self.capabilities.interrupt {
+            return Err(capability_missing("fake", "interrupt", correlation_id));
+        }
+        if self.interaction == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
+        if lock(&self.state).turn.take().is_some() {
+            self.changed.notify_all();
+            self.end_turn(TurnOutcome::Failed {
+                cause: TurnFailure {
+                    kind: TurnFailureKind::Interrupted,
+                    message: "Interrupted".to_owned(),
+                },
+            });
+        }
         Ok(())
     }
 
@@ -750,10 +1000,30 @@ impl RuntimeSession for FakeRuntimeSession {
         (self.interaction == InteractionMode::Terminal).then_some(self as &dyn RuntimeTerminal)
     }
 
-    fn stop(&self, _correlation_id: &CorrelationId) -> Result<ProcessExit, CortexError> {
-        lock(&self.state).stops += 1;
+    /// Ends the session: a persistent one's process exits with code 0; a
+    /// per-turn one's running turn process is killed, and between turns there
+    /// is nothing to end.
+    fn stop(&self, _correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        let turn_running = {
+            let mut process = lock(&self.state);
+            process.stops += 1;
+            process.turn.is_some()
+        };
         thread::sleep(self.stop_delay);
-        Ok(self.end(ProcessState::Exited, 0))
+        let exit = if !self.per_turn() {
+            Some(ProcessExit {
+                state: ProcessState::Exited,
+                exit_code: Some(0),
+            })
+        } else if turn_running {
+            Some(ProcessExit {
+                state: ProcessState::Killed,
+                exit_code: None,
+            })
+        } else {
+            None
+        };
+        Ok(self.end(exit))
     }
 }
 
@@ -787,7 +1057,7 @@ impl FakeRuntimeSession {
         change: impl FnOnce(&mut FakeProcess),
     ) -> Result<(), CortexError> {
         let mut process = lock(&self.state);
-        if process.exit.is_some() {
+        if process.ended.is_some() {
             return Err(CortexError::new(
                 "runtime.terminal_failed",
                 ErrorCategory::Integration,

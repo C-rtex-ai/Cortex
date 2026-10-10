@@ -7,7 +7,7 @@ use std::error::Error;
 
 use cortex_application::{
     Agent, AgentFailure, CortexError, ErrorCategory, Event, InteractionMode, OutputLine,
-    OutputSlice, ProcessSnapshot, Project, TerminalInfo, TerminalSlice,
+    OutputSlice, ProcessSnapshot, Project, RuntimeView, TerminalInfo, TerminalSlice,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -100,6 +100,29 @@ impl From<&Project> for ProjectDto {
             name: project.name().to_string(),
             root_path: project.root_path().to_string_lossy().into_owned(),
             created_at: project.created_at().to_rfc3339(),
+        }
+    }
+}
+
+/// A registered runtime (ADR 0009): what the UI shows for it and what it
+/// declares. `health` is the last known state, `unknown` until checked.
+#[derive(Debug, Serialize)]
+pub struct RuntimeDto {
+    pub runtime_id: String,
+    pub display_name: String,
+    pub model_hint: Option<String>,
+    pub capabilities: Vec<&'static str>,
+    pub health: &'static str,
+}
+
+impl From<&RuntimeView> for RuntimeDto {
+    fn from(view: &RuntimeView) -> Self {
+        Self {
+            runtime_id: view.runtime_id.clone(),
+            display_name: view.display_name.clone(),
+            model_hint: view.model_hint.clone(),
+            capabilities: view.capabilities.clone(),
+            health: view.health.state.as_str(),
         }
     }
 }

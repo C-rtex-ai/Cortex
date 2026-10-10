@@ -21,6 +21,7 @@ describe("tauriClient", () => {
   it.each([
     ["core_status", undefined, () => tauriClient.coreStatus()],
     ["list_projects", undefined, () => tauriClient.listProjects()],
+    ["list_runtimes", undefined, () => tauriClient.listRuntimes()],
     ["list_agents", undefined, () => tauriClient.listAgents()],
     ["get_agent", { agentId: "a1" }, () => tauriClient.getAgent("a1")],
     ["start_agent", { agentId: "a1" }, () => tauriClient.startAgent("a1")],

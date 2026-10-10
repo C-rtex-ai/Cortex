@@ -12,8 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cortex_application::{
-    Agent, AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, OutputStream,
-    Project, Subscription,
+    Agent, AgentState, CortexError, CreateAgentRequest, Event, HealthState, InteractionMode,
+    OutputStream, Project, Subscription,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
 use cortex_domain::runtime::AgentRuntime;
@@ -233,6 +233,72 @@ fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediati
     core.shutdown().unwrap();
 }
 
+/// Production registers every adapter whether or not its CLI is installed:
+/// the Core starts (I-L5), lists all three, and a missing CLI is a health
+/// `unavailable` with a remediation, found in the background (TODO 7.5, 7.6).
+#[test]
+fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_fatal() {
+    let setup = Setup::new();
+    let data_dir = setup.options().data_dir.unwrap();
+    let missing = setup.root.path().join("No Such Dir");
+    let runtimes: serde_json::Map<String, serde_json::Value> = [
+        ("claude-code", "claude.exe"),
+        ("codex", "codex.exe"),
+        ("opencode", "opencode.exe"),
+    ]
+    .into_iter()
+    .map(|(id, exe)| (id.to_owned(), json!({"executable": missing.join(exe)})))
+    .collect();
+    fs::write(
+        data_dir.join("config.json"),
+        json!({"schema_version": 1, "runtimes": runtimes, "mcp": {"enabled": false}}).to_string(),
+    )
+    .unwrap();
+
+    let core = start(setup.options()).unwrap();
+
+    let listed: Vec<String> = core
+        .api()
+        .list_runtimes()
+        .unwrap()
+        .into_iter()
+        .map(|view| view.runtime_id)
+        .collect();
+    assert_eq!(listed, ["claude-code", "codex", "opencode"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let views = loop {
+        let views = core.api().list_runtimes().unwrap();
+        if views
+            .iter()
+            .all(|view| view.health.state != HealthState::Unknown)
+        {
+            break views;
+        }
+        assert!(Instant::now() < deadline, "the boot checked every runtime");
+        thread::sleep(Duration::from_millis(50));
+    };
+    for view in &views {
+        assert_eq!(view.health.state, HealthState::Unavailable, "{view:?}");
+        assert_eq!(view.health.code.as_deref(), Some("runtime.not_installed"));
+        let remediation = view.health.remediation.as_deref().unwrap();
+        assert!(
+            remediation.contains(&format!("runtimes.{}.executable", view.runtime_id)),
+            "{remediation}"
+        );
+    }
+    let project = core
+        .api()
+        .create_project("Demo", &setup.project_dir())
+        .unwrap();
+    for runtime_id in ["codex", "opencode"] {
+        let agent = create_agent(&core, &project, runtime_id, &[]);
+        let error = core.api().start_agent(agent.agent_id()).unwrap_err();
+        assert_eq!(error.code(), "runtime.not_installed", "{runtime_id}");
+    }
+    assert!(core.api().list_processes().unwrap().is_empty());
+    core.shutdown().unwrap();
+}
+
 // ---- The installed Claude Code (opt-in) ----
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(120);
@@ -251,12 +317,15 @@ fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription) {
     (events, subscription)
 }
 
+/// The types of the recorded events, without the background health checks of
+/// the boot (`runtime.health_changed`, ADR 0009), which land at any moment.
 fn types(events: &Mutex<Vec<Event>>) -> Vec<&'static str> {
     events
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|event| event.event_type)
+        .filter(|event_type| *event_type != "runtime.health_changed")
         .collect()
 }
 
@@ -434,5 +503,62 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
         types.contains(&"process.exited"),
         "closing the console ends Claude Code gracefully: {types:?}"
     );
+    core.shutdown().unwrap();
+}
+
+/// The final text of the first `session.turn_completed` seen, if any.
+fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String> {
+    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    let completed = events
+        .iter()
+        .find(|event| event.event_type == "session.turn_completed")?;
+    Some(completed.payload["result"].as_str()?.to_owned())
+}
+
+/// A turn ends with its `result`: `session.turn_completed` carries Claude
+/// Code's final text, after the turn's output, and the session is still there
+/// to be stopped cleanly.
+#[test]
+#[ignore = "drives the installed and logged-in Claude Code CLI; run with --ignored"]
+fn real_claude_code_completes_a_turn_and_reports_its_result() {
+    let setup = Setup::new();
+    let (core, project) = boot_production(&setup);
+    let (events, _subscription) = record_events(&core);
+    let agent = create_agent(&core, &project, "claude-code", &[("model", "haiku")]);
+    let id = agent.agent_id();
+    core.api().start_agent(id).unwrap();
+    let pid = started_pid(&events);
+
+    core.api()
+        .send_to_agent(id, "Reply with exactly: OK")
+        .unwrap();
+    wait_until("the turn to complete", || {
+        completed_turn_result(&events).is_some()
+    });
+
+    let result = completed_turn_result(&events).unwrap();
+    assert!(
+        result.contains("OK"),
+        "the final text of the turn: {result:?}"
+    );
+    let output = core.api().agent_output(id, None).unwrap();
+    assert!(
+        output.lines.iter().any(|line| line.text.contains("OK")),
+        "the turn's output reached the Core before its end"
+    );
+    assert!(
+        !types(&events).contains(&"session.turn_failed"),
+        "the turn did not fail"
+    );
+    assert_eq!(
+        core.api().get_agent(id).unwrap().state(),
+        AgentState::Ready,
+        "the session goes on after the turn"
+    );
+
+    let stopped = core.api().stop_agent(id).unwrap();
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    assert!(!pid_is_running(pid), "claude.exe outlived its session");
+    assert!(core.api().list_processes().unwrap().is_empty());
     core.shutdown().unwrap();
 }

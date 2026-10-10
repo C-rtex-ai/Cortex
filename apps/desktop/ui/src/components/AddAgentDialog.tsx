@@ -246,7 +246,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
               className={`${styles.input} ${styles.readonly}`}
               type="text"
               readOnly
-              value={runtimeLabel(DEFAULT_RUNTIME_ID)}
+              value={runtimeLabel(DEFAULT_RUNTIME_ID, state.runtimes)}
             />
           )}
         </Field>
@@ -265,7 +265,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           )}
         </Field>
 
-        <Field label="Model" hint={runtimeModelHint(DEFAULT_RUNTIME_ID)}>
+        <Field label="Model" hint={runtimeModelHint(DEFAULT_RUNTIME_ID, state.runtimes)}>
           {(control) => (
             <input
               {...control}

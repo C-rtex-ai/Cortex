@@ -2,13 +2,16 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use cortex_domain::agent::InteractionMode;
 use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
+use cortex_domain::runtime::ProcessStrategy;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::SequentialIds;
-use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness};
+use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
 
 use super::*;
 
@@ -229,6 +232,47 @@ fn parsed(line: &str) -> Value {
     serde_json::from_str(line.trim_end()).unwrap()
 }
 
+/// The turn ends among `events`, in order.
+fn turn_ends(events: &[RuntimeEvent]) -> Vec<TurnOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::TurnEnded(outcome) => Some(outcome.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn completed(result: Option<&str>) -> TurnOutcome {
+    TurnOutcome::Completed {
+        result: result.map(str::to_owned),
+    }
+}
+
+fn failed(kind: TurnFailureKind, message: &str) -> TurnOutcome {
+    TurnOutcome::Failed {
+        cause: TurnFailure {
+            kind,
+            message: message.to_owned(),
+        },
+    }
+}
+
+/// The CLI's answer to the control request `request_id`.
+fn control_response(request_id: &str, error: Option<&str>) -> String {
+    match error {
+        None => json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": {"still_queued": []}},
+        }),
+        Some(error) => json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": request_id, "error": error},
+        }),
+    }
+    .to_string()
+}
+
 #[test]
 fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first() {
     let fixture = Fixture::new();
@@ -393,7 +437,7 @@ fn an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line
     );
     assert_eq!(
         fixture.sink.events().last(),
-        Some(&RuntimeEvent::Exited(exit))
+        Some(&RuntimeEvent::Exited(Some(exit)))
     );
 }
 
@@ -451,13 +495,13 @@ fn only_text_for_the_user_reaches_the_core() {
     }
     observer.on_output(OutputStream::Stderr, "a warning");
 
-    let texts: Vec<_> = fixture
-        .sink
-        .events()
-        .into_iter()
-        .map(|event| match event {
-            RuntimeEvent::Output { stream, text } => (stream, text),
-            RuntimeEvent::Exited(_) | RuntimeEvent::Terminal(_) => panic!("no exit or terminal"),
+    let events = fixture.sink.events();
+    let texts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::Output { stream, text } => Some((*stream, text.clone())),
+            RuntimeEvent::TurnEnded(_) => None,
+            other => panic!("only output and turn ends: {other:?}"),
         })
         .collect();
     let expected = [
@@ -469,6 +513,13 @@ fn only_text_for_the_user_reaches_the_core() {
     ]
     .map(|(stream, text)| (stream, text.to_owned()));
     assert_eq!(texts, expected);
+    assert_eq!(
+        turn_ends(&events),
+        [
+            completed(Some("Hello")),
+            failed(TurnFailureKind::RuntimeError, "error_during_execution"),
+        ]
+    );
 }
 
 #[test]
@@ -479,18 +530,36 @@ fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
 
     let exit = session.stop(&cid()).unwrap();
 
-    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
     assert_eq!(*lock(&process.stops), [STOP_GRACE]);
 }
 
+/// The version the scripted CLI reports in its `system`/`init` message.
+const SCRIPTED_CLI_VERSION: &str = "9.9.9";
+
 /// A Process Manager double that behaves like the real one where the contract
-/// looks: it answers the `initialize` request, ends its process when stdin
-/// closes, and reports every exit to the observer before `stop` returns.
-#[derive(Default)]
+/// looks: it answers the `initialize` request, plays the CLI's turns and
+/// interrupts, ends its process when stdin closes, and reports every exit to
+/// the observer before `stop` returns.
 struct ScriptedProcesses {
     launched: Mutex<Vec<Arc<ScriptedProcess>>>,
+    /// Who each process was launched for.
+    owners: Mutex<Vec<ProcessOwner>>,
     /// Processes launched from now on end at once, like a bad flag.
     dies_at_launch: AtomicBool,
+    /// How the turns of every process end; shared with them.
+    script: Arc<Mutex<TurnScript>>,
+}
+
+impl Default for ScriptedProcesses {
+    fn default() -> Self {
+        Self {
+            launched: Mutex::default(),
+            owners: Mutex::default(),
+            dies_at_launch: AtomicBool::default(),
+            script: Arc::new(Mutex::new(TurnScript::Complete)),
+        }
+    }
 }
 
 struct ScriptedProcess {
@@ -500,9 +569,83 @@ struct ScriptedProcess {
     console: Option<Mutex<TerminalSize>>,
     /// The `(name, value)` variables it was launched with.
     environment: Vec<(String, String)>,
+    script: Arc<Mutex<TurnScript>>,
+    /// Turns that keep running until an interrupt ends one of them.
+    held: Mutex<usize>,
+    /// `system`/`init` comes once, with the first input.
+    announced: AtomicBool,
 }
 
 impl ScriptedProcess {
+    fn say(&self, message: &Value) {
+        self.observer
+            .on_output(OutputStream::Stdout, &message.to_string());
+    }
+
+    /// What Claude Code does with one line of its stdin.
+    fn hear(&self, message: &Value) {
+        match (
+            message["type"].as_str(),
+            message["request"]["subtype"].as_str(),
+        ) {
+            (Some("control_request"), Some("initialize")) => {
+                self.say(&json!({
+                    "type": "control_response",
+                    "response": {"subtype": "success", "request_id": READY_REQUEST_ID},
+                }));
+            }
+            (Some("control_request"), Some("interrupt")) => {
+                self.observer.on_output(
+                    OutputStream::Stdout,
+                    &control_response(message["request_id"].as_str().unwrap(), None),
+                );
+                let mut held = lock(&self.held);
+                if *held > 0 {
+                    *held -= 1;
+                    self.say(&json!({
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": true,
+                        "terminal_reason": "aborted_streaming",
+                        "errors": ["Request was aborted."],
+                    }));
+                }
+            }
+            (Some("user"), _) => {
+                if !self.announced.swap(true, Ordering::SeqCst) {
+                    self.say(&json!({
+                        "type": "system",
+                        "subtype": "init",
+                        "claude_code_version": SCRIPTED_CLI_VERSION,
+                    }));
+                }
+                let script = *lock(&self.script);
+                match script {
+                    TurnScript::Complete => {
+                        self.say(&json!({
+                            "type": "assistant",
+                            "message": {"content": [{"type": "text", "text": "Done."}]},
+                        }));
+                        self.say(&json!({
+                            "type": "result",
+                            "subtype": "success",
+                            "is_error": false,
+                            "result": "Done.",
+                            "terminal_reason": "completed",
+                        }));
+                    }
+                    TurnScript::Fail => self.say(&json!({
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": true,
+                    })),
+                    TurnScript::Hold => *lock(&self.held) += 1,
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Ends the process once and reports it; later calls return that exit.
     fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit {
         let exit = {
@@ -542,11 +685,15 @@ impl ProcessPort for ScriptedProcesses {
             .iter()
             .map(|var| (var.name.clone(), var.value.expose().to_owned()))
             .collect();
+        lock(&self.owners).push(spec.owner.clone());
         let process = Arc::new(ScriptedProcess {
             observer,
             exit: Mutex::new(None),
             console,
             environment,
+            script: Arc::clone(&self.script),
+            held: Mutex::new(0),
+            announced: AtomicBool::new(false),
         });
         if self.dies_at_launch.load(Ordering::SeqCst) {
             process
@@ -601,16 +748,7 @@ impl ProcessHandle for ScriptedHandle {
             return Ok(());
         }
         let message: Value = serde_json::from_slice(data).expect("the adapter writes JSON lines");
-        if message["request"]["subtype"] == "initialize" {
-            self.process.observer.on_output(
-                OutputStream::Stdout,
-                &json!({
-                    "type": "control_response",
-                    "response": {"subtype": "success", "request_id": READY_REQUEST_ID},
-                })
-                .to_string(),
-            );
-        }
+        self.process.hear(&message);
         Ok(())
     }
 
@@ -716,20 +854,79 @@ impl RuntimeContractHarness for ClaudeCodeHarness {
             .expect("a session was started")
             .end(ProcessState::Crashed, 1);
     }
+
+    fn launched_owners(&self) -> Option<Vec<ProcessOwner>> {
+        Some(lock(&self.processes.owners).clone())
+    }
+
+    fn set_turns(&self, script: TurnScript) {
+        *lock(&self.processes.script) = script;
+    }
+
+    fn without_executable(&self) -> Option<Box<dyn AgentRuntime>> {
+        Some(Box::new(ClaudeCodeRuntime::new(
+            self.processes.clone(),
+            Some(self.dir.path().join("missing").join(EXECUTABLE)),
+        )))
+    }
 }
 
-/// The adapter implements contract version 1 without any change to the Core.
+/// The adapter implements the runtime contract without any change to the Core.
 #[test]
 fn the_adapter_satisfies_the_runtime_contract() {
     runtime_contract::run(ClaudeCodeHarness::new);
 }
 
 #[test]
-fn the_adapter_declares_the_interactive_terminal_and_still_the_contract_version_1() {
+fn the_adapter_declares_what_the_integration_provides_and_the_contract_version() {
     let fixture = Fixture::new();
 
-    assert!(fixture.runtime.capabilities().interactive_terminal);
+    assert_eq!(
+        fixture.runtime.capabilities(),
+        RuntimeCapabilities {
+            interactive_terminal: true,
+            interactive_input: true,
+            interrupt: true,
+            streaming: true,
+            turn_completion: true,
+            process_strategy: ProcessStrategy::Persistent,
+        }
+    );
     assert_eq!(fixture.runtime.contract_version(), RUNTIME_CONTRACT_VERSION);
+    assert_eq!(
+        fixture.runtime.models(),
+        ModelSupport {
+            selectable: true,
+            hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
+        }
+    );
+}
+
+#[test]
+fn the_cli_version_is_unknown_until_a_session_says_it() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.runtime.identity().cli_version, None);
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    observer.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"system","subtype":"init"}"#,
+    );
+    assert_eq!(fixture.runtime.identity().cli_version, None);
+    observer.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"system","subtype":"init","session_id":"s","claude_code_version":"2.1.295"}"#,
+    );
+
+    let identity = fixture.runtime.identity();
+    assert_eq!(identity.cli_version.as_deref(), Some("2.1.295"));
+    assert_eq!(identity.display_name, "Claude Code");
+    assert_eq!(identity.adapter_version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        fixture.sink.events().is_empty(),
+        "the handshake is not output for the user"
+    );
 }
 
 #[test]
@@ -819,7 +1016,7 @@ fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
     );
     assert_eq!(
         fixture.sink.events().last(),
-        Some(&RuntimeEvent::Exited(exit))
+        Some(&RuntimeEvent::Exited(Some(exit)))
     );
 }
 
@@ -841,7 +1038,7 @@ fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no
     assert_eq!(refused.code(), "runtime.unsupported_in_terminal_mode");
     assert_eq!(*lock(&process.stdin), ["/help\r"], "nothing else was typed");
     let exit = session.stop(&cid()).unwrap();
-    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
     assert_eq!(*lock(&process.stops), [STOP_GRACE]);
 }
 
@@ -865,4 +1062,448 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_to
 
     assert_eq!(error.code(), "runtime.invalid_config");
     assert!(fixture.processes.launched().is_empty());
+}
+
+// ---- Turn ends and interrupts ----
+
+#[test]
+fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it() {
+    let end = |line: &str| match translate(line) {
+        Translated::Turn(end) => end,
+        other => panic!("a result is a turn end: {other:?}"),
+    };
+    let failed = |reason: &str, aborted: bool| TurnEnd::Failed {
+        reason: reason.to_owned(),
+        aborted,
+    };
+
+    assert_eq!(
+        end(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"All done","terminal_reason":"completed","stop_reason":"end_turn"}"#
+        ),
+        TurnEnd::Completed(Some("All done".to_owned()))
+    );
+    assert_eq!(
+        end(r#"{"type":"result","subtype":"success","is_error":false}"#),
+        TurnEnd::Completed(None)
+    );
+    assert_eq!(
+        end(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#),
+        failed("error_during_execution", false)
+    );
+    assert_eq!(
+        end(
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached the turn limit"}"#
+        ),
+        failed("Reached the turn limit", false)
+    );
+    assert_eq!(
+        end(r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"  "}"#),
+        failed("error_max_turns", false),
+        "a blank result says nothing"
+    );
+    assert_eq!(
+        end(r#"{"type":"result","subtype":"error_max_turns"}"#),
+        failed("error_max_turns", false),
+        "an error subtype fails the turn even without is_error"
+    );
+    assert_eq!(
+        end(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":["aborted"]}"#
+        ),
+        failed("error_during_execution", true)
+    );
+}
+
+#[test]
+fn the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic() {
+    assert_eq!(
+        translate(&control_response("cortex-interrupt-3", None)),
+        Translated::InterruptAnswer {
+            request_id: "cortex-interrupt-3".to_owned(),
+            error: None,
+        }
+    );
+    assert_eq!(
+        translate(&control_response(
+            "cortex-interrupt-4",
+            Some("nothing to do")
+        )),
+        Translated::InterruptAnswer {
+            request_id: "cortex-interrupt-4".to_owned(),
+            error: Some("nothing to do".to_owned()),
+        }
+    );
+    assert_eq!(
+        translate(&control_response("someone-else", None)),
+        Translated::Nothing
+    );
+    assert_eq!(
+        translate(r#"{"type":"control_response","response":{"subtype":"success"}}"#),
+        Translated::Nothing
+    );
+}
+
+#[test]
+fn the_cli_version_is_read_only_from_the_init_message() {
+    assert_eq!(
+        translate(r#"{"type":"system","subtype":"init","claude_code_version":"2.1.295"}"#),
+        Translated::CliVersion("2.1.295".to_owned())
+    );
+    for line in [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"system","subtype":"post_turn_summary","claude_code_version":"2.1.295"}"#,
+    ] {
+        assert_eq!(translate(line), Translated::Nothing);
+    }
+}
+
+#[test]
+fn a_turn_ends_after_its_output_completed_with_the_final_text() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    for line in [
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Working"}]}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Working. Done."}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Working".to_owned()
+            },
+            RuntimeEvent::TurnEnded(completed(Some("Working. Done."))),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_turn_says_why_in_the_output_and_in_its_end() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    observer.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached the turn limit"}"#,
+    );
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Turn failed: Reached the turn limit".to_owned()
+            },
+            RuntimeEvent::TurnEnded(failed(
+                TurnFailureKind::RuntimeError,
+                "Reached the turn limit"
+            )),
+        ]
+    );
+}
+
+#[test]
+fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    observer.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming"}"#,
+    );
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Turn interrupted.".to_owned()
+            },
+            RuntimeEvent::TurnEnded(failed(TurnFailureKind::Interrupted, "Turn interrupted.")),
+        ]
+    );
+}
+
+/// The launched process of a [`Fixture`] seen from the CLI's side.
+type Cli = (Arc<dyn ProcessObserver>, Arc<FakeProcess>);
+
+/// Plays the CLI answering the `index`th interrupt request the adapter writes
+/// to its process: `answer` gets the observer and the request's id.
+fn cli_answers_interrupt(
+    (observer, process): &Cli,
+    index: usize,
+    answer: impl FnOnce(&dyn ProcessObserver, &str) + Send + 'static,
+) -> JoinHandle<()> {
+    let observer = Arc::clone(observer);
+    let process = Arc::clone(process);
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let request_id = lock(&process.stdin)
+                .iter()
+                .map(|line| parsed(line))
+                .filter(|message| message["request"]["subtype"] == "interrupt")
+                .nth(index)
+                .map(|message| message["request_id"].as_str().unwrap().to_owned());
+            if let Some(request_id) = request_id {
+                answer(observer.as_ref(), &request_id);
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the adapter never wrote interrupt request {index}"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    })
+}
+
+fn accepts(observer: &dyn ProcessObserver, request_id: &str) {
+    observer.on_output(OutputStream::Stdout, &control_response(request_id, None));
+}
+
+fn refuses(reason: &'static str) -> impl FnOnce(&dyn ProcessObserver, &str) + Send {
+    move |observer, request_id| {
+        observer.on_output(
+            OutputStream::Stdout,
+            &control_response(request_id, Some(reason)),
+        );
+    }
+}
+
+/// A turn that ended in an error without saying that an interrupt did it.
+const FAILED_WITHOUT_REASON: &str =
+    r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+
+#[test]
+fn an_interrupt_is_one_control_request_that_returns_once_the_cli_accepts_it() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let answering = cli_answers_interrupt(&cli, 0, accepts);
+
+    session.interrupt(&cid()).unwrap();
+
+    answering.join().unwrap();
+    let stdin = lock(&cli.1.stdin);
+    assert_eq!(stdin.len(), 2, "the handshake and the interrupt");
+    assert_eq!(stdin[1].matches('\n').count(), 1, "one JSON line");
+    assert_eq!(
+        parsed(&stdin[1]),
+        json!({
+            "type": "control_request",
+            "request_id": "cortex-interrupt-1",
+            "request": {"subtype": "interrupt"},
+        })
+    );
+    assert!(
+        fixture.sink.events().is_empty(),
+        "the turn's end is reported when the CLI ends the turn, not by the interrupt"
+    );
+}
+
+#[test]
+fn an_interrupt_the_cli_refuses_fails_with_its_reason_and_the_session_goes_on() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let answering = cli_answers_interrupt(&cli, 0, refuses("nothing to interrupt"));
+
+    let error = session.interrupt(&cid()).unwrap_err();
+
+    answering.join().unwrap();
+    assert_eq!(error.code(), "runtime.interrupt_failed");
+    assert_eq!(error.category(), ErrorCategory::Integration);
+    assert!(error.message().contains("nothing to interrupt"));
+    assert!(error.remediation().is_some());
+    session.send("again", &cid()).unwrap();
+}
+
+#[test]
+fn an_interrupt_nobody_answers_times_out_and_a_late_answer_changes_nothing() {
+    let mut fixture = Fixture::new();
+    fixture.runtime.interrupt_timeout = Duration::from_millis(50);
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+
+    let error = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.interrupt_failed");
+    assert!(error.message().contains("no answer within"));
+    // The answer comes after the wait gave up; a second interrupt still works
+    // and has an id of its own.
+    accepts(cli.0.as_ref(), "cortex-interrupt-1");
+    let answering = cli_answers_interrupt(&cli, 1, accepts);
+    session.interrupt(&cid()).unwrap();
+    answering.join().unwrap();
+    let ids: Vec<_> = lock(&cli.1.stdin)
+        .iter()
+        .map(|line| parsed(line))
+        .filter(|message| message["request"]["subtype"] == "interrupt")
+        .map(|message| message["request_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, ["cortex-interrupt-1", "cortex-interrupt-2"]);
+}
+
+#[test]
+fn an_interrupt_fails_when_the_process_ends_while_it_waits_and_after_it_ended() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let exit = ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    };
+    let answering = cli_answers_interrupt(&cli, 0, move |observer, _| observer.on_exit(&exit));
+
+    let waiting = Instant::now();
+    let error = session.interrupt(&cid()).unwrap_err();
+
+    answering.join().unwrap();
+    assert!(
+        waiting.elapsed() < INTERRUPT_TIMEOUT,
+        "it did not wait it out"
+    );
+    assert_eq!(error.code(), "runtime.interrupt_failed");
+    assert!(error.message().contains("the session ended"));
+    let written = lock(&cli.1.stdin).len();
+    let after = session.interrupt(&cid()).unwrap_err();
+    assert_eq!(after.code(), "runtime.interrupt_failed");
+    assert_eq!(
+        lock(&cli.1.stdin).len(),
+        written,
+        "nothing is written to a process that ended"
+    );
+}
+
+#[test]
+fn an_interrupt_that_cannot_be_written_fails_at_once() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let (_, process) = fixture.processes.only();
+    *lock(&process.ended) = Some(ProcessExit {
+        state: ProcessState::Exited,
+        exit_code: Some(0),
+    });
+
+    let error = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.interrupt_failed");
+    assert!(error.message().contains("could not be written"));
+}
+
+#[test]
+fn a_terminal_session_is_interrupted_from_its_terminal_not_by_the_runtime() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (_, process) = fixture.processes.only();
+
+    let refused = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(refused.code(), "runtime.unsupported_in_terminal_mode");
+    assert!(lock(&process.stdin).is_empty(), "nothing was typed");
+    assert!(
+        fixture.sink.events().is_empty(),
+        "a terminal session has no turn ends"
+    );
+}
+
+#[test]
+fn a_turn_failing_after_an_accepted_interrupt_is_interrupted() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    session.send("long work", &cid()).unwrap();
+    let answering = cli_answers_interrupt(&cli, 0, accepts);
+    session.interrupt(&cid()).unwrap();
+    answering.join().unwrap();
+
+    cli.0.on_output(OutputStream::Stdout, FAILED_WITHOUT_REASON);
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Turn interrupted.".to_owned()
+            },
+            RuntimeEvent::TurnEnded(failed(TurnFailureKind::Interrupted, "Turn interrupted.")),
+        ]
+    );
+}
+
+#[test]
+fn an_interrupt_that_did_not_stop_a_turn_does_not_taint_the_next_failure() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+
+    // Idle: accepted, and there is nothing to interrupt.
+    let answering = cli_answers_interrupt(&cli, 0, accepts);
+    session.interrupt(&cid()).unwrap();
+    answering.join().unwrap();
+    session.send("work", &cid()).unwrap();
+    cli.0.on_output(OutputStream::Stdout, FAILED_WITHOUT_REASON);
+    // Refused during a turn.
+    session.send("more work", &cid()).unwrap();
+    let answering = cli_answers_interrupt(&cli, 1, refuses("no"));
+    session.interrupt(&cid()).unwrap_err();
+    answering.join().unwrap();
+    cli.0.on_output(OutputStream::Stdout, FAILED_WITHOUT_REASON);
+    // The turn finished before the interrupt got to it.
+    session.send("last work", &cid()).unwrap();
+    let answering = cli_answers_interrupt(&cli, 2, accepts);
+    session.interrupt(&cid()).unwrap();
+    answering.join().unwrap();
+    cli.0.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Done"}"#,
+    );
+    session.send("after", &cid()).unwrap();
+    cli.0.on_output(OutputStream::Stdout, FAILED_WITHOUT_REASON);
+
+    let runtime_error = failed(TurnFailureKind::RuntimeError, "error_during_execution");
+    assert_eq!(
+        turn_ends(&fixture.sink.events()),
+        [
+            runtime_error.clone(),
+            runtime_error.clone(),
+            completed(Some("Done")),
+            runtime_error,
+        ]
+    );
+}
+
+#[test]
+fn an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    *lock(&cli.1.ended) = Some(ProcessExit {
+        state: ProcessState::Exited,
+        exit_code: Some(0),
+    });
+    session.send("lost", &cid()).unwrap_err();
+    *lock(&cli.1.ended) = None;
+
+    let answering = cli_answers_interrupt(&cli, 0, accepts);
+    session.interrupt(&cid()).unwrap();
+    answering.join().unwrap();
+    cli.0.on_output(OutputStream::Stdout, FAILED_WITHOUT_REASON);
+
+    assert_eq!(
+        turn_ends(&fixture.sink.events()),
+        [failed(
+            TurnFailureKind::RuntimeError,
+            "error_during_execution"
+        )]
+    );
 }

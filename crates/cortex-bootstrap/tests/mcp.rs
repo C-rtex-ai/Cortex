@@ -17,17 +17,21 @@ use cortex_application::AgentId;
 use cortex_bootstrap::{BootOptions, RunningCore, start_with};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::runtime::AgentRuntime;
-use cortex_domain::testing::FakeRuntime;
+use cortex_domain::testing::{FakeRuntime, FakeTurns};
 use serde_json::{Value, json};
 
 const RUNTIME: &str = "test-runtime";
-const TOOLS: [&str; 8] = [
+/// A runtime that reports turn ends and can interrupt them.
+const TURN_RUNTIME: &str = "turn-runtime";
+const TOOLS: [&str; 10] = [
     "list_projects",
+    "list_runtimes",
     "list_agents",
     "get_agent_status",
     "create_agent",
     "start_agent",
     "send_message",
+    "interrupt_agent",
     "stop_agent",
     "poll_agent_events",
 ];
@@ -73,8 +77,15 @@ impl Setup {
     }
 
     fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore {
-        let fake = Arc::clone(fake);
-        start_with(self.options(), move |_| vec![fake as Arc<dyn AgentRuntime>]).unwrap()
+        self.boot_with(&[fake])
+    }
+
+    fn boot_with(&self, fakes: &[&Arc<FakeRuntime>]) -> RunningCore {
+        let fakes: Vec<Arc<dyn AgentRuntime>> = fakes
+            .iter()
+            .map(|fake| Arc::clone(*fake) as Arc<dyn AgentRuntime>)
+            .collect();
+        start_with(self.options(), move |_| fakes).unwrap()
     }
 
     fn user_token(&self) -> String {
@@ -125,6 +136,8 @@ struct Server {
     setup: Setup,
     core: RunningCore,
     fake: Arc<FakeRuntime>,
+    /// Registered as `TURN_RUNTIME`.
+    turns: Arc<FakeRuntime>,
     endpoint: String,
     port: u16,
     token: String,
@@ -135,7 +148,8 @@ impl Server {
         let setup = Setup::new();
         setup.configure(json!({"port": 0}));
         let fake = Arc::new(FakeRuntime::new(RUNTIME));
-        let core = setup.boot(&fake);
+        let turns = Arc::new(FakeRuntime::with_turns(TURN_RUNTIME));
+        let core = setup.boot_with(&[&fake, &turns]);
         let endpoint = core
             .mcp_endpoint()
             .expect("the MCP server is up")
@@ -150,6 +164,7 @@ impl Server {
             setup,
             core,
             fake,
+            turns,
             endpoint,
             port,
             token,
@@ -489,8 +504,15 @@ fn serves_the_mcp_lifecycle_and_stops_with_the_core() {
         TcpStream::connect(("127.0.0.1", port)).is_err(),
         "the port is free once the Core is stopped"
     );
+    // The health checks of the boot log on their own threads, at any moment.
+    let lifecycle: Vec<String> = server
+        .setup
+        .events()
+        .into_iter()
+        .filter(|event| event != "runtime.health_changed")
+        .collect();
     assert_eq!(
-        server.setup.events(),
+        lifecycle,
         [
             "core.starting",
             "config.loaded",
@@ -765,6 +787,7 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
             json!({"agent_id": agent_id, "message": "hi"}),
         ),
         ("start_agent", json!({"agent_id": other_id})),
+        ("interrupt_agent", json!({"agent_id": agent_id})),
         ("stop_agent", json!({"agent_id": agent_id})),
     ] {
         let denied = server.call_as(&session, tool, arguments);
@@ -790,7 +813,7 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
         .into_iter()
         .filter(|record| record["fields"]["code"] == "permission.denied")
         .collect();
-    assert_eq!(denials.len(), 4);
+    assert_eq!(denials.len(), 5);
     assert!(denials.iter().all(|record| {
         record["fields"]["origin"] == "mcp"
             && record["fields"]["caller"] == format!("agent:{agent_id}").as_str()
@@ -1735,4 +1758,78 @@ fn shutdown_is_idempotent_with_the_server_running() {
     server.core.shutdown().unwrap();
 
     assert_eq!(server.setup.logged("mcp.stopped").len(), 1);
+}
+
+#[test]
+fn interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it() {
+    let server = Server::start();
+    let project_id = server.project_id();
+    let plain = server.create_agent(&project_id, "Plain");
+    server.ok("start_agent", json!({"agent_id": plain}));
+
+    let unsupported = server.fails("interrupt_agent", json!({"agent_id": plain}));
+
+    assert_eq!(unsupported["kind"], "unsupported");
+    assert_eq!(unsupported["code"], "runtime.capability_missing");
+    assert!(unsupported["remediation"].as_str().is_some());
+    assert_eq!(
+        server.fake.sessions()[0].stops(),
+        0,
+        "nothing was simulated"
+    );
+
+    let created = server.ok(
+        "create_agent",
+        json!({"display_name": "Worker", "project_id": project_id, "runtime_id": TURN_RUNTIME}),
+    );
+    let worker = created["agent"]["agent_id"].as_str().unwrap().to_owned();
+    server.ok("start_agent", json!({"agent_id": worker}));
+    server.turns.sessions()[0].set_turns(FakeTurns::Hold);
+    server.ok(
+        "send_message",
+        json!({"agent_id": worker, "message": "long work"}),
+    );
+
+    let interrupted = server.ok("interrupt_agent", json!({"agent_id": worker}));
+
+    assert_eq!(interrupted["interrupted"], true);
+    assert_eq!(interrupted["agent"]["state"], "READY");
+    let polled = server.ok("poll_agent_events", json!({}));
+    let turn_ends: Vec<&Value> = polled["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["agent_id"] == worker.as_str())
+        .filter(|event| event["type"] == "session.turn_failed")
+        .collect();
+    assert_eq!(turn_ends.len(), 1, "{polled}");
+    assert_eq!(turn_ends[0]["cause"], "interrupted");
+    assert!(server.turns.running() == 1, "the session is still up");
+}
+
+#[test]
+fn list_runtimes_shows_what_each_runtime_declares_and_its_health() {
+    let server = Server::start();
+
+    let listed = server.ok("list_runtimes", json!({}));
+
+    let runtimes = listed["runtimes"].as_array().unwrap();
+    let ids: Vec<&str> = runtimes
+        .iter()
+        .map(|runtime| runtime["runtime_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [RUNTIME, TURN_RUNTIME]);
+    let turns = &runtimes[1];
+    assert_eq!(
+        turns["capabilities"],
+        json!(["interrupt", "streaming", "turn_completion"])
+    );
+    assert_eq!(turns["capability_state"], "declared");
+    assert_eq!(turns["process_strategy"], "persistent");
+    assert_eq!(turns["display_name"], format!("Fake {TURN_RUNTIME}"));
+    assert!(
+        ["unknown", "available"].contains(&turns["health"]["state"].as_str().unwrap()),
+        "{turns}"
+    );
+    assert_eq!(turns["model"]["selectable"], true);
 }

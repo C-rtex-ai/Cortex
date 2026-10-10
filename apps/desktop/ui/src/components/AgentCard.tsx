@@ -50,7 +50,7 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   const commandError = state.commandError[agent.agent_id];
   const pid = processes?.find((process) => process.owner.agent_id === agent.agent_id)?.pid;
   const projectName = project?.name ?? "—";
-  const runtime = runtimeLabel(agent.runtime_id);
+  const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
   // The design's task line: no Task exists yet, so it carries what the Core does know.
   const taskLine = `${agent.state} · ${runtime} · ${projectName}`;
 
