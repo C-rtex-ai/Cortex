@@ -1,0 +1,54 @@
+{
+  "about": "Evidence for the 'A real run' section of apps/landing/index.html. Recorded on 2026-10-13 in the real Cortex desktop app (v0.1.0, Windows), isolated data folder, project = ./example-project. IDs are replaced by agent names; nothing else is edited.",
+  "agents": [
+    { "name": "retry-debug", "runtime": "claude-code", "config": { "model": "haiku" }, "interaction": "structured", "created_through": "desktop host command create_agent" },
+    { "name": "pairing", "runtime": "claude-code", "config": { "model": "haiku" }, "interaction": "terminal", "created_through": "desktop host command create_agent" },
+    { "name": "fix-review", "runtime": "codex", "config": {}, "interaction": "structured", "created_through": "MCP create_agent" },
+    { "name": "test-plan", "runtime": "opencode", "config": { "model": "opencode/big-pickle" }, "interaction": "structured", "created_through": "MCP create_agent" },
+    { "name": "invoice-trace", "runtime": "claude-code", "config": { "model": "haiku" }, "interaction": "structured", "created_through": "desktop host command create_agent" }
+  ],
+  "create_objective_request": {
+    "title": "Charge invoice tax exactly once",
+    "tasks": [
+      {
+        "key": "trace",
+        "title": "Trace the invoice total",
+        "type": "analysis",
+        "assigned_agent": "invoice-trace",
+        "description": "Trace how an invoice total is computed, from POST /invoices to the HTTP response. List every place tax is applied, citing paths relative to the project root with line numbers. At most 5 lines. Read files only; do not edit or run anything."
+      },
+      {
+        "key": "fix",
+        "title": "Propose the smallest fix",
+        "type": "review",
+        "depends_on": ["trace"],
+        "assigned_agent": "fix-review",
+        "description": "Using the trace, propose the smallest change that applies tax exactly once. At most 4 lines, with paths relative to the project root. Do not edit files."
+      },
+      {
+        "key": "tests",
+        "title": "List the missing tests",
+        "type": "test",
+        "depends_on": ["trace"],
+        "assigned_agent": "test-plan",
+        "description": "Using the trace above (open src/invoices/refund.ts with your read tool if you need it; do not run shell commands), list the tests that would catch double taxation and refund rounding errors. Reply with the list itself: one test per line, at most 4 lines. Do not edit files."
+      }
+    ]
+  },
+  "objective_created_at": "2026-10-13T13:01:43.075Z",
+  "attempts": [
+    { "task": "trace", "agent": "invoice-trace", "runtime": "claude-code", "started_at": "2026-10-13T13:01:43.095Z", "finished_at": "2026-10-13T13:01:51.568Z", "outcome": "COMPLETED" },
+    { "task": "fix", "agent": "fix-review", "runtime": "codex", "started_at": "2026-10-13T13:01:51.593Z", "finished_at": "2026-10-13T13:02:02.694Z", "outcome": "COMPLETED" },
+    { "task": "tests", "agent": "test-plan", "runtime": "opencode", "started_at": "2026-10-13T13:01:56.101Z", "finished_at": "2026-10-13T13:02:03.736Z", "outcome": "COMPLETED" }
+  ],
+  "dispatcher_log": [
+    { "ts": "2026-10-13T13:01:56.093Z", "event": "orchestrator.task_dispatched", "agent": "fix-review" },
+    { "ts": "2026-10-13T13:01:56.111Z", "event": "orchestrator.task_dispatched", "agent": "test-plan" }
+  ],
+  "results": {
+    "trace": "Tax is applied twice on POST /invoices, so the response is over-charged. For a 10,000-cent EU-DE order, the stored total is 11,900 and the response returns 14,161.\n\n1. `src/invoices/createInvoice.ts:25`: `totalCents: applyTax(subtotalCents, region)` applies tax the first time, and the result is persisted.\n2. `src/routes/invoices.ts:15`: `totalCents: applyTax(invoice.totalCents, region)` applies it again in the HTTP response.\n3. `src/invoices/tax.ts:19-20`: `applyTax` is the shared helper, `Math.round(amountCents * (1 + rate))`. It is not a tax site on its own.\n4. `src/invoices/refund.ts:8` reads the stored `totalCents`, so refunds use the single-taxed value.",
+    "fix": "Remove the second tax application:\n\n`src/routes/invoices.ts:15`: change `totalCents: applyTax(invoice.totalCents, region)` to `totalCents: invoice.totalCents`.",
+    "tests": "Double-taxation: assert `POST /invoices` response `totalCents` == stored total (11,900 for 10,000 EU-DE), i.e. tax applied once.\nDouble-taxation: assert response `totalCents` == `applyTax(subtotalCents, region)` on the raw subtotal, not on the stored total.\nRefund rounding: full refund of `subtotalCents` returns exactly `invoice.totalCents`.\nRefund rounding: partial refunds whose ratios sum to 1 return the same cents as a single full refund (no `Math.floor` loss)."
+  },
+  "timeline_derivation": "Bars on a 22 s axis: start = started_at - objective_created_at, length = finished_at - started_at. trace 0.020-8.493 s, fix 8.518-19.619 s, tests 13.026-20.661 s."
+}

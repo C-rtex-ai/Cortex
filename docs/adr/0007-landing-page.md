@@ -14,8 +14,23 @@
 
 ## Hospedagem
 
-`cortex.vercel.app` não foi verificado: a conexão Vercel desta sessão não lista times nem projetos. Para publicar, apontar o projeto Vercel para `apps/landing` (Root Directory), com "Include source files outside of the Root Directory" ligado (padrão), pois o build importa arquivos de `apps/desktop/ui/src`. Build `npm run build`, saída `dist`. Nada foi publicado.
+`vercel.json` na raiz usa o modo Services da Vercel com um único serviço, `landing` (`root: apps/landing`, framework Vite), exposto por um rewrite catch-all. O Root Directory do projeto Vercel deve ser a raiz do repositório. `apps/desktop/src-tauri` (app Tauri/Rust) e `apps/desktop/ui` (frontend que depende do IPC do Tauri) ficam de fora de propósito: todo serviço é construído, e nenhum dos dois é um serviço web. Não há chamadas entre serviços, então não há bindings.
+
+Validado: o esquema foi aceito e o `vercel dev` detectou `landing [Vite]`. Não validado: o build remoto, porque a documentação não diz se o build de um serviço enxerga arquivos fora do seu `root` (a landing importa `apps/desktop/ui/src`), e o `vercel dev -L` falha no Windows ao passar `$PORT` literal ao Vite. `cortex.vercel.app` também não foi verificado (a conexão Vercel desta sessão não lista times nem projetos). Nada foi publicado.
 
 ## Manutenção
 
 Ao concluir uma sessão do TODO que muda o estado do produto (runtime novo, terminal validado, release), atualizar as listas Available/Planned em `apps/landing/index.html` e os screenshots. A S15 continua `[ ]` no TODO: faltam os links para documentação e instalação (S14).
+
+## Revisão de 2026-10-13: página refeita sobre o produto real
+
+A página tinha ficado para trás do produto (Tasks como Planned, terminal "pending validation", screenshots do FakeCore sem Tasks/MCP). Ela foi refeita no mesmo projeto, sem dependência nova e sem mudar o build.
+
+1. **Screenshots do app real, não do FakeCore** (substitui a decisão 3). O `cortex-desktop` rodou com `CORTEX_DATA_DIR` isolado, ambiente sem variáveis `CLAUDE*`/`ANTHROPIC*` herdadas da sessão de desenvolvimento e WebView2 com `--remote-debugging-port`; as imagens saíram por CDP (`Page.captureScreenshot`, 1280×800, DPR 1 e 2, WebP). O projeto é um serviço de exemplo pequeno com dois bugs plantados; as saídas dos agentes e o objetivo de 3 Tasks (Claude Code → Codex e OpenCode em paralelo, enviado por `create_objective` no MCP) são reais, e os tempos da linha do tempo são os das tentativas registradas. A legenda diz "real app, example project". Nenhum caminho com o nome do usuário, cota ou plano da conta aparece.
+2. **Imagens em `public/shots/`**, porque o Vite reescreve `img src/srcset` mas não `a href`: o link "abrir em tamanho real" quebraria no build se a imagem estivesse em `src/assets`.
+3. **Narrativa:** hero com figura anotada (marcadores 1–5), problema, execução real, runtimes, MCP, arquitetura (seção clara, só com componentes que existem), decisões D-01..D-07 com a falha que cada uma evita, status (Available / Known limits / Planned, datado). As afirmações foram conferidas contra o código e os ADRs 0001–0011 por uma revisão adversarial (frontend, afirmações técnicas, visitante cético); os limites estão na página: diálogo só cria Claude Code, Edit só troca o modo, sem remover agente, modo estruturado só lê e responde, agente de terminal fora de Tasks/MCP, sem planner nem supervisor, resultado de turno cortado em 4.096 caracteres, tokens sem criptografia, tudo para ao fechar a janela, sem medição de memória, só Windows, sem build público. O acesso remoto aparece como verificado só com cliente de teste e URL pública simulada.
+4. **Prova no repositório:** `apps/landing/evidence/` guarda o registro da execução (pedido `create_objective`, horários das tentativas, linhas do log do dispatcher, resultados) e o projeto de exemplo, para que tempos e resultados da página sejam conferíveis. Substitui, para essa seção, a regra "Available/In progress/Planned" da decisão 5 pelos rótulos Available / Known limits / Planned.
+5. **Redes sociais** (pedido do usuário em 2026-10-13): Instagram, Threads e YouTube do projeto aparecem na nota final do Status e no rodapé, com `rel="me noopener"` e sem os parâmetros de rastreamento dos links de compartilhamento. Continuam sem link: download, repositório e licença (decisão 4).
+6. **Sem `canonical` nem `og:url`**, e `og:image` relativo: o domínio nunca foi verificado. Quando houver domínio, voltar com URLs absolutas. O `og.png` é uma composição (título + screenshot real) renderizada com o Edge headless a partir de um HTML temporário, fora do repositório.
+
+Observação do produto feita durante a gravação: o dispatcher despacha as Tasks prontas em sequência numa rodada, e o `send` de um runtime `per_turn` (Codex) inclui o lançamento do processo; por isso a Task do OpenCode começou 4,5 s depois da do Codex. A página mostra o tempo como foi medido.
