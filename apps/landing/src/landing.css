@@ -1552,3 +1552,213 @@ tbody tr:last-child td {
     gap: 24px;
   }
 }
+
+/* 08 Beta */
+
+.beta-app {
+  min-width: 0;
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.beta-nojs,
+.beta-muted {
+  color: var(--fg-2);
+  font-size: 14px;
+}
+
+.beta-notice {
+  color: var(--fg-2);
+  font-size: 13px;
+}
+
+.beta-notice:not(:empty) {
+  margin-bottom: 16px;
+}
+
+.beta-form {
+  display: grid;
+  gap: 16px;
+}
+
+.beta-form > p:not(.status) {
+  color: var(--fg-2);
+  font-size: 14px;
+}
+
+.beta-title {
+  color: var(--fg);
+  font-size: 18px;
+  outline-offset: 4px;
+}
+
+.beta-avail {
+  white-space: normal;
+}
+
+.beta-field {
+  display: grid;
+  gap: 6px;
+}
+
+.beta-field label {
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.beta-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font: 400 15px/1.2 var(--font-sans);
+}
+
+.beta-input[inputmode="numeric"] {
+  max-width: 14ch;
+  font-family: var(--font-mono);
+  letter-spacing: 0.2em;
+}
+
+.beta-input:hover {
+  border-color: var(--line-strong);
+}
+
+.beta-input[aria-invalid="true"] {
+  border-color: var(--failure);
+}
+
+.beta-field-error,
+.beta-error {
+  color: var(--failure);
+  font-size: 13px;
+}
+
+.beta-field-error:empty,
+.beta-error:empty,
+.beta-timer:empty {
+  display: none;
+}
+
+.beta-error {
+  padding-left: 10px;
+  border-left: 2px solid var(--failure);
+}
+
+.beta-timer {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.beta-email {
+  color: var(--fg);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.beta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.beta-app button.btn {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.beta-app button.btn:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.beta-app button.btn-primary:disabled {
+  background: var(--elevated);
+}
+
+.beta-app button[aria-busy="true"] {
+  cursor: progress;
+}
+
+.beta-link {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--fg);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.beta-link:hover {
+  color: var(--healthy);
+}
+
+@media (max-width: 640px) {
+  .beta-app {
+    padding: 16px;
+  }
+}
+
+/* Floating "Apply now" link to the beta form (shown by beta.js only while places are open) */
+
+.beta-cta {
+  position: fixed;
+  right: max(var(--gutter), env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--primary-hover);
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--primary-text);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(8px);
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease,
+    background-color 120ms ease,
+    visibility 0s linear 160ms;
+}
+
+.beta-cta.is-shown {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
+}
+
+.beta-cta:hover {
+  background: var(--primary-hover);
+}
+
+.beta-cta-label {
+  color: color-mix(in srgb, var(--primary-text) 72%, var(--primary));
+  font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beta-cta {
+    transform: none;
+    transition: none;
+  }
+}

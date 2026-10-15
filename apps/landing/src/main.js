@@ -6,6 +6,7 @@ import "@fontsource/jetbrains-mono/latin-500.css";
 import "@fontsource/jetbrains-mono/latin-600.css";
 import "@cortex-ui/styles/tokens.css";
 import "./landing.css";
+import { init as initBeta } from "./beta.js";
 
 document.documentElement.classList.add("js");
 
@@ -39,3 +40,6 @@ document.addEventListener("keydown", (event) => {
     menu.querySelector("summary")?.focus();
   }
 });
+
+// Beta registration: renders into #beta-app; without JavaScript the section keeps its static text.
+initBeta();

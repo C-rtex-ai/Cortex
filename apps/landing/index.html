@@ -39,6 +39,7 @@
           <a href="#mcp">MCP</a>
           <a href="#architecture">Architecture</a>
           <a href="#decisions">Decisions</a>
+          <a href="#beta">Beta</a>
         </nav>
         <a class="btn btn-sm nav-cta" href="#status">What works today</a>
         <details class="menu">
@@ -50,6 +51,7 @@
             <a href="#architecture">Architecture</a>
             <a href="#decisions">Decisions</a>
             <a href="#status">What works today</a>
+            <a href="#beta">Beta</a>
           </nav>
         </details>
       </div>
@@ -700,7 +702,7 @@
             <div class="ledger-col">
               <h3><span class="status status-limit">Known limits</span></h3>
               <ul>
-                <li>Windows only: process ownership uses Job Objects and the terminal uses ConPTY. No installer or public build yet.</li>
+                <li>Windows only: process ownership uses Job Objects and the terminal uses ConPTY. The 0.1.0 installer is unsigned and not public; it is reserved for the beta testers below.</li>
                 <li>Claude Code, Codex and OpenCode must already be installed and signed in.</li>
                 <li>Agents, tasks and the MCP server run only while the Cortex window is open.</li>
                 <li>In structured mode agents read and answer; applying edits through Cortex is not available yet.</li>
@@ -744,6 +746,28 @@
           </p>
         </div>
       </section>
+
+      <!-- 08 Beta -->
+      <section id="beta" class="sec" aria-labelledby="beta-title">
+        <div class="wrap split">
+          <header class="sec-head">
+            <p class="idx"><span>08</span>Beta</p>
+            <h2 id="beta-title" tabindex="-1">Fifteen places in the first beta.</h2>
+            <p>
+              The first beta has 15 testers. You confirm your email with a 6-digit code that expires in 10 minutes. Your
+              place is held while you confirm, for at most 30 minutes, and becomes yours once the code is accepted. After
+              that, the Windows installer (unsigned v0.1.0) is offered on this page.
+            </p>
+            <p class="note">
+              Your name and email are stored only to run the beta. Registrations that are not confirmed are released within
+              30 minutes and deleted later.
+            </p>
+          </header>
+          <div id="beta-app" class="beta-app">
+            <p class="beta-nojs">Registration needs JavaScript. Turn it on in your browser and reload this page.</p>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="footer">
@@ -770,6 +794,7 @@
             <li><a href="#architecture">Architecture</a></li>
             <li><a href="#decisions">Decisions</a></li>
             <li><a href="#status">What works today</a></li>
+            <li><a href="#beta">Beta</a></li>
           </ul>
         </nav>
         <p class="footer-legal">
