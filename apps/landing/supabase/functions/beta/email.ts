@@ -11,8 +11,38 @@ export interface OutgoingEmail {
   idempotencyKey: string;
 }
 
-/** Resolves true when the provider accepted the message; never throws and never exposes the provider's answer. */
-export type Mailer = (email: OutgoingEmail) => Promise<boolean>;
+/**
+ * Outcome of handing a message to the provider. `ok` means the provider accepted it (not that it was delivered).
+ * On failure, `status` is the provider's HTTP status (null when no answer came back) and `error` a short reason
+ * for the server log, with any email address in it redacted; neither ever reaches the browser. `cause` says whose
+ * problem it is: "sender" when the provider refuses our account or sender (bad key, unverified domain, invalid
+ * from address), so no recipient could get mail; "message" for everything else (this recipient, limits, outages).
+ */
+export type MailResult =
+  | { ok: true }
+  | { ok: false; status: number | null; error: string; cause: "sender" | "message" };
+
+/** Never throws. */
+export type Mailer = (email: OutgoingEmail) => Promise<MailResult>;
+
+const redactEmails = (text: string): string => text.replace(/[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+/g, "[email]");
+
+/** Short, log-safe reason from a provider error body such as {"statusCode":403,"name":"validation_error","message":"…"}. */
+async function providerReason(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).slice(0, 2000);
+    let reason = text;
+    try {
+      const body = JSON.parse(text);
+      reason = [body?.name, body?.message].filter((part) => typeof part === "string" && part).join(": ") || text;
+    } catch {
+      // not JSON: keep the raw text
+    }
+    return redactEmails(reason).replace(/\s+/g, " ").trim().slice(0, 300) || "no details";
+  } catch {
+    return "unreadable response";
+  }
+}
 
 export interface CodeEmailInput {
   code: string;
@@ -98,10 +128,18 @@ export function createResendMailer(options: ResendOptions): Mailer {
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      await response.body?.cancel();
-      return response.ok;
-    } catch {
-      return false;
+      if (response.ok) {
+        await response.body?.cancel();
+        return { ok: true };
+      }
+      const error = await providerReason(response);
+      // 401: bad API key. 403: domain not verified or the account's test-mode restriction. 422 about `from`: the
+      // configured sender is malformed. None of these depend on the recipient.
+      const sender = response.status === 401 || response.status === 403 ||
+        (response.status === 422 && /`from`|\bfrom field\b/i.test(error));
+      return { ok: false, status: response.status, error, cause: sender ? "sender" : "message" };
+    } catch (e) {
+      return { ok: false, status: null, error: e instanceof Error ? e.name : "request failed", cause: "message" };
     }
   };
 }

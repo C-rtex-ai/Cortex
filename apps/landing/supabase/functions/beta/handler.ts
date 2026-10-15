@@ -185,10 +185,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // The registered address, which may differ from the alias typed now (same mailbox by canonical form).
       const to = typeof result.send_to === "string" ? result.send_to : String(result.email);
       const sent = await deps.mailer!({ to, idempotencyKey: codeId, ...message });
-      if (!sent) {
+      if (!sent.ok) {
         const recorded = await recordDelivery(codeId, false);
-        log("beta_email_failed", { action, purpose });
-        return failure("email_delivery_failed", origin, { released: recorded?.released === true });
+        log("beta_email_failed", {
+          action, purpose, cause: sent.cause, provider_status: sent.status, provider_error: sent.error,
+        });
+        // A sender-side refusal is our configuration, not the visitor's address: say email is unavailable.
+        const error = sent.cause === "sender" ? "email_not_configured" : "email_delivery_failed";
+        return failure(error, origin, { released: recorded?.released === true });
       }
       await recordDelivery(codeId, true);
     } else {

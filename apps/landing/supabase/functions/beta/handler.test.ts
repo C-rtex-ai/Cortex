@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { buildCodeEmail, createResendMailer } from "./email.ts";
-import type { OutgoingEmail } from "./email.ts";
+import type { MailResult, OutgoingEmail } from "./email.ts";
 import { clientIp, createHandler, rateLimitKey } from "./handler.ts";
 import type { Deps, Json } from "./handler.ts";
 
@@ -22,7 +22,7 @@ function setup(answers: Record<string, Json | Error> = {}, overrides: Partial<De
   const logs: { event: string; detail: Json }[] = [];
   const pauses: number[] = [];
   const signed: string[] = [];
-  let mailOk = true;
+  let mailResult: MailResult = { ok: true };
   const deps: Deps = {
     rpc: async (fn, args) => {
       calls.push({ fn, args });
@@ -32,7 +32,7 @@ function setup(answers: Record<string, Json | Error> = {}, overrides: Partial<De
     },
     mailer: async (email) => {
       emails.push(email);
-      return mailOk;
+      return mailResult;
     },
     signer: async (bucket, object, ttl) => {
       signed.push(`${bucket}/${object}/${ttl}`);
@@ -55,8 +55,12 @@ function setup(answers: Record<string, Json | Error> = {}, overrides: Partial<De
     logs,
     pauses,
     signed,
-    failMail: () => {
-      mailOk = false;
+    failMail: (
+      status: number | null = 422,
+      error = "validation_error: Invalid `to` field",
+      cause: "sender" | "message" = "message",
+    ) => {
+      mailResult = { ok: false, status, error, cause };
     },
   };
 }
@@ -191,6 +195,14 @@ describe("register", () => {
     assert.deepEqual(res.body, { ok: false, error: "email_delivery_failed", released: true });
     assert.deepEqual(t.calls[1], { fn: "beta_record_delivery", args: { p_code_id: CODE_ID, p_delivered: false } });
     assert.ok(t.logs.every((l) => !JSON.stringify(l).includes("ana@") && !JSON.stringify(l).includes("042117")));
+    // The provider's reason reaches the server log (so the failure can be diagnosed), never the browser.
+    assert.deepEqual(t.logs.find((l) => l.event === "beta_email_failed")?.detail, {
+      action: "register",
+      purpose: "register",
+      cause: "message",
+      provider_status: 422,
+      provider_error: "validation_error: Invalid `to` field",
+    });
 
     const kept = setup({ beta_resend: issued, beta_record_delivery: { ok: true, released: false } });
     kept.failMail();
@@ -201,6 +213,17 @@ describe("register", () => {
     unknown.failMail();
     const res3 = await read(await unknown.handle(post("register", { name: "Ana", email: "ana@example.com" })));
     assert.deepEqual(res3.body, { ok: false, error: "email_delivery_failed", released: false });
+  });
+
+  it("a sender-side refusal (unverified domain) is reported as email unavailable, not as a bad address", async () => {
+    const t = setup({ beta_register: issued, beta_record_delivery: { ok: true, released: true } });
+    t.failMail(403, "validation_error: The cortex-ai.example domain is not verified", "sender");
+    const res = await read(await t.handle(post("register", { name: "Ana", email: "ana@example.com" })));
+    assert.equal(res.status, 503);
+    assert.deepEqual(res.body, { ok: false, error: "email_not_configured", released: true });
+    assert.deepEqual(t.calls[1], { fn: "beta_record_delivery", args: { p_code_id: CODE_ID, p_delivered: false } });
+    assert.equal(t.logs.find((l) => l.event === "beta_email_failed")?.detail.cause, "sender");
+    assert.ok(!JSON.stringify(res.body).includes("domain"));
   });
 
   it("sends the code to the address that registered, not the alias typed now", async () => {
@@ -420,7 +443,7 @@ describe("email", () => {
       },
     });
     const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
-    assert.equal(await ok(message), true);
+    assert.deepEqual(await ok(message), { ok: true });
     assert.equal(seen[0].url, "https://api.resend.com/emails");
     const headers = seen[0].init.headers as Record<string, string>;
     assert.equal(headers.Authorization, "Bearer re_test");
@@ -428,8 +451,46 @@ describe("email", () => {
     assert.deepEqual(JSON.parse(String(seen[0].init.body)).to, ["ana@example.com"]);
 
     const rejected = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response("{}", { status: 422 }) });
-    assert.equal(await rejected(message), false);
-    const offline = createResendMailer({ apiKey: "k", from: "f", fetch: async () => { throw new Error("offline"); } });
-    assert.equal(await offline(message), false);
+    assert.deepEqual(await rejected(message), { ok: false, status: 422, error: "{}", cause: "message" });
+    const offline = createResendMailer({ apiKey: "k", from: "f", fetch: async () => { throw new TypeError("offline"); } });
+    assert.deepEqual(await offline(message), { ok: false, status: null, error: "TypeError", cause: "message" });
+  });
+
+  it("the Resend sender tells sender-side refusals from message-side ones", async () => {
+    const answer = (status: number, name: string, text: string) =>
+      createResendMailer({
+        apiKey: "k",
+        from: "f",
+        fetch: async () => new Response(JSON.stringify({ statusCode: status, name, message: text }), { status }),
+      });
+    const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
+    const cause = async (status: number, name: string, text: string) => {
+      const result = await answer(status, name, text)(message);
+      return result.ok ? "ok" : result.cause;
+    };
+    assert.equal(await cause(403, "validation_error", "The cortex-ai.example domain is not verified."), "sender");
+    assert.equal(await cause(401, "missing_api_key", "Missing API key in the authorization header"), "sender");
+    assert.equal(await cause(422, "validation_error", "Invalid `from` field. The email address needs to follow ..."), "sender");
+    assert.equal(await cause(422, "validation_error", "Invalid `to` field. The email address needs to follow ..."), "message");
+    assert.equal(await cause(429, "rate_limit_exceeded", "Too many requests"), "message");
+    assert.equal(await cause(500, "internal_server_error", "Unexpected error"), "message");
+  });
+
+  it("the Resend sender explains a refusal without leaking addresses", async () => {
+    const body = JSON.stringify({
+      statusCode: 403,
+      name: "validation_error",
+      message: "You can only send testing emails to your own email address (owner@example.com).",
+    });
+    const refused = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response(body, { status: 403 }) });
+    const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
+    assert.deepEqual(await refused(message), {
+      ok: false,
+      status: 403,
+      error: "validation_error: You can only send testing emails to your own email address ([email]).",
+      cause: "sender",
+    });
+    const plain = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response("Bad Gateway", { status: 502 }) });
+    assert.deepEqual(await plain(message), { ok: false, status: 502, error: "Bad Gateway", cause: "message" });
   });
 });
