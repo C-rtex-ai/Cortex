@@ -28,7 +28,14 @@
 //!   Permission System (V2), anything that would need approval is denied. Any
 //!   other request of the CLI to the client (`fs/*`, `terminal/*`) is refused as
 //!   not supported;
-//! - stop: closing stdin makes it exit with code 0.
+//! - stop: closing stdin makes it exit with code 0;
+//! - skills (ADR 0014): the content files of the Agent's active skills are
+//!   given to the CLI as `instructions` in its config, through
+//!   `OPENCODE_CONFIG_CONTENT` (an adapter variable): paths, never a copy, which
+//!   OpenCode reads into its instructions itself. A value of that variable in
+//!   Cortex's own environment is kept, with the paths added to its
+//!   `instructions` (one that is not a JSON object is left alone and gets no
+//!   skills); nothing else is added, so no permission changes.
 //!
 //! Executable: a configured path, else `opencode.exe` in `PATH`, else the
 //! native binary of an npm global install, which only puts a `opencode.cmd`
@@ -55,6 +62,7 @@ use cortex_domain::runtime::{
     TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
+use cortex_domain::skill::SkillRef;
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "opencode";
@@ -78,6 +86,8 @@ const PERMISSION_VARIABLE: &str = "OPENCODE_PERMISSION";
 /// Edits, commands and web fetches ask instead of running; the adapter then
 /// rejects what is asked.
 const PERMISSION_POLICY: &str = r#"{"edit":"ask","bash":"ask","webfetch":"ask"}"#;
+/// The CLI's own variable for extra config (JSON), which carries the skills.
+const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
 /// Characters of the last stderr line kept to explain a failed startup.
 /// How much of the start of an unreadable line is searched for the `id` and
 /// `method` of a request.
@@ -149,6 +159,7 @@ impl AgentRuntime for OpenCodeRuntime {
             interrupt: true,
             streaming: true,
             turn_completion: true,
+            skills: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -198,7 +209,11 @@ impl AgentRuntime for OpenCodeRuntime {
                 executable,
                 args: vec!["acp".to_owned(), "--cwd".to_owned(), cwd],
                 working_dir: request.working_dir,
-                environment: with_permission_policy(request.environment),
+                environment: with_skill_instructions(
+                    with_permission_policy(request.environment),
+                    &request.skills,
+                    env::var(CONFIG_VARIABLE).ok().as_deref(),
+                ),
                 owner: ProcessOwner {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
@@ -258,6 +273,44 @@ fn model_setting(
         model = Some(value.trim().to_owned());
     }
     Ok(model)
+}
+
+/// The variables, plus the config `inherited` from Cortex's own environment
+/// (if any) with the content files of `skills` added to its `instructions`.
+/// Nothing is added without skills, when the request brings that variable
+/// itself, or when the inherited value is not a JSON object: the user's own
+/// config is extended, never replaced.
+fn with_skill_instructions(
+    mut environment: Vec<EnvVar>,
+    skills: &[SkillRef],
+    inherited: Option<&str>,
+) -> Vec<EnvVar> {
+    let taken = environment
+        .iter()
+        .any(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE));
+    if skills.is_empty() || taken {
+        return environment;
+    }
+    let mut config = match inherited.map(serde_json::from_str::<Value>) {
+        None => json!({}),
+        Some(Ok(config @ Value::Object(_))) => config,
+        Some(_) => return environment,
+    };
+    let mut instructions = match config.get("instructions") {
+        Some(Value::Array(existing)) => existing.clone(),
+        _ => Vec::new(),
+    };
+    instructions.extend(
+        skills
+            .iter()
+            .map(|skill| Value::from(skill.content_path.display().to_string())),
+    );
+    config["instructions"] = Value::Array(instructions);
+    environment.push(EnvVar {
+        name: CONFIG_VARIABLE.to_owned(),
+        value: Secret::new(config.to_string()),
+    });
+    environment
 }
 
 /// The request's variables, unchanged, plus the adapter's permission rules

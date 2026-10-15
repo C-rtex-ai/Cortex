@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const RUNTIME: &str = "test-runtime";
 /// A runtime that reports turn ends and can interrupt them.
 const TURN_RUNTIME: &str = "turn-runtime";
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 15] = [
     "list_projects",
     "list_runtimes",
     "list_agents",
@@ -34,6 +34,11 @@ const TOOLS: [&str; 10] = [
     "interrupt_agent",
     "stop_agent",
     "poll_agent_events",
+    "create_objective",
+    "list_tasks",
+    "get_task_status",
+    "cancel_task",
+    "list_skills",
 ];
 
 // ------------------------------------------------------------------ setup --
@@ -700,7 +705,18 @@ fn a_call_without_a_valid_credential_is_refused_with_a_challenge() {
 
     for reply in [&missing, &wrong, &basic] {
         assert_eq!(reply.status, 401);
-        assert_eq!(reply.header("www-authenticate"), Some("Bearer"));
+        // RFC 9728: the challenge says where to learn how to get a token.
+        let challenge = format!(
+            "Bearer resource_metadata=\"http://127.0.0.1:{}/.well-known/oauth-protected-resource\"",
+            server.port
+        );
+        // RFC 6750: a token that was presented and refused is named as such.
+        let expected = if std::ptr::eq(reply, &wrong) {
+            format!("{challenge}, error=\"invalid_token\"")
+        } else {
+            challenge.clone()
+        };
+        assert_eq!(reply.header("www-authenticate"), Some(expected.as_str()));
         assert_eq!(reply.header("content-type"), Some("application/json"));
         let error = reply.error();
         assert_eq!(error["kind"], "authorization_error");

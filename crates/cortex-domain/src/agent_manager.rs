@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::agent::{Agent, AgentConfig, AgentDraft, AgentFailure, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, agent_state_event_type, event_types};
-use crate::ids::{AgentId, CorrelationId, EventId};
+use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId};
 use crate::lifecycle::AgentState;
 use crate::name::DisplayName;
 use crate::ports::{AgentRepository, ClockPort, EventBusPort, IdPort};
@@ -29,7 +29,7 @@ pub struct AgentDefinitionUpdate {
 pub enum StartRequest {
     /// The Agent is now `STARTING`: the caller owns the start.
     Admitted(Agent),
-    /// The Agent already was `STARTING` or `READY`: nothing was done.
+    /// The Agent already was `STARTING`, `READY` or `BUSY`: nothing was done.
     AlreadyActive(Agent),
 }
 
@@ -52,11 +52,14 @@ pub enum StopRequest {
 /// subscriber may therefore call back into the manager. Lock order:
 /// `mutation`, then the outbox.
 ///
-/// Three kinds of transition exist: a user command (`request_start` and
-/// `request_stop`, idempotent where Plan §7.3 says so and otherwise refused
-/// with the user's `agent.state_conflict`), a runtime fact (`transition_from`,
-/// which loses to a concurrent command instead of failing) and, for tests
-/// only, the unconditional `transition`.
+/// Three kinds of transition exist: a command (`request_start`,
+/// `request_stop` and the Orchestrator's `request_busy`, idempotent where
+/// Plan §7.3 says so and otherwise refused with the user's
+/// `agent.state_conflict`), a runtime fact (`transition_from` and
+/// `release_execution`, which lose to a concurrent command instead of
+/// failing) and, for tests only, the unconditional `transition`. Only
+/// `request_busy` enters `BUSY`, so an Agent is `BUSY` exactly while it has a
+/// `current_execution_id` (I-A6); every transition out of `BUSY` clears it.
 pub struct AgentManager {
     agents: Arc<dyn AgentRepository>,
     events: Arc<dyn EventBusPort>,
@@ -167,8 +170,8 @@ impl AgentManager {
         Ok(())
     }
 
-    /// The user's start. Under the mutation lock: `STARTING` or `READY` is
-    /// `AlreadyActive` (idempotent, `admit` is not called); `STOPPING` is
+    /// The user's start. Under the mutation lock: `STARTING`, `READY` or
+    /// `BUSY` is `AlreadyActive` (idempotent, `admit` is not called); `STOPPING` is
     /// `agent.state_conflict`; from `CREATED`, `STOPPED`, `FAILED` or `CRASHED`
     /// it calls `admit` and only then applies `STARTING`, so a refused
     /// admission leaves the Agent as it was. The application passes a closure
@@ -188,7 +191,7 @@ impl AgentManager {
             let _guard = lock(&self.mutation);
             let current = self.get(agent_id, correlation_id)?;
             match current.state() {
-                AgentState::Starting | AgentState::Ready => {
+                AgentState::Starting | AgentState::Ready | AgentState::Busy => {
                     return Ok(StartRequest::AlreadyActive(current));
                 }
                 AgentState::Stopping => {
@@ -200,14 +203,22 @@ impl AgentManager {
                 | AgentState::Crashed => {}
             }
             admit()?;
-            self.apply(current, AgentState::Starting, reason, None, correlation_id)?
+            self.apply(
+                current,
+                AgentState::Starting,
+                reason,
+                None,
+                None,
+                correlation_id,
+            )?
         };
         self.flush();
         Ok(StartRequest::Admitted(updated))
     }
 
-    /// The user's stop. Under the mutation lock: `STARTING` or `READY` moves
-    /// to `STOPPING` (`Stopping`: this caller owns the stop); `STOPPING` is
+    /// The user's stop. Under the mutation lock: `STARTING`, `READY` or `BUSY`
+    /// moves to `STOPPING` (`Stopping`: this caller owns the stop; from `BUSY`
+    /// the event names the execution the stop interrupts); `STOPPING` is
     /// `AlreadyStopping`; any other state is `Inactive`. Neither of the last
     /// two changes anything.
     pub fn request_stop(
@@ -220,9 +231,14 @@ impl AgentManager {
             let _guard = lock(&self.mutation);
             let current = self.get(agent_id, correlation_id)?;
             match current.state() {
-                AgentState::Starting | AgentState::Ready => {
-                    self.apply(current, AgentState::Stopping, reason, None, correlation_id)?
-                }
+                AgentState::Starting | AgentState::Ready | AgentState::Busy => self.apply(
+                    current,
+                    AgentState::Stopping,
+                    reason,
+                    None,
+                    None,
+                    correlation_id,
+                )?,
                 AgentState::Stopping => return Ok(StopRequest::AlreadyStopping(current)),
                 AgentState::Created
                 | AgentState::Stopped
@@ -232,6 +248,119 @@ impl AgentManager {
         };
         self.flush();
         Ok(StopRequest::Stopping(updated))
+    }
+
+    /// Like [`Self::request_stop`], only if `applies` holds for the stored
+    /// Agent (checked under the mutation lock); otherwise it is `Inactive`
+    /// and nothing changes. The cancellation of a Task stops only the Agent
+    /// still hosting its attempt.
+    pub fn request_stop_if(
+        &self,
+        agent_id: &AgentId,
+        applies: impl FnOnce(&Agent) -> bool,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<StopRequest, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            if !applies(&current) {
+                return Ok(StopRequest::Inactive(current));
+            }
+            match current.state() {
+                AgentState::Starting | AgentState::Ready | AgentState::Busy => self.apply(
+                    current,
+                    AgentState::Stopping,
+                    reason,
+                    None,
+                    None,
+                    correlation_id,
+                )?,
+                AgentState::Stopping => return Ok(StopRequest::AlreadyStopping(current)),
+                AgentState::Created
+                | AgentState::Stopped
+                | AgentState::Failed
+                | AgentState::Crashed => return Ok(StopRequest::Inactive(current)),
+            }
+        };
+        self.flush();
+        Ok(StopRequest::Stopping(updated))
+    }
+
+    /// The Orchestrator gives the Agent the attempt `execution_id` (TODO 8.4).
+    /// Under the mutation lock: only a `READY` Agent is taken, anything else
+    /// is `agent.state_conflict`; `bind` then ties the attempt to the Agent's
+    /// Session (and may refuse, e.g. while a turn runs), and only then
+    /// `READY → BUSY` is stored with the execution. Same rules as `admit` of
+    /// [`Self::request_start`] for what `bind` may do. If storing `BUSY` fails
+    /// after `bind` succeeded, the caller must undo the binding.
+    pub fn request_busy(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+        bind: impl FnOnce(&Agent) -> Result<(), CortexError>,
+    ) -> Result<Agent, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            if current.state() != AgentState::Ready {
+                return Err(not_available(&current, correlation_id));
+            }
+            bind(&current)?;
+            self.apply(
+                current,
+                AgentState::Busy,
+                reason,
+                None,
+                Some(execution_id.clone()),
+                correlation_id,
+            )?
+        };
+        self.flush();
+        Ok(updated)
+    }
+
+    /// `BUSY → READY` once the attempt `execution_id` no longer needs the
+    /// Agent, applied only if the Agent is still `BUSY` with that attempt and
+    /// `idle` agrees (its Session has no turn of the attempt running). Only
+    /// once `READY` is stored does `detach` drop the Session's binding, so a
+    /// failed write leaves the Agent `BUSY` and still bound, and a later
+    /// release can succeed. Both run under the mutation lock with the rules
+    /// of `admit`. `Ok(None)` means nothing changed: the Agent left `BUSY`
+    /// another way, hosts another attempt, or a turn still runs.
+    pub fn release_execution(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+        idle: impl FnOnce() -> bool,
+        detach: impl FnOnce(),
+    ) -> Result<Option<Agent>, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            if current.state() != AgentState::Busy
+                || current.current_execution_id() != Some(execution_id)
+                || !idle()
+            {
+                return Ok(None);
+            }
+            let ready = self.apply(
+                current,
+                AgentState::Ready,
+                reason,
+                None,
+                None,
+                correlation_id,
+            )?;
+            detach();
+            ready
+        };
+        self.flush();
+        Ok(Some(updated))
     }
 
     /// A transition caused by a runtime fact (Plan §9.1.4), applied only if
@@ -279,13 +408,14 @@ impl AgentManager {
             if !applies(&current) {
                 return Ok(None);
             }
-            self.apply(current, to, reason, failure, correlation_id)?
+            self.apply(current, to, reason, failure, None, correlation_id)?
         };
         self.flush();
         Ok(Some(updated))
     }
 
-    /// Moves the Agent to `to` unconditionally, without a failure cause, so a
+    /// Moves the Agent to `to` unconditionally, with a test failure cause for
+    /// `FAILED`/`CRASHED` and the execution `test-execution` for `BUSY`, so a
     /// test can drive it into any state. An invalid request is an internal
     /// error: the state is untouched, nothing is stored and no event is
     /// published.
@@ -302,20 +432,25 @@ impl AgentManager {
             let current = self.get(agent_id, correlation_id)?;
             let failure = matches!(to, AgentState::Failed | AgentState::Crashed)
                 .then(|| AgentFailure::from_error(&test_failure(correlation_id)));
-            self.apply(current, to, reason, failure, correlation_id)?
+            let execution =
+                (to == AgentState::Busy).then(|| ExecutionId::from_string("test-execution"));
+            self.apply(current, to, reason, failure, execution, correlation_id)?
         };
         self.flush();
         Ok(updated)
     }
 
     /// Validates and stores `current → to` and queues its events. The caller
-    /// holds `mutation` and flushes the outbox after releasing it.
+    /// holds `mutation` and flushes the outbox after releasing it. `execution`
+    /// is given exactly when entering `BUSY`; the events of a transition into
+    /// or out of `BUSY` name the execution.
     fn apply(
         &self,
         current: Agent,
         to: AgentState,
         reason: &str,
         failure: Option<AgentFailure>,
+        execution: Option<ExecutionId>,
         correlation_id: &CorrelationId,
     ) -> Result<Agent, CortexError> {
         let from = current.state();
@@ -334,7 +469,22 @@ impl AgentManager {
                 correlation_id,
             ));
         }
-        let updated = current.with_state(next, failure, self.clock.now());
+        if (next == AgentState::Busy) != execution.is_some() {
+            return Err(CortexError::new(
+                "agent.invalid_execution",
+                ErrorCategory::Internal,
+                format!(
+                    "Entering {} requires an execution exactly for BUSY",
+                    next.as_str()
+                ),
+                correlation_id,
+            ));
+        }
+        let hosted = execution
+            .as_ref()
+            .or(current.current_execution_id())
+            .map(|execution_id| execution_id.as_str().to_owned());
+        let updated = current.with_state(next, failure, execution, self.clock.now());
         self.agents.update(&updated, correlation_id)?;
         let now = updated.updated_at();
         let mut payload = json!({
@@ -345,6 +495,9 @@ impl AgentManager {
         });
         if let Some(failure) = updated.last_failure() {
             payload["failure_code"] = json!(failure.code());
+        }
+        if let Some(execution_id) = hosted {
+            payload["execution_id"] = json!(execution_id);
         }
         self.enqueue(
             event_types::AGENT_STATE_CHANGED,
@@ -409,6 +562,22 @@ fn state_conflict(agent: &Agent, correlation_id: &CorrelationId) -> CortexError 
     .with_remediation("Wait until the agent stops, then start it again.")
 }
 
+/// The Orchestrator asked for an Agent that is not `READY`.
+fn not_available(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Agent \"{}\" ({}) is {} and cannot take a task",
+            agent.display_name(),
+            agent.agent_id(),
+            agent.state().as_str(),
+        ),
+        correlation_id,
+    )
+    .with_remediation("Start the agent and wait until it is READY.")
+}
+
 fn refuse_while_live(
     agent: &Agent,
     action: &str,
@@ -447,10 +616,11 @@ mod tests {
     use crate::ids::{ProjectId, RuntimeId};
     use crate::testing::{FakeClock, InMemoryAgentRepository, RecordingEventBus, SequentialIds};
 
-    const ALL_STATES: [AgentState; 7] = [
+    const ALL_STATES: [AgentState; 8] = [
         AgentState::Created,
         AgentState::Starting,
         AgentState::Ready,
+        AgentState::Busy,
         AgentState::Stopping,
         AgentState::Stopped,
         AgentState::Failed,
@@ -473,6 +643,10 @@ mod tests {
     /// The cause an Agent seeded in `state` carries.
     fn failure_for(state: AgentState) -> Option<AgentFailure> {
         matches!(state, AgentState::Failed | AgentState::Crashed).then(|| failure("seed.failure"))
+    }
+
+    fn execution_for(state: AgentState) -> Option<ExecutionId> {
+        (state == AgentState::Busy).then(|| ExecutionId::from_string("seed-execution"))
     }
 
     fn draft(name: &str) -> AgentDraft {
@@ -518,7 +692,12 @@ mod tests {
                 draft("Seeded"),
                 self.clock.now(),
             )
-            .with_state(state, failure_for(state), self.clock.now());
+            .with_state(
+                state,
+                failure_for(state),
+                execution_for(state),
+                self.clock.now(),
+            );
             self.repository.insert(&agent, &cid()).unwrap();
             agent
         }
@@ -594,7 +773,7 @@ mod tests {
 
                 assert_eq!(updated.state(), to, "{from:?} -> {to:?}");
                 assert_eq!(updated.updated_at(), Timestamp::from_unix_millis(2_000));
-                assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
+                assert_eq!(fixture.stored(seeded.agent_id()), Some(updated.clone()));
                 let events = fixture.bus.published();
                 let types: Vec<_> = events.iter().map(|e| e.event_type).collect();
                 assert_eq!(
@@ -610,6 +789,16 @@ mod tests {
                 });
                 if matches!(to, AgentState::Failed | AgentState::Crashed) {
                     payload["failure_code"] = json!("test.failure");
+                }
+                if from == AgentState::Busy {
+                    payload["execution_id"] = json!("seed-execution");
+                    assert_eq!(
+                        updated.current_execution_id(),
+                        None,
+                        "leaving BUSY clears it"
+                    );
+                } else if to == AgentState::Busy {
+                    payload["execution_id"] = json!("test-execution");
                 }
                 for event in &events {
                     assert_eq!(event.source, "AgentManager");
@@ -1278,7 +1467,10 @@ mod tests {
                     fixture.event_types(),
                     ["agent.state_changed", "agent.starting"]
                 );
-            } else if matches!(from, AgentState::Starting | AgentState::Ready) {
+            } else if matches!(
+                from,
+                AgentState::Starting | AgentState::Ready | AgentState::Busy
+            ) {
                 assert_eq!(result.unwrap(), StartRequest::AlreadyActive(seeded.clone()));
                 assert_eq!(admitted, 0, "an active agent admits nothing");
                 assert!(fixture.bus.published().is_empty());
@@ -1388,11 +1580,12 @@ mod tests {
                 .unwrap();
 
             match from {
-                AgentState::Starting | AgentState::Ready => {
+                AgentState::Starting | AgentState::Ready | AgentState::Busy => {
                     let StopRequest::Stopping(updated) = result else {
                         panic!("{from:?} is stopped by this call");
                     };
                     assert_eq!(updated.state(), AgentState::Stopping);
+                    assert_eq!(updated.current_execution_id(), None);
                     assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
                     assert_eq!(
                         fixture.event_types(),
@@ -1524,5 +1717,152 @@ mod tests {
         }
         assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
         assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn only_a_ready_agent_becomes_busy_and_only_after_its_session_agrees() {
+        for from in ALL_STATES {
+            let fixture = Fixture::new();
+            let seeded = fixture.seed(from);
+            let execution = ExecutionId::from_string("exec-1");
+            let mut bound = 0;
+
+            let result =
+                fixture
+                    .manager
+                    .request_busy(seeded.agent_id(), &execution, "task", &cid(), |_| {
+                        bound += 1;
+                        Ok(())
+                    });
+
+            if from == AgentState::Ready {
+                let busy = result.unwrap();
+                assert_eq!(busy.state(), AgentState::Busy);
+                assert_eq!(busy.current_execution_id(), Some(&execution));
+                assert_eq!(bound, 1);
+                assert_eq!(fixture.stored(seeded.agent_id()), Some(busy));
+                let events = fixture.bus.published();
+                assert_eq!(
+                    events.iter().map(|e| e.event_type).collect::<Vec<_>>(),
+                    ["agent.state_changed", "agent.busy"]
+                );
+                assert_eq!(events[0].payload["execution_id"], "exec-1");
+            } else {
+                let error = result.expect_err("only READY takes a task");
+                assert_eq!(error.code(), "agent.state_conflict", "{from:?}");
+                assert_eq!(bound, 0);
+                assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+                assert!(fixture.bus.published().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_binding_leaves_the_agent_ready() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Ready);
+
+        let error = fixture
+            .manager
+            .request_busy(
+                seeded.agent_id(),
+                &ExecutionId::from_string("exec-1"),
+                "task",
+                &cid(),
+                |_| Err(failure_error("runtime.turn_in_progress")),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.code(), "runtime.turn_in_progress");
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn busy_cannot_be_entered_without_an_execution() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Ready);
+
+        let error = fixture
+            .manager
+            .transition_from(
+                seeded.agent_id(),
+                AgentState::Ready,
+                AgentState::Busy,
+                "?",
+                None,
+                &cid(),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.code(), "agent.invalid_execution");
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+    }
+
+    #[test]
+    fn a_release_applies_only_to_the_hosted_execution_once_the_session_agrees() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Busy);
+        let other = ExecutionId::from_string("other");
+        let hosted = ExecutionId::from_string("seed-execution");
+
+        let wrong = fixture
+            .manager
+            .release_execution(seeded.agent_id(), &other, "done", &cid(), || true, || {})
+            .unwrap();
+        let refused = fixture
+            .manager
+            .release_execution(seeded.agent_id(), &hosted, "done", &cid(), || false, || {})
+            .unwrap();
+        assert_eq!((wrong, refused), (None, None));
+        assert!(fixture.bus.published().is_empty());
+
+        let ready = fixture
+            .manager
+            .release_execution(seeded.agent_id(), &hosted, "done", &cid(), || true, || {})
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.state(), AgentState::Ready);
+        assert_eq!(ready.current_execution_id(), None);
+        assert_eq!(
+            fixture.bus.published()[0].payload["execution_id"],
+            "seed-execution"
+        );
+
+        let again = fixture
+            .manager
+            .release_execution(seeded.agent_id(), &hosted, "done", &cid(), || true, || {})
+            .unwrap();
+        assert_eq!(again, None, "a second release changes nothing");
+    }
+
+    fn failure_error(code: &'static str) -> CortexError {
+        CortexError::new(code, ErrorCategory::User, "refused", &cid())
+    }
+
+    #[test]
+    fn a_release_whose_write_fails_keeps_the_agent_busy_and_its_session_bound() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Busy);
+        let hosted = ExecutionId::from_string("seed-execution");
+        fixture.repository.fail_writes(true);
+        let mut detached = false;
+
+        let error = fixture
+            .manager
+            .release_execution(
+                seeded.agent_id(),
+                &hosted,
+                "done",
+                &cid(),
+                || true,
+                || detached = true,
+            )
+            .unwrap_err();
+
+        assert_eq!(error.code(), "storage.write_failed");
+        assert!(!detached, "the binding stays until READY is stored");
+        fixture.repository.fail_writes(false);
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
     }
 }

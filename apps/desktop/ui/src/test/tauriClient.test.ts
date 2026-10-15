@@ -1,13 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tauriClient } from "../api/tauriClient";
+import { tauriClient, tauriDesktopWindow } from "../api/tauriClient";
 import type { CortexEventDto } from "../api/types";
 import { errorDto } from "./fakeCore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -28,6 +30,25 @@ describe("tauriClient", () => {
     ["stop_agent", { agentId: "a1" }, () => tauriClient.stopAgent("a1")],
     ["restart_agent", { agentId: "a1" }, () => tauriClient.restartAgent("a1")],
     ["list_processes", undefined, () => tauriClient.listProcesses()],
+    ["list_objectives", undefined, () => tauriClient.listObjectives()],
+    [
+      "create_objective",
+      {
+        request: {
+          project_id: "p1",
+          title: "Ship it",
+          tasks: [{ key: "task", title: "Ship it", description: "Ship it now" }],
+        },
+      },
+      () =>
+        tauriClient.createObjective({
+          project_id: "p1",
+          title: "Ship it",
+          tasks: [{ key: "task", title: "Ship it", description: "Ship it now" }],
+        }),
+    ],
+    ["cancel_task", { taskId: "t1" }, () => tauriClient.cancelTask("t1")],
+    ["cancel_objective", { objectiveId: "o1" }, () => tauriClient.cancelObjective("o1")],
     ["send_to_agent", { agentId: "a1", input: "hi" }, () => tauriClient.sendToAgent("a1", "hi")],
     ["agent_output", { agentId: "a1", after: null }, () => tauriClient.agentOutput("a1", null)],
     ["agent_output", { agentId: "a1", after: 0 }, () => tauriClient.agentOutput("a1", 0)],
@@ -56,6 +77,11 @@ describe("tauriClient", () => {
           interaction: "terminal",
         }),
     ],
+    [
+      "update_agent_config",
+      { agentId: "a1", request: { interaction: "terminal" } },
+      () => tauriClient.updateAgentConfig("a1", { interaction: "terminal" }),
+    ],
     ["agent_terminal", { agentId: "a1" }, () => tauriClient.agentTerminal("a1")],
     [
       "read_terminal",
@@ -77,6 +103,19 @@ describe("tauriClient", () => {
       { agentId: "a1", sessionId: "s1", cols: 100, rows: 30 },
       () => tauriClient.resizeTerminal("a1", "s1", 100, 30),
     ],
+    ["list_pending_authorizations", undefined, () => tauriClient.listPendingAuthorizations()],
+    [
+      "decide_authorization",
+      { requestId: "r1", approve: true, userCode: "K7MP-4XQ2" },
+      () => tauriClient.decideAuthorization("r1", true, "K7MP-4XQ2"),
+    ],
+    [
+      "decide_authorization",
+      { requestId: "r1", approve: false, userCode: null },
+      () => tauriClient.decideAuthorization("r1", false),
+    ],
+    ["list_mcp_clients", undefined, () => tauriClient.listMcpClients()],
+    ["revoke_mcp_client", { clientId: "c1" }, () => tauriClient.revokeMcpClient("c1")],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);
     await call();
@@ -124,5 +163,49 @@ describe("tauriClient", () => {
 
     cancel();
     expect(unlisten).toHaveBeenCalled();
+  });
+});
+
+describe("tauriDesktopWindow", () => {
+  const host = {
+    isDecorated: vi.fn(),
+    isMaximized: vi.fn(),
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+    onResized: vi.fn(),
+  };
+
+  beforeEach(() => {
+    Object.values(host).forEach((method) => method.mockReset());
+    vi.mocked(getCurrentWindow).mockReturnValue(host as unknown as ReturnType<typeof getCurrentWindow>);
+  });
+
+  it("calls itself frameless when the host window has no decorations", async () => {
+    host.isDecorated.mockResolvedValue(false);
+    await expect(tauriDesktopWindow.isFrameless()).resolves.toBe(true);
+    host.isDecorated.mockResolvedValue(true);
+    await expect(tauriDesktopWindow.isFrameless()).resolves.toBe(false);
+  });
+
+  it("maps the controls onto the current window", async () => {
+    host.isMaximized.mockResolvedValue(true);
+    await expect(tauriDesktopWindow.isMaximized()).resolves.toBe(true);
+    await tauriDesktopWindow.minimize();
+    await tauriDesktopWindow.toggleMaximize();
+    await tauriDesktopWindow.close();
+    expect(host.minimize).toHaveBeenCalledOnce();
+    expect(host.toggleMaximize).toHaveBeenCalledOnce();
+    expect(host.close).toHaveBeenCalledOnce();
+  });
+
+  it("forwards resizes and hands back the unlisten function", async () => {
+    const unlisten = vi.fn();
+    host.onResized.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+
+    await expect(tauriDesktopWindow.onResized(handler)).resolves.toBe(unlisten);
+    host.onResized.mock.calls[0][0]({ event: "tauri://resize", id: 1, payload: { width: 1, height: 1 } });
+    expect(handler).toHaveBeenCalledOnce();
   });
 });

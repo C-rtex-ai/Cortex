@@ -34,21 +34,25 @@ pub enum Caller {
         agent_id: AgentId,
         session_id: SessionId,
     },
+    /// A remote MCP client the user authorized through OAuth (ADR 0010): it
+    /// holds a live access token. It may do what the user may.
+    Client { client_id: String },
 }
 
 impl Caller {
     pub fn kind(&self) -> CallerKind {
         match self {
-            Self::User => CallerKind::User,
+            Self::User | Self::Client { .. } => CallerKind::User,
             Self::Agent { .. } => CallerKind::Agent,
         }
     }
 
-    /// `user` or `agent:<agent_id>`, for log records.
+    /// `user`, `agent:<agent_id>` or `client:<client_id>`, for log records.
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::User => "user".to_owned(),
             Self::Agent { agent_id, .. } => format!("agent:{agent_id}"),
+            Self::Client { client_id } => format!("client:{client_id}"),
         }
     }
 }

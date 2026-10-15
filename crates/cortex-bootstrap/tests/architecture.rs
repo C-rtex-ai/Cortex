@@ -280,3 +280,35 @@ fn the_cli_string_check_finds_a_flag_in_production_code_only() {
         "only the code outside the test module counts"
     );
 }
+
+/// The use cases that approve, list and revoke remote OAuth clients belong to
+/// the Cortex window (ADR 0010): the MCP surface, which anyone who reaches the
+/// public URL talks to, must never call them, or a bearer could approve its
+/// own request.
+#[test]
+fn the_mcp_surface_never_calls_the_desktop_only_oauth_use_cases() {
+    const DESKTOP_ONLY: [&str; 4] = [
+        "pending_oauth_authorizations",
+        "decide_oauth_authorization",
+        "oauth_clients",
+        "revoke_oauth_client",
+    ];
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cortex-mcp/src");
+    let mut hits = Vec::new();
+    for entry in fs::read_dir(&sources).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = fs::read_to_string(&path).unwrap();
+            for name in DESKTOP_ONLY {
+                if text.contains(name) {
+                    hits.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "desktop-only use cases in cortex-mcp:\n{}",
+        hits.join("\n")
+    );
+}

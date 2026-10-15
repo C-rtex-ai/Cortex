@@ -9,6 +9,15 @@
   background: color-mix(in srgb, var(--bg) 70%, transparent);
 }
 
+/* Where the title bar is under the backdrop: dragging it still moves the window. */
+.dragStrip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+}
+
 .dialog {
   width: 440px;
   max-width: 100%;

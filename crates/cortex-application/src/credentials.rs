@@ -31,6 +31,34 @@ pub struct McpAccess {
     /// `http://127.0.0.1:<port>/mcp`.
     pub endpoint: String,
     pub user_credential: Secret,
+    /// The HTTPS origin that reaches the server from outside (`mcp.public_url`
+    /// of the configuration, already validated, with no final `/`), if any.
+    pub public_url: Option<String>,
+}
+
+impl McpAccess {
+    /// `B` of ADR 0010, the base of the OAuth endpoints and the issuer: the
+    /// public URL when there is one, else `http://127.0.0.1:<port>`.
+    pub fn base_url(&self) -> &str {
+        self.public_url
+            .as_deref()
+            .unwrap_or_else(|| self.endpoint.strip_suffix("/mcp").unwrap_or(&self.endpoint))
+    }
+
+    /// The resource the OAuth tokens are for: `B/mcp`.
+    pub fn resource(&self) -> String {
+        format!("{}/mcp", self.base_url())
+    }
+
+    /// Every name of the resource a client may ask a token for: `B/mcp` and,
+    /// with a public URL, the local endpoint too.
+    pub(crate) fn resources(&self) -> Vec<String> {
+        let mut resources = vec![self.resource()];
+        if !resources.contains(&self.endpoint) {
+            resources.push(self.endpoint.clone());
+        }
+        resources
+    }
 }
 
 /// The credentials issued to Sessions. A credential is honoured only while
@@ -101,7 +129,7 @@ impl SessionCredentials {
 /// When refused credentials were last logged, and how many were refused since
 /// without a record.
 #[derive(Default)]
-pub(crate) struct RefusedCredentials(Mutex<Refusals>);
+pub(crate) struct LogThrottle(Mutex<Refusals>);
 
 #[derive(Default)]
 struct Refusals {
@@ -109,10 +137,10 @@ struct Refusals {
     unlogged: u64,
 }
 
-impl RefusedCredentials {
+impl LogThrottle {
     /// `Some(n)` when the refusal at `now` is to be logged, `n` being the
     /// refusals left unlogged before it; `None` when it is only counted.
-    fn record(&self, now: Timestamp) -> Option<u64> {
+    pub(crate) fn record(&self, now: Timestamp) -> Option<u64> {
         let mut refusals = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let due = refusals.last_logged.is_none_or(|last| {
             now.as_unix_millis() - last.as_unix_millis() >= REFUSAL_LOG_INTERVAL_MILLIS
@@ -129,7 +157,8 @@ impl RefusedCredentials {
 
 impl CortexApi {
     /// Resolves who presents `credential` through `origin`: the user (the
-    /// token of the MCP record) or the Agent of a live Session. Refused with
+    /// token of the MCP record), the Agent of a live Session or a remote client
+    /// with a live OAuth access token (ADR 0010). Refused with
     /// `auth.credential_missing` without one and `auth.credential_invalid`
     /// for any other value, a credential of an ended Session included (the
     /// same answer, so it does not tell whether that Session existed). The
@@ -140,16 +169,6 @@ impl CortexApi {
         origin: Origin,
         credential: Option<&str>,
     ) -> Result<CallContext, CortexError> {
-        let log_refusal = |error: &CortexError| {
-            if let Some(unlogged) = self.refused_credentials.record(self.clock.now()) {
-                let mut record = failure_record("authenticate", error, origin, None);
-                if unlogged > 0 {
-                    let unlogged = u32::try_from(unlogged).unwrap_or(u32::MAX);
-                    record = record.field("unlogged_refusals", unlogged);
-                }
-                self.log.log(record);
-            }
-        };
         self.admit(
             Access::Read,
             |correlation_id| {
@@ -170,13 +189,31 @@ impl CortexApi {
                         agent_id,
                         session_id,
                     }
+                } else if let Some(client_id) = self.oauth_client_for(credential) {
+                    Caller::Client { client_id }
                 } else {
                     return Err(credential_invalid(correlation_id));
                 };
                 Ok(CallContext::new(origin, caller))
             },
-            log_refusal,
+            |error| self.log_refusal("authenticate", origin, error),
         )
+    }
+
+    /// Logs the refusal of a call no credential stands behind (a failed
+    /// authentication, a failure of an OAuth endpoint): at most once every
+    /// 10 s, with the count of those left out. The caller of an anonymous
+    /// endpoint can repeat it at will, so one record per call would rotate
+    /// everything else out of the log.
+    pub(crate) fn log_refusal(&self, operation: &str, origin: Origin, error: &CortexError) {
+        if let Some(unlogged) = self.refused_credentials.record(self.clock.now()) {
+            let mut record = failure_record(operation, error, origin, None);
+            if unlogged > 0 {
+                let unlogged = u32::try_from(unlogged).unwrap_or(u32::MAX);
+                record = record.field("unlogged_refusals", unlogged);
+            }
+            self.log.log(record);
+        }
     }
 }
 

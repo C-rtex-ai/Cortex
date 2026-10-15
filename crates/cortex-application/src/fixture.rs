@@ -17,11 +17,12 @@ use cortex_domain::resource::ProcessSlots;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::testing::{
-    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    InMemoryAgentRepository, InMemoryProjectRepository, RecordingEventBus, SequentialIds,
+    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry, FakeSkillSource,
+    InMemoryAgentRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
+    InMemoryProjectRepository, InMemorySkillApprovals, RecordingEventBus, SequentialIds,
 };
 
-use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess};
+use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig};
 
 /// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
@@ -33,9 +34,21 @@ pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
 pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
+/// `max_parallel_tasks` of every fixture.
+pub(crate) const PARALLEL_TASKS: usize = 2;
 /// The MCP endpoint and user token of a fixture built `with_mcp`.
 pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
 pub(crate) const USER_TOKEN: &str = "user-token";
+/// The public URL of a fixture built `with_public_mcp`.
+pub(crate) const PUBLIC_URL: &str = "https://cortex.example.dev";
+
+/// How the MCP server of a fixture is set up.
+#[derive(Clone, Copy)]
+enum Mcp {
+    Off,
+    Local,
+    Public,
+}
 
 /// `secret-1`, `secret-2`, ... in order.
 #[derive(Default)]
@@ -88,8 +101,12 @@ pub(crate) struct Fixture {
     pub(crate) processes: Arc<FakeProcessPort>,
     pub(crate) slots: Arc<ProcessSlots>,
     pub(crate) clock: Arc<FakeClock>,
+    pub(crate) oauth: Arc<InMemoryOAuthStore>,
+    pub(crate) objectives: Arc<InMemoryObjectiveRepository>,
+    pub(crate) sessions: Arc<SessionRegistry>,
     /// An existing directory whose path contains spaces.
     pub(crate) root: PathBuf,
+    pub(crate) skill_source: Arc<FakeSkillSource>,
 }
 
 impl Fixture {
@@ -111,15 +128,45 @@ impl Fixture {
     /// Like `new`, with the MCP server on: `MCP_ENDPOINT`, `USER_TOKEN`, and
     /// the Sessions get `secret-1`, `secret-2`, ... as credentials.
     pub(crate) fn with_mcp() -> Self {
-        Self::ready_with(&[], PROCESS_LIMIT, true)
+        Self::ready_with(&[], PROCESS_LIMIT, Mcp::Local, Arc::default())
+    }
+
+    /// Like `with_mcp`, with `PUBLIC_URL` as the public URL.
+    pub(crate) fn with_public_mcp() -> Self {
+        Self::ready_with(&[], PROCESS_LIMIT, Mcp::Public, Arc::default())
+    }
+
+    /// Like `with_mcp`, over the OAuth records of an earlier fixture: the
+    /// Core after a restart.
+    pub(crate) fn restarted(oauth: Arc<InMemoryOAuthStore>) -> Self {
+        Self::ready_with(&[], PROCESS_LIMIT, Mcp::Local, oauth)
     }
 
     fn ready(directories: &[PathBuf], limit: usize) -> Self {
-        Self::ready_with(directories, limit, false)
+        Self::ready_with(directories, limit, Mcp::Off, Arc::default())
     }
 
-    fn ready_with(directories: &[PathBuf], limit: usize, mcp: bool) -> Self {
-        let fixture = Self::build(directories, limit, mcp);
+    fn ready_with(
+        directories: &[PathBuf],
+        limit: usize,
+        mcp: Mcp,
+        oauth: Arc<InMemoryOAuthStore>,
+    ) -> Self {
+        Self::ready_over(Self::build(directories, limit, mcp, oauth))
+    }
+
+    /// Like `new`, over `runtimes` instead of the standard ones.
+    pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Off,
+            Arc::default(),
+            runtimes,
+        ))
+    }
+
+    fn ready_over(fixture: Self) -> Self {
         let startup = CorrelationId::generate(&SequentialIds::new("startup"));
         fixture
             .api
@@ -150,10 +197,29 @@ impl Fixture {
 
     /// A Core still in `STARTING`, as `CortexApi::new` leaves it.
     pub(crate) fn starting() -> Self {
-        Self::build(&[], PROCESS_LIMIT, false)
+        Self::build(&[], PROCESS_LIMIT, Mcp::Off, Arc::default())
     }
 
-    fn build(directories: &[PathBuf], limit: usize, mcp: bool) -> Self {
+    fn build(
+        directories: &[PathBuf],
+        limit: usize,
+        mcp: Mcp,
+        oauth: Arc<InMemoryOAuthStore>,
+    ) -> Self {
+        let runtimes = FakeRuntimeRegistry::with([RUNTIME])
+            .with_terminal(TERMINAL_RUNTIME)
+            .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
+            .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME));
+        Self::build_over(directories, limit, mcp, oauth, runtimes)
+    }
+
+    fn build_over(
+        directories: &[PathBuf],
+        limit: usize,
+        mcp: Mcp,
+        oauth: Arc<InMemoryOAuthStore>,
+        runtimes: FakeRuntimeRegistry,
+    ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
             .join("my project");
@@ -175,13 +241,10 @@ impl Fixture {
             ids.clone(),
             slots.clone(),
         ));
-        let runtimes = Arc::new(
-            FakeRuntimeRegistry::with([RUNTIME])
-                .with_terminal(TERMINAL_RUNTIME)
-                .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
-                .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME)),
-        );
+        let runtimes = Arc::new(runtimes);
         let processes = Arc::new(FakeProcessPort::new());
+        let objectives = Arc::new(InMemoryObjectiveRepository::new());
+        let skill_source = Arc::new(FakeSkillSource::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -191,16 +254,27 @@ impl Fixture {
             )),
             projects: projects.clone(),
             agents: agents.clone(),
-            sessions,
+            sessions: sessions.clone(),
             runtimes: runtimes.clone(),
             processes: processes.clone(),
             events: bus.clone(),
             secrets: Arc::new(SequentialSecrets::default()),
             permissions: Arc::new(BasicPermissions),
-            mcp: mcp.then(|| McpAccess {
-                endpoint: MCP_ENDPOINT.to_owned(),
-                user_credential: Secret::new(USER_TOKEN),
-            }),
+            mcp: match mcp {
+                Mcp::Off => None,
+                Mcp::Local | Mcp::Public => Some(McpAccess {
+                    endpoint: MCP_ENDPOINT.to_owned(),
+                    user_credential: Secret::new(USER_TOKEN),
+                    public_url: matches!(mcp, Mcp::Public).then(|| PUBLIC_URL.to_owned()),
+                }),
+            },
+            oauth: oauth.clone(),
+            objectives: objectives.clone(),
+            orchestration: OrchestrationConfig {
+                max_parallel_tasks: PARALLEL_TASKS,
+            },
+            skill_source: skill_source.clone(),
+            skill_approvals: Arc::new(InMemorySkillApprovals::default()),
         });
         Self {
             api,
@@ -212,7 +286,11 @@ impl Fixture {
             processes,
             slots,
             clock,
+            oauth,
+            objectives,
+            sessions,
             root,
+            skill_source,
         }
     }
 }

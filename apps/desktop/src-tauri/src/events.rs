@@ -14,7 +14,9 @@ pub const EVENT_NAME: &str = "cortex://event";
 
 /// The events the UI needs. The per-state events (`agent.ready`, ...) repeat
 /// `agent.state_changed`, and session events are not UI state. The process
-/// events say when the Processes view and an Agent's pid are stale.
+/// events say when the Processes view and an Agent's pid are stale. The MCP
+/// events say when the authorization requests or the connected clients are
+/// (ADR 0010). The task events say when the Objectives are stale (ADR 0011).
 pub fn is_forwarded(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -25,6 +27,15 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "process.exited"
             | "process.crashed"
             | "process.killed"
+            | "task.created"
+            | "task.ready"
+            | "task.started"
+            | "task.completed"
+            | "task.failed"
+            | "task.cancelled"
+            | "mcp.authorization_requested"
+            | "mcp.authorization_decided"
+            | "mcp.client_revoked"
     )
 }
 
@@ -74,6 +85,15 @@ mod tests {
             "process.exited",
             "process.crashed",
             "process.killed",
+            "task.created",
+            "task.ready",
+            "task.started",
+            "task.completed",
+            "task.failed",
+            "task.cancelled",
+            "mcp.authorization_requested",
+            "mcp.authorization_decided",
+            "mcp.client_revoked",
         ] {
             assert!(is_forwarded(forwarded), "{forwarded}");
         }

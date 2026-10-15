@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,10 +11,13 @@ const READY: CoreStatusDto = {
   startup_error: null,
   data_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex",
   data_dir_display: "~\\AppData\\Local\\Cortex",
+  mcp: null,
 };
 
-function renderSidebar(screen: Screen = "agents", onNavigate = vi.fn()) {
-  render(<Sidebar core={READY} screen={screen} onNavigate={onNavigate} />);
+function renderSidebar(screen: Screen = "agents", onNavigate = vi.fn(), pendingAuthorizations?: number) {
+  render(
+    <Sidebar core={READY} screen={screen} onNavigate={onNavigate} pendingAuthorizations={pendingAuthorizations} />,
+  );
   return onNavigate;
 }
 
@@ -54,7 +57,83 @@ describe("Sidebar", () => {
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith("agents");
   });
 
-  it.each(["Tasks", "Context", "Resources", "Events", "MCP", "Tools", "Skills", "Hooks", "Behaviours"])(
+  it("enables Tasks and navigates to it, marking it as the current screen when it is open", async () => {
+    const onNavigate = renderSidebar();
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    expect(tasks).not.toHaveAttribute("aria-disabled");
+    expect(tasks).not.toHaveAttribute("title");
+    expect(tasks).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(tasks);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("tasks");
+
+    cleanup();
+    renderSidebar("tasks");
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("enables MCP and navigates to it, marking it as the current screen when it is open", async () => {
+    const onNavigate = renderSidebar();
+    const mcp = screen.getByRole("button", { name: "MCP" });
+    expect(mcp).not.toHaveAttribute("aria-disabled");
+    expect(mcp).not.toHaveAttribute("title");
+    expect(mcp).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(mcp);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("mcp");
+
+    cleanup();
+    renderSidebar("mcp");
+    expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("enables Skills and navigates to it, marking it as the current screen when it is open", async () => {
+    const onNavigate = renderSidebar();
+    const skills = screen.getByRole("button", { name: "Skills" });
+    expect(skills).not.toHaveAttribute("aria-disabled");
+    expect(skills).not.toHaveAttribute("title");
+    expect(skills).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(skills);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("skills");
+
+    cleanup();
+    renderSidebar("skills");
+    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
+  describe("pending authorizations badge", () => {
+    it("shows nothing while no request is pending", () => {
+      renderSidebar();
+      expect(screen.queryByRole("img")).toBeNull();
+      cleanup();
+      renderSidebar("agents", vi.fn(), 0);
+      expect(screen.queryByRole("img")).toBeNull();
+    });
+
+    it("counts the pending requests on the MCP item, with a name that says what it counts", () => {
+      renderSidebar("agents", vi.fn(), 2);
+      const mcp = screen.getByRole("button", { name: "MCP 2 pending authorization requests" });
+      expect(within(mcp).getByRole("img", { name: "2 pending authorization requests" })).toHaveTextContent("2");
+      // No other item carries a badge.
+      expect(screen.getAllByRole("img")).toHaveLength(1);
+    });
+
+    it("says request in the singular for one", () => {
+      renderSidebar("agents", vi.fn(), 1);
+      expect(screen.getByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
+    });
+
+    it("stays on the MCP item while another screen is open", () => {
+      renderSidebar("processes", vi.fn(), 3);
+      expect(screen.getByRole("img", { name: "3 pending authorization requests" })).toBeInTheDocument();
+    });
+  });
+
+  it.each(["Context", "Resources", "Events", "Tools", "Hooks", "Behaviours"])(
     "keeps %s inert and labeled as unavailable",
     async (name) => {
       const onNavigate = renderSidebar();

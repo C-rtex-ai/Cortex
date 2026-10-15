@@ -15,6 +15,7 @@ const CONFIG_SCHEMA_VERSION: u32 = 1;
 const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
 const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
+const MAX_PARALLEL_TASKS_RANGE: (u32, u32) = (1, 32);
 /// Lowest port the MCP server may be given besides `0` (the privileged ports
 /// are not for a per-user app).
 const MCP_MIN_PORT: u16 = 1024;
@@ -26,6 +27,7 @@ const MCP_MIN_PORT: u16 = 1024;
 pub struct CortexConfig {
     pub logging: LoggingConfig,
     pub resources: ResourcesConfig,
+    pub orchestrator: OrchestratorConfig,
     pub mcp: McpConfig,
     /// How to reach each runtime on this machine, by runtime id. Runtime
     /// configuration, distinct from the per-Agent `config`.
@@ -56,6 +58,23 @@ impl Default for ResourcesConfig {
     }
 }
 
+/// The Orchestrator (ADR 0011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrchestratorConfig {
+    /// Tasks running at once, each on its own Agent (TODO 8.5); the others
+    /// wait `READY`.
+    pub max_parallel_tasks: u32,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self {
+            max_parallel_tasks: 2,
+        }
+    }
+}
+
 /// The MCP server the Core hosts for external clients (ADR 0008).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,6 +85,12 @@ pub struct McpConfig {
     /// TCP port on `127.0.0.1`. `0` lets the system pick a free one (for
     /// tests); otherwise 1024 to 65535.
     pub port: u16,
+    /// The HTTPS origin that reaches this Cortex from outside, such as a
+    /// tunnel (`https://host[:port]`, no path; a final `/` is dropped). With it,
+    /// the MCP server also accepts that `Host` and it is the base of the OAuth
+    /// endpoints (ADR 0010); without it, only local clients reach the MCP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
 }
 
 impl Default for McpConfig {
@@ -73,6 +98,7 @@ impl Default for McpConfig {
         Self {
             enabled: true,
             port: 47821,
+            public_url: None,
         }
     }
 }
@@ -168,13 +194,13 @@ pub fn load_or_create(
         }
         Err(error) => return Err(error),
     };
-    let config: CortexConfig = serde_path_to_error::deserialize(fields).map_err(|error| {
+    let mut config: CortexConfig = serde_path_to_error::deserialize(fields).map_err(|error| {
         let field = error.path().to_string();
         let reason = error.inner().to_string();
         let field = (field != ".").then_some(field);
         invalid(config_file, &reason, field.as_deref(), correlation_id).with_cause(error)
     })?;
-    validate(&config, config_file, correlation_id)?;
+    validate(&mut config, config_file, correlation_id)?;
     Ok(LoadedConfig {
         config,
         source: ConfigSource::File,
@@ -182,7 +208,7 @@ pub fn load_or_create(
 }
 
 fn validate(
-    config: &CortexConfig,
+    config: &mut CortexConfig,
     config_file: &Path,
     correlation_id: &CorrelationId,
 ) -> Result<(), CortexError> {
@@ -208,6 +234,13 @@ fn validate(
         config_file,
         correlation_id,
     )?;
+    check_range(
+        "orchestrator.max_parallel_tasks",
+        config.orchestrator.max_parallel_tasks,
+        MAX_PARALLEL_TASKS_RANGE,
+        config_file,
+        correlation_id,
+    )?;
     let port = config.mcp.port;
     if port != 0 && port < MCP_MIN_PORT {
         let reason = format!(
@@ -220,6 +253,19 @@ fn validate(
             Some("mcp.port"),
             correlation_id,
         ));
+    }
+    if let Some(public_url) = config.mcp.public_url.take() {
+        match parse_public_url(&public_url) {
+            Ok(origin) => config.mcp.public_url = Some(origin),
+            Err(reason) => {
+                return Err(invalid(
+                    config_file,
+                    &reason,
+                    Some("mcp.public_url"),
+                    correlation_id,
+                ));
+            }
+        }
     }
     for (runtime_id, runtime) in &config.runtimes {
         if let Err(rule) = RuntimeId::try_from(runtime_id.clone()) {
@@ -242,6 +288,53 @@ fn validate(
         }
     }
     Ok(())
+}
+
+/// `https://host[:port]` and nothing else: no path, query, fragment or user
+/// information. One final `/` is dropped. Returns the origin to keep, or what
+/// is wrong with `value`.
+fn parse_public_url(value: &str) -> Result<String, String> {
+    let wrong = |problem: &str| {
+        format!(
+            "{problem}: it must be `https://host` or `https://host:port`, with no path, query \
+             or fragment (found `{value}`)"
+        )
+    };
+    let origin = value.strip_suffix('/').unwrap_or(value);
+    let Some(authority) = origin.strip_prefix("https://") else {
+        return Err(wrong("it does not start with `https://`"));
+    };
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    if host.is_empty() || !host.split('.').all(label_ok) {
+        return Err(wrong("the host is missing or not a valid name"));
+    }
+    if let Some(port) = port {
+        let valid = !port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0);
+        if !valid {
+            return Err(wrong("the port must be a number from 1 to 65535"));
+        }
+    }
+    // The canonical form clients compare the issuer and the resource with: a
+    // lowercase host and no default port.
+    let host = host.to_ascii_lowercase();
+    Ok(match port.filter(|port| *port != "443") {
+        Some(port) => format!("https://{host}:{port}"),
+        None => format!("https://{host}"),
+    })
 }
 
 fn check_range<T: PartialOrd + std::fmt::Display>(
@@ -333,6 +426,7 @@ mod tests {
                 "schema_version": 1,
                 "logging": {"level": "info", "max_file_bytes": 5_242_880, "max_files": 3},
                 "resources": {"max_active_processes": 6},
+                "orchestrator": {"max_parallel_tasks": 2},
                 "mcp": {"enabled": true, "port": 47821}
             })
         );
@@ -441,7 +535,8 @@ mod tests {
             defaults,
             McpConfig {
                 enabled: true,
-                port: 47821
+                port: 47821,
+                public_url: None
             }
         );
 
@@ -454,7 +549,8 @@ mod tests {
             disabled,
             McpConfig {
                 enabled: false,
-                port: 47821
+                port: 47821,
+                public_url: None
             }
         );
     }
@@ -499,6 +595,114 @@ mod tests {
         );
         let unknown = load(dir.path()).unwrap_err();
         assert!(unknown.message().contains("host"), "{}", unknown.message());
+    }
+
+    #[test]
+    fn the_public_url_is_an_https_origin_kept_in_its_canonical_form() {
+        let dir = tempfile::tempdir().unwrap();
+        for (written, kept) in [
+            (
+                "https://abc123-47821.brs.devtunnels.ms",
+                "https://abc123-47821.brs.devtunnels.ms",
+            ),
+            (
+                "https://abc123-47821.brs.devtunnels.ms/",
+                "https://abc123-47821.brs.devtunnels.ms",
+            ),
+            (
+                "https://cortex.example.dev:8443",
+                "https://cortex.example.dev:8443",
+            ),
+            // The canonical form: no default port, a lowercase host.
+            (
+                "https://cortex.example.dev:443/",
+                "https://cortex.example.dev",
+            ),
+            (
+                "https://Cortex-Tunnel.Example:8443",
+                "https://cortex-tunnel.example:8443",
+            ),
+            ("https://localhost", "https://localhost"),
+        ] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "mcp": {"public_url": written}}),
+            );
+            assert_eq!(
+                load(dir.path()).unwrap().config.mcp.public_url.as_deref(),
+                Some(kept),
+                "{written}"
+            );
+        }
+
+        write_config(dir.path(), json!({"schema_version": 1}));
+        assert_eq!(load(dir.path()).unwrap().config.mcp.public_url, None);
+    }
+
+    #[test]
+    fn anything_but_an_https_origin_is_a_config_error_naming_the_field() {
+        let dir = tempfile::tempdir().unwrap();
+        for refused in [
+            "",
+            "/",
+            "http://cortex.example.dev",
+            "cortex.example.dev",
+            "HTTPS://cortex.example.dev",
+            "https://",
+            "https:///",
+            "https://cortex.example.dev//",
+            "https://cortex.example.dev/mcp",
+            "https://cortex.example.dev/mcp/",
+            "https://cortex.example.dev?x=1",
+            "https://cortex.example.dev#frag",
+            "https://user@cortex.example.dev",
+            "https://user:pw@cortex.example.dev",
+            "https://cortex.example.dev:",
+            "https://cortex.example.dev:0",
+            "https://cortex.example.dev:65536",
+            "https://cortex.example.dev:80a",
+            "https://cortex..example.dev",
+            "https://.cortex.example.dev",
+            "https://cortex.example.dev.",
+            "https://-cortex.example.dev",
+            "https://cortex example.dev",
+            "https://[::1]",
+            "https://cortex.example.dev\\mcp",
+        ] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "mcp": {"public_url": refused}}),
+            );
+
+            let error = load(dir.path()).unwrap_err();
+
+            assert_eq!(error.code(), "config.invalid", "{refused:?}");
+            assert_eq!(error.category(), ErrorCategory::User);
+            assert!(
+                error.message().contains("`mcp.public_url`"),
+                "{refused:?}: {}",
+                error.message()
+            );
+            assert!(error.remediation().unwrap().contains("`mcp.public_url`"));
+        }
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "mcp": {"public_url": 5}}),
+        );
+        let wrong_type = load(dir.path()).unwrap_err();
+        assert!(wrong_type.message().contains("mcp.public_url"));
+    }
+
+    #[test]
+    fn a_public_url_is_not_written_into_the_default_config() {
+        let dir = tempfile::tempdir().unwrap();
+
+        load(dir.path()).unwrap();
+
+        let on_disk: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+        assert!(on_disk["mcp"].get("public_url").is_none());
     }
 
     #[test]

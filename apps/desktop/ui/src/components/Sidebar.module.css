@@ -3,15 +3,19 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  padding: 12px 0 10px;
+  padding: 0 0 10px;
   border-right: 1px solid var(--border);
 }
 
+/* 40px like the headers beside it: together they are the title bar. */
 .brand {
+  height: 40px;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 0 14px 16px;
+  margin-bottom: 6px;
+  padding: 0 14px;
 }
 
 .mark {
@@ -80,6 +84,22 @@
 .unavailable {
   color: var(--text-disabled);
   cursor: default;
+}
+
+/* A count of things waiting for the user; it disappears at zero. */
+.badge {
+  margin-left: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
 }
 
 .footer {

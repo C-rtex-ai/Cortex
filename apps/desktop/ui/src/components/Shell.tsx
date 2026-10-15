@@ -2,15 +2,21 @@ import { useCallback, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
+import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
+import { useSkills } from "../state/SkillsProvider";
+import { useTasks } from "../state/TasksProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { AgentGrid } from "./AgentGrid";
 import { Button } from "./Button";
 import { Header } from "./Header";
+import { McpView } from "./McpView";
 import { ProcessTable } from "./ProcessTable";
 import { SearchBar } from "./SearchBar";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
+import { SkillsView } from "./SkillsView";
+import { TaskTable } from "./TaskTable";
 import styles from "./Shell.module.css";
 
 function count(total: number | null, singular: string, plural: string): string {
@@ -21,6 +27,9 @@ function count(total: number | null, singular: string, plural: string): string {
 export function Shell({ core }: { core: CoreStatusDto }) {
   const { state } = useAgents();
   const { processes, refresh } = useProcesses();
+  const mcp = useMcp();
+  const tasks = useTasks();
+  const skills = useSkills();
   const [screen, setScreen] = useState<Screen>("agents");
   const [query, setQuery] = useState("");
   // Open by default; the tab and the visibility outlive the screen change.
@@ -39,7 +48,12 @@ export function Shell({ core }: { core: CoreStatusDto }) {
 
   return (
     <div className={styles.shell}>
-      <Sidebar core={core} screen={screen} onNavigate={navigate} />
+      <Sidebar
+        core={core}
+        screen={screen}
+        onNavigate={navigate}
+        pendingAuthorizations={mcp.pending?.length ?? 0}
+      />
       <main className={styles.main}>
         {screen === "agents" ? (
           <>
@@ -68,7 +82,28 @@ export function Shell({ core }: { core: CoreStatusDto }) {
             />
             <AgentGrid query={query} onAdd={() => setAdding(true)} />
           </>
-        ) : (
+        ) : screen === "tasks" ? (
+          <>
+            <Header
+              title="Tasks"
+              count={count(
+                tasks.objectives === null
+                  ? null
+                  : tasks.objectives.reduce((total, objective) => total + objective.tasks.length, 0),
+                "task",
+                "tasks",
+              )}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void tasks.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <TaskTable />
+          </>
+        ) : screen === "processes" ? (
           <>
             <Header
               title="Processes"
@@ -88,6 +123,40 @@ export function Shell({ core }: { core: CoreStatusDto }) {
               placeholder="Search processes by PID, command or owner"
             />
             <ProcessTable query={query} />
+          </>
+        ) : screen === "skills" ? (
+          <>
+            <Header
+              title="Skills"
+              count={count(skills.skills ? skills.skills.skills.length : null, "skill", "skills")}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void skills.refresh()}>
+                Rescan
+              </Button>
+            </Header>
+            <SkillsView dataDir={core.data_dir_display} />
+          </>
+        ) : (
+          <>
+            <Header
+              title="MCP"
+              count={
+                mcp.pending && mcp.clients
+                  ? `${mcp.pending.length} pending · ${mcp.clients.length} ${mcp.clients.length === 1 ? "client" : "clients"}`
+                  : "—"
+              }
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void mcp.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <McpView mcp={core.mcp} />
           </>
         )}
       </main>

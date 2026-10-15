@@ -393,6 +393,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -439,6 +440,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2",
  "tempfile",
  "uuid",
  "windows-sys 0.61.2",

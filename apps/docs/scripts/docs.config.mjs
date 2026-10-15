@@ -1,0 +1,15 @@
+// Which Markdown files become site pages, in navigation order.
+//   source: path from the repository root
+//   out:    file name at the output root (all pages are flat)
+//   group:  navigation group; groups appear in order of first use
+//   label:  navigation label; omitted means the page's H1
+// A source that does not exist is left out with a warning. Any other docs/*.md (not docs/adr) is appended to the last group.
+export const pages = [
+  { source: "README.md", out: "index.html", group: "Get started", label: "Overview" },
+  { source: "docs/installation.md", out: "installation.html", group: "Get started" },
+  { source: "docs/user-guide.md", out: "user-guide.html", group: "Get started" },
+  { source: "docs/reference.md", out: "reference.html", group: "Reference" },
+  { source: "docs/releases.md", out: "releases.html", group: "Reference" },
+  { source: "docs/development.md", out: "development.html", group: "Develop" },
+  { source: "docs/release.md", out: "release.html", group: "Develop" },
+];

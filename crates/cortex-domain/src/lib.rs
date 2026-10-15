@@ -9,6 +9,8 @@ pub mod event;
 pub mod ids;
 pub mod lifecycle;
 pub mod name;
+pub mod oauth;
+pub mod orchestrator;
 pub mod output;
 pub mod permission;
 pub mod ports;
@@ -18,6 +20,8 @@ pub mod resource;
 pub mod runtime;
 pub mod secret;
 pub mod session;
+pub mod skill;
+pub mod task;
 pub mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

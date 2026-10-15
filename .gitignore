@@ -6,3 +6,7 @@
 /apps/desktop/ui/dist
 /apps/landing/node_modules
 /apps/landing/dist
+# Docs site (apps/docs): generated pages and search index, build output
+/apps/docs/node_modules
+/apps/docs/dist
+/apps/docs/generated

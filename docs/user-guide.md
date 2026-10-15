@@ -1,0 +1,222 @@
+# User guide
+
+Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and lets you control them from one window. This guide describes what the app does today (version 0.1.0). Anything not built yet is labelled "not implemented".
+
+Design record: `docs/adr/0001` to `0011` (Portuguese). Roadmap: [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md).
+
+## 1. Requirements and starting the app
+
+- Windows only. The code compiles on other systems with stubs, but starting agents needs ConPTY and Job Objects, which exist only in the Windows build. Nothing runs agents elsewhere.
+- Install Cortex with `Cortex_0.1.0_x64-setup.exe` and start it from the Start Menu ([installation](installation.md#install-with-the-windows-installer)), or run it from source with `Start.bat` in the repository root. It builds the UI (`npm install` the first time, then `npm run build` in `apps/desktop/ui`), builds `cortex-desktop` with cargo, and starts `target\debug\cortex-desktop.exe`. `Start.bat release` builds and runs the release binary, which has no console window. Needs Node.js with npm, Rust 1.89 or newer and the Tauri 2 Windows prerequisites.
+- You need at least one agent CLI. From the window you can create only Claude Code agents, so install Claude Code with its native installer so that `claude.exe` is on `PATH` (see 8.2 for other locations).
+- One Cortex instance per data directory. A second launch fails with `instance.already_running`.
+
+## 2. First launch
+
+1. A splash screen shows the logo and a progress bar. While the Core starts it says "Core is starting" (the Core phase in lower case). It stays at least 450 ms.
+2. If the Core cannot start (bad `config.json`, another instance, unwritable data directory) the splash shows "Cortex Core could not start" with the error message, a remediation line, the error code, a correlation ID and a collapsible list of causes. The window stays open so you can read it. See section 12.
+3. When the Core is ready the workspace appears, on the Agents screen with the Orchestrator panel open on the right. On the first launch Cortex creates `%LOCALAPPDATA%\Cortex` and writes a default `config.json` there.
+4. A new install shows "No agents yet." and a New agent button. The sidebar footer shows WORKSPACE with the Core phase (`ready`), the version (`v0.1.0`) and the data directory, with your home folder abbreviated to `~` (hover for the full path).
+
+Closing the window shuts the Core down: running agents are stopped and their process trees are ended.
+
+## 3. Window layout and title bar
+
+The window is frameless on Windows (minimum size 800x500). The UI draws its own title bar:
+
+- Drag regions: the sidebar brand row, the screen header and the right-panel header, all 40 px high. Double-click one to maximize or restore.
+- Minimize, maximize/restore and close buttons are at the right end of the rightmost header: the right panel's header when the panel is open, otherwise the screen header. The splash has its own set.
+- Resize from any edge or corner (native invisible borders).
+
+Zones: the sidebar (screens), the main screen, and the right panel with two tabs, Orchestrator and Console. The header button "Hide orchestrator" / "Show console" (named after the active tab) toggles the panel. Drafts typed in either tab survive tab switches.
+
+## 4. Agents
+
+### 4.1 Add an agent
+
+Click New agent (header, or the empty state). The button is disabled until the agents and projects have loaded. The dialog "Add agent" has:
+
+| Field | Behavior |
+| --- | --- |
+| Name | Required. 1 to 64 characters, no control characters. |
+| Project | Shown only if a project exists; lists `name — folder` and "New project…". Defaults to the first project. |
+| Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
+| Runtime | Read-only: Claude Code. The window has no runtime selector. |
+| Interaction | Structured (default) or Terminal. See 4.3. |
+| Model | Optional. Passed to Claude Code as `--model` (a name or alias such as `sonnet`). Empty uses the CLI default. |
+
+Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
+
+Codex and OpenCode agents exist in Cortex but are created only through the MCP `create_agent` tool (section 7); they then appear in the grid like any other. A project cannot be renamed or removed from the window, and an agent cannot be removed or renamed.
+
+### 4.2 Agent states and actions
+
+| State | Meaning |
+| --- | --- |
+| CREATED | Defined, never started. |
+| STARTING | Runtime launching. A start waits up to 60 s for the runtime to report ready. |
+| READY | Running and idle. |
+| BUSY | Running a task from the Orchestrator (section 6). |
+| STOPPING / STOPPED | Shutting down / not running. |
+| FAILED | Start failed or was refused. The last failure (message and code) is shown on the card and in the Console. |
+| CRASHED | The runtime process ended unexpectedly, or Cortex ended abruptly while the agent was active. |
+
+Buttons are enabled only by state:
+
+| Action | Allowed in |
+| --- | --- |
+| Start | CREATED, STOPPED, FAILED, CRASHED |
+| Stop | STARTING, READY, BUSY |
+| Restart | READY, BUSY, STOPPED, FAILED, CRASHED (a new session with the same identity and config) |
+| Send instruction | READY, structured mode only |
+| Edit | CREATED, STOPPED, FAILED, CRASHED |
+
+While a command of an agent is in flight, Start and Restart are disabled; Stop stays available, so a start that hangs can be cancelled. Stopping or restarting a BUSY agent cancels the task attempt it runs; the task goes back to waiting for an agent.
+
+After a Cortex restart, agent definitions and projects are kept. A normal close stops the agents, so they come back STOPPED. If Cortex ended abruptly (crash, process killed, or a shutdown that did not finish), agents that were STARTING, READY, BUSY or STOPPING come back CRASHED with code `recovery.cortex_restart`. Start them again either way. Sessions are not resumed.
+
+### 4.3 Interaction modes
+
+- Structured: Cortex runs `claude -p` with stream-json over pipes. You read the output in the Console tab and the card's mini terminal, and send instructions from the Console. Anything the CLI would ask approval for is denied (`--permission-prompts none`); there is no permission system yet.
+- Terminal: Cortex starts the real `claude` interface in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts and the workspace-trust dialog are the CLI's own and you answer them there. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
+
+The terminal attaches while the agent is READY. When the session ends the last screen stays with a dim "Session ended." note; the next start resets it. The card shows "Starting…", "Opening the terminal…", "No terminal session." or "Start the agent to open its terminal." as appropriate.
+
+### 4.4 Edit agent
+
+Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for runtimes without an interactive terminal (Codex and OpenCode). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
+
+### 4.5 Agent cards
+
+Cards are in a grid. Click a card (or focus it and press Enter/Space) to select it; the Console tab follows the selection. The search field filters by name, ID or runtime.
+
+Front: state dot, name, last 8 characters of the agent ID, Stats button, a line `STATE · runtime · project · interaction`, the last failure if any, and the output area. For structured agents the output area is a read-only mini terminal with the last 9 lines (stderr lines carry a `stderr` tag); live cards refresh about once per second. For terminal agents it is the live terminal.
+
+Back (Stats button; the button on the back is labelled Terminal and flips back): state, pid, runtime, interaction, project, workdir, model, created, updated, last failure; plus Start, Stop, Restart and Edit. Command errors show here as well.
+
+## 5. Console tab (selected agent)
+
+- Header: agent name and state, runtime and project, and Start/Stop/Restart.
+- Output: stdout and stderr lines of the current agent, read every 500 ms while the agent can produce output and the window is visible. Cortex keeps up to 256 KiB per agent in memory (lines over 8 KiB are cut and marked); older lines are dropped and the output says "N earlier lines were dropped". Output is not saved to disk and is lost when Cortex closes.
+- Input: "context: name (id)", a text field and Send. Enter sends, Shift+Enter inserts a newline. An instruction must have 1 to 100,000 characters. The field is disabled unless the agent is READY and structured; the tooltip says why (not started, running a task, terminal mode).
+- Failures: a command error is shown with Dismiss; for a FAILED or CRASHED agent the persisted last failure is shown too.
+
+With no agent selected the tab says "Select an agent."
+
+## 6. Orchestrator panel and Tasks screen
+
+The Orchestrator hands work to agents that already exist. Nothing is planned by an LLM, and it does not create agents.
+
+- Typing an instruction in the Orchestrator tab and sending it creates one Objective containing one Task. The title is the first non-blank line, cut to 200 characters; the full text is the task description (at most 20,000 characters).
+- The task goes to the project of the selected agent; if no agent is selected and there is exactly one project, that project. The context line shows `project <name>`. The field is disabled otherwise ("Select an agent to choose the project of the task", or "No project yet. Add an agent first"). The task is not tied to the selected agent: any eligible agent of the project may take it.
+- Eligible agents are structured, READY and not busy, with a runtime that reports the end of a turn (all three do). One task is one turn. The Orchestrator runs at most `orchestrator.max_parallel_tasks` tasks at once (default 2), each on its own agent. The agent shows BUSY while it runs one; manual instructions to it are refused.
+- A retryable failed attempt is retried once by default, after a 5 s backoff (doubling per retry, capped at 60 s).
+- The panel lists objectives oldest first. Each shows its status, the agent a running task is on, why a waiting task waits, the final message of a completed task ("Finished without a final message." if none; "(truncated)" if cut) or the cause of a failure or cancellation. The panel header shows `ready`, `N running`, `loading` or `unavailable`.
+
+Statuses. Task: CREATED, READY, RUNNING, COMPLETED, FAILED, CANCELLED. Objective: RUNNING, COMPLETED, FAILED, CANCELLED, derived from its tasks.
+
+Cancel: the Cancel button on a RUNNING objective (Orchestrator tab) cancels what has not ended. In the Tasks screen, Cancel appears on each CREATED, READY or RUNNING task; it also cancels the tasks that depend on it. A running attempt ends CANCELLED and the agent is released; if its turn cannot be interrupted the agent is stopped.
+
+Tasks screen: a table with Objective, Task, Status, Attempts (`count · last outcome · agent`), Detail (waiting reason, result excerpt or cause) and Cancel. Refresh re-reads it; it also updates on Core events. Objectives with several tasks and dependencies can be created only through MCP `create_objective`; they show up here.
+
+There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
+
+## 7. Processes and MCP screens
+
+### Processes
+
+Lists the runtime processes the Core has alive: PID, PPID, command, owner (agent name and short ID), kind (always `runtime`), started (local time) and Memory. Memory shows a dash: the Core does not measure it. Search filters by PID, command or owner. Refresh re-reads the list; it also follows Core events. The CLI process of a terminal-mode agent appears here like any other.
+
+### MCP
+
+Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
+
+- Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
+- The server exposes 14 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `list_tasks`, `get_task_status`, `cancel_task`. Agents created over MCP are structured.
+- Local clients authenticate with a user token Cortex stores in `mcp.json` in the data directory. The window never shows it. Treat the file as a secret. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN` and may only read.
+- Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
+- Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The sidebar MCP item shows the pending count.
+- Connected clients: client, return hosts and authorization time. Revoke asks "Revoke access?" and takes the access away on Confirm revoke.
+- An approved remote client can do everything you can in the window, including creating, starting and instructing agents that execute code on this machine. Approve only clients you started.
+
+## 8. Configuration
+
+There is no settings screen. The only configuration is `config.json` in the data directory. Edit it while Cortex is closed; it is read once at startup. If the file does not exist, Cortex writes one with the defaults on startup. Unknown keys, out-of-range values or invalid JSON stop the Core with `config.invalid`, naming the field.
+
+Data directory: `%LOCALAPPDATA%\Cortex`, or the absolute path in the `CORTEX_DATA_DIR` environment variable (this lets you run a separate instance; `Start.bat` has a commented line for it).
+
+### 8.1 Keys
+
+```json
+{
+  "schema_version": 1,
+  "logging": { "level": "info", "max_file_bytes": 5242880, "max_files": 3 },
+  "resources": { "max_active_processes": 6 },
+  "orchestrator": { "max_parallel_tasks": 2 },
+  "mcp": { "enabled": true, "port": 47821 }
+}
+```
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `logging.level` | `info` | `error`, `warn`, `info`, `debug` or `trace`. |
+| `logging.max_file_bytes` | 5242880 | 65536 to 1073741824. Size at which the log rotates. |
+| `logging.max_files` | 3 | 1 to 20, the active file included. |
+| `resources.max_active_processes` | 6 | 1 to 32 runtime process trees at once; a start above it fails with `resource.limit_reached`. |
+| `orchestrator.max_parallel_tasks` | 2 | 1 to 32. |
+| `mcp.enabled` | true | Whether the MCP server starts. |
+| `mcp.port` | 47821 | 0 (system picks) or 1024 to 65535, on 127.0.0.1. |
+| `mcp.public_url` | none | Optional. `https://host` or `https://host:port`, no path, query or fragment. |
+| `runtimes.<id>.executable` | none | Optional. Absolute path of the CLI, used instead of searching `PATH`. Ids: `claude-code`, `codex`, `opencode`. |
+
+### 8.2 Runtime executables
+
+Claude Code: `claude.exe` from the native installer. An npm install only gives a `.cmd` shim, which Cortex does not run; point `runtimes.claude-code.executable` at the real `claude.exe`. Codex: `codex.exe` (a `.cmd` is refused). OpenCode: `opencode.exe`, or the npm global layout next to its `opencode.cmd` shim is found automatically. A desktop app can see a different `PATH` than your terminal, so setting the executable explicitly is the reliable option. See [ADR 0009](adr/0009-runtime-adapters.md).
+
+### 8.3 Files in the data directory
+
+`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret), `mcp_oauth.json` (secret), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
+
+## 9. Visible but not available
+
+These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
+
+- Sidebar items: Context, Resources, Events, Tools, Skills, Hooks, Behaviours. Only Agents, Tasks, Processes and MCP open a screen.
+- Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
+- Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
+- Processes: the Memory column.
+
+## 10. Not implemented
+
+Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, a runtime selector in the Add agent dialog, removing agents or projects from the window, editing an agent's model, and a Pause action.
+
+## 11. Limitations
+
+- Windows only (see section 1). The installer is per-user and not code-signed.
+- Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode (Claude Code only) when you need the CLI's own approval flow.
+- Output is in memory only, 256 KiB per agent; sessions do not survive a Cortex restart.
+- A Codex agent runs one process per turn; interrupt ends that process and the next turn resumes the thread.
+- The window shows each runtime's name and model hint from the Core but not its health: a missing CLI appears only when you start the agent.
+- One instruction in the Orchestrator panel always makes one task.
+
+## 12. Troubleshooting
+
+| Symptom | Check | Fix |
+| --- | --- | --- |
+| Splash: "Cortex Core could not start", code `instance.already_running` | Look for another Cortex window or `cortex-desktop.exe` in Task Manager. | Close it, or set `CORTEX_DATA_DIR` to another absolute path to run a second instance. |
+| Splash: `config.invalid` | The message names the field. Open `%LOCALAPPDATA%\Cortex\config.json`. | Fix the field (section 8.1). Deleting the file regenerates the defaults and drops your runtime paths. |
+| Splash: `dirs.invalid_data_dir` or `dirs.unresolved` | Is `CORTEX_DATA_DIR` set and absolute? Is `%LOCALAPPDATA%` defined? | Set `CORTEX_DATA_DIR` to an absolute, writable folder, or unset it. |
+| Start fails with `runtime.not_installed` | In a terminal, `where claude.exe`. The message says whether `PATH` or a configured path failed. | Install Claude Code with its native installer, or set `runtimes.claude-code.executable` to the full path of `claude.exe`, then restart Cortex. |
+| Start fails with `resource.limit_reached` | The message gives "N of M runtime processes". The Processes screen shows what is alive. | Stop another agent, or raise `resources.max_active_processes` and restart Cortex. |
+| Agent CRASHED right after opening Cortex, code `recovery.cortex_restart` | Cortex ended abruptly (crash, killed process, incomplete shutdown) while the agent was active. A normal close leaves agents STOPPED. | Start it again. |
+| Agent FAILED or CRASHED, `runtime.exited_unexpectedly` | Read the Console output (structured) or the card terminal (terminal mode) for the CLI's own error. | Fix the cause the CLI reports, then Start. |
+| Start stays in STARTING | A start waits up to 60 s, then fails with the reason shown. Check `logs\cortex.log`. | Press Stop to cancel earlier, then fix the cause and Start. |
+| Send is disabled | Tooltip on Send: not started, running a task, or terminal mode. | Start the agent; cancel the task; or use the card terminal. |
+| Edit is disabled | Tooltip: "Stop the agent to edit it." | Stop the agent, then Edit. |
+| Card shows "No terminal session." while READY | Is the agent in terminal mode and the Core offering a session? | Restart the agent. |
+| Orchestrator field disabled | Tooltip names the cause. | Add an agent, or select one to pick the project. |
+| Task stays CREATED or READY | The Detail column gives the reason. `waiting.no_eligible_agent`: create a structured agent in that project. `waiting.no_available_agent` or `waiting.agent_unavailable`: start an agent. `waiting.parallel_limit`: wait, or raise `orchestrator.max_parallel_tasks`. `waiting.retry_backoff`: a retry is scheduled. | Act as listed, or Cancel the task. |
+| Task RUNNING for too long | No timeout exists. Open the agent's Console. | Cancel the task. |
+| MCP screen says Off | Is `mcp.enabled` false? Otherwise search `logs\cortex.log` for `mcp.start_failed` (for example `mcp.bind_failed`, port in use). | Set `mcp.enabled` or change `mcp.port`, then restart Cortex. |
+| MCP approval says the code does not match | The code is the one on the browser page that started the connection. | Retype it. A request older than 5 minutes is gone: start the connection again. |
+| An error notice shows a correlation ID | Search `logs\cortex.log` for that ID to see the entries behind it. | Use the error's remediation line. |

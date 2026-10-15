@@ -17,8 +17,13 @@ pub(crate) fn kind(error: &CortexError) -> &'static str {
 
 fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
     match code {
-        "agent.not_found" | "project.not_found" | "agent.runtime_not_registered" => "not_found",
+        "agent.not_found"
+        | "project.not_found"
+        | "task.not_found"
+        | "objective.not_found"
+        | "agent.runtime_not_registered" => "not_found",
         "agent.state_conflict"
+        | "task.state_conflict"
         | "core.not_ready"
         | "resource.limit_reached"
         | "runtime.turn_in_progress" => "state_conflict",
@@ -65,6 +70,8 @@ mod tests {
         let cases = [
             ("agent.not_found", ErrorCategory::User, "not_found"),
             ("project.not_found", ErrorCategory::User, "not_found"),
+            ("task.not_found", ErrorCategory::User, "not_found"),
+            ("objective.not_found", ErrorCategory::User, "not_found"),
             (
                 "agent.runtime_not_registered",
                 ErrorCategory::User,
@@ -75,6 +82,7 @@ mod tests {
                 ErrorCategory::User,
                 "state_conflict",
             ),
+            ("task.state_conflict", ErrorCategory::User, "state_conflict"),
             ("core.not_ready", ErrorCategory::User, "state_conflict"),
             (
                 "resource.limit_reached",

@@ -92,7 +92,8 @@ describe("Add agent dialog", () => {
     ]);
     expect(within(card("planner")).getByRole("img", { name: "CREATED" })).toBeInTheDocument();
     expect(card("planner")).toHaveAttribute("aria-current", "true");
-    expect(screen.getByText((text) => text.startsWith("context: planner ("))).toBeInTheDocument();
+    // The Orchestrator sends to the project of the selected Agent.
+    expect(screen.getByText("context: project Cortex")).toBeInTheDocument();
     expect(screen.getByText("1 agent")).toBeInTheDocument();
   });
 

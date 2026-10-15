@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { ErrorDto, InteractionMode } from "../api/types";
@@ -10,7 +19,7 @@ import styles from "./AddAgentDialog.module.css";
 
 const NEW_PROJECT_VALUE = "";
 /** What each interaction mode gives the operator (ADR 0006). */
-const INTERACTION_HINTS: Record<InteractionMode, string> = {
+export const INTERACTION_HINTS: Record<InteractionMode, string> = {
   structured: "A console in the right panel: send instructions and read the structured output.",
   terminal: "The real Claude Code terminal in the agent's card, with its own input. No console or Send.",
 };
@@ -22,7 +31,7 @@ interface FieldControlProps {
   "aria-invalid": true | undefined;
 }
 
-function Field({
+export function Field({
   label,
   hint,
   error,
@@ -55,11 +64,47 @@ function Field({
   );
 }
 
+/** Focus enters the dialog on `initial` and returns to what had it; Escape closes the dialog unless it is `busy`. */
+export function useModalFocus(initial: RefObject<HTMLElement | null>, busy: boolean, onClose: () => void) {
+  useEffect(() => {
+    const opener = document.activeElement;
+    initial.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, [initial]);
+
+  useEffect(() => {
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) onClose();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [busy, onClose]);
+}
+
+/** Keeps Tab inside the dialog form it is set on. */
+export function trapFocus(event: KeyboardEvent<HTMLFormElement>) {
+  if (event.key === "Tab") {
+    const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (element) => !(element as HTMLButtonElement).disabled,
+    );
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+}
+
 export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const { state, createProject, createAgent } = useAgents();
   const { projects } = state;
   const titleId = useId();
-  const dialog = useRef<HTMLFormElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const projectNameInput = useRef<HTMLInputElement>(null);
   const rootPathInput = useRef<HTMLInputElement>(null);
@@ -75,21 +120,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<ErrorDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    const opener = document.activeElement;
-    nameInput.current?.focus();
-    return () => {
-      if (opener instanceof HTMLElement) opener.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) onClose();
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [submitting, onClose]);
+  useModalFocus(nameInput, submitting, onClose);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -136,27 +167,11 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const trapFocus = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.key === "Tab" && dialog.current) {
-      const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (element) => !(element as HTMLButtonElement).disabled,
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    }
-  };
-
   return (
     <div className={styles.backdrop}>
+      {/* The backdrop covers the title bar: this strip keeps the window draggable. */}
+      <div className={styles.dragStrip} data-tauri-drag-region aria-hidden="true" />
       <form
-        ref={dialog}
         className={styles.dialog}
         role="dialog"
         aria-modal="true"

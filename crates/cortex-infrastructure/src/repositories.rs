@@ -4,9 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::Agent;
 use cortex_domain::error::{CortexError, ErrorCategory};
-use cortex_domain::ids::{AgentId, CorrelationId, ProjectId};
-use cortex_domain::ports::{AgentRepository, ProjectRepository, StoragePort};
+use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
+use cortex_domain::ports::{
+    AgentRepository, ObjectiveRepository, ProjectRepository, SkillApprovalRepository, StoragePort,
+};
 use cortex_domain::project::Project;
+use cortex_domain::skill::SkillApproval;
+use cortex_domain::task::Objective;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -14,6 +18,8 @@ use crate::storage::CORRUPT_RECORD;
 
 const PROJECTS_RECORD: &str = "projects";
 const AGENTS_RECORD: &str = "agents";
+const OBJECTIVES_RECORD: &str = "objectives";
+const SKILLS_RECORD: &str = "skills";
 const SCHEMA_VERSION: u32 = 1;
 
 /// Projects stored as the `projects` record.
@@ -139,6 +145,118 @@ impl AgentRepository for FileAgentRepository {
 
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError> {
         self.agents.load(correlation_id)
+    }
+}
+
+/// Objectives, each with its Tasks and their attempts, stored as the
+/// `objectives` record (ADR 0011).
+pub struct FileObjectiveRepository {
+    objectives: Collection<Objective>,
+}
+
+impl FileObjectiveRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            objectives: Collection::new(storage, OBJECTIVES_RECORD, |objective| {
+                objective.objective_id().as_str()
+            }),
+        }
+    }
+}
+
+impl ObjectiveRepository for FileObjectiveRepository {
+    fn insert(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.objectives.modify(correlation_id, |objectives| {
+            if objectives
+                .iter()
+                .any(|stored| stored.objective_id() == objective.objective_id())
+            {
+                return Err(CortexError::new(
+                    "objective.duplicate_id",
+                    ErrorCategory::Internal,
+                    format!("Objective {} already exists", objective.objective_id()),
+                    correlation_id,
+                ));
+            }
+            objectives.push(objective.clone());
+            Ok(())
+        })
+    }
+
+    fn update(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.objectives.modify(correlation_id, |objectives| {
+            let stored = objectives
+                .iter_mut()
+                .find(|stored| stored.objective_id() == objective.objective_id())
+                .ok_or_else(|| {
+                    Objective::not_found_error(objective.objective_id(), correlation_id)
+                })?;
+            *stored = objective.clone();
+            Ok(())
+        })
+    }
+
+    fn get(
+        &self,
+        objective_id: &ObjectiveId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        Ok(self
+            .objectives
+            .load(correlation_id)?
+            .into_iter()
+            .find(|stored| stored.objective_id() == objective_id))
+    }
+
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError> {
+        self.objectives.load(correlation_id)
+    }
+}
+
+/// The user's decisions about skills, one per skill, stored as the `skills`
+/// record (ADR 0014).
+pub struct FileSkillApprovals {
+    approvals: Collection<SkillApproval>,
+}
+
+impl FileSkillApprovals {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            approvals: Collection::new(storage, SKILLS_RECORD, |approval| {
+                approval.skill_id.as_str()
+            }),
+        }
+    }
+}
+
+impl SkillApprovalRepository for FileSkillApprovals {
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError> {
+        self.approvals.load(correlation_id)
+    }
+
+    fn save(
+        &self,
+        approval: &SkillApproval,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.approvals.modify(correlation_id, |approvals| {
+            match approvals
+                .iter_mut()
+                .find(|stored| stored.skill_id == approval.skill_id)
+            {
+                Some(stored) => *stored = approval.clone(),
+                None => approvals.push(approval.clone()),
+            }
+            Ok(())
+        })
     }
 }
 
@@ -472,9 +590,9 @@ mod tests {
         let (_, agents) = repositories(dir.path());
         let mut record = json!({
             "schema_version": 1,
-            "agents": [serde_json::to_value(agent("a-1", "Busy")).unwrap()],
+            "agents": [serde_json::to_value(agent("a-1", "Idle")).unwrap()],
         });
-        record["agents"][0]["state"] = json!("BUSY");
+        record["agents"][0]["state"] = json!("IDLE");
         let contents = serde_json::to_string(&record).unwrap();
         let path = write_record_file(dir.path(), "agents", &contents);
 
@@ -486,7 +604,7 @@ mod tests {
             assert_eq!(error.category(), ErrorCategory::Integration);
             assert!(error.message().contains("\"agents\""), "{error}");
             assert!(error.message().contains("agents[0].state"), "{error}");
-            assert!(error.message().contains("BUSY"), "{error}");
+            assert!(error.message().contains("IDLE"), "{error}");
             assert!(error.remediation().is_some());
             assert!(error.source().is_some());
         }
@@ -615,5 +733,147 @@ mod tests {
         stored_ids.sort_unstable();
         stored_ids.dedup();
         assert_eq!(stored_ids.len(), WRITERS * PER_WRITER);
+    }
+
+    #[test]
+    fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository() {
+        use cortex_domain::ids::{ExecutionId, ProcessId, SessionId};
+        use cortex_domain::orchestrator::Orchestrator;
+        use cortex_domain::task::{
+            AttemptEnd, AttemptOutcome, AttemptStart, ObjectiveDraft, ResultText, RetryPolicy,
+            TaskDraft, TaskPriority, TaskState, TaskType,
+        };
+        use cortex_domain::testing::{FakeClock, RecordingEventBus};
+
+        let dir = data_dir();
+        let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        ));
+        let orchestrator = Orchestrator::new(
+            Arc::new(FileObjectiveRepository::new(storage.clone())),
+            Arc::new(RecordingEventBus::new()),
+            Arc::new(FakeClock::new(1_000)),
+            Arc::new(SequentialIds::new("id")),
+        );
+        let draft = |key: &str, depends_on: &[&str]| TaskDraft {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: "Line one
+line two"
+                .to_owned(),
+            task_type: TaskType::Review,
+            priority: TaskPriority::High,
+            depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
+            assigned_agent_id: Some(AgentId::from_string("agent-1")),
+            requirements: vec!["interrupt".to_owned()],
+            retry_policy: RetryPolicy::default(),
+        };
+        let created = orchestrator
+            .create(
+                ObjectiveDraft {
+                    project_id: ProjectId::from_string("project-1"),
+                    title: "Persisted".to_owned(),
+                    tasks: vec![draft("a", &[]), draft("b", &["a"])],
+                },
+                &cid(),
+            )
+            .unwrap();
+        let a = created.tasks()[0].task_id().clone();
+        let execution = ExecutionId::from_string("exec-1");
+        orchestrator
+            .start_attempt(
+                &a,
+                AttemptStart {
+                    execution_id: execution.clone(),
+                    agent_id: AgentId::from_string("agent-1"),
+                    runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
+                    session_id: SessionId::from_string("session-1"),
+                    process_refs: vec![ProcessId::from_string("process-1")],
+                },
+                &cid(),
+            )
+            .unwrap()
+            .unwrap();
+        let finished = orchestrator
+            .finish_attempt(
+                &execution,
+                AttemptEnd {
+                    outcome: AttemptOutcome::Completed,
+                    cause: None,
+                    failure_class: None,
+                    result: Some(ResultText {
+                        text: Some("done".to_owned()),
+                        truncated: false,
+                    }),
+                },
+                &cid(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let reloaded = FileObjectiveRepository::new(Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        )))
+        .list(&cid())
+        .unwrap();
+
+        assert_eq!(reloaded, std::slice::from_ref(&finished));
+        let tasks = reloaded[0].tasks();
+        assert_eq!(tasks[0].status(), TaskState::Completed);
+        assert_eq!(tasks[1].status(), TaskState::Ready);
+        assert_eq!(tasks[0].attempts()[0].process_refs().len(), 1);
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("objectives.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["objectives"][0]["tasks"][0]["status"], "COMPLETED");
+    }
+
+    #[test]
+    fn skill_approvals_replace_by_skill_and_survive_a_reload() {
+        use cortex_domain::skill::SkillId;
+
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let approval = |id: &str, enabled: bool| SkillApproval {
+            skill_id: SkillId::from_string(id),
+            enabled,
+            version: "1.0.0".to_owned(),
+            fingerprint: "f".to_owned(),
+            changed_at: Timestamp::from_unix_millis(5),
+        };
+        let approvals = FileSkillApprovals::new(storage());
+        assert!(approvals.list(&cid()).unwrap().is_empty());
+
+        approvals
+            .save(&approval("global/review", true), &cid())
+            .unwrap();
+        approvals
+            .save(&approval("global/style", true), &cid())
+            .unwrap();
+        approvals
+            .save(&approval("global/review", false), &cid())
+            .unwrap();
+
+        let reloaded = FileSkillApprovals::new(storage()).list(&cid()).unwrap();
+        assert_eq!(
+            reloaded,
+            [
+                approval("global/review", false),
+                approval("global/style", true)
+            ]
+        );
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("skills.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["skills"][0]["enabled"], false);
     }
 }

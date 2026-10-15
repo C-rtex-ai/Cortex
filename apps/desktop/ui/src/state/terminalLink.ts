@@ -44,8 +44,11 @@ function droppedNote(bytes: number): string {
   return `\r\n\x1b[2m[${bytes} bytes of terminal output were dropped]\x1b[0m\r\n`;
 }
 
-/** The dim line that ends a screen whose session is over. */
-export const SESSION_ENDED_NOTE = "\r\n\x1b[2mSession ended.\x1b[0m\r\n";
+/**
+ * The dim line that ends a screen whose session is over. It also hides the cursor,
+ * which focus would otherwise bring back; the `reset()` of the next session shows it.
+ */
+export const SESSION_ENDED_NOTE = "\r\n\x1b[2mSession ended.\x1b[0m\r\n\x1b[?25l";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.trunc(value)));

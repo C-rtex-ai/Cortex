@@ -18,8 +18,14 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* The window controls run to the window edge. */
+.head:has(> [data-window-controls]) {
+  padding-right: 0;
+}
+
 .tabs {
   align-self: stretch;
+  flex: none;
   display: flex;
   gap: 16px;
 }

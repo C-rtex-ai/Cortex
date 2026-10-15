@@ -1,0 +1,580 @@
+# Command reference
+
+> [!NOTE]
+> There is no `cortex` command-line tool. It is planned as Session 13 in `Planning/TODO.md` and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
+
+What follows are the commands used to build and test Cortex, the 14 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+
+## Development, build and test commands
+
+Prerequisites (Rust, Node.js, WebView2) are in [installation.md](installation.md#supported-systems-and-prerequisites). All commands are for Windows.
+
+### Desktop UI
+
+| Command | Directory | What it does |
+| --- | --- | --- |
+| `npm ci` | `apps/desktop/ui` | Installs the locked UI dependencies |
+| `npm run dev` | `apps/desktop/ui` | Starts Vite only (`vite`). The UI reaches the Core only through Tauri, so this alone shows nothing useful |
+| `npm run build` | `apps/desktop/ui` | `tsc --noEmit && vite build` into `dist/`. `cortex-desktop` embeds `dist/` at compile time, so build it before `cargo build` |
+| `npm run typecheck` | `apps/desktop/ui` | `tsc --noEmit` |
+| `npm test` | `apps/desktop/ui` | `vitest run` (jsdom). Needs a recent Node.js, see [development.md](development.md#7-build-test-and-run) |
+| `npm run installer` | `apps/desktop/ui` | `cd .. && tauri build`: rebuilds the UI, builds the release host and packs `target\release\bundle\nsis\Cortex_<version>_x64-setup.exe`. See [release.md](release.md) |
+
+### Rust workspace
+
+Run from the repository root.
+
+| Command | What it does |
+| --- | --- |
+| `cargo build -p cortex-desktop` | Builds `target\debug\cortex-desktop.exe` (needs `apps/desktop/ui/dist`) |
+| `cargo build -p cortex-desktop --release` | Builds `target\release\cortex-desktop.exe`; no installer |
+| `cargo run -p cortex-desktop` | Builds and starts the host (needs `apps/desktop/ui/dist`) |
+| `cargo test --workspace --exclude cortex-desktop` | The whole Rust suite without the UI build; tests that drive real CLIs are `#[ignore]`d |
+| `cargo test -p cortex-desktop` | Tauri commands on a mock runtime (needs `apps/desktop/ui/dist`) |
+| `cargo test --workspace` | The two rows above together |
+| `cargo test -p cortex-bootstrap --test architecture` | Crate layering checks only |
+| `cargo test -p cortex-mcp` | MCP server tests, including the check that this page lists every MCP tool and parameter |
+| `cargo fmt --all --check` | Formatting check |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lint with warnings as errors |
+
+Opt-in tests against the real CLIs. The CLI must be installed and logged in by you, and the tests can spend model tokens.
+
+| Command | What it does |
+| --- | --- |
+| `cargo test -p cortex-bootstrap --test runtime -- --ignored --test-threads=1` | Claude Code |
+| `cargo test -p cortex-bootstrap --test codex -- --ignored` | Codex; `CORTEX_CODEX_EXECUTABLE` overrides the `PATH` lookup |
+| `cargo test -p cortex-bootstrap --test opencode -- --ignored --test-threads=1` | OpenCode; `OPENCODE_EXE` overrides the `PATH` lookup |
+
+### Start.bat
+
+| Command | Directory | What it does |
+| --- | --- | --- |
+| `Start.bat` | repo root | Runs `npm install` if `apps/desktop/ui/node_modules` is missing, then `npm run build`, `cargo build -p cortex-desktop`, and starts `target\debug\cortex-desktop.exe` with a console window |
+| `Start.bat release` | repo root | The same with `--release`; starts `target\release\cortex-desktop.exe`, which has no console window |
+
+Set `CORTEX_DATA_DIR` to an absolute directory before starting to keep development data out of `%LOCALAPPDATA%\Cortex` (a commented line in `Start.bat`). A second instance also needs a different `mcp.port` in that directory's `config.json`.
+
+### Landing page
+
+`apps/landing` is a separate Vite site, outside the Cargo workspace.
+
+| Command | Directory | What it does |
+| --- | --- | --- |
+| `npm install` | `apps/landing` | Installs the dependencies |
+| `npm run dev` | `apps/landing` | Vite dev server (Vite's default port, 5173) |
+| `npm run build` | `apps/landing` | `vite build` into `dist/` |
+| `npm run preview` | `apps/landing` | Serves `dist/` |
+| `start.bat` | `apps/landing` | Runs `npm install` if `node_modules` is missing, then `npm run dev -- --open` |
+
+### Documentation site
+
+`apps/docs` is a separate Vite site, outside the Cargo workspace. Its pages are generated at build time from `README.md` and `docs/*.md`; the ADRs are not part of it.
+
+| Command | Directory | What it does |
+| --- | --- | --- |
+| `npm ci` | `apps/docs` | Installs the locked dependencies |
+| `npm run generate` | `apps/docs` | Renders the Markdown into `generated/` (pages and `search-index.json`) |
+| `npm run dev` | `apps/docs` | `generate`, then the Vite dev server. Run `generate` again after editing a `.md` file |
+| `npm run build` | `apps/docs` | `generate`, then `vite build` into `dist/` |
+| `npm run preview` | `apps/docs` | Serves `dist/` |
+| `npm run check` | `apps/docs` | Checks `dist/`: every local link, asset and `#anchor` resolves, no link still points at a `.md` file, and every search entry points at an existing section |
+
+## MCP tools
+
+The MCP server runs inside `cortex-desktop` while the window is open and `mcp.enabled` is true. The headings and parameter tables of this section are checked against the tool catalog by the test `reference_docs` in `crates/cortex-mcp/src/tools.rs`.
+
+**Endpoint.** `POST http://127.0.0.1:<port>/mcp`, where `<port>` is `mcp.port` (default `47821`; loopback only). The body is one JSON-RPC 2.0 message with `Content-Type: application/json` and a `Content-Length` of at most 1 MiB. There is no event stream: `GET` and `DELETE` answer `405`. The methods are `initialize` (protocol versions `2025-11-25`, `2025-06-18` and `2025-03-26`; server name `cortex`), `ping`, `tools/list` and `tools/call`. Notifications get `202`; JSON-RPC batches are refused. A tool name that does not exist is a JSON-RPC error `-32602`.
+
+**Authentication.** Every request carries `Authorization: Bearer <credential>`:
+
+| Caller | Credential | Can call |
+| --- | --- | --- |
+| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 14 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools only. Any other tool fails with `permission.denied` (kind `authorization_error`) |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 14 tools |
+
+A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
+
+**Results.** A tool call always returns a `CallToolResult`: `content` holds one `text` item with the JSON below as text, `structuredContent` holds the same object, and `isError` is `false`. A failure is `isError: true` with:
+
+```json
+{ "error": { "kind": "not_found", "code": "agent.not_found", "message": "...", "remediation": "...", "correlation_id": "...", "agent_id": "..." } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | Stable class to branch on: `invalid_argument`, `not_found`, `state_conflict`, `unsupported`, `authorization_error`, `runtime_error` or `internal_error` |
+| `code` | Specific error code, such as `agent.not_found`, `agent.state_conflict`, `validation.invalid_arguments`, `core.not_ready` |
+| `message` | What went wrong |
+| `remediation` | What to do about it. Present only when the error has one |
+| `correlation_id` | Search `logs\cortex.log` for it to see the entries behind the error |
+| `agent_id` | Present only when the tool names an agent (`get_agent_status`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`) and the failure comes from the Core |
+
+Arguments that do not match the schema fail with `kind` `invalid_argument` and code `validation.invalid_arguments`, naming the field. Every schema is closed: an unknown property is refused by name. Absent or `null` arguments count as `{}`. Tools that change something (create, send, start, stop, interrupt, cancel) fail with `core.not_ready` (kind `state_conflict`) unless the Core is `READY`.
+
+Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtime, Objective, Task, Attempt, Event) are defined in [Objects returned by the tools](#objects-returned-by-the-tools).
+
+| Tool | Class | Agent sessions |
+| --- | --- | --- |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills` | read | allowed |
+| `create_agent`, `send_message`, `create_objective` | write | denied |
+| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task` | control | denied |
+
+### list_projects
+
+List the projects registered in Cortex. Use it to find the `project_id` that `create_agent` needs.
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "projects": [Project] }`. Projects are created in the window (Add agent dialog); MCP cannot create them.
+
+### list_runtimes
+
+List the runtimes agents can run on: the `runtime_id` `create_agent` needs, what each one declares it supports (capabilities, process strategy, model) and whether it can start now (health, with a remediation when it cannot).
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "runtimes": [Runtime] }`, ordered by `runtime_id`. The call never waits for a health check: a runtime whose health is stale or `unknown` starts a check in the background, and a later call sees the result.
+
+### list_agents
+
+List every agent with its state.
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "agents": [Agent] }`.
+
+### get_agent_status
+
+Get one agent: its state, configuration and the reason of its last failure, if any.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent (see `list_agents`) |
+
+**Returns** `{ "agent": Agent }`. Fails with `agent.not_found` (kind `not_found`) for an unknown id.
+
+### create_agent
+
+Create an agent in the `CREATED` state; nothing runs until `start_agent`. Returns the new `agent_id`.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `display_name` | string | yes | Name shown for the agent. The Core trims it and requires 1 to 64 characters, at least one visible, with no control or text-direction characters (`validation.invalid_name`) |
+| `project_id` | string | yes | 1 to 128 characters. Project the agent works in (see `list_projects`); `project.not_found` otherwise |
+| `runtime_id` | string | yes | Id of a registered runtime (see `list_runtimes`): `claude-code`, `codex` or `opencode`. A value that is not a runtime id (1 to 32 characters from `a-z`, `0-9`, `_`, `-`, starting with a letter or digit) fails with `validation.invalid_runtime_id`; an unknown but well-formed one with `agent.runtime_not_registered` |
+| `config` | object | no | Runtime settings as text values; default `{}`. At most 32 entries; keys of 1 to 64 characters from `a-z`, `0-9`, `_`, `.`, `-`; values of at most 1024 characters and no NUL (`validation.invalid_config`). Stored and logged as is, so never put secrets in it. The three runtimes understand only `model` (a non-blank model name); any other key makes the start fail with `runtime.invalid_config` |
+
+**Returns** `{ "agent": Agent }` with `state` `CREATED` and `interaction` `structured`. Agents created over MCP are always structured, and this is the only way to create a Codex or OpenCode agent.
+
+### start_agent
+
+Start a created or stopped agent. The agent is `READY` when the call returns; if the start fails, the call fails and the agent is `FAILED`, with the reason in `last_failure`.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent |
+
+**Returns** `{ "agent": Agent }`, normally with `state` `READY`. A start waits up to 60 seconds for the runtime. Starting an agent that is already `STARTING`, `READY` or `BUSY` returns it unchanged, without waiting. Typical failures: `agent.state_conflict` (the agent is `STOPPING`), `project.invalid_root` (the project folder no longer exists), `runtime.not_installed`, `resource.limit_reached` (kind `state_conflict`; see `resources.max_active_processes`).
+
+### send_message
+
+Send a message to a `READY` agent; it starts a turn. The reply is not returned here: when the turn ends, `poll_agent_events` reports `session.turn_completed` with the result (or `session.turn_failed`), and the full output appears in the Cortex window. A `BUSY` agent (running a task) refuses it: `cancel_task` instead.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent |
+| `message` | string | yes | Text to send. Must not be blank and at most 100,000 characters (`validation.invalid_input`) |
+
+**Returns** `{ "agent_id": string, "delivered": true }`. `delivered` means the session accepted the message, not that the turn finished. Fails with `agent.state_conflict` when the agent is not `READY`, with `runtime.unsupported_in_terminal_mode` (kind `unsupported`) for a terminal-mode agent, and with `runtime.turn_in_progress` (kind `state_conflict`) when a turn is running and the runtime does not accept input during a turn (it lacks the `interactive_input` capability).
+
+### interrupt_agent
+
+Interrupt the current turn of a `READY` agent without ending its session; the turn then ends as `session.turn_failed` with cause `interrupted`. Does nothing when no turn runs. Fails with an unsupported error when the agent's runtime cannot interrupt (see the capabilities in `list_runtimes`). A `BUSY` agent (running a task) refuses it: `cancel_task` instead.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent |
+
+**Returns** `{ "agent": Agent, "interrupted": true }`. `interrupted` is always `true` on success, also when no turn was running. Fails with `runtime.capability_missing` (kind `unsupported`) when the runtime lacks the `interrupt` capability, with `runtime.unsupported_in_terminal_mode` (kind `unsupported`) for a terminal-mode agent, and with `agent.state_conflict` when the agent is not `READY`.
+
+### stop_agent
+
+Stop an agent and end its session. Stopping a stopped agent is not an error. Stopping a `BUSY` agent cancels the task attempt it runs; the task waits for an agent again.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent |
+
+**Returns** `{ "agent": Agent }`, normally with `state` `STOPPED`. An agent that is not running, or that another stop already owns (`STOPPING`), is returned as it is.
+
+### poll_agent_events
+
+Read the agent events (created, state changed, removed, and the end of each turn with its result) after a cursor. Pass the `next_after` of the previous call as `after`; omit it to read from the oldest event kept. `dropped` counts the events that were lost because the cursor was too old.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `after` | integer | no | Minimum 0. The `seq` of the last event already seen. Omit it to read from the oldest event kept. A cursor from before the last start of Cortex is treated as omitted |
+
+**Returns**
+
+```text
+{ "events": [Event, ...], "dropped": 0, "next_after": 1790000000000123 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `events` | Events with `seq` greater than `after`, oldest first |
+| `dropped` | How many events the cursor missed because they left the feed. The feed keeps the last 256 events and counts from the start of the current run of Cortex |
+| `next_after` | The `seq` of the last event returned, to pass as `after` next time. If no event was returned it is `after` again, or `null` when there was no valid cursor and no event |
+
+The `seq` values only increase. They start from a number derived from the time Cortex started, not from 0, so never assume a value.
+
+### create_objective
+
+Create an objective: a goal split into 1 to 10 tasks that you list. Nothing is planned by an LLM. Each task runs as one turn on an existing `READY` structured agent of the project (`assigned_agent_id` pins one; otherwise any eligible `READY` agent takes it), and a task starts only after the tasks it depends on (`depends_on` names their keys inside this objective, no cycles) have `COMPLETED`; their results are passed on in its instruction. A task that cannot start yet waits: `list_tasks` says why. Returns the objective with the `task_id` of every task.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | 1 to 128 characters. Project the objective belongs to (see `list_projects`); `project.not_found` otherwise |
+| `title` | string | yes | Name of the objective. Trimmed, 1 to 200 characters, at least one visible, no control characters |
+| `tasks` | array of objects | yes | 1 to 10 items, in the order you want them listed. Each item has the properties below |
+
+Properties of each item of `tasks`. The schema is closed, so other properties are refused.
+
+| Property | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `key` | string | yes | Name of the task inside this objective; other tasks name it in `depends_on`. 1 to 64 visible characters, no control characters, unique inside the objective |
+| `title` | string | yes | Short title of the task. Trimmed, 1 to 200 characters, no control characters |
+| `description` | string | no | What the agent must do; it is the body of the instruction of the turn. Default empty; at most 20,000 characters, no control characters other than line breaks and tabs |
+| `type` | string | no | Kind of work; informative. One of `implementation` (default), `review`, `test`, `analysis`, `integration` |
+| `priority` | string | no | Order among tasks ready to run: higher first. One of `low`, `normal` (default), `high` |
+| `depends_on` | array of strings | no | Keys of the tasks of this objective that must `COMPLETE` first. Default empty. An unknown key is refused with `task.unknown_dependency` and a cycle (a task depending on itself included) with `task.dependency_cycle` |
+| `assigned_agent_id` | string | no | 1 to 128 characters. Run the task on this agent of the project (see `list_agents`); omit to let any eligible `READY` agent take it. The agent must exist (`agent.not_found`) and belong to the project, be structured and run on a runtime that reports the end of a turn (`task.agent_not_eligible`) |
+| `requirements` | array of strings | no | Capabilities the runtime of the agent must declare (see `list_runtimes`). Default empty. Allowed values: `interactive_input`, `interrupt`, `streaming`, `turn_completion` |
+| `max_retries` | integer | no | 0 to 5. New attempts after a retryable failure. Default 1. A retry waits 5 s, doubling for each further retry up to 60 s |
+
+**Returns** `{ "objective": Objective }`, with every task in `CREATED` or already `READY` (tasks without dependencies are made `READY` at once). Invalid objectives fail with `validation.invalid_objective` (kind `invalid_argument`).
+
+### list_tasks
+
+List every objective with its tasks: the status of each task, why a task that has not started waits (`waiting`), its attempts and, once `COMPLETED`, its result. It is the same state the Cortex window shows.
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "objectives": [Objective] }`, oldest first. This includes the objectives created from the window's Orchestrator panel.
+
+### get_task_status
+
+Get one task: its status, its attempts (the agent that ran each and how it ended), why it waits, the cause of a failure or cancellation and, once `COMPLETED`, its result.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+
+**Returns** `{ "task": Task }`. Fails with `task.not_found` (kind `not_found`) for an unknown id.
+
+### cancel_task
+
+Cancel a task that has not ended, and every task that depends on it. A running attempt ends `CANCELLED` and its agent is released (the turn is interrupted); if the turn cannot be interrupted, the agent is stopped instead. Cancelling a `CANCELLED` task is not an error; a `COMPLETED` or `FAILED` one is a state conflict.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+
+**Returns** `{ "task": Task }`, the cancelled task. Fails with `task.state_conflict` (kind `state_conflict`) for a `COMPLETED` or `FAILED` task and with `task.not_found` for an unknown id.
+
+### list_skills
+
+List the skills Cortex found: the global ones (the `skills` folder of the data directory) and each project's `.cortex/skills`. A skill is a folder with a `skill.json` manifest and its Markdown content. The result gives each skill's scope, version and state (`enabled`, `disabled`, or `changed` since it was enabled), the folders that are not valid skills and why, and the name conflicts between skills. With `agent_id`, it also gives that agent's effective set: every skill that applies to it and whether it is delivered or why not. Read-only: skills are enabled and disabled in the Cortex window, never through MCP.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | no | 1 to 128 characters. Id of an agent whose effective set to include (see `list_agents`) |
+
+**Returns** `{ "skills": [...], "invalid": [...], "conflicts": [...], "effective"?: {...} }`:
+
+- `skills[]`: `skill_id` (`global/<folder>` or `project/<project_id>/<folder>`), `name`, `version`, `description`, `scope` (`{ "kind": "global" | "runtime" | "project" | "agent", "target": id or null }`), `origin` (`{ "kind": "global" | "project", "project_id": id or null }`), `runtimes` (the runtimes it is written for; empty means any), `content_path`, `state`, and `approved_version` (the version enabled, when `state` is `changed`, else `null`).
+- `invalid[]`: `skill_id`, `origin`, `folder`, `problem`.
+- `conflicts[]`: `name`, `kind` (`override`: different scopes, the most specific one is delivered; `ambiguous`: the same scope from different folders, none is delivered until one is disabled), `skill_ids`, `agent_ids` (the agents it affects).
+- `effective` (only with `agent_id`): `agent_id`, `runtime_takes_skills`, and `skills[]` with `skill_id`, `name`, `version`, `scope`, `status` (`delivered`, `disabled`, `changed`, `incompatible_runtime`, `overridden`, `ambiguous`, `over_limit`, `runtime_unsupported`) and `related_skill_ids` (the skills that override it, or that it is ambiguous with).
+
+Fails with `agent.not_found` (kind `not_found`) for an unknown `agent_id`.
+
+### Objects returned by the tools
+
+Keys marked optional are omitted when they do not apply. Keys of the Task and Attempt objects are always present; an absent value is `null`.
+
+**Project**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `project_id` | string | Id |
+| `name` | string | Display name |
+| `root_path` | string | Folder the agents of the project work in |
+| `created_at` | string | Creation time |
+
+**Agent**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `agent_id` | string | Id |
+| `display_name` | string | Name shown for the agent |
+| `project_id` | string | Project it works in |
+| `runtime_id` | string | Runtime it runs on |
+| `interaction` | string | `structured` or `terminal`. Agents created in the window can be terminal; `send_message` and tasks need `structured` |
+| `state` | string | `CREATED`, `STARTING`, `READY`, `BUSY`, `STOPPING`, `STOPPED`, `FAILED` or `CRASHED`. `BUSY` means it is running a task |
+| `config` | object | The settings given at creation, text values (for example `model`) |
+| `created_at`, `updated_at` | string | Times |
+| `last_failure` | object | Optional. `{ "code": string, "message": string }`, present when the agent has a recorded failure |
+| `current_execution_id` | string | Optional. Present while the agent hosts a task attempt: the `execution_id` of that attempt |
+
+**Runtime**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `runtime_id` | string | Id to pass to `create_agent` |
+| `display_name` | string | Name for people |
+| `adapter_version` | string | Version of the adapter |
+| `cli_version` | string | Optional. Version of the CLI, once known |
+| `process_strategy` | string | `persistent` (one long-lived process per session) or `per_turn` (one short process per turn) |
+| `capabilities` | array of strings | What the runtime declares, from `interactive_terminal`, `interactive_input`, `interrupt`, `streaming`, `turn_completion` |
+| `capability_state` | string | Always `declared`: capabilities are what the adapter says, not tested |
+| `model` | object | `{ "selectable": bool, "hint": string }`. `selectable` says whether the `model` entry of `config` chooses the model; `hint` (optional) says what a model value looks like |
+| `health` | object | `{ "state": "unknown" \| "available" \| "unavailable", "checked_at"?, "detail"?, "code"?, "message"?, "remediation"? }`. `checked_at` is absent while `unknown`; `detail` says what an available runtime's check found; `code`, `message` and `remediation` say why an unavailable runtime cannot start |
+
+**Objective**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `objective_id` | string | Id |
+| `project_id` | string | Project |
+| `title` | string | Title |
+| `status` | string | `RUNNING` (some task has not ended), `COMPLETED` (every task completed), `FAILED` (every task ended and at least one failed) or `CANCELLED` (every task ended, none failed, at least one cancelled) |
+| `created_at` | string | Creation time |
+| `tasks` | array | The Tasks, in the order given at creation |
+
+**Task**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | string | Id |
+| `objective_id` | string | Objective it belongs to |
+| `title`, `description` | string | As given |
+| `type` | string | `implementation`, `review`, `test`, `analysis` or `integration` |
+| `status` | string | `CREATED`, `READY`, `RUNNING`, `COMPLETED`, `FAILED` or `CANCELLED` |
+| `priority` | string | `low`, `normal` or `high` |
+| `dependencies` | array of strings | `task_id`s of the tasks it waits for (the `depends_on` keys, resolved to ids) |
+| `requirements` | array of strings | Capabilities required, sorted without duplicates |
+| `assigned_agent_id` | string or null | The pinned agent, if any |
+| `max_retries` | integer | New attempts allowed after a retryable failure |
+| `attempts` | array | The Attempts, oldest first |
+| `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one |
+| `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent` |
+| `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED` or `CANCELLED`, or why it went back to `READY` |
+| `not_before` | string or null | While `READY` after a failure: no attempt starts before this time |
+| `created_at` | string | Creation time |
+| `started_at`, `finished_at` | string or null | First start and end |
+
+**Attempt** (one try of a task)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `execution_id` | string | Id of this attempt |
+| `attempt_number` | integer | Order of the attempt, starting at 1 |
+| `agent_id`, `runtime_id`, `session_id` | string | Where it ran |
+| `process_refs` | array of strings | Ids of the processes it ran in |
+| `started_at` | string | Start time |
+| `finished_at` | string or null | End time; `null` while running |
+| `outcome` | string or null | `COMPLETED`, `FAILED`, `CRASHED` or `CANCELLED`; `null` while running |
+| `cause` | object or null | `{ "code": string, "message": string }` when it did not complete |
+| `failure_class` | string or null | For `FAILED` and `CRASHED`: `retryable`, `fatal` or `user_action_required`. Decides whether a retry follows |
+
+**Event** (an element of `events` of `poll_agent_events`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `seq` | integer | Position in the feed; the cursor |
+| `type` | string | `agent.created`, `agent.state_changed`, `agent.removed`, `session.turn_completed` or `session.turn_failed` |
+| `agent_id` | string | The agent concerned |
+| `at` | string | Time of the event |
+| `from`, `to`, `reason` | string | Only `agent.state_changed`: the states before and after, and a short reason. `failure_code` (string) is added when the agent has a recorded failure, which is the case when the new state is `FAILED` or `CRASHED` |
+| `result`, `result_truncated` | string, bool | Only `session.turn_completed`, and only when the turn ended with a final message: the message cut to 4,096 characters, and whether it was cut |
+| `cause`, `message` | string | Only `session.turn_failed`: `interrupted`, `runtime_error` or `process_exited`, and a description cut to 4,096 characters |
+
+## Interface actions
+
+Everything the window offers. Cortex has no menus, global shortcuts or settings screen. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).
+
+### Window and title bar
+
+| Action | Effect |
+| --- | --- |
+| Drag the sidebar brand row, a screen header or the right-panel header | Moves the window; double-click maximizes or restores it |
+| Minimize, Maximize/Restore, Close | At the right end of the right panel's header, or of the screen header while the panel is hidden (the splash has its own set). Close shuts the Core down: running agents are stopped and their process trees ended |
+| Drag a window edge or corner | Resizes the window (minimum 800x500) |
+
+The splash shows a progress bar until the Core is ready. If the Core cannot start, it shows the error with its code and correlation ID and stays open.
+
+### Sidebar
+
+| Action | Effect |
+| --- | --- |
+| Agents, Tasks, Processes, MCP, Skills | Opens that screen. The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
+| Context, Resources, Events, Tools, Hooks, Behaviours | Disabled, tooltip "Not available yet" |
+| Footer | Shows WORKSPACE, the Core phase, the version and the data directory (hover for the full path) |
+| Account menu | Opens a menu whose items are disabled; Escape closes it |
+
+### Header (every screen)
+
+| Action | Effect |
+| --- | --- |
+| Hide / Show orchestrator (or console) | Hides or shows the right panel. The name follows the active tab |
+| New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
+| Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
+
+### Agents screen and agent cards
+
+| Action | Effect |
+| --- | --- |
+| Search field | Filters cards by name, ID or runtime |
+| Retry (shown when loading failed) | Loads agents and projects again |
+| Click a card, or focus it and press Enter or Space | Selects it; the Console tab follows the selection |
+| Stats / Terminal (card header) | Flips the card between its front (state, output) and its back (details) |
+| Front of a structured card | Read-only mini terminal with the last 9 lines of output |
+| Front of a terminal-mode card | A live terminal: click it and type. Keys typed there go to the CLI and trigger no card or app shortcut |
+| Start | Starts the agent. Enabled in `CREATED`, `STOPPED`, `FAILED`, `CRASHED` |
+| Stop | Stops it. Enabled in `STARTING`, `READY`, `BUSY`; a `BUSY` agent's task attempt is cancelled and the task waits for an agent again |
+| Restart | Stops if needed and starts again with a new session. Enabled in `READY`, `BUSY`, `STOPPED`, `FAILED`, `CRASHED` |
+| Edit | Opens the Edit agent dialog. Enabled in `CREATED`, `STOPPED`, `FAILED`, `CRASHED` |
+| Pause | Disabled, "Not available yet" |
+
+Start, Stop, Restart and Edit are on the back of the card and in the Console header (Start, Stop and Restart only). While a command of an agent is in flight, Start and Restart are disabled; Stop stays available (except while a stop is itself in flight), so a start that hangs can be cancelled.
+
+### Add agent dialog
+
+The dialog is titled "Add agent". It opens from the New agent button of the Agents header, and from the one shown when there are no agents.
+
+| Field or action | Effect |
+| --- | --- |
+| Name | Required |
+| Project | Pick an existing project or "New project…" (shown only if a project exists) |
+| Project name, Folder path | Required for a new project. The folder is typed, not picked, and must be an absolute path to an existing directory |
+| Runtime | Read-only: Claude Code |
+| Interaction | Structured (console and Send) or Terminal (the CLI's own interface in the card) |
+| Model | Optional; passed to Claude Code as `--model` |
+| Create agent | Creates the project if new, then the agent in `CREATED`, and selects it. A failure is shown in the dialog |
+| Cancel, Escape | Closes the dialog (not while it is creating) |
+
+### Edit agent dialog
+
+| Field or action | Effect |
+| --- | --- |
+| Name | Read-only |
+| Interaction | Structured or Terminal; Terminal is disabled for runtimes without an interactive terminal (Codex, OpenCode) |
+| Save | Applies the new interaction mode; enabled only when it changed. The Core refuses it while the agent has a live session and the dialog shows its error |
+| Cancel, Escape | Closes the dialog |
+
+### Right panel
+
+| Action | Effect |
+| --- | --- |
+| Orchestrator / Console tabs | Switch tabs. Arrow Left and Right, Home and End move between tabs when a tab has focus. The text typed in each tab is kept when you switch |
+
+**Console tab** (selected agent):
+
+| Action | Effect |
+| --- | --- |
+| Start, Stop, Restart | As on the card |
+| Output | The agent's stdout and stderr (structured agents). "Select an agent." with none selected; a note instead for a terminal-mode agent |
+| Instruction field and Send | Sends the text to the agent; disabled unless the agent is `READY` and structured, or when the text is blank. Enter sends, Shift+Enter inserts a newline. The Core accepts 1 to 100,000 characters |
+| Dismiss (on an error notice) | Hides the command error |
+
+**Orchestrator tab:**
+
+| Action | Effect |
+| --- | --- |
+| Instruction field and Send | Creates one objective with one task for the project of the selected agent (or the only project). Enter sends, Shift+Enter inserts a newline. The title is the first non-blank line, cut to 200 characters; the description is the full text, at most 20,000 characters. Disabled when no project can be chosen |
+| Cancel (on a `RUNNING` objective) | Cancels every task of the objective that has not ended |
+| List of objectives | Read-only: each objective's status, the agent a running task is on, why a task waits, its result or its failure cause |
+
+### Tasks screen
+
+| Action | Effect |
+| --- | --- |
+| Refresh | Re-reads the objectives |
+| Table | One row per task: Objective, Task, Status, Attempts, Detail |
+| Cancel (a `CREATED`, `READY` or `RUNNING` task) | Cancels the task and the tasks that depend on it. A running attempt ends `CANCELLED` and the agent is released (or stopped if its turn cannot be interrupted) |
+
+### Processes screen
+
+| Action | Effect |
+| --- | --- |
+| Search field | Filters by PID, command or owner |
+| Refresh | Re-reads the runtime processes the Core has alive |
+
+### MCP screen
+
+| Action | Effect |
+| --- | --- |
+| Refresh | Re-reads the pending requests and connected clients |
+| Server | Read-only: status (Running or Off), local endpoint, public URL or "Local only" |
+| Deny (a pending request) | Refuses the remote client's authorization request, with one click |
+| Approve | Opens a field for the code shown on the browser page that started the connection. The window never displays that code |
+| Confirm | Approves the request if the typed code matches (otherwise an error appears under the field and the request stays pending). A request expires after 5 minutes |
+| Cancel, Escape (in the code form) | Closes the code form without deciding |
+| Revoke, then Confirm revoke | Takes away the access of a connected client. Cancel keeps it |
+
+### Skills screen
+
+Lists the skills Cortex finds: the folders under `skills` in the data directory (global) and under `.cortex/skills` in each project. A skill is a folder with a `skill.json` manifest and its Markdown content, and nothing else but files. A new skill is disabled.
+
+| Action | Effect |
+| --- | --- |
+| Rescan | Reads the skill folders again |
+| Enable | Approves the version and content shown and starts delivering the skill to the agents it applies to. If the folder changed since the list was read, the Core refuses it and the list shows the new version |
+| Disable | Stops delivering the skill; its folder is kept. A `changed` skill (its files changed after it was enabled) offers Disable, or Approve to accept the new content |
+| Not valid | Folders that are not skills, with the reason |
+| Conflicts | Skills with the same name: `override` (the most specific scope is delivered) or `ambiguous` (same scope, different folders: none is delivered until one is disabled), with the agents affected |
+| Effective set, Agent | For the chosen agent, every skill that applies to it and whether it is delivered or why not. Changes apply when an agent starts: a running agent keeps the skills it started with |
+
+### Keyboard summary
+
+| Keys | Where | Effect |
+| --- | --- | --- |
+| Enter | Console and Orchestrator fields | Send |
+| Shift+Enter | Console and Orchestrator fields | New line |
+| Enter or Space | A focused agent card | Select the agent |
+| Arrow Left, Arrow Right, Home, End | Side panel tabs | Move between Orchestrator and Console |
+| Escape | Add agent and Edit agent dialogs, the MCP code form, the account menu | Close or cancel |
+| Tab | Dialogs | Focus stays inside the dialog |

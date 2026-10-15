@@ -19,6 +19,12 @@
   border-color: var(--healthy);
 }
 
+/* Working on a Task: the healthy dot with a ring, so it reads differently from an idle READY one. */
+.busy {
+  background: var(--healthy);
+  border-color: var(--text);
+}
+
 .idle {
   background: var(--text-disabled);
   border-color: var(--text-disabled);

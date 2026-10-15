@@ -40,13 +40,15 @@ impl CorePhase {
     }
 }
 
-/// Lifecycle of an Agent (Plan §9.2). `BUSY`, `BLOCKED` and the task-related
-/// states do not exist yet: an Agent only reflects whether it can be used.
+/// Lifecycle of an Agent (Plan §9.2). `BLOCKED` does not exist yet. `BUSY`
+/// means the Agent hosts the attempt of a Task (TODO 8.4): it is never the
+/// progress of that Task, which is the Task's own state.
 ///
 /// ```text
 /// CREATED → STARTING → READY → STOPPING → STOPPED
 ///           STARTING → FAILED | CRASHED | STOPPING
-///           READY → FAILED | CRASHED
+///           READY → BUSY | FAILED | CRASHED
+///           BUSY → READY | STOPPING | FAILED | CRASHED
 ///           STOPPING → CRASHED
 ///           STOPPED | FAILED | CRASHED → STARTING
 /// ```
@@ -56,6 +58,7 @@ pub enum AgentState {
     Created,
     Starting,
     Ready,
+    Busy,
     Stopping,
     Stopped,
     Failed,
@@ -70,6 +73,7 @@ impl AgentState {
             Self::Created => "CREATED",
             Self::Starting => "STARTING",
             Self::Ready => "READY",
+            Self::Busy => "BUSY",
             Self::Stopping => "STOPPING",
             Self::Stopped => "STOPPED",
             Self::Failed => "FAILED",
@@ -83,7 +87,8 @@ impl AgentState {
         match (self, next) {
             (Self::Created, Self::Starting)
             | (Self::Starting, Self::Ready | Self::Failed | Self::Crashed | Self::Stopping)
-            | (Self::Ready, Self::Stopping | Self::Failed | Self::Crashed)
+            | (Self::Ready, Self::Busy | Self::Stopping | Self::Failed | Self::Crashed)
+            | (Self::Busy, Self::Ready | Self::Stopping | Self::Failed | Self::Crashed)
             | (Self::Stopping, Self::Stopped | Self::Crashed)
             | (Self::Stopped | Self::Failed | Self::Crashed, Self::Starting) => Ok(next),
             _ => Err(InvalidStateTransition {
@@ -98,7 +103,10 @@ impl AgentState {
     /// I-A4, I-A5). While true, the Agent's definition cannot change and it
     /// cannot be removed.
     pub fn has_live_session(self) -> bool {
-        matches!(self, Self::Starting | Self::Ready | Self::Stopping)
+        matches!(
+            self,
+            Self::Starting | Self::Ready | Self::Busy | Self::Stopping
+        )
     }
 }
 
@@ -141,25 +149,31 @@ mod tests {
         }
     }
 
-    const ALL_AGENT_STATES: [AgentState; 7] = [
+    const ALL_AGENT_STATES: [AgentState; 8] = [
         AgentState::Created,
         AgentState::Starting,
         AgentState::Ready,
+        AgentState::Busy,
         AgentState::Stopping,
         AgentState::Stopped,
         AgentState::Failed,
         AgentState::Crashed,
     ];
 
-    const VALID_AGENT_TRANSITIONS: [(AgentState, AgentState); 13] = [
+    const VALID_AGENT_TRANSITIONS: [(AgentState, AgentState); 18] = [
         (AgentState::Created, AgentState::Starting),
         (AgentState::Starting, AgentState::Ready),
         (AgentState::Starting, AgentState::Failed),
         (AgentState::Starting, AgentState::Crashed),
         (AgentState::Starting, AgentState::Stopping),
+        (AgentState::Ready, AgentState::Busy),
         (AgentState::Ready, AgentState::Stopping),
         (AgentState::Ready, AgentState::Failed),
         (AgentState::Ready, AgentState::Crashed),
+        (AgentState::Busy, AgentState::Ready),
+        (AgentState::Busy, AgentState::Stopping),
+        (AgentState::Busy, AgentState::Failed),
+        (AgentState::Busy, AgentState::Crashed),
         (AgentState::Stopping, AgentState::Stopped),
         (AgentState::Stopping, AgentState::Crashed),
         (AgentState::Stopped, AgentState::Starting),
@@ -190,11 +204,11 @@ mod tests {
     }
 
     #[test]
-    fn only_starting_ready_and_stopping_have_a_live_session() {
+    fn only_starting_ready_busy_and_stopping_have_a_live_session() {
         for state in ALL_AGENT_STATES {
             let live = matches!(
                 state,
-                AgentState::Starting | AgentState::Ready | AgentState::Stopping
+                AgentState::Starting | AgentState::Ready | AgentState::Busy | AgentState::Stopping
             );
             assert_eq!(state.has_live_session(), live, "{state:?}");
         }
@@ -207,6 +221,6 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", state.as_str()));
             assert_eq!(serde_json::from_str::<AgentState>(&json).unwrap(), state);
         }
-        assert!(serde_json::from_str::<AgentState>(r#""BUSY""#).is_err());
+        assert!(serde_json::from_str::<AgentState>(r#""IDLE""#).is_err());
     }
 }

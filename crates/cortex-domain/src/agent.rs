@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory};
-use crate::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
+use crate::ids::{AgentId, CorrelationId, ExecutionId, ProjectId, RuntimeId};
 use crate::lifecycle::AgentState;
 use crate::name::DisplayName;
 use crate::time::Timestamp;
@@ -196,6 +196,10 @@ pub struct Agent {
     /// records written before it existed, so `schema_version` is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_failure: Option<AgentFailure>,
+    /// The attempt of a Task the Agent hosts: set exactly while it is `BUSY`
+    /// (I-A6). Absent in records written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current_execution_id: Option<ExecutionId>,
 }
 
 impl Agent {
@@ -213,6 +217,7 @@ impl Agent {
             created_at: now,
             updated_at: now,
             last_failure: None,
+            current_execution_id: None,
         }
     }
 
@@ -276,19 +281,26 @@ impl Agent {
         self.last_failure.as_ref()
     }
 
+    /// The attempt the Agent hosts; `Some` exactly while it is `BUSY`.
+    pub fn current_execution_id(&self) -> Option<&ExecutionId> {
+        self.current_execution_id.as_ref()
+    }
+
     /// The caller must have validated the transition with
-    /// [`AgentState::transition_to`] and give a failure exactly when `state`
-    /// is `FAILED` or `CRASHED`.
+    /// [`AgentState::transition_to`], give a failure exactly when `state` is
+    /// `FAILED` or `CRASHED` and an execution exactly when it is `BUSY`.
     pub(crate) fn with_state(
         &self,
         state: AgentState,
         failure: Option<AgentFailure>,
+        execution: Option<ExecutionId>,
         now: Timestamp,
     ) -> Self {
         Self {
             state,
             updated_at: now,
             last_failure: failure,
+            current_execution_id: execution,
             ..self.clone()
         }
     }
@@ -399,6 +411,7 @@ mod tests {
         let after = before.with_state(
             AgentState::Starting,
             None,
+            None,
             Timestamp::from_unix_millis(2_000),
         );
 
@@ -443,6 +456,7 @@ mod tests {
         let agent = agent().with_state(
             AgentState::Starting,
             None,
+            None,
             Timestamp::from_unix_millis(2_000),
         );
 
@@ -452,8 +466,31 @@ mod tests {
         assert_eq!(json["origin"], "user");
         assert_eq!(json["config"]["model"], "fast");
         assert_eq!(json["interaction"], "structured");
+        assert!(json.get("current_execution_id").is_none());
 
         assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), agent);
+    }
+
+    #[test]
+    fn a_busy_agent_keeps_its_execution_and_leaving_busy_clears_it() {
+        let busy = agent().with_state(
+            AgentState::Busy,
+            None,
+            Some(ExecutionId::from_string("exec-1")),
+            Timestamp::from_unix_millis(2_000),
+        );
+
+        let json = serde_json::to_value(&busy).unwrap();
+        assert_eq!(json["current_execution_id"], "exec-1");
+        assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), busy);
+
+        let ready = busy.with_state(
+            AgentState::Ready,
+            None,
+            None,
+            Timestamp::from_unix_millis(3_000),
+        );
+        assert_eq!(ready.current_execution_id(), None);
     }
 
     #[test]

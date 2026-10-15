@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TerminalSliceDto } from "../api/types";
-import { FINAL_READS } from "../state/terminalLink";
+import { FINAL_READS, SESSION_ENDED_NOTE } from "../state/terminalLink";
 import { FakeCore, base64, deferred, errorDto, makeAgent } from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
@@ -16,6 +16,7 @@ interface FakeTerm {
   resets: number;
   disposed: number;
   focused: number;
+  blurred: number;
   resizes: [number, number][];
   /** What the user types into the emulator. */
   type(data: string): void;
@@ -37,6 +38,7 @@ vi.mock("@xterm/xterm", () => {
     resets = 0;
     disposed = 0;
     focused = 0;
+    blurred = 0;
     resizes: [number, number][] = [];
     private listeners = new Set<(data: string) => void>();
 
@@ -64,6 +66,9 @@ vi.mock("@xterm/xterm", () => {
     }
     focus() {
       this.focused += 1;
+    }
+    blur() {
+      this.blurred += 1;
     }
     onData(listener: (data: string) => void) {
       this.listeners.add(listener);
@@ -329,7 +334,9 @@ describe("Terminal in the card front", () => {
     await waitFor(() => expect(shown(term)).toBe("bye"));
 
     await act(async () => core.endTerminal(agents[0].agent_id));
-    await waitFor(() => expect(shown(term)).toBe(`bye\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`));
+    await waitFor(() => expect(shown(term)).toBe(`bye${SESSION_ENDED_NOTE}`));
+    // The note hides the cursor: the dead screen never looks like it takes input.
+    expect(SESSION_ENDED_NOTE).toBe(`\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n\x1b[?25l`);
     const reads = core.callsTo("readTerminal").length;
     // The Agent then leaves READY: the screen stays and the note is not repeated.
     await act(async () => {
@@ -345,6 +352,42 @@ describe("Terminal in the card front", () => {
     expect(within(card("alpha")).queryByRole("status")).toBeNull();
   });
 
+  it("makes the screen of an ended session inert, and a new session turns it back on", async () => {
+    const { core, agents } = coreWith("alpha");
+    const id = agents[0].agent_id;
+    const { user } = await renderApp(core);
+    const term = await attached("alpha");
+    // A live session takes input and shows its cursor; the CLI may ask for a blinking one.
+    expect(term.options.disableStdin).toBe(false);
+    expect(term.options.cursorInactiveStyle).toBe("outline");
+    term.options.cursorBlink = true;
+    expect(term.blurred).toBe(0);
+    await user.click(within(card("alpha")).getByRole("group", { name: "alpha terminal" }));
+    expect(term.focused).toBe(1);
+
+    await act(async () => core.endTerminal(id));
+    await waitFor(() => expect(shown(term)).toContain(SESSION_ENDED));
+
+    expect(term.options.cursorBlink).toBe(false);
+    expect(term.options.disableStdin).toBe(true);
+    expect(term.options.cursorInactiveStyle).toBe("none");
+    expect(term.blurred).toBe(1);
+    // Clicking the slot no longer gives the dead screen the focus.
+    await user.click(within(card("alpha")).getByRole("group", { name: "alpha terminal" }));
+    expect(term.focused).toBe(1);
+
+    await act(async () => {
+      await core.restartAgent(id);
+    });
+    await waitFor(() => expect(term.resets).toBe(2));
+    expect(term.options.disableStdin).toBe(false);
+    expect(term.options.cursorBlink).toBe(false);
+    expect(term.options.cursorInactiveStyle).toBe("outline");
+    await user.click(within(card("alpha")).getByRole("group", { name: "alpha terminal" }));
+    expect(term.focused).toBe(2);
+    expect(xterm.instances).toHaveLength(1);
+  });
+
   it("keeps the last words of the CLI when the Agent leaves READY, without sending input, then marks the end", async () => {
     const { core, agents } = coreWith("alpha");
     const id = agents[0].agent_id;
@@ -354,11 +397,15 @@ describe("Terminal in the card front", () => {
     await waitFor(() => expect(shown(term)).toBe("alive"));
 
     await act(async () => core.transition(id, "CRASHED"));
+    // While it drains, the screen already takes no input and keeps no focus.
+    expect(term.options.disableStdin).toBe(true);
+    expect(term.options.cursorInactiveStyle).toBe("none");
+    expect(term.blurred).toBe(1);
     // What the CLI printed before its session ended is drained, keys are not sent.
     core.terminalOutput(id, " last words");
     term.type("ls\r");
     core.endTerminal(id);
-    await waitFor(() => expect(shown(term)).toBe(`alive last words\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`));
+    await waitFor(() => expect(shown(term)).toBe(`alive last words${SESSION_ENDED_NOTE}`));
     const reads = core.callsTo("readTerminal").length;
     await settle();
 
@@ -384,7 +431,7 @@ describe("Terminal in the card front", () => {
     // Answers the read that was already waiting (the Core bounds every wait).
     core.terminalOutput(id, "!");
 
-    await waitFor(() => expect(shown(term)).toBe(`alive!\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`));
+    await waitFor(() => expect(shown(term)).toBe(`alive!${SESSION_ENDED_NOTE}`));
     await settle();
     expect(reads).toBeLessThanOrEqual(FINAL_READS);
   });

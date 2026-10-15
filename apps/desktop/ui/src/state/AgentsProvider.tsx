@@ -18,6 +18,7 @@ import type {
   CreateAgentRequest,
   CreateProjectRequest,
   ProjectDto,
+  UpdateAgentRequest,
 } from "../api/types";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
@@ -32,6 +33,8 @@ interface AgentsApi {
   /** Reject with an `ErrorDto`. */
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
+  /** Rejects with an `ErrorDto`, e.g. `agent.state_conflict` while the Agent has a live session. */
+  updateAgent(agentId: string, request: UpdateAgentRequest): Promise<AgentDto>;
   dismissCommandError(agentId: string): void;
   dismissSyncError(): void;
   /** Reads the output after the Agent's cursor and accumulates it. */
@@ -185,6 +188,15 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           const agent = await client.createAgent(request);
           dispatch({ type: "agentUpserted", agent });
           dispatch({ type: "selected", agentId: agent.agent_id });
+          return agent;
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
+      },
+      updateAgent: async (agentId, request) => {
+        try {
+          const agent = await client.updateAgentConfig(agentId, request);
+          dispatch({ type: "agentUpserted", agent });
           return agent;
         } catch (reason) {
           throw toErrorDto(reason);

@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use crate::agent::InteractionMode;
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::event::{Event, Outbox, event_types};
-use crate::ids::{AgentId, CorrelationId, EventId, RuntimeId, SessionId};
+use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, RuntimeId, SessionId};
 use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
 use crate::resource::{ProcessReservation, ProcessSlots};
-use crate::runtime::{RuntimeSession, TurnOutcome};
+use crate::runtime::{RuntimeSession, TurnOutcome, turn_in_progress};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 
 const SOURCE: &str = "SessionRegistry";
@@ -154,6 +154,14 @@ struct Entry {
     /// The main process ended while the session was still `OPENING`: it can
     /// no longer become `ACTIVE`.
     exit_while_opening: Option<String>,
+    /// Turns the Core started with `send` (`begin_turn`) whose `TurnEnded` has
+    /// not come yet. A runtime with `interactive_input` queues inputs, so
+    /// more than one may be in flight.
+    turns_in_flight: u32,
+    /// The attempt of a Task bound to the session (Plan §9.6, TODO 8.4):
+    /// while set, only that attempt starts turns, so every turn that ends
+    /// belongs to it.
+    execution: Option<ExecutionId>,
     /// Released when the entry is dropped.
     _reservation: ProcessReservation,
 }
@@ -241,6 +249,8 @@ impl SessionRegistry {
                 runtime: None,
                 opened: false,
                 exit_while_opening: None,
+                turns_in_flight: 0,
+                execution: None,
                 _reservation: reservation,
             },
         );
@@ -502,6 +512,148 @@ impl SessionRegistry {
             .flatten()
     }
 
+    /// Counts a turn the caller is about to start with `send` on the Agent's
+    /// `ACTIVE` session and returns that session. A manual input
+    /// (`for_execution` `None`) is refused with `agent.state_conflict` while
+    /// an attempt is bound; the bound attempt starts turns only on its own
+    /// session. If `send` then fails, the caller gives the turn back with
+    /// [`Self::abandon_turn`].
+    pub fn begin_turn(
+        &self,
+        agent_id: &AgentId,
+        for_execution: Option<&ExecutionId>,
+        correlation_id: &CorrelationId,
+    ) -> Result<TurnTicket, CortexError> {
+        let mut registry = self.lock();
+        let entry = registry
+            .sessions
+            .get_mut(agent_id)
+            .filter(|entry| entry.state == SessionState::Active)
+            .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
+        let runtime = entry
+            .runtime
+            .clone()
+            .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
+        if entry.execution.as_ref() != for_execution {
+            return Err(CortexError::new(
+                "agent.state_conflict",
+                ErrorCategory::User,
+                format!("Agent {agent_id} is working on a task and takes no other input"),
+                correlation_id,
+            )
+            .with_remediation("Wait until its task ends, or cancel the task."));
+        }
+        entry.turns_in_flight += 1;
+        Ok(TurnTicket {
+            session_id: entry.session_id.clone(),
+            runtime,
+        })
+    }
+
+    /// Gives back a turn [`Self::begin_turn`] counted and `send` did not start.
+    pub fn abandon_turn(&self, agent_id: &AgentId, session_id: &SessionId) {
+        let mut registry = self.lock();
+        if let Some(entry) = current_mut(&mut registry, agent_id, session_id) {
+            entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
+        }
+    }
+
+    /// Binds the attempt `execution_id` to the Agent's `ACTIVE` structured
+    /// session and returns it. Refused with `runtime.turn_in_progress` while a
+    /// turn runs (its end would be taken for the attempt's) and with
+    /// `agent.state_conflict` without such a session or while another attempt
+    /// is bound. The Agent Manager calls it under its lock (`request_busy`).
+    pub fn bind_execution(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<TurnTicket, CortexError> {
+        let mut registry = self.lock();
+        let entry = registry
+            .sessions
+            .get_mut(agent_id)
+            .filter(|entry| {
+                entry.state == SessionState::Active
+                    && entry.interaction == InteractionMode::Structured
+                    && entry.execution.is_none()
+            })
+            .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
+        let runtime = entry
+            .runtime
+            .clone()
+            .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
+        if entry.turns_in_flight > 0 {
+            return Err(turn_in_progress(correlation_id));
+        }
+        entry.execution = Some(execution_id.clone());
+        Ok(TurnTicket {
+            session_id: entry.session_id.clone(),
+            runtime,
+        })
+    }
+
+    /// Drops the binding of `execution_id` from the Agent's `ACTIVE` session
+    /// once none of its turns runs; `true` when it did (or the session was
+    /// not bound). `false` while a turn of it runs, and for a session that is
+    /// not `ACTIVE` or is gone: its stop or exit handling moves the Agent out
+    /// of `BUSY`, so the Agent must not be released to `READY` meanwhile.
+    pub fn unbind_if_idle(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool {
+        let mut registry = self.lock();
+        if !turns_done(&registry, agent_id, execution_id) {
+            return false;
+        }
+        unbind(&mut registry, agent_id, execution_id);
+        true
+    }
+
+    /// Whether [`Self::unbind_if_idle`] would release the attempt, without
+    /// changing anything: the first half of a release whose second half,
+    /// [`Self::unbind`], runs only once the Agent's `READY` is stored.
+    pub fn turns_done(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool {
+        turns_done(&self.lock(), agent_id, execution_id)
+    }
+
+    /// Drops the binding of `execution_id`, whatever the session's state.
+    pub fn unbind(&self, agent_id: &AgentId, execution_id: &ExecutionId) {
+        unbind(&mut self.lock(), agent_id, execution_id);
+    }
+
+    /// The runtime of the Agent's `ACTIVE` session while no attempt is bound
+    /// to it: a manual interrupt never reaches the turn of a Task.
+    pub fn unbound_runtime(&self, agent_id: &AgentId) -> Option<Arc<dyn RuntimeSession>> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        (entry.state == SessionState::Active && entry.execution.is_none())
+            .then(|| entry.runtime.clone())
+            .flatten()
+    }
+
+    /// The runtime of the Agent's `ACTIVE` session while `execution_id` is
+    /// bound to it: how a cancellation reaches the attempt's turn and nothing
+    /// else.
+    pub fn bound_runtime(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+    ) -> Option<Arc<dyn RuntimeSession>> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        (entry.state == SessionState::Active && entry.execution.as_ref() == Some(execution_id))
+            .then(|| entry.runtime.clone())
+            .flatten()
+    }
+
+    /// Whether the Agent's session is `ACTIVE` with no attempt bound and no
+    /// turn in flight: it can take the attempt of a Task now.
+    pub fn is_idle(&self, agent_id: &AgentId) -> bool {
+        self.lock().sessions.get(agent_id).is_some_and(|entry| {
+            entry.state == SessionState::Active
+                && entry.execution.is_none()
+                && entry.turns_in_flight == 0
+        })
+    }
+
     /// Keeps a line the session produced, unless the session is no longer
     /// the Agent's current one.
     pub fn record_output(
@@ -521,9 +673,10 @@ impl SessionRegistry {
     }
 
     /// Publishes how a turn of the Agent's current, `ACTIVE` session ended
-    /// (`session.turn_completed` or `session.turn_failed`, ADR 0009). A turn
-    /// of a session that is not current, or that is opening or closing, is
-    /// nobody's result and is dropped. The text is cut to
+    /// (`session.turn_completed` or `session.turn_failed`, ADR 0009), with the
+    /// bound attempt's `execution_id` when there is one, and counts the turn
+    /// out. A turn of a session that is not current, or that is opening or
+    /// closing, is nobody's result and is dropped. The text is cut to
     /// `MAX_TURN_TEXT_CHARS`.
     pub fn record_turn(
         &self,
@@ -533,18 +686,22 @@ impl SessionRegistry {
         correlation_id: &CorrelationId,
     ) {
         {
-            let registry = self.lock();
-            let Some(entry) = current(&registry, agent_id, session_id) else {
+            let mut registry = self.lock();
+            let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
                 return;
             };
             if entry.state != SessionState::Active {
                 return;
             }
+            entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
             let mut payload = json!({
                 "session_id": entry.session_id.as_str(),
                 "agent_id": agent_id.as_str(),
                 "runtime_id": entry.runtime_id.as_str(),
             });
+            if let Some(execution_id) = &entry.execution {
+                payload["execution_id"] = json!(execution_id.as_str());
+            }
             let event_type = match outcome {
                 TurnOutcome::Completed { result } => {
                     if let Some(result) = result {
@@ -714,6 +871,47 @@ impl SessionRegistry {
     fn flush(&self) {
         self.outbox.flush(self.events.as_ref());
     }
+}
+
+/// Whether the Agent's `ACTIVE` session has no turn of `execution_id` (or no
+/// binding at all) running.
+fn turns_done(registry: &Registry, agent_id: &AgentId, execution_id: &ExecutionId) -> bool {
+    let Some(entry) = registry
+        .sessions
+        .get(agent_id)
+        .filter(|entry| entry.state == SessionState::Active)
+    else {
+        return false;
+    };
+    match &entry.execution {
+        Some(bound) if bound == execution_id => entry.turns_in_flight == 0,
+        Some(_) => false,
+        None => true,
+    }
+}
+
+fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionId) {
+    if let Some(entry) = registry.sessions.get_mut(agent_id)
+        && entry.execution.as_ref() == Some(execution_id)
+    {
+        entry.execution = None;
+    }
+}
+
+/// The session of a turn the Core starts: the one `send` goes to.
+pub struct TurnTicket {
+    pub session_id: SessionId,
+    pub runtime: Arc<dyn RuntimeSession>,
+}
+
+fn no_active_session(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!("Agent {agent_id} has no active session to take the input"),
+        correlation_id,
+    )
+    .with_remediation("Start the agent and wait until it is READY.")
 }
 
 /// The Agent's entry, if it is still the session `session_id`.
@@ -1529,5 +1727,122 @@ mod tests {
         );
         registry.set_terminal_size(&agent, &session, resized);
         assert_eq!(registry.active_terminal(&agent).unwrap().info.size, resized);
+    }
+
+    fn active_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId {
+        let runtime = Arc::new(FakeRuntimeSession::new("process-1"));
+        let session = registry
+            .open(agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        registry.attach(agent, &session, runtime, &cid()).unwrap();
+        registry.activate(agent, &session, &cid()).unwrap();
+        session
+    }
+
+    fn completed() -> TurnOutcome {
+        TurnOutcome::Completed {
+            result: Some("done".to_owned()),
+        }
+    }
+
+    #[test]
+    fn an_execution_binds_only_to_an_idle_session_and_owns_its_turns() {
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_session(&registry, &agent);
+        let execution = ExecutionId::from_string("exec-1");
+        assert!(registry.is_idle(&agent));
+
+        registry.begin_turn(&agent, None, &cid()).unwrap();
+        assert!(!registry.is_idle(&agent));
+        let refused = registry
+            .bind_execution(&agent, &execution, &cid())
+            .err()
+            .unwrap();
+        assert_eq!(refused.code(), "runtime.turn_in_progress");
+
+        registry.record_turn(&agent, &session, &completed(), &cid());
+        assert!(registry.is_idle(&agent));
+        let ticket = registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        assert_eq!(ticket.session_id, session);
+        assert!(!registry.is_idle(&agent));
+
+        let manual = registry.begin_turn(&agent, None, &cid()).err().unwrap();
+        assert_eq!(manual.code(), "agent.state_conflict");
+        let other = ExecutionId::from_string("exec-2");
+        assert!(registry.begin_turn(&agent, Some(&other), &cid()).is_err());
+        registry
+            .begin_turn(&agent, Some(&execution), &cid())
+            .unwrap();
+        assert!(
+            !registry.unbind_if_idle(&agent, &execution),
+            "a turn of the attempt runs"
+        );
+
+        bus.clear();
+        registry.record_turn(&agent, &session, &completed(), &cid());
+        assert_eq!(bus.published()[0].payload["execution_id"], json!("exec-1"));
+        assert!(registry.unbind_if_idle(&agent, &execution));
+        assert!(registry.is_idle(&agent));
+        bus.clear();
+        registry.record_turn(&agent, &session, &completed(), &cid());
+        assert_eq!(
+            bus.published()[0].payload.get("execution_id"),
+            None,
+            "a turn after the binding is nobody's attempt"
+        );
+    }
+
+    #[test]
+    fn an_execution_never_binds_to_a_terminal_session() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        active_terminal_session(&registry, &agent);
+        let execution = ExecutionId::from_string("exec-1");
+
+        let refused = registry
+            .bind_execution(&agent, &execution, &cid())
+            .err()
+            .unwrap();
+
+        assert_eq!(refused.code(), "agent.state_conflict");
+        assert!(
+            registry.bound_runtime(&agent, &execution).is_none(),
+            "nothing was bound"
+        );
+        assert!(
+            registry.active_terminal(&agent).is_some(),
+            "the terminal session is untouched"
+        );
+    }
+
+    #[test]
+    fn an_abandoned_turn_is_counted_out_and_a_session_that_ends_keeps_the_agent_bound() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_session(&registry, &agent);
+        let execution = ExecutionId::from_string("exec-1");
+        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        registry
+            .begin_turn(&agent, Some(&execution), &cid())
+            .unwrap();
+
+        registry.abandon_turn(&agent, &session);
+        assert!(registry.unbind_if_idle(&agent, &execution));
+
+        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        registry
+            .begin_turn(&agent, Some(&execution), &cid())
+            .unwrap();
+        let CloseTicket::Owned { session_id, .. } = registry.begin_close(&agent) else {
+            panic!("the stop owns the active session");
+        };
+        assert!(
+            !registry.unbind_if_idle(&agent, &execution),
+            "a closing session belongs to its stop"
+        );
+        registry.finish(&agent, &session_id, &cid());
+        assert!(!registry.unbind_if_idle(&agent, &execution));
+        assert!(registry.begin_turn(&agent, None, &cid()).is_err());
     }
 }

@@ -40,7 +40,7 @@ describe("Agents grid", () => {
     const alpha = within(card("alpha"));
     // The dot names the state and the task line writes it out; no other state exists.
     expect(alpha.getByRole("img", { name: state })).toHaveAttribute("title", state);
-    expect(alpha.getByText(`${state} · Claude Code · cortex`)).toBeInTheDocument();
+    expect(alpha.getByText(`${state} · Claude Code · cortex · structured`)).toBeInTheDocument();
   });
 
   it("shows the runtime, the project, the short id and the last failure on the card", async () => {
@@ -54,13 +54,13 @@ describe("Agents grid", () => {
     await renderApp(core);
 
     const alpha = within(card("alpha"));
-    expect(alpha.getByText("FAILED · Claude Code · cortex")).toBeInTheDocument();
+    expect(alpha.getByText("FAILED · Claude Code · cortex · structured")).toBeInTheDocument();
     expect(alpha.getByTitle(failed.agent_id)).toHaveTextContent(failed.agent_id.slice(-8));
     expect(alpha.getByText("claude exited with code 1")).toBeInTheDocument();
     expect(alpha.getByText("agent.start_failed")).toBeInTheDocument();
 
     const beta = within(card("beta"));
-    expect(beta.getByText("CREATED · codex · —")).toBeInTheDocument();
+    expect(beta.getByText("CREATED · codex · — · structured")).toBeInTheDocument();
   });
 
   it("names a runtime as the Core lists it, and a runtime it does not list by its id", async () => {

@@ -1,0 +1,735 @@
+//! The orchestration through the real Core components (Agent Manager, Session
+//! registry, Orchestrator, dispatcher) over the fake runtime, which reports
+//! the end of each turn like the real adapters do.
+
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cortex_domain::agent::AgentDraft;
+use cortex_domain::lifecycle::{AgentState, CorePhase};
+use cortex_domain::name::DisplayName;
+use cortex_domain::testing::{FakeRuntimeSession, FakeTurns, SequentialIds};
+
+use super::*;
+use crate::fixture::{Fixture, PARALLEL_TASKS, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
+use cortex_domain::ports::ObjectiveRepository;
+
+use crate::Project;
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+fn cid() -> CorrelationId {
+    CorrelationId::generate(&SequentialIds::new("test"))
+}
+
+fn project(fixture: &Fixture) -> Project {
+    match fixture.api.list_projects().unwrap().into_iter().next() {
+        Some(project) => project,
+        None => fixture.api.create_project("Cortex", &fixture.root).unwrap(),
+    }
+}
+
+/// A started structured Agent of `runtime_id` whose turns end as `turns`.
+fn ready_agent(fixture: &Fixture, runtime_id: &str, turns: FakeTurns) -> Agent {
+    fixture.runtimes.fake(runtime_id).set_turns(turns);
+    let agent = fixture.agent_on(runtime_id);
+    fixture.api.start_agent(agent.agent_id()).unwrap()
+}
+
+fn task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
+    CreateTaskRequest {
+        key: key.to_owned(),
+        title: format!("Task {key}"),
+        description: format!("Do {key}."),
+        task_type: None,
+        priority: None,
+        depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
+        assigned_agent_id: None,
+        requirements: Vec::new(),
+        max_retries: None,
+    }
+}
+
+fn objective(fixture: &Fixture, tasks: Vec<CreateTaskRequest>) -> ObjectiveView {
+    fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project(fixture).project_id().clone(),
+            title: "Ship it".to_owned(),
+            tasks,
+        })
+        .unwrap()
+}
+
+fn task_id(view: &ObjectiveView, index: usize) -> TaskId {
+    view.tasks[index].task.task_id().clone()
+}
+
+/// Waits until the Task satisfies `done`; the dispatcher runs on its own
+/// thread.
+fn wait_for(fixture: &Fixture, task_id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let view = fixture.api.get_task(task_id).unwrap();
+        if done(&view) {
+            return view;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the task never got there: {:?}",
+            view
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_status(fixture: &Fixture, task_id: &TaskId, status: TaskState) -> TaskView {
+    wait_for(fixture, task_id, |view| view.task.status() == status)
+}
+
+fn agent_state(fixture: &Fixture, agent: &Agent) -> AgentState {
+    fixture.api.get_agent(agent.agent_id()).unwrap().state()
+}
+
+fn wait_agent(fixture: &Fixture, agent: &Agent, state: AgentState) {
+    let deadline = Instant::now() + PATIENCE;
+    while agent_state(fixture, agent) != state {
+        assert!(
+            Instant::now() < deadline,
+            "the agent never became {state:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The fake session of the Agent's current start.
+fn session_of(fixture: &Fixture, runtime_id: &str, index: usize) -> Arc<FakeRuntimeSession> {
+    fixture.runtimes.fake(runtime_id).sessions()[index].clone()
+}
+
+/// Lets a backoff pass: the fake clock jumps, and the dispatcher is told.
+fn skip_backoff(fixture: &Fixture) {
+    fixture.clock.advance(120_000);
+    fixture.api.dispatcher.wake();
+}
+
+#[test]
+fn an_objective_runs_on_an_existing_agent_and_ends_with_the_turn_result() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let view = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
+
+    let result = view.task.result().unwrap();
+    let text = result.text.as_deref().unwrap();
+    assert!(text.starts_with("echo: Cortex task \"Task a\""), "{text}");
+    assert!(text.contains("Do a."));
+    let attempt = &view.task.attempts()[0];
+    assert_eq!(attempt.agent_id(), agent.agent_id());
+    assert_eq!(attempt.runtime_id().as_str(), TURN_RUNTIME);
+    assert_eq!(attempt.outcome(), Some(AttemptOutcome::Completed));
+    assert_eq!(result.execution_id, *attempt.execution_id());
+    assert!(!attempt.process_refs().is_empty());
+    wait_agent(&fixture, &agent, AgentState::Ready);
+    let objectives = fixture.api.list_objectives().unwrap();
+    assert_eq!(objectives[0].status, ObjectiveStatus::Completed);
+    let types: Vec<_> = fixture
+        .bus
+        .published()
+        .iter()
+        .map(|event| event.event_type)
+        .filter(|kind| kind.starts_with("task.") || *kind == "agent.busy")
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "task.created",
+            "task.ready",
+            "agent.busy",
+            "task.started",
+            "task.completed"
+        ]
+    );
+}
+
+#[test]
+fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
+    let fixture = Fixture::new();
+    let first = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let second = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(
+        &fixture,
+        vec![task("a", &[]), task("b", &["a"]), task("c", &["a"])],
+    );
+    let (a, b, c) = (
+        task_id(&created, 0),
+        task_id(&created, 1),
+        task_id(&created, 2),
+    );
+    wait_status(&fixture, &a, TaskState::Running);
+    let waiting = fixture.api.get_task(&b).unwrap();
+    assert_eq!(waiting.task.status(), TaskState::Created);
+    assert_eq!(waiting.waiting.unwrap().code, "waiting.dependencies");
+
+    session_of(&fixture, TURN_RUNTIME, 0).complete_turn("the plan");
+    wait_status(&fixture, &a, TaskState::Completed);
+    let b_view = wait_status(&fixture, &b, TaskState::Running);
+    let c_view = wait_status(&fixture, &c, TaskState::Running);
+
+    let agents = [
+        b_view.task.attempts()[0].agent_id().clone(),
+        c_view.task.attempts()[0].agent_id().clone(),
+    ];
+    assert!(agents.contains(first.agent_id()) && agents.contains(second.agent_id()));
+    assert_eq!(agent_state(&fixture, &first), AgentState::Busy);
+    assert_eq!(agent_state(&fixture, &second), AgentState::Busy);
+    let inputs = session_of(&fixture, TURN_RUNTIME, 1).inputs();
+    assert!(
+        inputs.last().unwrap().contains("- \"Task a\": the plan"),
+        "a dependent receives the result it depends on"
+    );
+    for index in 0..2 {
+        session_of(&fixture, TURN_RUNTIME, index).complete_turn("done");
+    }
+    wait_status(&fixture, &b, TaskState::Completed);
+    wait_status(&fixture, &c, TaskState::Completed);
+}
+
+#[test]
+fn no_more_tasks_run_than_the_parallel_limit_and_the_rest_say_why() {
+    let fixture = Fixture::new();
+    for _ in 0..=PARALLEL_TASKS {
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    }
+    let created = objective(
+        &fixture,
+        vec![task("a", &[]), task("b", &[]), task("c", &[])],
+    );
+    wait_status(&fixture, &task_id(&created, 0), TaskState::Running);
+    wait_status(&fixture, &task_id(&created, 1), TaskState::Running);
+
+    let third = fixture.api.get_task(&task_id(&created, 2)).unwrap();
+
+    assert_eq!(third.task.status(), TaskState::Ready);
+    assert_eq!(third.waiting.unwrap().code, "waiting.parallel_limit");
+}
+
+#[test]
+fn a_task_without_a_ready_agent_stays_ready_with_a_visible_reason() {
+    let fixture = Fixture::new();
+    let terminal_less = fixture.agent_on(RUNTIME);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert_eq!(
+        view.waiting.unwrap().code,
+        "waiting.no_eligible_agent",
+        "a runtime without turn completion can never run a task"
+    );
+    fixture.api.start_agent(terminal_less.agent_id()).unwrap();
+    let eligible = fixture.agent_on(TURN_RUNTIME);
+    assert_eq!(
+        fixture.api.get_task(&id).unwrap().waiting.unwrap().code,
+        "waiting.no_available_agent"
+    );
+
+    fixture.api.start_agent(eligible.agent_id()).unwrap();
+    wait_status(&fixture, &id, TaskState::Completed);
+}
+
+#[test]
+fn a_failed_turn_is_retried_by_a_new_attempt_and_the_task_completes() {
+    let fixture = Fixture::new();
+    ready_agent(
+        &fixture,
+        TURN_RUNTIME,
+        FakeTurns::Fail("compile error".to_owned()),
+    );
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+
+    let retrying = wait_for(&fixture, &id, |view| {
+        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+    });
+    assert_eq!(retrying.waiting.unwrap().code, "waiting.retry_backoff");
+    let first = retrying.task.attempts()[0].clone();
+    assert_eq!(first.outcome(), Some(AttemptOutcome::Failed));
+    assert_eq!(first.failure_class(), Some(FailureClass::Retryable));
+    assert_eq!(first.cause().unwrap().code, "runtime.turn_runtime_error");
+
+    session_of(&fixture, TURN_RUNTIME, 0).set_turns(FakeTurns::Complete);
+    skip_backoff(&fixture);
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+
+    assert_eq!(done.task.attempts().len(), 2);
+    assert_eq!(
+        done.task.attempts()[0],
+        first,
+        "the first attempt is immutable"
+    );
+}
+
+#[test]
+fn exhausted_retries_fail_the_task_and_its_dependents() {
+    let fixture = Fixture::new();
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Fail("no".to_owned()));
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+    let a = task_id(&created, 0);
+
+    wait_for(&fixture, &a, |view| {
+        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+    });
+    skip_backoff(&fixture);
+    let failed = wait_status(&fixture, &a, TaskState::Failed);
+
+    assert_eq!(
+        failed.task.attempts().len(),
+        2,
+        "max_retries 1: two attempts"
+    );
+    assert_eq!(failed.task.cause().unwrap().code, "task.retries_exhausted");
+    let dependent = fixture.api.get_task(&task_id(&created, 1)).unwrap();
+    assert_eq!(dependent.task.status(), TaskState::Failed);
+    assert_eq!(
+        dependent.task.cause().unwrap().code,
+        "task.dependency_failed"
+    );
+    assert_eq!(
+        fixture.api.list_objectives().unwrap()[0].status,
+        ObjectiveStatus::Failed
+    );
+}
+
+#[test]
+fn the_death_of_the_process_crashes_the_attempt_and_the_agent_and_the_task_waits_for_a_retry() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Running);
+
+    session_of(&fixture, TURN_RUNTIME, 0).exit_by_itself(1);
+
+    let view = wait_for(&fixture, &id, |view| view.task.status() == TaskState::Ready);
+    let attempt = &view.task.attempts()[0];
+    assert_eq!(attempt.outcome(), Some(AttemptOutcome::Crashed));
+    assert_eq!(attempt.cause().unwrap().code, "runtime.exited_unexpectedly");
+    assert_eq!(agent_state(&fixture, &agent), AgentState::Crashed);
+    assert_eq!(
+        fixture
+            .api
+            .get_agent(agent.agent_id())
+            .unwrap()
+            .current_execution_id(),
+        None
+    );
+}
+
+#[test]
+fn a_failed_send_ends_the_attempt_and_releases_the_agent() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    let session = session_of(&fixture, TURN_RUNTIME, 0);
+    session.fail_sends(true);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    let view = wait_for(&fixture, &id, |view| {
+        view.task
+            .attempts()
+            .first()
+            .is_some_and(|attempt| !attempt.is_running())
+    });
+
+    let attempt = &view.task.attempts()[0];
+    assert_eq!(attempt.outcome(), Some(AttemptOutcome::Failed));
+    assert_eq!(attempt.cause().unwrap().code, "runtime.send_failed");
+    assert_eq!(attempt.failure_class(), Some(FailureClass::Retryable));
+    assert_eq!(
+        view.task.status(),
+        TaskState::Ready,
+        "the retry policy decides"
+    );
+    wait_agent(&fixture, &agent, AgentState::Ready);
+    assert!(
+        fixture.sessions.is_idle(agent.agent_id()),
+        "no turn is left counted"
+    );
+
+    session.fail_sends(false);
+    skip_backoff(&fixture);
+    wait_status(&fixture, &id, TaskState::Completed);
+}
+
+#[test]
+fn cancelling_a_running_task_interrupts_its_turn_releases_the_agent_and_cancels_dependents() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+    let a = task_id(&created, 0);
+    wait_status(&fixture, &a, TaskState::Running);
+
+    let cancelled = fixture.api.cancel_task(&a).unwrap();
+
+    assert_eq!(cancelled.task.status(), TaskState::Cancelled);
+    assert_eq!(
+        cancelled.task.attempts()[0].outcome(),
+        Some(AttemptOutcome::Cancelled)
+    );
+    assert!(!session_of(&fixture, TURN_RUNTIME, 0).turn_running());
+    wait_agent(&fixture, &agent, AgentState::Ready);
+    let b = fixture.api.get_task(&task_id(&created, 1)).unwrap();
+    assert_eq!(b.task.status(), TaskState::Cancelled);
+    assert_eq!(b.task.cause().unwrap().code, "task.dependency_cancelled");
+    assert_eq!(
+        fixture.api.cancel_task(&a).unwrap().task.status(),
+        TaskState::Cancelled,
+        "cancelling again changes nothing"
+    );
+    fixture
+        .api
+        .send_to_agent(agent.agent_id(), "free again")
+        .unwrap();
+}
+
+#[test]
+fn cancelling_an_objective_cancels_what_has_not_ended() {
+    let fixture = Fixture::new();
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &[])]);
+
+    let cancelled = fixture
+        .api
+        .cancel_objective(created.objective.objective_id())
+        .unwrap();
+
+    assert_eq!(cancelled.status, ObjectiveStatus::Cancelled);
+    assert!(
+        cancelled
+            .tasks
+            .iter()
+            .all(|view| view.task.status() == TaskState::Cancelled && view.waiting.is_none())
+    );
+}
+
+#[test]
+fn stopping_a_busy_agent_cancels_the_attempt_and_the_task_waits_again() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Running);
+
+    let stopped = fixture.api.stop_agent(agent.agent_id()).unwrap();
+
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert_eq!(
+        view.task.attempts()[0].outcome(),
+        Some(AttemptOutcome::Cancelled)
+    );
+    assert_eq!(view.task.failures(), 0);
+    assert_eq!(view.waiting.unwrap().code, "waiting.no_available_agent");
+}
+
+#[test]
+fn a_busy_agent_takes_no_manual_input_and_a_manual_turn_delays_the_dispatch() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let session = session_of(&fixture, TURN_RUNTIME, 0);
+    fixture
+        .api
+        .send_to_agent(agent.agent_id(), "manual work")
+        .unwrap();
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    thread::sleep(Duration::from_millis(50));
+    let waiting = fixture.api.get_task(&id).unwrap();
+    assert_eq!(waiting.task.status(), TaskState::Ready);
+    assert_eq!(waiting.waiting.unwrap().code, "waiting.no_available_agent");
+    assert_eq!(
+        session.inputs().len(),
+        1,
+        "the manual turn is not mixed with the task"
+    );
+
+    session.complete_turn("manual done");
+    wait_status(&fixture, &id, TaskState::Running);
+    let refused = fixture
+        .api
+        .send_to_agent(agent.agent_id(), "more")
+        .unwrap_err();
+    assert_eq!(refused.code(), "agent.state_conflict");
+    let interrupt = fixture.api.interrupt_agent(agent.agent_id()).unwrap_err();
+    assert_eq!(interrupt.code(), "agent.state_conflict");
+
+    session.complete_turn("task done");
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(
+        done.task.result().unwrap().text.as_deref(),
+        Some("task done")
+    );
+    assert_eq!(done.task.attempts().len(), 1, "one attempt, never two");
+}
+
+#[test]
+fn a_per_turn_runtime_runs_a_task_and_records_the_turn_process() {
+    let fixture = Fixture::new();
+    ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let view = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
+
+    assert_eq!(
+        view.task.attempts()[0].runtime_id().as_str(),
+        PER_TURN_RUNTIME
+    );
+}
+
+#[test]
+fn an_assigned_agent_must_be_able_to_run_tasks_and_the_project_must_exist() {
+    let fixture = Fixture::new();
+    let ineligible = fixture.agent_on(RUNTIME);
+    let mut assigned = task("a", &[]);
+    assigned.assigned_agent_id = Some(ineligible.agent_id().clone());
+
+    let refused = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project(&fixture).project_id().clone(),
+            title: "x".to_owned(),
+            tasks: vec![assigned],
+        })
+        .unwrap_err();
+    let unknown = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: ProjectId::from_string("nowhere"),
+            title: "x".to_owned(),
+            tasks: vec![task("a", &[])],
+        })
+        .unwrap_err();
+    let cycle = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project(&fixture).project_id().clone(),
+            title: "x".to_owned(),
+            tasks: vec![task("a", &["b"]), task("b", &["a"])],
+        })
+        .unwrap_err();
+
+    assert_eq!(refused.code(), "task.agent_not_eligible");
+    assert_eq!(unknown.code(), "project.not_found");
+    assert_eq!(cycle.code(), "task.dependency_cycle");
+    assert!(fixture.api.list_objectives().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_may_read_tasks_but_not_create_or_cancel_them() {
+    let fixture = Fixture::new();
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let caller = CallContext::new(
+        crate::Origin::Mcp,
+        crate::Caller::Agent {
+            agent_id: agent.agent_id().clone(),
+            session_id: cortex_domain::ids::SessionId::from_string("session"),
+        },
+    );
+
+    assert_eq!(fixture.api.list_objectives_as(&caller).unwrap().len(), 1);
+    let denied = fixture
+        .api
+        .cancel_task_as(&caller, &task_id(&created, 0))
+        .unwrap_err();
+    assert_eq!(denied.code(), "permission.denied");
+}
+
+#[test]
+fn the_shutdown_cancels_running_attempts_and_dispatches_nothing_more() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Running);
+    let shutdown = cid();
+
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Draining, &shutdown)
+        .unwrap();
+    fixture.api.stop_running_agents(&shutdown);
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Stopped, &shutdown)
+        .unwrap();
+
+    let stored = fixture.objectives.list(&cid()).unwrap();
+    let task = &stored[0].tasks()[0];
+    assert_eq!(
+        task.status(),
+        TaskState::Ready,
+        "the task waits for the next run"
+    );
+    assert_eq!(task.attempts().len(), 1);
+    assert_eq!(
+        task.attempts()[0].outcome(),
+        Some(AttemptOutcome::Cancelled)
+    );
+    assert_eq!(
+        fixture
+            .agents
+            .get(agent.agent_id(), &cid())
+            .unwrap()
+            .state(),
+        AgentState::Stopped
+    );
+}
+
+#[test]
+fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
+    let fixture = Fixture::starting();
+    let startup = cid();
+    let draft = AgentDraft {
+        display_name: DisplayName::parse("Left busy", "display_name", &startup).unwrap(),
+        project_id: ProjectId::from_string("project"),
+        runtime_id: cortex_domain::ids::RuntimeId::parse(TURN_RUNTIME, &startup).unwrap(),
+        config: cortex_domain::agent::AgentConfig::default(),
+        interaction: InteractionMode::Structured,
+    };
+    let agent = fixture.agents.create(draft, &startup).unwrap();
+    for next in [AgentState::Starting, AgentState::Ready, AgentState::Busy] {
+        fixture
+            .agents
+            .transition(agent.agent_id(), next, "earlier run", &startup)
+            .unwrap();
+    }
+    let objective = fixture
+        .api
+        .orchestrator
+        .create(
+            ObjectiveDraft {
+                project_id: ProjectId::from_string("project"),
+                title: "Earlier".to_owned(),
+                tasks: vec![TaskDraft {
+                    key: "a".to_owned(),
+                    title: "A".to_owned(),
+                    description: String::new(),
+                    task_type: TaskType::default(),
+                    priority: TaskPriority::default(),
+                    depends_on: Vec::new(),
+                    assigned_agent_id: None,
+                    requirements: Vec::new(),
+                    retry_policy: RetryPolicy::default(),
+                }],
+            },
+            &startup,
+        )
+        .unwrap();
+    let id = objective.tasks()[0].task_id().clone();
+    fixture
+        .api
+        .orchestrator
+        .start_attempt(
+            &id,
+            AttemptStart {
+                execution_id: ExecutionId::from_string("test-execution"),
+                agent_id: agent.agent_id().clone(),
+                runtime_id: agent.runtime_id().clone(),
+                session_id: cortex_domain::ids::SessionId::from_string("old-session"),
+                process_refs: Vec::new(),
+            },
+            &startup,
+        )
+        .unwrap()
+        .unwrap();
+
+    let report = fixture.api.recover(&startup).unwrap();
+    let again = fixture.api.recover(&startup).unwrap();
+
+    assert_eq!(report.agents_crashed, [agent.agent_id().clone()]);
+    assert_eq!(report.tasks_reconciled, std::slice::from_ref(&id));
+    assert!(again.tasks_reconciled.is_empty());
+    let task = fixture
+        .api
+        .orchestrator
+        .objective_of(&id, &startup)
+        .unwrap();
+    let task = task.task(&id).unwrap();
+    assert_eq!(task.status(), TaskState::Ready);
+    assert_eq!(task.attempts().len(), 1, "no attempt is duplicated");
+    assert_eq!(task.attempts()[0].outcome(), Some(AttemptOutcome::Crashed));
+    assert_eq!(
+        task.attempts()[0].cause().unwrap().code,
+        "recovery.cortex_restart"
+    );
+    let crashed = fixture.agents.get(agent.agent_id(), &startup).unwrap();
+    assert_eq!(crashed.state(), AgentState::Crashed);
+    assert_eq!(crashed.current_execution_id(), None);
+}
+
+#[test]
+fn a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_again() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Running);
+    fixture.objectives.fail_writes(true);
+
+    session_of(&fixture, TURN_RUNTIME, 0).complete_turn("lost result");
+    wait_agent(&fixture, &agent, AgentState::Ready);
+    assert_eq!(
+        fixture.api.get_task(&id).unwrap().task.status(),
+        TaskState::Running,
+        "the end could not be stored"
+    );
+    fixture.objectives.fail_writes(false);
+
+    let view = wait_for(&fixture, &id, |view| {
+        view.task.status() != TaskState::Running
+    });
+    let attempt = &view.task.attempts()[0];
+    assert_eq!(attempt.outcome(), Some(AttemptOutcome::Crashed));
+    assert_eq!(attempt.cause().unwrap().code, "orchestrator.attempt_lost");
+    assert_eq!(
+        view.task.status(),
+        TaskState::Ready,
+        "the retry policy decides"
+    );
+    assert!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "orchestrator.fact_not_recorded")
+    );
+}
+
+#[test]
+fn a_store_that_keeps_failing_does_not_make_the_dispatcher_spin() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    objective(&fixture, vec![task("a", &[])]);
+    fixture.objectives.fail_writes(true);
+
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    thread::sleep(Duration::from_millis(350));
+
+    let failed_rounds = fixture
+        .log
+        .records()
+        .iter()
+        .filter(|record| record.event == "orchestrator.dispatch_failed")
+        .count();
+    assert!(
+        (1..=6).contains(&failed_rounds),
+        "rounds in trouble wait between them: {failed_rounds}"
+    );
+    fixture.objectives.fail_writes(false);
+    wait_agent(&fixture, &agent, AgentState::Ready);
+}

@@ -63,8 +63,8 @@ impl Drop for Subscription {
     }
 }
 
-/// Every `agent.*`, `session.*`, `process.*`, `runtime.*` and `core.*` event
-/// type the Core emits (Plan §18.2), the only place that spells them out. The
+/// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
+/// `mcp.*` and `skill.*` event type the Core emits (Plan §18.2), the only place that spells them out. The
 /// V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
@@ -74,11 +74,21 @@ pub mod event_types {
     pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
     pub const AGENT_STARTING: &str = "agent.starting";
     pub const AGENT_READY: &str = "agent.ready";
+    /// The Agent took the attempt of a Task (TODO 8.4).
+    pub const AGENT_BUSY: &str = "agent.busy";
     pub const AGENT_STOPPING: &str = "agent.stopping";
     pub const AGENT_STOPPED: &str = "agent.stopped";
     pub const AGENT_FAILED: &str = "agent.failed";
     pub const AGENT_CRASHED: &str = "agent.crashed";
     pub const AGENT_REMOVED: &str = "agent.removed";
+    /// One per transition of the Task Lifecycle (TODO 8.2), named after the
+    /// state the Task entered; `task.created` comes with the Objective.
+    pub const TASK_CREATED: &str = "task.created";
+    pub const TASK_READY: &str = "task.ready";
+    pub const TASK_STARTED: &str = "task.started";
+    pub const TASK_COMPLETED: &str = "task.completed";
+    pub const TASK_FAILED: &str = "task.failed";
+    pub const TASK_CANCELLED: &str = "task.cancelled";
     pub const SESSION_OPENED: &str = "session.opened";
     pub const SESSION_CLOSED: &str = "session.closed";
     pub const SESSION_LOST: &str = "session.lost";
@@ -92,6 +102,13 @@ pub mod event_types {
     pub const PROCESS_KILLED: &str = "process.killed";
     pub const PROCESS_ORPHAN_DETECTED: &str = "process.orphan_detected";
     pub const RUNTIME_HEALTH_CHANGED: &str = "runtime.health_changed";
+    /// A remote MCP client asked to be authorized and waits for the user's
+    /// decision in the Cortex window (ADR 0010).
+    pub const MCP_AUTHORIZATION_REQUESTED: &str = "mcp.authorization_requested";
+    pub const MCP_AUTHORIZATION_DECIDED: &str = "mcp.authorization_decided";
+    pub const MCP_CLIENT_REVOKED: &str = "mcp.client_revoked";
+    /// A skill was enabled or disabled (TODO 10.4); its definition is kept.
+    pub const SKILL_CHANGED: &str = "skill.changed";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner
@@ -182,6 +199,7 @@ pub fn agent_state_event_type(state: AgentState) -> &'static str {
         AgentState::Created => event_types::AGENT_CREATED,
         AgentState::Starting => event_types::AGENT_STARTING,
         AgentState::Ready => event_types::AGENT_READY,
+        AgentState::Busy => event_types::AGENT_BUSY,
         AgentState::Stopping => event_types::AGENT_STOPPING,
         AgentState::Stopped => event_types::AGENT_STOPPED,
         AgentState::Failed => event_types::AGENT_FAILED,
@@ -223,6 +241,7 @@ mod tests {
         let types: Vec<_> = [
             AgentState::Starting,
             AgentState::Ready,
+            AgentState::Busy,
             AgentState::Stopping,
             AgentState::Stopped,
             AgentState::Failed,
@@ -236,6 +255,7 @@ mod tests {
             [
                 "agent.starting",
                 "agent.ready",
+                "agent.busy",
                 "agent.stopping",
                 "agent.stopped",
                 "agent.failed",

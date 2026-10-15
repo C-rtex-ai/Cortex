@@ -4,9 +4,27 @@
     "landing": {
       "root": "apps/landing",
       "framework": "vite"
+    },
+    "docs": {
+      "root": "apps/docs",
+      "framework": "vite"
     }
   },
+  "redirects": [
+    {
+      "source": "/docs",
+      "destination": "/docs/",
+      "permanent": false
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/docs/:path*",
+      "destination": {
+        "service": "docs",
+        "path": "/:path*"
+      }
+    },
     {
       "source": "/(.*)",
       "destination": {

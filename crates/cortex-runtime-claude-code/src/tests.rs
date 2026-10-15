@@ -208,6 +208,7 @@ impl Fixture {
             interaction,
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -822,6 +823,7 @@ impl RuntimeContractHarness for ClaudeCodeHarness {
             interaction,
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -889,6 +891,7 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             interrupt: true,
             streaming: true,
             turn_completion: true,
+            skills: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );
@@ -926,6 +929,76 @@ fn the_cli_version_is_unknown_until_a_session_says_it() {
     assert!(
         fixture.sink.events().is_empty(),
         "the handshake is not output for the user"
+    );
+}
+
+#[test]
+fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_in_both_modes() {
+    let fixture = Fixture::new();
+    let skill = |folder: &str| SkillRef {
+        name: folder.to_owned(),
+        version: "1.2.0".to_owned(),
+        description: "Review checklist".to_owned(),
+        content_path: fixture
+            .dir
+            .path()
+            .join("skills")
+            .join(folder)
+            .join("SKILL.md"),
+    };
+    let skills = vec![skill("review"), skill("style")];
+    let index = skill_index(&skills).unwrap();
+    let review = fixture.dir.path().join("skills").join("review");
+    let style = fixture.dir.path().join("skills").join("style");
+    let readable = [
+        "--add-dir",
+        &review.display().to_string(),
+        "--add-dir",
+        &style.display().to_string(),
+    ]
+    .map(str::to_owned);
+    for interaction in [InteractionMode::Structured, InteractionMode::Terminal] {
+        let mut request = fixture.request_in(&[("model", "haiku")], interaction);
+        request.skills = skills.clone();
+        fixture
+            .runtime
+            .start(request, fixture.sink.clone(), &cid())
+            .unwrap();
+    }
+
+    let launched = fixture.processes.launched();
+    let structured = &launched[0].spec.args;
+    assert_eq!(
+        structured[..10],
+        [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompts",
+            "none",
+            "--model",
+            "haiku",
+        ],
+        "the permission flags stay as they are"
+    );
+    assert_eq!(
+        structured[10..12],
+        ["--append-system-prompt", index.as_str()]
+    );
+    assert_eq!(structured[12..], readable, "each folder once, nothing else");
+    assert!(index.contains("SKILL.md"), "a reference, not the content");
+    assert_eq!(
+        launched[1].spec.args[..4],
+        ["--model", "haiku", "--append-system-prompt", index.as_str()]
+    );
+    assert_eq!(launched[1].spec.args[4..], readable);
+    assert!(
+        launched
+            .iter()
+            .all(|launch| launch.spec.environment.is_empty())
     );
 }
 

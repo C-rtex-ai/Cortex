@@ -5,8 +5,10 @@ import { NOT_AVAILABLE } from "../notAvailable";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useProcesses } from "../state/ProcessesProvider";
+import { agentActions } from "../agentActions";
 import { AgentControls } from "./AgentControls";
 import { Button } from "./Button";
+import { EditAgentDialog } from "./EditAgentDialog";
 import { ErrorNotice } from "./ErrorNotice";
 import { MiniTerminal } from "./MiniTerminal";
 import { StateIndicator } from "./StateIndicator";
@@ -43,6 +45,7 @@ interface AgentCardProps {
 
 export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
+  const [editing, setEditing] = useState(false);
   const { state, dismissCommandError } = useAgents();
   const { processes } = useProcesses();
   const failure = agent.last_failure;
@@ -52,7 +55,8 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   const projectName = project?.name ?? "—";
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
   // The design's task line: no Task exists yet, so it carries what the Core does know.
-  const taskLine = `${agent.state} · ${runtime} · ${projectName}`;
+  const taskLine = `${agent.state} · ${runtime} · ${projectName} · ${agent.interaction}`;
+  const { canEdit } = agentActions(agent.state);
 
   const stopSelection = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const flip = (event: { stopPropagation: () => void }) => {
@@ -152,9 +156,16 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
               Pause
             </Button>
             <AgentControls agent={agent} size="sm" />
-            <Button size="sm" disabled title={NOT_AVAILABLE}>
+            <Button
+              size="sm"
+              disabled={!canEdit}
+              title={canEdit ? undefined : "Stop the agent to edit it."}
+              onClick={() => setEditing(true)}
+            >
               Edit
             </Button>
+            {/* In the React tree, not in the DOM: the dialog's clicks stop here too. */}
+            {editing ? <EditAgentDialog agent={agent} onClose={() => setEditing(false)} /> : null}
           </div>
         </div>
       </div>

@@ -1,0 +1,1356 @@
+//! Tasks and Objectives (TODO S8; Plan §15, §16, §55.2). An Objective is the
+//! user's goal and the small set of Tasks it was turned into, without a
+//! Planner: the user gives the Tasks and their dependencies. A Task is *what*
+//! must be done; each try is an attempt that carries the fields of an
+//! Execution (Plan §15.2) until S19 makes Execution an entity of its own. A
+//! Task never holds the state of an Agent, a Session or a Process.
+//!
+//! Every snapshot here is immutable for its holders: only the
+//! [`crate::orchestrator::Orchestrator`], owner of the Task Lifecycle, produces
+//! the next one.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
+use crate::ids::{
+    AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
+    TaskId,
+};
+use crate::ports::IdPort;
+use crate::time::Timestamp;
+
+/// The most Tasks one Objective may have.
+pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
+/// The highest `max_retries` a Task may ask for.
+pub const MAX_RETRIES: u32 = 5;
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_DESCRIPTION_CHARS: usize = 20_000;
+const MAX_KEY_CHARS: usize = 64;
+/// The capabilities a Task may require of its Agent's runtime: the declared
+/// ones that make sense for a structured turn (Plan §15.1 `requirements`).
+pub const KNOWN_REQUIREMENTS: [&str; 4] = [
+    "interactive_input",
+    "interrupt",
+    "streaming",
+    "turn_completion",
+];
+/// What every attempt needs: a turn's end is the only completion signal.
+pub const REQUIRED_CAPABILITY: &str = "turn_completion";
+
+/// Task Lifecycle of V1.5 (Plan §9.3, §55.2), owned by the Orchestrator.
+/// `WAITING`, `REVIEWING` and `BLOCKED` come with S19; until then a dependent
+/// of a failed Task fails with the cause `task.dependency_failed`.
+///
+/// ```text
+/// CREATED → READY → RUNNING → COMPLETED
+/// CREATED → FAILED | CANCELLED     READY → CANCELLED
+/// RUNNING → READY (retry, attempt interrupted) | FAILED | CANCELLED
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskState {
+    Created,
+    Ready,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl TaskState {
+    pub const MACHINE: &'static str = "task_lifecycle";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "CREATED",
+            Self::Ready => "READY",
+            Self::Running => "RUNNING",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Cancelled => "CANCELLED",
+        }
+    }
+
+    /// Validates `self → next`; anything not drawn above is invalid.
+    pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition> {
+        match (self, next) {
+            (Self::Created, Self::Ready | Self::Failed | Self::Cancelled)
+            | (Self::Ready, Self::Running | Self::Cancelled)
+            | (Self::Running, Self::Completed | Self::Ready | Self::Failed | Self::Cancelled) => {
+                Ok(next)
+            }
+            _ => Err(InvalidStateTransition {
+                machine: Self::MACHINE,
+                from: self.as_str(),
+                to: next.as_str(),
+            }),
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Kind of work (Plan §15.1 `type`). Informative in V1.5: the trivial
+/// dispatch rule does not look at it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskType {
+    #[default]
+    Implementation,
+    Review,
+    Test,
+    Analysis,
+    Integration,
+}
+
+impl TaskType {
+    pub const ALL: [Self; 5] = [
+        Self::Implementation,
+        Self::Review,
+        Self::Test,
+        Self::Analysis,
+        Self::Integration,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Implementation => "implementation",
+            Self::Review => "review",
+            Self::Test => "test",
+            Self::Analysis => "analysis",
+            Self::Integration => "integration",
+        }
+    }
+
+    pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
+            .ok_or_else(|| {
+                invalid_objective(format!("task type \"{raw}\" is not known"), correlation_id)
+            })
+    }
+}
+
+/// Dispatch order among `READY` Tasks: higher first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPriority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl TaskPriority {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError> {
+        Self::ALL
+            .into_iter()
+            .find(|priority| priority.as_str() == raw)
+            .ok_or_else(|| {
+                invalid_objective(format!("priority \"{raw}\" is not known"), correlation_id)
+            })
+    }
+
+    pub(crate) fn rank(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Normal => 1,
+            Self::High => 2,
+        }
+    }
+}
+
+/// Who created the Task (Plan §15.1). In V1.5 only the user does: Agents may
+/// only read Tasks and nothing spawns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOwner {
+    #[default]
+    User,
+}
+
+/// How the Orchestrator retries a failed attempt (Plan §15.4, §45.3): at most
+/// `max_retries` new attempts after failures, the n-th one no earlier than
+/// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    pub max_retries: u32,
+    pub backoff_ms: u64,
+    pub max_backoff_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 1,
+            backoff_ms: 5_000,
+            max_backoff_ms: 60_000,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// The wait before the attempt that follows the `failures`-th failure.
+    pub fn delay_after(&self, failures: u32) -> u64 {
+        let doublings = failures.saturating_sub(1).min(32);
+        self.backoff_ms
+            .saturating_mul(1_u64 << doublings)
+            .min(self.max_backoff_ms)
+    }
+}
+
+/// Why something ended or changed, for people and for the stable `code`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub code: String,
+    pub message: String,
+}
+
+impl Cause {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn from_error(error: &CortexError) -> Self {
+        Self::new(error.code(), error.message())
+    }
+}
+
+/// Failure Model class of a failed attempt (Plan §45.1); it decides whether
+/// the Orchestrator retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureClass {
+    Retryable,
+    Fatal,
+    UserActionRequired,
+}
+
+/// How an attempt ended (Plan §9.4 terminal states). `CRASHED` is the
+/// unrequested death of its Session or Process; `CANCELLED` a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttemptOutcome {
+    Completed,
+    Failed,
+    Crashed,
+    Cancelled,
+}
+
+impl AttemptOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Crashed => "CRASHED",
+            Self::Cancelled => "CANCELLED",
+        }
+    }
+}
+
+/// One attempt of a Task, with the fields of an Execution (Plan §15.2). It
+/// runs while `outcome` is `None`; once it has one it never changes again
+/// (I-T4): a retry is a new attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    execution_id: ExecutionId,
+    attempt_number: u32,
+    agent_id: AgentId,
+    runtime_id: RuntimeId,
+    session_id: SessionId,
+    /// The processes the attempt ran in: the Session's one for a persistent
+    /// runtime, the turn's for a per-turn one.
+    process_refs: Vec<ProcessId>,
+    started_at: Timestamp,
+    finished_at: Option<Timestamp>,
+    outcome: Option<AttemptOutcome>,
+    cause: Option<Cause>,
+    failure_class: Option<FailureClass>,
+}
+
+impl Attempt {
+    pub fn execution_id(&self) -> &ExecutionId {
+        &self.execution_id
+    }
+
+    pub fn attempt_number(&self) -> u32 {
+        self.attempt_number
+    }
+
+    pub fn agent_id(&self) -> &AgentId {
+        &self.agent_id
+    }
+
+    pub fn runtime_id(&self) -> &RuntimeId {
+        &self.runtime_id
+    }
+
+    pub fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
+    pub fn process_refs(&self) -> &[ProcessId] {
+        &self.process_refs
+    }
+
+    pub fn started_at(&self) -> Timestamp {
+        self.started_at
+    }
+
+    pub fn finished_at(&self) -> Option<Timestamp> {
+        self.finished_at
+    }
+
+    pub fn outcome(&self) -> Option<AttemptOutcome> {
+        self.outcome
+    }
+
+    pub fn cause(&self) -> Option<&Cause> {
+        self.cause.as_ref()
+    }
+
+    pub fn failure_class(&self) -> Option<FailureClass> {
+        self.failure_class
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// Failed and crashed attempts spend the retry budget; a cancelled one
+    /// (the Agent was stopped) is a decision, not a failure.
+    pub fn is_failure(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(AttemptOutcome::Failed | AttemptOutcome::Crashed)
+        )
+    }
+}
+
+/// What starts an attempt: who runs it and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptStart {
+    pub execution_id: ExecutionId,
+    pub agent_id: AgentId,
+    pub runtime_id: RuntimeId,
+    pub session_id: SessionId,
+    pub process_refs: Vec<ProcessId>,
+}
+
+/// How an attempt ended. `result` is given for `COMPLETED` only;
+/// `failure_class` exactly for `FAILED` and `CRASHED`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptEnd {
+    pub outcome: AttemptOutcome,
+    pub cause: Option<Cause>,
+    pub failure_class: Option<FailureClass>,
+    pub result: Option<ResultText>,
+}
+
+/// The final text of a turn, as the Session reported it (already bounded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultText {
+    pub text: Option<String>,
+    pub truncated: bool,
+}
+
+/// The result of a `COMPLETED` Task (I-T9): what the attempt that completed
+/// it reported. A runtime may finish a turn without a final message, so
+/// `text` may be absent; the result itself never is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskResult {
+    pub execution_id: ExecutionId,
+    pub text: Option<String>,
+    pub truncated: bool,
+}
+
+/// Immutable snapshot of a Task (Plan §15.1). `timeout` and `isolation` come
+/// with the Supervisor and the Isolation Policy (V2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    task_id: TaskId,
+    objective_id: ObjectiveId,
+    project_id: ProjectId,
+    title: String,
+    description: String,
+    #[serde(rename = "type")]
+    task_type: TaskType,
+    status: TaskState,
+    priority: TaskPriority,
+    dependencies: Vec<TaskId>,
+    requirements: Vec<String>,
+    owner: TaskOwner,
+    parent_task_id: Option<TaskId>,
+    /// Affinity: only this Agent may run the Task. `None` lets the dispatch
+    /// rule pick any eligible Agent of the project.
+    assigned_agent_id: Option<AgentId>,
+    retry_policy: RetryPolicy,
+    result: Option<TaskResult>,
+    attempts: Vec<Attempt>,
+    /// While `READY` after a failure: no attempt before this instant.
+    not_before: Option<Timestamp>,
+    /// Why the Task is `FAILED` or `CANCELLED`, or why it went back to
+    /// `READY`.
+    cause: Option<Cause>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    started_at: Option<Timestamp>,
+    finished_at: Option<Timestamp>,
+    correlation_id: CorrelationId,
+}
+
+impl Task {
+    pub fn not_found_error(task_id: &TaskId, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            "task.not_found",
+            ErrorCategory::User,
+            format!("Task {task_id} does not exist"),
+            correlation_id,
+        )
+        .with_remediation("Refresh the task list.")
+    }
+
+    pub fn task_id(&self) -> &TaskId {
+        &self.task_id
+    }
+
+    pub fn objective_id(&self) -> &ObjectiveId {
+        &self.objective_id
+    }
+
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn task_type(&self) -> TaskType {
+        self.task_type
+    }
+
+    pub fn status(&self) -> TaskState {
+        self.status
+    }
+
+    pub fn priority(&self) -> TaskPriority {
+        self.priority
+    }
+
+    pub fn dependencies(&self) -> &[TaskId] {
+        &self.dependencies
+    }
+
+    pub fn requirements(&self) -> &[String] {
+        &self.requirements
+    }
+
+    pub fn owner(&self) -> TaskOwner {
+        self.owner
+    }
+
+    pub fn parent_task_id(&self) -> Option<&TaskId> {
+        self.parent_task_id.as_ref()
+    }
+
+    pub fn assigned_agent_id(&self) -> Option<&AgentId> {
+        self.assigned_agent_id.as_ref()
+    }
+
+    pub fn retry_policy(&self) -> RetryPolicy {
+        self.retry_policy
+    }
+
+    pub fn result(&self) -> Option<&TaskResult> {
+        self.result.as_ref()
+    }
+
+    pub fn attempts(&self) -> &[Attempt] {
+        &self.attempts
+    }
+
+    pub fn not_before(&self) -> Option<Timestamp> {
+        self.not_before
+    }
+
+    pub fn cause(&self) -> Option<&Cause> {
+        self.cause.as_ref()
+    }
+
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+
+    pub fn started_at(&self) -> Option<Timestamp> {
+        self.started_at
+    }
+
+    pub fn finished_at(&self) -> Option<Timestamp> {
+        self.finished_at
+    }
+
+    pub fn correlation_id(&self) -> &CorrelationId {
+        &self.correlation_id
+    }
+
+    /// The attempt that runs now; at most one (Plan §15.5.1).
+    pub fn running_attempt(&self) -> Option<&Attempt> {
+        self.attempts.iter().find(|attempt| attempt.is_running())
+    }
+
+    /// Failed and crashed attempts so far.
+    pub fn failures(&self) -> u32 {
+        let failures = self.attempts.iter().filter(|a| a.is_failure()).count();
+        u32::try_from(failures).unwrap_or(u32::MAX)
+    }
+
+    /// `READY` and past any backoff: an attempt may start at `now`.
+    pub fn is_due(&self, now: Timestamp) -> bool {
+        self.status == TaskState::Ready && self.not_before.is_none_or(|at| at <= now)
+    }
+
+    /// Validates `status → next` and stamps the change. The caller (the
+    /// Orchestrator) keeps the attempt and result invariants.
+    pub(crate) fn move_to(
+        &mut self,
+        next: TaskState,
+        cause: Option<Cause>,
+        now: Timestamp,
+    ) -> Result<TaskState, InvalidStateTransition> {
+        let from = self.status;
+        self.status = from.transition_to(next)?;
+        self.cause = cause;
+        self.updated_at = now;
+        if next != TaskState::Ready {
+            self.not_before = None;
+        }
+        if next.is_terminal() {
+            self.finished_at = Some(now);
+        }
+        Ok(from)
+    }
+
+    pub(crate) fn set_not_before(&mut self, not_before: Option<Timestamp>) {
+        self.not_before = not_before;
+    }
+
+    pub(crate) fn set_result(&mut self, result: TaskResult) {
+        self.result = Some(result);
+    }
+
+    pub(crate) fn push_attempt(&mut self, start: AttemptStart, now: Timestamp) -> &Attempt {
+        let attempt_number = u32::try_from(self.attempts.len()).unwrap_or(u32::MAX) + 1;
+        self.attempts.push(Attempt {
+            execution_id: start.execution_id,
+            attempt_number,
+            agent_id: start.agent_id,
+            runtime_id: start.runtime_id,
+            session_id: start.session_id,
+            process_refs: start.process_refs,
+            started_at: now,
+            finished_at: None,
+            outcome: None,
+            cause: None,
+            failure_class: None,
+        });
+        self.started_at.get_or_insert(now);
+        self.updated_at = now;
+        self.attempts.last().expect("an attempt was just pushed")
+    }
+
+    /// The running attempt `execution_id`, the only one that may change.
+    pub(crate) fn running_attempt_mut(
+        &mut self,
+        execution_id: &ExecutionId,
+    ) -> Option<&mut Attempt> {
+        self.attempts
+            .iter_mut()
+            .find(|attempt| attempt.execution_id == *execution_id && attempt.is_running())
+    }
+}
+
+impl Attempt {
+    pub(crate) fn add_process(&mut self, process_id: ProcessId) -> bool {
+        if self.process_refs.contains(&process_id) {
+            return false;
+        }
+        self.process_refs.push(process_id);
+        true
+    }
+
+    /// Records the end; the attempt never changes again.
+    pub(crate) fn finish(&mut self, end: &AttemptEnd, now: Timestamp) {
+        self.outcome = Some(end.outcome);
+        self.cause.clone_from(&end.cause);
+        self.failure_class = end.failure_class;
+        self.finished_at = Some(now);
+    }
+}
+
+/// What the user asks for one Task of an Objective. `key` names it inside the
+/// draft, for `depends_on`; it is not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDraft {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub task_type: TaskType,
+    pub priority: TaskPriority,
+    pub depends_on: Vec<String>,
+    pub assigned_agent_id: Option<AgentId>,
+    pub requirements: Vec<String>,
+    pub retry_policy: RetryPolicy,
+}
+
+/// What the user asks for: a goal and the Tasks it is turned into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectiveDraft {
+    pub project_id: ProjectId,
+    pub title: String,
+    pub tasks: Vec<TaskDraft>,
+}
+
+/// Derived state of an Objective; it is not a state machine of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ObjectiveStatus {
+    /// Some Task has not ended yet.
+    Running,
+    /// Every Task is `COMPLETED`.
+    Completed,
+    /// Every Task ended and at least one `FAILED`.
+    Failed,
+    /// Every Task ended, none failed, and at least one was `CANCELLED`.
+    Cancelled,
+}
+
+impl ObjectiveStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "RUNNING",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Cancelled => "CANCELLED",
+        }
+    }
+}
+
+/// The user's goal and its Tasks, persisted as one aggregate so they are
+/// created together (the Task Graph of S19). Dependencies stay inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Objective {
+    objective_id: ObjectiveId,
+    project_id: ProjectId,
+    title: String,
+    created_at: Timestamp,
+    correlation_id: CorrelationId,
+    tasks: Vec<Task>,
+}
+
+impl Objective {
+    /// Validates the draft (Plan §16.3: fields, unique keys, dependencies
+    /// inside the draft, no cycle) and builds the Objective with every Task
+    /// `CREATED`. Agents and the project are checked by the caller, which
+    /// knows them.
+    pub fn plan(
+        draft: ObjectiveDraft,
+        ids: &dyn IdPort,
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        let title = parse_title(&draft.title, "objective title", correlation_id)?;
+        if draft.tasks.is_empty() || draft.tasks.len() > MAX_TASKS_PER_OBJECTIVE {
+            return Err(invalid_objective(
+                format!(
+                    "an objective has 1 to {MAX_TASKS_PER_OBJECTIVE} tasks, not {}",
+                    draft.tasks.len()
+                ),
+                correlation_id,
+            ));
+        }
+        let nodes: Vec<(&str, &[String])> = draft
+            .tasks
+            .iter()
+            .map(|task| (task.key.as_str(), task.depends_on.as_slice()))
+            .collect();
+        validate_graph(&nodes).map_err(|violation| violation.into_error(correlation_id))?;
+        let objective_id = ObjectiveId::generate(ids);
+        let task_ids: HashMap<&str, TaskId> = draft
+            .tasks
+            .iter()
+            .map(|task| (task.key.as_str(), TaskId::generate(ids)))
+            .collect();
+        let mut tasks = Vec::with_capacity(draft.tasks.len());
+        for task in &draft.tasks {
+            let label = format!("task \"{}\"", task.key);
+            let task_title = parse_title(&task.title, &format!("{label} title"), correlation_id)?;
+            if task.description.chars().count() > MAX_DESCRIPTION_CHARS
+                || has_control(&task.description, true)
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} description must have at most {MAX_DESCRIPTION_CHARS} characters \
+                         and no control characters other than line breaks and tabs"
+                    ),
+                    correlation_id,
+                ));
+            }
+            if let Some(unknown) = task
+                .requirements
+                .iter()
+                .find(|name| !KNOWN_REQUIREMENTS.contains(&name.as_str()))
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} requires \"{unknown}\", which is not one of {}",
+                        KNOWN_REQUIREMENTS.join(", ")
+                    ),
+                    correlation_id,
+                ));
+            }
+            if task.retry_policy.max_retries > MAX_RETRIES {
+                return Err(invalid_objective(
+                    format!("{label} may retry at most {MAX_RETRIES} times"),
+                    correlation_id,
+                ));
+            }
+            let mut requirements = task.requirements.clone();
+            requirements.sort();
+            requirements.dedup();
+            tasks.push(Task {
+                task_id: task_ids[task.key.as_str()].clone(),
+                objective_id: objective_id.clone(),
+                project_id: draft.project_id.clone(),
+                title: task_title,
+                description: task.description.clone(),
+                task_type: task.task_type,
+                status: TaskState::Created,
+                priority: task.priority,
+                dependencies: task
+                    .depends_on
+                    .iter()
+                    .map(|key| task_ids[key.as_str()].clone())
+                    .collect(),
+                requirements,
+                owner: TaskOwner::User,
+                parent_task_id: None,
+                assigned_agent_id: task.assigned_agent_id.clone(),
+                retry_policy: task.retry_policy,
+                result: None,
+                attempts: Vec::new(),
+                not_before: None,
+                cause: None,
+                created_at: now,
+                updated_at: now,
+                started_at: None,
+                finished_at: None,
+                correlation_id: correlation_id.clone(),
+            });
+        }
+        Ok(Self {
+            objective_id,
+            project_id: draft.project_id,
+            title,
+            created_at: now,
+            correlation_id: correlation_id.clone(),
+            tasks,
+        })
+    }
+
+    pub fn not_found_error(
+        objective_id: &ObjectiveId,
+        correlation_id: &CorrelationId,
+    ) -> CortexError {
+        CortexError::new(
+            "objective.not_found",
+            ErrorCategory::User,
+            format!("Objective {objective_id} does not exist"),
+            correlation_id,
+        )
+        .with_remediation("Refresh the task list.")
+    }
+
+    pub fn objective_id(&self) -> &ObjectiveId {
+        &self.objective_id
+    }
+
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+
+    pub fn correlation_id(&self) -> &CorrelationId {
+        &self.correlation_id
+    }
+
+    /// In creation order.
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
+    pub fn task(&self, task_id: &TaskId) -> Option<&Task> {
+        self.tasks.iter().find(|task| task.task_id == *task_id)
+    }
+
+    pub fn status(&self) -> ObjectiveStatus {
+        let states: Vec<TaskState> = self.tasks.iter().map(Task::status).collect();
+        if states.iter().any(|state| !state.is_terminal()) {
+            ObjectiveStatus::Running
+        } else if states.contains(&TaskState::Failed) {
+            ObjectiveStatus::Failed
+        } else if states.contains(&TaskState::Cancelled) {
+            ObjectiveStatus::Cancelled
+        } else {
+            ObjectiveStatus::Completed
+        }
+    }
+
+    /// The Tasks nothing depends on: their results are the Objective's
+    /// (Plan §16.7).
+    pub fn final_tasks(&self) -> Vec<&Task> {
+        let depended: HashSet<&TaskId> = self
+            .tasks
+            .iter()
+            .flat_map(|task| task.dependencies.iter())
+            .collect();
+        self.tasks
+            .iter()
+            .filter(|task| !depended.contains(&task.task_id))
+            .collect()
+    }
+
+    /// The input the Agent of `task_id` receives: the Task, the Objective it
+    /// belongs to and the results of the Tasks it depends on.
+    pub fn instruction_for(&self, task_id: &TaskId) -> Option<String> {
+        let task = self.task(task_id)?;
+        let mut text = format!(
+            "Cortex task \"{}\" ({}) of the objective \"{}\".\n",
+            task.title, task.task_id, self.title
+        );
+        if !task.description.trim().is_empty() {
+            text.push('\n');
+            text.push_str(&task.description);
+            text.push('\n');
+        }
+        let results: Vec<String> = task
+            .dependencies
+            .iter()
+            .filter_map(|dependency| self.task(dependency))
+            .map(|dependency| {
+                let answer = dependency
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.text.as_deref())
+                    .unwrap_or("(no final message)");
+                format!("- \"{}\": {answer}", dependency.title)
+            })
+            .collect();
+        if !results.is_empty() {
+            text.push_str("\nResults of the tasks it depends on:\n");
+            text.push_str(&results.join("\n"));
+            text.push('\n');
+        }
+        Some(text)
+    }
+
+    pub(crate) fn task_mut(&mut self, task_id: &TaskId) -> Option<&mut Task> {
+        self.tasks.iter_mut().find(|task| task.task_id == *task_id)
+    }
+
+    pub(crate) fn tasks_mut(&mut self) -> &mut [Task] {
+        &mut self.tasks
+    }
+
+    /// Every Task that depends on `task_id`, directly or not, in creation
+    /// order.
+    pub(crate) fn dependents_of(&self, task_id: &TaskId) -> Vec<TaskId> {
+        let mut found: HashSet<TaskId> = HashSet::new();
+        let mut frontier = vec![task_id.clone()];
+        while let Some(current) = frontier.pop() {
+            for task in &self.tasks {
+                if task.dependencies.contains(&current) && found.insert(task.task_id.clone()) {
+                    frontier.push(task.task_id.clone());
+                }
+            }
+        }
+        self.tasks
+            .iter()
+            .filter(|task| found.contains(&task.task_id))
+            .map(|task| task.task_id.clone())
+            .collect()
+    }
+}
+
+/// A structural problem of a set of Tasks (Plan §16.3). The S19 Graph
+/// Validator starts from [`validate_graph`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphViolation {
+    InvalidKey { key: String },
+    DuplicateKey { key: String },
+    UnknownDependency { key: String, dependency: String },
+    Cycle { keys: Vec<String> },
+}
+
+impl GraphViolation {
+    pub fn into_error(self, correlation_id: &CorrelationId) -> CortexError {
+        match self {
+            Self::InvalidKey { key } => invalid_objective(
+                format!("task key \"{key}\" must have 1 to {MAX_KEY_CHARS} visible characters"),
+                correlation_id,
+            ),
+            Self::DuplicateKey { key } => {
+                invalid_objective(format!("task key \"{key}\" is repeated"), correlation_id)
+            }
+            Self::UnknownDependency { key, dependency } => CortexError::new(
+                "task.unknown_dependency",
+                ErrorCategory::User,
+                format!(
+                    "Task \"{key}\" depends on \"{dependency}\", which is not in the objective"
+                ),
+                correlation_id,
+            )
+            .with_remediation("Depend only on the keys of the other tasks of the objective."),
+            Self::Cycle { keys } => CortexError::new(
+                "task.dependency_cycle",
+                ErrorCategory::User,
+                format!("The dependencies form a cycle: {}", keys.join(" → ")),
+                correlation_id,
+            )
+            .with_remediation("Remove a dependency so the tasks can run in some order."),
+        }
+    }
+}
+
+/// Checks the keys and the dependencies of `nodes` (key, keys it depends
+/// on): keys unique and valid, every dependency a key of `nodes`, no cycle
+/// (a Task depending on itself is a cycle).
+pub fn validate_graph(nodes: &[(&str, &[String])]) -> Result<(), GraphViolation> {
+    let mut keys = HashSet::new();
+    for (key, _) in nodes {
+        if key.trim().is_empty() || key.chars().count() > MAX_KEY_CHARS || has_control(key, false) {
+            return Err(GraphViolation::InvalidKey {
+                key: (*key).to_owned(),
+            });
+        }
+        if !keys.insert(*key) {
+            return Err(GraphViolation::DuplicateKey {
+                key: (*key).to_owned(),
+            });
+        }
+    }
+    for (key, dependencies) in nodes {
+        if let Some(unknown) = dependencies.iter().find(|d| !keys.contains(d.as_str())) {
+            return Err(GraphViolation::UnknownDependency {
+                key: (*key).to_owned(),
+                dependency: unknown.clone(),
+            });
+        }
+    }
+    // Depth-first search; `path` is the chain being explored.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Open,
+        Done,
+    }
+    let index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(position, (key, _))| (*key, position))
+        .collect();
+    let mut marks = vec![Mark::New; nodes.len()];
+    for start in 0..nodes.len() {
+        if marks[start] != Mark::New {
+            continue;
+        }
+        let mut path: Vec<(usize, usize)> = vec![(start, 0)];
+        marks[start] = Mark::Open;
+        while let Some((node, next)) = path.last_mut() {
+            let dependencies = nodes[*node].1;
+            if let Some(dependency) = dependencies.get(*next) {
+                *next += 1;
+                let target = index[dependency.as_str()];
+                match marks[target] {
+                    Mark::New => {
+                        marks[target] = Mark::Open;
+                        path.push((target, 0));
+                    }
+                    Mark::Open => {
+                        let from = path
+                            .iter()
+                            .position(|(position, _)| *position == target)
+                            .unwrap_or(0);
+                        let mut keys: Vec<String> = path[from..]
+                            .iter()
+                            .map(|(position, _)| nodes[*position].0.to_owned())
+                            .collect();
+                        keys.push(nodes[target].0.to_owned());
+                        return Err(GraphViolation::Cycle { keys });
+                    }
+                    Mark::Done => {}
+                }
+            } else {
+                marks[*node] = Mark::Done;
+                path.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_title(
+    raw: &str,
+    field: &str,
+    correlation_id: &CorrelationId,
+) -> Result<String, CortexError> {
+    let title = raw.trim();
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || has_control(title, false) {
+        return Err(invalid_objective(
+            format!(
+                "{field} must have 1 to {MAX_TITLE_CHARS} characters, at least one visible, \
+                 and no control characters"
+            ),
+            correlation_id,
+        ));
+    }
+    Ok(title.to_owned())
+}
+
+fn has_control(text: &str, allow_breaks: bool) -> bool {
+    text.chars().any(|character| {
+        character.is_control() && !(allow_breaks && matches!(character, '\n' | '\r' | '\t'))
+    })
+}
+
+fn invalid_objective(problem: String, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "validation.invalid_objective",
+        ErrorCategory::User,
+        format!("The objective is not valid: {problem}"),
+        correlation_id,
+    )
+    .with_remediation("Fix the objective and create it again.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::SequentialIds;
+
+    fn cid() -> CorrelationId {
+        CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    pub(crate) fn task_draft(key: &str, depends_on: &[&str]) -> TaskDraft {
+        TaskDraft {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: format!("Do {key}."),
+            task_type: TaskType::default(),
+            priority: TaskPriority::default(),
+            depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            retry_policy: RetryPolicy::default(),
+        }
+    }
+
+    fn draft(tasks: Vec<TaskDraft>) -> ObjectiveDraft {
+        ObjectiveDraft {
+            project_id: ProjectId::from_string("project-1"),
+            title: "Ship the feature".to_owned(),
+            tasks,
+        }
+    }
+
+    fn plan(tasks: Vec<TaskDraft>) -> Result<Objective, CortexError> {
+        Objective::plan(
+            draft(tasks),
+            &SequentialIds::new("id"),
+            Timestamp::from_unix_millis(1_000),
+            &cid(),
+        )
+    }
+
+    const ALL: [TaskState; 6] = [
+        TaskState::Created,
+        TaskState::Ready,
+        TaskState::Running,
+        TaskState::Completed,
+        TaskState::Failed,
+        TaskState::Cancelled,
+    ];
+
+    const VALID: [(TaskState, TaskState); 9] = [
+        (TaskState::Created, TaskState::Ready),
+        (TaskState::Created, TaskState::Failed),
+        (TaskState::Created, TaskState::Cancelled),
+        (TaskState::Ready, TaskState::Running),
+        (TaskState::Ready, TaskState::Cancelled),
+        (TaskState::Running, TaskState::Completed),
+        (TaskState::Running, TaskState::Ready),
+        (TaskState::Running, TaskState::Failed),
+        (TaskState::Running, TaskState::Cancelled),
+    ];
+
+    #[test]
+    fn the_task_lifecycle_accepts_exactly_the_documented_transitions() {
+        for from in ALL {
+            for to in ALL {
+                let result = from.transition_to(to);
+                if VALID.contains(&(from, to)) {
+                    assert_eq!(result, Ok(to), "{from:?} -> {to:?}");
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(InvalidStateTransition {
+                            machine: TaskState::MACHINE,
+                            from: from.as_str(),
+                            to: to.as_str(),
+                        }),
+                        "{from:?} -> {to:?} must be rejected"
+                    );
+                }
+            }
+        }
+        assert!(
+            TaskState::Completed
+                .transition_to(TaskState::Running)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_completed_failed_and_cancelled_are_terminal() {
+        for state in ALL {
+            assert_eq!(
+                state.is_terminal(),
+                matches!(
+                    state,
+                    TaskState::Completed | TaskState::Failed | TaskState::Cancelled
+                ),
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_planned_objective_has_created_tasks_without_agents_and_resolved_dependencies() {
+        let objective = plan(vec![
+            task_draft("a", &[]),
+            task_draft("b", &["a"]),
+            task_draft("c", &["a"]),
+        ])
+        .unwrap();
+
+        assert_eq!(objective.title(), "Ship the feature");
+        assert_eq!(objective.tasks().len(), 3);
+        let a = &objective.tasks()[0];
+        assert!(objective.tasks().iter().all(|task| {
+            task.status() == TaskState::Created
+                && task.assigned_agent_id().is_none()
+                && task.attempts().is_empty()
+                && task.objective_id() == objective.objective_id()
+        }));
+        assert_eq!(objective.tasks()[1].dependencies(), [a.task_id().clone()]);
+        assert_eq!(objective.status(), ObjectiveStatus::Running);
+        assert_eq!(
+            objective
+                .final_tasks()
+                .iter()
+                .map(|task| task.title())
+                .collect::<Vec<_>>(),
+            ["Task b", "Task c"]
+        );
+    }
+
+    #[test]
+    fn an_objective_round_trips_through_json_with_every_field() {
+        let mut objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
+        let now = Timestamp::from_unix_millis(2_000);
+        let task = objective.tasks_mut().first_mut().unwrap();
+        task.move_to(TaskState::Ready, None, now).unwrap();
+        task.move_to(TaskState::Running, None, now).unwrap();
+        task.push_attempt(
+            AttemptStart {
+                execution_id: ExecutionId::from_string("exec-1"),
+                agent_id: AgentId::from_string("agent-1"),
+                runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
+                session_id: SessionId::from_string("session-1"),
+                process_refs: vec![ProcessId::from_string("process-1")],
+            },
+            now,
+        );
+
+        let json = serde_json::to_value(&objective).unwrap();
+        assert_eq!(json["tasks"][0]["status"], "RUNNING");
+        assert_eq!(json["tasks"][0]["type"], "implementation");
+        assert_eq!(json["tasks"][0]["attempts"][0]["execution_id"], "exec-1");
+        assert_eq!(json["tasks"][0]["retry_policy"]["max_retries"], 1);
+        assert_eq!(
+            serde_json::from_value::<Objective>(json).unwrap(),
+            objective
+        );
+    }
+
+    #[test]
+    fn cycles_unknown_dependencies_and_repeated_keys_are_refused() {
+        let cycle = plan(vec![
+            task_draft("a", &["c"]),
+            task_draft("b", &["a"]),
+            task_draft("c", &["b"]),
+        ])
+        .unwrap_err();
+        assert_eq!(cycle.code(), "task.dependency_cycle");
+        assert!(
+            cycle.message().contains("a → c → b → a"),
+            "{}",
+            cycle.message()
+        );
+
+        let itself = plan(vec![task_draft("a", &["a"])]).unwrap_err();
+        assert_eq!(itself.code(), "task.dependency_cycle");
+
+        let unknown = plan(vec![task_draft("a", &["z"])]).unwrap_err();
+        assert_eq!(unknown.code(), "task.unknown_dependency");
+
+        let repeated = plan(vec![task_draft("a", &[]), task_draft("a", &[])]).unwrap_err();
+        assert_eq!(repeated.code(), "validation.invalid_objective");
+    }
+
+    #[test]
+    fn invalid_fields_and_sizes_are_refused() {
+        assert!(plan(Vec::new()).is_err());
+        let eleven = (0..=MAX_TASKS_PER_OBJECTIVE)
+            .map(|n| task_draft(&n.to_string(), &[]))
+            .collect();
+        assert!(plan(eleven).is_err());
+
+        let mut blank = task_draft("a", &[]);
+        blank.title = "   ".to_owned();
+        let mut retries = task_draft("a", &[]);
+        retries.retry_policy.max_retries = MAX_RETRIES + 1;
+        let mut requirement = task_draft("a", &[]);
+        requirement.requirements = vec!["telepathy".to_owned()];
+        let mut control = task_draft("a", &[]);
+        control.description = "bell \u{7}".to_owned();
+        for task in [blank, retries, requirement, control] {
+            let error = plan(vec![task]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective");
+            assert_eq!(error.category(), ErrorCategory::User);
+        }
+    }
+
+    #[test]
+    fn the_instruction_names_the_task_and_carries_the_results_it_depends_on() {
+        let mut objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
+        let a = objective.tasks()[0].task_id().clone();
+        let b = objective.tasks()[1].task_id().clone();
+        objective.task_mut(&a).unwrap().set_result(TaskResult {
+            execution_id: ExecutionId::from_string("exec-1"),
+            text: Some("the API has 3 endpoints".to_owned()),
+            truncated: false,
+        });
+
+        let text = objective.instruction_for(&b).unwrap();
+
+        assert!(text.contains("Cortex task \"Task b\""));
+        assert!(text.contains("objective \"Ship the feature\""));
+        assert!(text.contains("Do b."));
+        assert!(text.contains("- \"Task a\": the API has 3 endpoints"));
+        assert!(
+            !objective
+                .instruction_for(&a)
+                .unwrap()
+                .contains("Results of the tasks")
+        );
+    }
+
+    #[test]
+    fn the_backoff_doubles_up_to_its_cap() {
+        let policy = RetryPolicy::default();
+        assert_eq!(policy.delay_after(1), 5_000);
+        assert_eq!(policy.delay_after(2), 10_000);
+        assert_eq!(policy.delay_after(5), 60_000);
+        assert_eq!(policy.delay_after(u32::MAX), 60_000);
+    }
+
+    #[test]
+    fn a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed() {
+        let mut objective = plan(vec![task_draft("a", &[])]).unwrap();
+        let task = objective.tasks_mut().first_mut().unwrap();
+        let now = Timestamp::from_unix_millis(2_000);
+        for (n, outcome) in [
+            AttemptOutcome::Cancelled,
+            AttemptOutcome::Failed,
+            AttemptOutcome::Crashed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let execution_id = ExecutionId::from_string(format!("exec-{n}"));
+            task.push_attempt(
+                AttemptStart {
+                    execution_id: execution_id.clone(),
+                    agent_id: AgentId::from_string("agent-1"),
+                    runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
+                    session_id: SessionId::from_string("session-1"),
+                    process_refs: Vec::new(),
+                },
+                now,
+            );
+            task.running_attempt_mut(&execution_id).unwrap().finish(
+                &AttemptEnd {
+                    outcome,
+                    cause: None,
+                    failure_class: None,
+                    result: None,
+                },
+                now,
+            );
+        }
+        assert_eq!(task.failures(), 2);
+        assert_eq!(
+            task.attempts()
+                .iter()
+                .map(Attempt::attempt_number)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(task.running_attempt().is_none());
+    }
+}

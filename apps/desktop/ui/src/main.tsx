@@ -10,13 +10,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
-import { tauriClient } from "./api/tauriClient";
+import { tauriClient, tauriDesktopWindow } from "./api/tauriClient";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
 createRoot(root).render(
   <StrictMode>
-    <App client={tauriClient} />
+    <App client={tauriClient} desktopWindow={tauriDesktopWindow} />
   </StrictMode>,
 );

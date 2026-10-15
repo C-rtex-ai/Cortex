@@ -132,7 +132,8 @@ impl CortexApi {
 
     /// Delivers one input to a `READY` Agent's runtime. An Agent in terminal
     /// mode takes none: `runtime.unsupported_in_terminal_mode`, its terminal is
-    /// the interface.
+    /// the interface. A `BUSY` Agent takes none either: its Session runs the
+    /// turn of a Task (ADR 0011), whose end must not be mistaken for another.
     pub fn send_to_agent(&self, agent_id: &AgentId, input: &str) -> Result<(), CortexError> {
         self.send_to_agent_as(&CallContext::DESKTOP, agent_id, input)
     }
@@ -158,24 +159,32 @@ impl CortexApi {
             if agent.interaction() == InteractionMode::Terminal {
                 return Err(unsupported_in_terminal_mode(correlation_id));
             }
-            let runtime = (agent.state() == AgentState::Ready)
-                .then(|| self.sessions.active_runtime(agent_id))
-                .flatten()
-                .ok_or_else(|| {
-                    CortexError::new(
-                        "agent.state_conflict",
-                        ErrorCategory::User,
-                        format!(
-                            "Agent \"{}\" ({}) is {} and cannot receive input",
-                            agent.display_name(),
-                            agent.agent_id(),
-                            agent.state().as_str()
-                        ),
-                        correlation_id,
-                    )
-                    .with_remediation("Start the agent and wait until it is READY.")
-                })?;
-            runtime.send(input, correlation_id)
+            if agent.state() != AgentState::Ready {
+                return Err(CortexError::new(
+                    "agent.state_conflict",
+                    ErrorCategory::User,
+                    format!(
+                        "Agent \"{}\" ({}) is {} and cannot receive input",
+                        agent.display_name(),
+                        agent.agent_id(),
+                        agent.state().as_str()
+                    ),
+                    correlation_id,
+                )
+                .with_remediation(if agent.state() == AgentState::Busy {
+                    "The agent is working on a task: wait until it ends, or cancel the task."
+                } else {
+                    "Start the agent and wait until it is READY."
+                }));
+            }
+            // The Session counts the turn, so the Orchestrator never binds a
+            // Task to it while this input runs.
+            let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
+            turn.runtime.send(input, correlation_id).inspect_err(|_| {
+                self.sessions.abandon_turn(agent_id, &turn.session_id);
+                // The Agent may be free for a Task again.
+                self.dispatcher.wake();
+            })
         })
     }
 
@@ -213,7 +222,7 @@ impl CortexApi {
                 return Err(unsupported_in_terminal_mode(correlation_id));
             }
             let session = (agent.state() == AgentState::Ready)
-                .then(|| self.sessions.active_runtime(agent_id))
+                .then(|| self.sessions.unbound_runtime(agent_id))
                 .flatten()
                 .ok_or_else(|| {
                     CortexError::new(
@@ -227,7 +236,11 @@ impl CortexApi {
                         ),
                         correlation_id,
                     )
-                    .with_remediation("Interrupt only a READY agent.")
+                    .with_remediation(if agent.state() == AgentState::Busy {
+                        "The agent is working on a task: cancel the task to interrupt it."
+                    } else {
+                        "Interrupt only a READY agent."
+                    })
                 })?;
             session.interrupt(correlation_id)?;
             Ok(agent)
@@ -397,7 +410,10 @@ impl CortexApi {
         let agent = self.agents.get(agent_id, correlation_id)?;
         // Cheap and not atomic: a duplicate start of a running Agent never
         // fails on the validations below. `request_start` checks it again.
-        if matches!(agent.state(), AgentState::Starting | AgentState::Ready) {
+        if matches!(
+            agent.state(),
+            AgentState::Starting | AgentState::Ready | AgentState::Busy
+        ) {
             return Ok(agent);
         }
         let runtime = self
@@ -417,6 +433,7 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
+        let skills = self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?;
         // Admission and `STARTING` are one step: the session, which takes the
         // process slot, opens under the Agent's lock, so a duplicate start
         // never reaches it and a refused one changes nothing.
@@ -466,6 +483,7 @@ impl CortexApi {
                         // The card measures itself once attached and resizes.
                         terminal_size: TerminalSize::default(),
                         environment,
+                        skills,
                     },
                     events,
                     correlation_id,
@@ -546,7 +564,7 @@ impl CortexApi {
 
     /// Ends the session of an Agent the caller moved to `STOPPING`, then
     /// moves it to `STOPPED`; `CRASHED` if its process could not be ended.
-    fn close_session(
+    pub(crate) fn close_session(
         &self,
         agent_id: &AgentId,
         correlation_id: &CorrelationId,
@@ -712,27 +730,23 @@ impl SessionEvents {
         // STARTING first: the start may not have stored READY yet, and
         // checking READY first could miss the crash if it does so in between.
         // Nothing moves the Agent back to STARTING while this session exists.
-        let crashed = self
-            .agents
-            .transition_from(
+        // From READY it may become BUSY (a Task) and back, so both are tried,
+        // each only if the Agent is still there; the session is LOST, so no
+        // new Task can bind to it meanwhile.
+        let mut crashed = Ok(None);
+        for from in [AgentState::Starting, AgentState::Ready, AgentState::Busy] {
+            crashed = self.agents.transition_from(
                 &self.agent_id,
-                AgentState::Starting,
+                from,
                 AgentState::Crashed,
                 &reason,
                 Some(failure.clone()),
                 &self.correlation_id,
-            )
-            .and_then(|crashed| match crashed {
-                Some(agent) => Ok(Some(agent)),
-                None => self.agents.transition_from(
-                    &self.agent_id,
-                    AgentState::Ready,
-                    AgentState::Crashed,
-                    &reason,
-                    Some(failure),
-                    &self.correlation_id,
-                ),
-            });
+            );
+            if !matches!(crashed, Ok(None)) {
+                break;
+            }
+        }
         if let Err(error) = crashed {
             log_problem(
                 self.log.as_ref(),

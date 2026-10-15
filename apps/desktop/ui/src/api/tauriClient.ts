@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import type { CortexClient } from "./client";
+import type { CortexClient, DesktopWindow } from "./client";
 import { toErrorDto } from "./errors";
 import type { CortexEventDto } from "./types";
 
@@ -23,10 +24,15 @@ export const tauriClient: CortexClient = {
   listAgents: () => call("list_agents"),
   getAgent: (agentId) => call("get_agent", { agentId }),
   createAgent: (request) => call("create_agent", { request }),
+  updateAgentConfig: (agentId, request) => call("update_agent_config", { agentId, request }),
   startAgent: (agentId) => call("start_agent", { agentId }),
   stopAgent: (agentId) => call("stop_agent", { agentId }),
   restartAgent: (agentId) => call("restart_agent", { agentId }),
   listProcesses: () => call("list_processes"),
+  listObjectives: () => call("list_objectives"),
+  createObjective: (request) => call("create_objective", { request }),
+  cancelTask: (taskId) => call("cancel_task", { taskId }),
+  cancelObjective: (objectiveId) => call("cancel_objective", { objectiveId }),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
   agentTerminal: (agentId) => call("agent_terminal", { agentId }),
@@ -34,5 +40,22 @@ export const tauriClient: CortexClient = {
   writeTerminal: (agentId, sessionId, data) => call("write_terminal", { agentId, sessionId, data }),
   resizeTerminal: (agentId, sessionId, cols, rows) =>
     call("resize_terminal", { agentId, sessionId, cols, rows }),
+  listPendingAuthorizations: () => call("list_pending_authorizations"),
+  decideAuthorization: (requestId, approve, userCode) =>
+    call("decide_authorization", { requestId, approve, userCode: userCode ?? null }),
+  listMcpClients: () => call("list_mcp_clients"),
+  revokeMcpClient: (clientId) => call("revoke_mcp_client", { clientId }),
+  listSkills: (agentId) => call("list_skills", { agentId }),
+  setSkillEnabled: (skillId, enabled, fingerprint) =>
+    call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
+};
+
+export const tauriDesktopWindow: DesktopWindow = {
+  isFrameless: async () => !(await getCurrentWindow().isDecorated()),
+  isMaximized: () => getCurrentWindow().isMaximized(),
+  minimize: () => getCurrentWindow().minimize(),
+  toggleMaximize: () => getCurrentWindow().toggleMaximize(),
+  close: () => getCurrentWindow().close(),
+  onResized: (handler) => getCurrentWindow().onResized(() => handler()),
 };

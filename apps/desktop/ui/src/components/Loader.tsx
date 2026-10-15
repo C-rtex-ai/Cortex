@@ -4,6 +4,7 @@ import type { ErrorDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./Loader.module.css";
+import { WindowControls } from "./WindowControls";
 
 /** Shortest time the splash stays up, so a fast start does not flash. */
 const MIN_VISIBLE_MS = 450;
@@ -32,6 +33,10 @@ export function Loader({ state }: { state: LoaderState }) {
 
   return (
     <div className={`${styles.overlay} ${hidden ? styles.hidden : ""}`} aria-hidden={hidden}>
+      {/* The splash covers the headers: its own title bar keeps the window movable and closable. */}
+      <div className={styles.titleBar} data-tauri-drag-region="deep">
+        <WindowControls />
+      </div>
       <img className={styles.logo} src={logoUrl} alt="Cortex" />
       {state.kind === "failed" ? (
         <div className={styles.failure}>

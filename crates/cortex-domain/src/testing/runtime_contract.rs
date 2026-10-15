@@ -865,6 +865,7 @@ mod tests {
                 interaction,
                 terminal_size: TerminalSize::default(),
                 environment: Vec::new(),
+                skills: Vec::new(),
             }
         }
 

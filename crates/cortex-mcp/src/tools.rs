@@ -6,8 +6,11 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
-    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, CallContext, CortexApi, CortexError,
-    CreateAgentRequest, InteractionMode, Project, ProjectId, RuntimeView,
+    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, Attempt, CallContext, CortexApi,
+    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, FailureClass,
+    InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project, ProjectId,
+    RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
+    TaskPriority, TaskType, TaskView,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +28,7 @@ const MAX_ID_CHARS: usize = 128;
 /// The `tools` of `tools/list`, in a fixed order.
 pub(crate) fn catalog() -> Value {
     let agent_id = || id_schema("Id of the agent.");
+    let task_id = || id_schema("Id of the task (see list_tasks).");
     Value::Array(vec![
         tool(
             "list_projects",
@@ -85,7 +89,7 @@ pub(crate) fn catalog() -> Value {
             "Send a message to a READY agent; it starts a turn. The reply is not returned \
              here: when the turn ends, poll_agent_events reports session.turn_completed with \
              the result (or session.turn_failed), and the full output appears in the Cortex \
-             window.",
+             window. A BUSY agent (running a task) refuses it: cancel_task instead.",
             schema(
                 json!({
                     "agent_id": agent_id(),
@@ -100,13 +104,16 @@ pub(crate) fn catalog() -> Value {
             "Interrupt the current turn of a READY agent without ending its session; the turn \
              then ends as session.turn_failed with cause interrupted. Does nothing when no turn \
              runs. Fails with an unsupported error when the agent's runtime cannot interrupt \
-             (see the capabilities in list_runtimes).",
+             (see the capabilities in list_runtimes). A BUSY agent (running a task) refuses \
+             it: cancel_task instead.",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
             Hints::Control,
         ),
         tool(
             "stop_agent",
-            "Stop an agent and end its session. Stopping a stopped agent is not an error.",
+            "Stop an agent and end its session. Stopping a stopped agent is not an error. \
+             Stopping a BUSY agent cancels the task attempt it runs; the task waits for an \
+             agent again.",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
             Hints::Control,
         ),
@@ -124,6 +131,70 @@ pub(crate) fn catalog() -> Value {
                         "description": "seq of the last event already seen.",
                     },
                 }),
+                &[],
+            ),
+            Hints::Read,
+        ),
+        tool(
+            "create_objective",
+            "Create an objective: a goal split into 1 to 10 tasks that you list. Nothing is \
+             planned by an LLM. Each task runs as one turn on an existing READY structured \
+             agent of the project (assigned_agent_id pins one; otherwise any eligible READY \
+             agent takes it), and a task starts only after the tasks it depends on (depends_on \
+             names their keys inside this objective, no cycles) have COMPLETED; their results \
+             are passed on in its instruction. A task that cannot start yet waits: list_tasks \
+             says why. Returns the objective with the task_id of every task.",
+            schema(
+                json!({
+                    "project_id": id_schema("Project the objective belongs to (see list_projects)."),
+                    "title": { "type": "string", "description": "Name of the objective." },
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_TASKS_PER_OBJECTIVE,
+                        "description": "The tasks, in the order you want them listed.",
+                        "items": new_task_schema(),
+                    },
+                }),
+                &["project_id", "title", "tasks"],
+            ),
+            Hints::Write,
+        ),
+        tool(
+            "list_tasks",
+            "List every objective with its tasks: the status of each task, why a task that has \
+             not started waits (waiting), its attempts and, once COMPLETED, its result. It is \
+             the same state the Cortex window shows.",
+            schema(json!({}), &[]),
+            Hints::Read,
+        ),
+        tool(
+            "get_task_status",
+            "Get one task: its status, its attempts (the agent that ran each and how it ended), \
+             why it waits, the cause of a failure or cancellation and, once COMPLETED, its \
+             result.",
+            schema(json!({ "task_id": task_id() }), &["task_id"]),
+            Hints::Read,
+        ),
+        tool(
+            "cancel_task",
+            "Cancel a task that has not ended, and every task that depends on it. A running \
+             attempt ends CANCELLED and its agent is released (the turn is interrupted); if \
+             the turn cannot be interrupted, the agent is stopped instead. Cancelling a \
+             CANCELLED task is not an error; a COMPLETED or FAILED one is a state conflict.",
+            schema(json!({ "task_id": task_id() }), &["task_id"]),
+            Hints::Control,
+        ),
+        tool(
+            "list_skills",
+            "List the skills Cortex found (global ones and each project's .cortex/skills): \
+             each with its scope, version and state (enabled, disabled, or changed since it \
+             was enabled), the folders that are not valid skills and why, and the name \
+             conflicts between skills. With agent_id, also that agent's effective set: every \
+             skill that applies to it and whether it is delivered or why not. Read-only: \
+             skills are enabled and disabled in the Cortex window.",
+            schema(
+                json!({ "agent_id": id_schema("Id of an agent whose effective set to include.") }),
                 &[],
             ),
             Hints::Read,
@@ -176,6 +247,45 @@ fn schema(properties: Value, required: &[&str]) -> Value {
     schema
 }
 
+/// One task of `create_objective`.
+fn new_task_schema() -> Value {
+    schema(
+        json!({
+            "key": { "type": "string", "description": "Name of the task inside this objective; other tasks name it in depends_on." },
+            "title": { "type": "string", "description": "Short title of the task." },
+            "description": { "type": "string", "description": "What the agent must do; it is the body of the instruction of the turn." },
+            "type": {
+                "type": "string",
+                "enum": TaskType::ALL.map(TaskType::as_str),
+                "description": "Kind of work; informative. Default implementation.",
+            },
+            "priority": {
+                "type": "string",
+                "enum": TaskPriority::ALL.map(TaskPriority::as_str),
+                "description": "Order among tasks ready to run: higher first. Default normal.",
+            },
+            "depends_on": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Keys of the tasks of this objective that must COMPLETE first.",
+            },
+            "assigned_agent_id": id_schema("Run the task on this agent of the project (see list_agents); omit to let any eligible READY agent take it."),
+            "requirements": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Capabilities the runtime of the agent must declare (see list_runtimes), such as interrupt.",
+            },
+            "max_retries": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_RETRIES,
+                "description": "New attempts after a retryable failure. Default 1.",
+            },
+        }),
+        &["key", "title"],
+    )
+}
+
 // -------------------------------------------------------------- arguments --
 
 #[derive(Deserialize)]
@@ -226,6 +336,60 @@ struct SendArguments {
 #[serde(deny_unknown_fields)]
 struct PollArguments {
     after: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillsArguments {
+    agent_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskArguments {
+    task_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateObjectiveArguments {
+    project_id: Id,
+    title: String,
+    tasks: Vec<NewTask>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTask {
+    key: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "type")]
+    task_type: Option<String>,
+    priority: Option<String>,
+    #[serde(default)]
+    depends_on: Vec<String>,
+    assigned_agent_id: Option<Id>,
+    #[serde(default)]
+    requirements: Vec<String>,
+    max_retries: Option<u32>,
+}
+
+impl From<NewTask> for CreateTaskRequest {
+    fn from(task: NewTask) -> Self {
+        Self {
+            key: task.key,
+            title: task.title,
+            description: task.description,
+            task_type: task.task_type,
+            priority: task.priority,
+            depends_on: task.depends_on,
+            assigned_agent_id: task.assigned_agent_id.map(|id| AgentId::from_string(id.0)),
+            requirements: task.requirements,
+            max_retries: task.max_retries,
+        }
+    }
 }
 
 /// Why a tool call did not produce its result.
@@ -356,6 +520,44 @@ pub(crate) fn call(
                 .map_err(Failure::core)?;
             Ok(events(&slice))
         }),
+        "create_objective" => {
+            parse::<CreateObjectiveArguments>(name, arguments).and_then(|input| {
+                let created = api
+                    .create_objective_as(
+                        context,
+                        CreateObjectiveRequest {
+                            project_id: ProjectId::from_string(input.project_id.0),
+                            title: input.title,
+                            tasks: input.tasks.into_iter().map(Into::into).collect(),
+                        },
+                    )
+                    .map_err(Failure::core)?;
+                Ok(json!({ "objective": objective(&created) }))
+            })
+        }
+        "list_tasks" => parse::<NoArguments>(name, arguments).and_then(|_| {
+            let objectives = api.list_objectives_as(context).map_err(Failure::core)?;
+            Ok(json!({ "objectives": objectives.iter().map(objective).collect::<Vec<_>>() }))
+        }),
+        "get_task_status" => parse::<TaskArguments>(name, arguments).and_then(|input| {
+            let found = api
+                .get_task_as(context, &TaskId::from_string(input.task_id.0))
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&found) }))
+        }),
+        "cancel_task" => parse::<TaskArguments>(name, arguments).and_then(|input| {
+            let cancelled = api
+                .cancel_task_as(context, &TaskId::from_string(input.task_id.0))
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&cancelled) }))
+        }),
+        "list_skills" => parse::<SkillsArguments>(name, arguments).and_then(|input| {
+            let agent_id = input.agent_id.map(|id| AgentId::from_string(id.0));
+            let view = api
+                .list_skills_as(context, agent_id.as_ref())
+                .map_err(Failure::core)?;
+            Ok(skills(&view))
+        }),
         _ => return None,
     };
     Some(match outcome {
@@ -403,6 +605,68 @@ fn project(project: &Project) -> Value {
     })
 }
 
+/// The answer of `list_skills`: the skills, the invalid folders, the
+/// conflicts and, when an Agent was named, its effective set.
+fn skills(view: &SkillsView) -> Value {
+    let scope = |scope: &SkillScope| json!({ "kind": scope.as_str(), "target": scope.target() });
+    let origin = |source: &SkillSource| {
+        json!({
+            "kind": source.as_str(),
+            "project_id": source.project_id().map(ProjectId::as_str),
+        })
+    };
+    fn ids(ids: &[SkillId]) -> Vec<&str> {
+        ids.iter().map(SkillId::as_str).collect()
+    }
+    let mut structured = json!({
+        "skills": view.skills.iter().map(|skill| {
+            let definition = &skill.definition;
+            json!({
+                "skill_id": definition.skill_id().as_str(),
+                "name": definition.name(),
+                "version": definition.version(),
+                "description": definition.description(),
+                "scope": scope(definition.scope()),
+                "origin": origin(definition.source()),
+                "runtimes": definition.runtimes().iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+                "content_path": definition.content_path().display().to_string(),
+                "state": skill.state.as_str(),
+                "approved_version": match &skill.state {
+                    SkillState::Changed { approved_version } => Some(approved_version.as_str()),
+                    SkillState::Enabled | SkillState::Disabled => None,
+                },
+            })
+        }).collect::<Vec<_>>(),
+        "invalid": view.invalid.iter().map(|invalid| json!({
+            "skill_id": invalid.skill_id.as_str(),
+            "origin": origin(&invalid.source),
+            "folder": invalid.folder_path.display().to_string(),
+            "problem": invalid.problem,
+        })).collect::<Vec<_>>(),
+        "conflicts": view.conflicts.iter().map(|conflict| json!({
+            "name": conflict.name,
+            "kind": conflict.kind.as_str(),
+            "skill_ids": ids(&conflict.skills),
+            "agent_ids": conflict.agents.iter().map(AgentId::as_str).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(effective) = &view.effective {
+        structured["effective"] = json!({
+            "agent_id": effective.agent_id.as_str(),
+            "runtime_takes_skills": effective.runtime_takes_skills,
+            "skills": effective.skills.entries.iter().map(|entry| json!({
+                "skill_id": entry.skill_id.as_str(),
+                "name": entry.name,
+                "version": entry.version,
+                "scope": scope(&entry.scope),
+                "status": entry.status.as_str(),
+                "related_skill_ids": ids(entry.status.related()),
+            })).collect::<Vec<_>>(),
+        });
+    }
+    structured
+}
+
 /// The Agent as clients see it, built from its accessors: never the shape it
 /// is persisted in.
 fn agent(agent: &Agent) -> Value {
@@ -427,6 +691,11 @@ fn agent(agent: &Agent) -> Value {
     });
     if let Some(failure) = agent.last_failure() {
         dto["last_failure"] = json!({ "code": failure.code(), "message": failure.message() });
+    }
+    // The attempt of a Task a BUSY agent hosts (ADR 0011), as the desktop
+    // shows it.
+    if let Some(execution_id) = agent.current_execution_id() {
+        dto["current_execution_id"] = json!(execution_id.as_str());
     }
     dto
 }
@@ -465,6 +734,72 @@ fn runtime(view: &RuntimeView) -> Value {
         dto["model"]["hint"] = json!(hint);
     }
     dto
+}
+
+/// An Objective with its Tasks, as the UI shows it.
+fn objective(view: &ObjectiveView) -> Value {
+    json!({
+        "objective_id": view.objective.objective_id().as_str(),
+        "project_id": view.objective.project_id().as_str(),
+        "title": view.objective.title(),
+        "status": view.status.as_str(),
+        "created_at": view.objective.created_at().to_rfc3339(),
+        "tasks": view.tasks.iter().map(task).collect::<Vec<_>>(),
+    })
+}
+
+/// A Task with its attempts, result and why it waits. Absent values are
+/// `null`, so a client reads the same fields whatever the status.
+fn task(view: &TaskView) -> Value {
+    let task: &Task = &view.task;
+    json!({
+        "task_id": task.task_id().as_str(),
+        "objective_id": task.objective_id().as_str(),
+        "title": task.title(),
+        "description": task.description(),
+        "type": task.task_type().as_str(),
+        "status": task.status().as_str(),
+        "priority": task.priority().as_str(),
+        "dependencies": task.dependencies().iter().map(TaskId::as_str).collect::<Vec<_>>(),
+        "requirements": task.requirements(),
+        "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
+        "max_retries": task.retry_policy().max_retries,
+        "attempts": task.attempts().iter().map(attempt).collect::<Vec<_>>(),
+        "result": task.result().map(|result| json!({
+            "execution_id": result.execution_id.as_str(),
+            "text": result.text,
+            "truncated": result.truncated,
+        })),
+        "waiting": view.waiting.as_ref().map(|waiting| json!({
+            "code": waiting.code,
+            "message": waiting.message,
+        })),
+        "cause": task.cause().map(|cause| json!({ "code": cause.code, "message": cause.message })),
+        "not_before": task.not_before().map(|at| at.to_rfc3339()),
+        "created_at": task.created_at().to_rfc3339(),
+        "started_at": task.started_at().map(|at| at.to_rfc3339()),
+        "finished_at": task.finished_at().map(|at| at.to_rfc3339()),
+    })
+}
+
+fn attempt(attempt: &Attempt) -> Value {
+    json!({
+        "execution_id": attempt.execution_id().as_str(),
+        "attempt_number": attempt.attempt_number(),
+        "agent_id": attempt.agent_id().as_str(),
+        "runtime_id": attempt.runtime_id().as_str(),
+        "session_id": attempt.session_id().as_str(),
+        "process_refs": attempt.process_refs().iter().map(|process| process.as_str()).collect::<Vec<_>>(),
+        "started_at": attempt.started_at().to_rfc3339(),
+        "finished_at": attempt.finished_at().map(|at| at.to_rfc3339()),
+        "outcome": attempt.outcome().map(|outcome| outcome.as_str()),
+        "cause": attempt.cause().map(|cause| json!({ "code": cause.code, "message": cause.message })),
+        "failure_class": attempt.failure_class().map(|class| match class {
+            FailureClass::Retryable => "retryable",
+            FailureClass::Fatal => "fatal",
+            FailureClass::UserActionRequired => "user_action_required",
+        }),
+    })
 }
 
 fn events(slice: &AgentEventSlice) -> Value {
@@ -544,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_the_ten_tools_in_order() {
+    fn the_catalog_has_the_fifteen_tools_in_order() {
         let names: Vec<String> = tools()
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
@@ -562,6 +897,11 @@ mod tests {
                 "interrupt_agent",
                 "stop_agent",
                 "poll_agent_events",
+                "create_objective",
+                "list_tasks",
+                "get_task_status",
+                "cancel_task",
+                "list_skills",
             ]
         );
     }
@@ -598,6 +938,68 @@ mod tests {
             0
         );
         assert_eq!(named("list_agents")["inputSchema"].get("required"), None);
+        assert_eq!(named("list_tasks")["inputSchema"].get("required"), None);
+        for task_tool in ["get_task_status", "cancel_task"] {
+            assert_eq!(
+                named(task_tool)["inputSchema"]["required"],
+                json!(["task_id"])
+            );
+        }
+    }
+
+    #[test]
+    fn create_objective_describes_its_tasks() {
+        let objective = named("create_objective");
+        let schema = &objective["inputSchema"];
+        assert_eq!(schema["required"], json!(["project_id", "title", "tasks"]));
+        assert_eq!(schema["properties"]["tasks"]["minItems"], 1);
+        assert_eq!(schema["properties"]["tasks"]["maxItems"], 10);
+        let item = &schema["properties"]["tasks"]["items"];
+        assert_eq!(item["type"], "object");
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(item["required"], json!(["key", "title"]));
+        for field in [
+            "key",
+            "title",
+            "description",
+            "type",
+            "priority",
+            "depends_on",
+            "assigned_agent_id",
+            "requirements",
+            "max_retries",
+        ] {
+            assert!(item["properties"].get(field).is_some(), "{field}");
+        }
+        assert_eq!(
+            item["properties"]["type"]["enum"],
+            json!([
+                "implementation",
+                "review",
+                "test",
+                "analysis",
+                "integration"
+            ])
+        );
+        assert_eq!(
+            item["properties"]["priority"]["enum"],
+            json!(["low", "normal", "high"])
+        );
+        assert_eq!(item["properties"]["max_retries"]["maximum"], 5);
+        let description = objective["description"].as_str().unwrap();
+        assert!(
+            description.contains("READY structured agent"),
+            "{description}"
+        );
+        assert!(description.contains("depends_on"), "{description}");
+    }
+
+    #[test]
+    fn the_descriptions_that_send_to_an_agent_mention_busy() {
+        for tool in ["send_message", "interrupt_agent", "stop_agent"] {
+            let description = named(tool)["description"].as_str().unwrap().to_owned();
+            assert!(description.contains("BUSY"), "{tool}: {description}");
+        }
     }
 
     #[test]
@@ -609,6 +1011,9 @@ mod tests {
             "list_agents",
             "get_agent_status",
             "poll_agent_events",
+            "list_tasks",
+            "get_task_status",
+            "list_skills",
         ] {
             assert_eq!(
                 hints(read),
@@ -616,14 +1021,19 @@ mod tests {
                 "{read}"
             );
         }
-        for write in ["create_agent", "send_message"] {
+        for write in ["create_agent", "send_message", "create_objective"] {
             assert_eq!(
                 hints(write),
                 json!({"readOnlyHint": false, "destructiveHint": false}),
                 "{write}"
             );
         }
-        for control in ["start_agent", "interrupt_agent", "stop_agent"] {
+        for control in [
+            "start_agent",
+            "interrupt_agent",
+            "stop_agent",
+            "cancel_task",
+        ] {
             assert_eq!(
                 hints(control),
                 json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}),
@@ -722,6 +1132,105 @@ mod tests {
     }
 
     #[test]
+    fn the_arguments_of_create_objective_are_read_with_their_defaults() {
+        let input: CreateObjectiveArguments = parse(
+            "create_objective",
+            json!({
+                "project_id": "p",
+                "title": "Ship it",
+                "tasks": [
+                    {"key": "a", "title": "A"},
+                    {
+                        "key": "b", "title": "B", "description": "Do B.", "type": "review",
+                        "priority": "high", "depends_on": ["a"], "assigned_agent_id": "ag",
+                        "requirements": ["interrupt"], "max_retries": 3
+                    },
+                ],
+            }),
+        )
+        .ok()
+        .unwrap();
+        let tasks: Vec<CreateTaskRequest> = input.tasks.into_iter().map(Into::into).collect();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].description, "");
+        assert_eq!(tasks[0].task_type, None);
+        assert!(tasks[0].depends_on.is_empty() && tasks[0].requirements.is_empty());
+        assert!(tasks[0].assigned_agent_id.is_none() && tasks[0].max_retries.is_none());
+        assert_eq!(tasks[1].task_type.as_deref(), Some("review"));
+        assert_eq!(tasks[1].priority.as_deref(), Some("high"));
+        assert_eq!(tasks[1].depends_on, ["a"]);
+        assert_eq!(tasks[1].assigned_agent_id.as_ref().unwrap().as_str(), "ag");
+        assert_eq!(tasks[1].max_retries, Some(3));
+    }
+
+    #[test]
+    fn a_bad_task_argument_names_its_path() {
+        let objective = |task: Value| {
+            failure_message(parse::<CreateObjectiveArguments>(
+                "create_objective",
+                json!({"project_id": "p", "title": "t", "tasks": [task]}),
+            ))
+        };
+        let message = objective(json!({"title": "A"}));
+        assert!(
+            message.contains("`tasks[0]`") && message.contains("missing field `key`"),
+            "{message}"
+        );
+        let message = objective(json!({"key": "a", "title": "A", "max_retries": -1}));
+        assert!(message.contains("`tasks[0].max_retries`"), "{message}");
+        let message = objective(json!({"key": "a", "title": "A", "depends_on": "x"}));
+        assert!(message.contains("`tasks[0].depends_on`"), "{message}");
+        let message = objective(json!({"key": "a", "title": "A", "agent": "x"}));
+        assert!(message.contains("unknown field `agent`"), "{message}");
+        let message = objective(json!({"key": "a", "title": "A", "assigned_agent_id": ""}));
+        assert!(
+            message.contains("`tasks[0].assigned_agent_id`"),
+            "{message}"
+        );
+        assert!(message.contains("1 to 128 characters"), "{message}");
+
+        let message = failure_message(parse::<CreateObjectiveArguments>(
+            "create_objective",
+            json!({"project_id": "p", "title": "t"}),
+        ));
+        assert!(message.contains("missing field `tasks`"), "{message}");
+        let message = failure_message(parse::<CreateObjectiveArguments>(
+            "create_objective",
+            json!({"project_id": "p".repeat(500), "title": "t", "tasks": []}),
+        ));
+        assert!(message.contains("`project_id`"), "{message}");
+    }
+
+    #[test]
+    fn a_task_id_is_validated_like_any_id() {
+        let ok: TaskArguments = parse("get_task_status", json!({"task_id": "t"}))
+            .ok()
+            .unwrap();
+        assert_eq!(ok.task_id.0, "t");
+        let message = failure_message(parse::<TaskArguments>("cancel_task", json!({})));
+        assert_eq!(
+            message,
+            "Invalid arguments for `cancel_task`: missing field `task_id`"
+        );
+        let message = failure_message(parse::<TaskArguments>(
+            "cancel_task",
+            json!({"task_id": "t".repeat(MAX_ID_CHARS + 1)}),
+        ));
+        assert!(
+            message.contains("`task_id`") && message.contains("1 to 128"),
+            "{message}"
+        );
+        let message = failure_message(parse::<TaskArguments>(
+            "get_task_status",
+            json!({"task_id": "t", "objective_id": "o"}),
+        ));
+        assert!(
+            message.contains("unknown field `objective_id`"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn a_result_carries_the_same_object_as_text() {
         let structured = json!({"agent_id": "a", "delivered": true});
 
@@ -735,5 +1244,90 @@ mod tests {
             r#"{"agent_id":"a","delivered":true}"#
         );
         assert_eq!(result(structured, true)["isError"], true);
+    }
+}
+
+/// `docs/reference.md` must describe every tool of the catalog. It is checked
+/// here, where `catalog()` is visible, so a tool or a parameter added to the
+/// code cannot be left out of the page.
+#[cfg(test)]
+mod reference_docs {
+    use super::*;
+
+    const REFERENCE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/reference.md"
+    ));
+
+    /// The text under the heading `### <tool>`, up to the next heading of level
+    /// 1 to 3 (a `#` line inside a code fence is not a heading).
+    fn section<'a>(document: &'a str, tool: &str) -> Option<&'a str> {
+        let heading = format!("### {tool}");
+        let mut in_fence = false;
+        let mut offset = 0;
+        let mut start = None;
+        for line in document.split_inclusive('\n') {
+            let text = line.trim_end();
+            if text.starts_with("```") {
+                in_fence = !in_fence;
+            }
+            let is_heading = !in_fence
+                && (text.starts_with("# ") || text.starts_with("## ") || text.starts_with("### "));
+            match start {
+                None if text == heading => start = Some(offset + line.len()),
+                Some(begin) if is_heading => return Some(&document[begin..offset]),
+                _ => {}
+            }
+            offset += line.len();
+        }
+        start.map(|begin| &document[begin..])
+    }
+
+    /// Every property name of `schema`, nested ones included: the properties
+    /// of objects, of the items of arrays and of `additionalProperties`.
+    fn property_names(schema: &Value, names: &mut Vec<String>) {
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, property) in properties {
+                names.push(name.clone());
+                property_names(property, names);
+            }
+        }
+        for nested in ["items", "additionalProperties"] {
+            if let Some(nested) = schema.get(nested).filter(|value| value.is_object()) {
+                property_names(nested, names);
+            }
+        }
+    }
+
+    #[test]
+    fn the_reference_documents_every_tool_and_every_parameter() {
+        let mut missing = Vec::new();
+        for tool in catalog().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let Some(section) = section(REFERENCE, name) else {
+                missing.push(format!("{name}: no `### {name}` heading"));
+                continue;
+            };
+            // A parameter has a table row, `| `name` | ...`, before the
+            // `**Returns**` line: a mention in a sentence, or a result field of
+            // the same name (`agent_id`, `title`...), must not hide a
+            // parameter that is missing.
+            let parameters = section.split("\n**Returns").next().unwrap_or(section);
+            let mut properties = Vec::new();
+            property_names(&tool["inputSchema"], &mut properties);
+            for property in properties {
+                let row = format!("| `{property}` |");
+                if !parameters.lines().any(|line| line.starts_with(&row)) {
+                    missing.push(format!(
+                        "{name}: no table row for the parameter `{property}`"
+                    ));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "docs/reference.md is out of date, add:\n{}",
+            missing.join("\n")
+        );
     }
 }

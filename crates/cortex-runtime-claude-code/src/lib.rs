@@ -23,7 +23,15 @@
 //!   once by a `control_response` with the same `request_id`; the running turn
 //!   then ends with an aborted `result` and the session takes the next input
 //!   (an interrupt while idle is answered and does nothing);
-//! - stop: closing stdin makes it exit with code 0.
+//! - stop: closing stdin makes it exit with code 0;
+//! - skills (ADR 0014): the Agent's active skills are an index appended to the
+//!   system prompt, `--append-system-prompt <index>`, in both modes: one line
+//!   per skill with the path of its content, which the agent reads when the
+//!   work matches. The CLI refuses to read outside the Project root without
+//!   approval (verified against 2.1.296: denied under `--permission-prompts
+//!   none`), so each skill's folder is also an `--add-dir`: that makes it
+//!   readable, and editing it still needs the approval the session cannot
+//!   give. No tool is allowed and no permission flag is added for a skill.
 //!
 //! Terminal mode (ADR 0006), the same executable in a pseudoconsole:
 //! `claude [--model <model>]` without `-p`, in the Project root, which is the
@@ -53,6 +61,7 @@ use cortex_domain::runtime::{
     RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
     RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
 };
+use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal::TerminalSize;
 use serde_json::{Value, json};
 
@@ -166,6 +175,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             interrupt: true,
             streaming: true,
             turn_completion: true,
+            skills: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -177,11 +187,12 @@ impl AgentRuntime for ClaudeCodeRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         let terminal = request.interaction == InteractionMode::Terminal;
-        let args = if terminal {
+        let mut args = if terminal {
             model_arguments(&request.config, correlation_id)?
         } else {
             arguments(&request.config, correlation_id)?
         };
+        args.extend(skill_arguments(&request.skills));
         let executable = self.resolve_executable(correlation_id)?;
         let protocol = Arc::new(Protocol::new(events, Arc::clone(&self.cli_version)));
         let process = self.processes.spawn(
@@ -273,6 +284,24 @@ fn model_arguments(
         args.extend(["--model".to_owned(), value.trim().to_owned()]);
     }
     Ok(args)
+}
+
+/// The index of the Agent's active skills, appended to the system prompt, and
+/// the folder of each, which the agent must be able to read; nothing without
+/// skills.
+fn skill_arguments(skills: &[SkillRef]) -> Vec<String> {
+    let Some(index) = skill_index(skills) else {
+        return Vec::new();
+    };
+    let mut args = vec!["--append-system-prompt".to_owned(), index];
+    // One skill per folder, so no folder repeats.
+    for folder in skills
+        .iter()
+        .filter_map(|skill| skill.content_path.parent())
+    {
+        args.extend(["--add-dir".to_owned(), folder.display().to_string()]);
+    }
+    args
 }
 
 /// The first `claude.exe` in a `PATH` value.

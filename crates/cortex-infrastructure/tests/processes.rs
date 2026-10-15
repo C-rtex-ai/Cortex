@@ -40,6 +40,8 @@ use windows_sys::Win32::System::Threading::{
 
 const GRACE: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(20);
+/// What a stop with a short grace may take, however much the process prints.
+const STOP_BOUND: Duration = Duration::from_secs(8);
 
 struct NoLog;
 
@@ -1124,6 +1126,61 @@ fn stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_
         }
         assert!(fixture.records().is_empty());
         assert!(fixture.processes.processes().is_empty());
+    }
+}
+
+/// A terminal that floods its output, stopped with a short grace or none: the
+/// stop returns, the tree is gone, and the exit is reported once, after the
+/// last byte.
+#[test]
+fn stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte() {
+    for grace in [Duration::from_millis(300), Duration::ZERO] {
+        let fixture = Fixture::new();
+        let (handle, recorder, exits) = fixture.spawn_in_console(
+            "cmd.exe",
+            &["/d", "/c", "for /l %i in (1,1,1000000) do @echo %i"],
+            size(80, 24),
+        );
+        let shell = fixture.started_pid();
+        wait_for_text(&recorder, "the flood", |text| text.len() >= 16 * 1024);
+        assert!(
+            is_alive(shell),
+            "the flood is still going when it is stopped"
+        );
+
+        let started = Instant::now();
+        let exit = handle.stop(grace, &cid()).unwrap();
+        let took = started.elapsed();
+
+        assert!(took < STOP_BOUND, "{grace:?}: the stop took {took:?}");
+        if grace.is_zero() {
+            assert_eq!(exit.state, ProcessState::Killed, "no time to ask nicely");
+        } else {
+            assert!(
+                matches!(exit.state, ProcessState::Exited | ProcessState::Killed),
+                "{exit:?}"
+            );
+        }
+        assert!(!is_alive(shell));
+        assert!(fixture.records().is_empty());
+        assert!(fixture.processes.processes().is_empty());
+        assert_eq!(
+            exits.try_recv().unwrap(),
+            exit,
+            "reported before stop returns"
+        );
+        assert!(exits.try_recv().is_err(), "the exit is reported once");
+        let ended = if exit.state == ProcessState::Killed {
+            "process.killed"
+        } else {
+            "process.exited"
+        };
+        assert_eq!(fixture.event_types(), ["process.started", ended]);
+        assert!(
+            !recorder.late_bytes.load(Ordering::SeqCst),
+            "nothing follows the exit"
+        );
+        assert_eq!(handle.stop(GRACE, &cid()).unwrap(), exit, "idempotent");
     }
 }
 

@@ -1,6 +1,7 @@
-//! The HTTP/1.1 subset the MCP endpoint needs, over `std::net` (ADR 0008): one
-//! request per connection, a body only by `Content-Length`, and every response
-//! with `Content-Length` and `Connection: close`. Nothing here panics on
+//! The HTTP/1.1 subset the MCP endpoint and its OAuth routes need, over
+//! `std::net` (ADR 0008, ADR 0010): one request per connection, a body only by
+//! `Content-Length`, and every response with `Content-Length` and
+//! `Connection: close`. Nothing here panics on
 //! arbitrary bytes: whatever a peer sends is either a request head or a
 //! refusal.
 
@@ -211,7 +212,7 @@ fn read_some(stream: &mut TcpStream, buffer: &mut [u8], wait: Wait<'_>) -> io::R
 #[derive(Debug)]
 pub(crate) struct Response {
     pub(crate) status: u16,
-    headers: Vec<(&'static str, &'static str)>,
+    headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
 }
 
@@ -219,9 +220,39 @@ impl Response {
     pub(crate) fn json(status: u16, body: &Value) -> Self {
         Self {
             status,
-            headers: vec![("Content-Type", "application/json")],
+            headers: vec![("Content-Type", "application/json".to_owned())],
             body: body.to_string().into_bytes(),
         }
+    }
+
+    /// A page of the OAuth routes (ADR 0010): it runs no script, loads nothing,
+    /// cannot be framed and sends no referrer, and it is never cached, because
+    /// it shows a code.
+    pub(crate) fn html(status: u16, page: String) -> Self {
+        Self {
+            status,
+            headers: vec![
+                ("Content-Type", "text/html; charset=utf-8".to_owned()),
+                (
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'unsafe-inline'".to_owned(),
+                ),
+                ("X-Frame-Options", "DENY".to_owned()),
+                ("Referrer-Policy", "no-referrer".to_owned()),
+                ("X-Content-Type-Options", "nosniff".to_owned()),
+                ("Cache-Control", "no-store".to_owned()),
+            ],
+            body: page.into_bytes(),
+        }
+    }
+
+    /// `302 Found` to `location`, which carries a code or leads to a page that
+    /// does: no referrer, no cache.
+    pub(crate) fn redirect(location: &str) -> Self {
+        Self::empty(302)
+            .with_header("Location", location)
+            .with_header("Referrer-Policy", "no-referrer")
+            .with_header("Cache-Control", "no-store")
     }
 
     pub(crate) fn empty(status: u16) -> Self {
@@ -232,7 +263,11 @@ impl Response {
         }
     }
 
-    pub(crate) fn with_header(mut self, name: &'static str, value: &'static str) -> Self {
+    /// Adds a header. A value cannot end its line early: a CR or LF in it,
+    /// which would start another header or the body, is dropped.
+    pub(crate) fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        let mut value = value.into();
+        value.retain(|character| character != '\r' && character != '\n');
         self.headers.push((name, value));
         self
     }
@@ -242,7 +277,12 @@ impl Response {
         self.headers
             .iter()
             .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
-            .map(|(_, value)| *value)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body_text(&self) -> &str {
+        std::str::from_utf8(&self.body).expect("the body is text")
     }
 
     fn to_bytes(&self) -> Vec<u8> {
@@ -266,7 +306,9 @@ impl Response {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -276,6 +318,7 @@ fn reason(status: u16) -> &'static str {
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Error",
     }

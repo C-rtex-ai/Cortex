@@ -1,0 +1,264 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.notice {
+  padding: 12px 16px 0;
+}
+
+.section {
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sectionCount {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+
+.sectionNotice {
+  margin-bottom: 12px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--text-disabled);
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+}
+
+.value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.hint,
+.empty {
+  margin: 0;
+  color: var(--text-disabled);
+}
+
+.hint {
+  margin-top: 8px;
+}
+
+.requests {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.requestInfo {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.clientName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.requestInfo .clientName {
+  font-size: 13px;
+}
+
+.meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.host {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.requestActions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.timing {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 12px;
+}
+
+.timeLeft {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.warning {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.codeForm {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.codeLabel {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.codeRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.codeInput {
+  width: 120px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  outline: none;
+}
+
+.codeInput::placeholder {
+  color: var(--text-disabled);
+}
+
+.codeInput:focus {
+  border-color: var(--primary-hover);
+}
+
+.codeInput[aria-invalid="true"] {
+  border-color: var(--failure);
+}
+
+.codeError {
+  margin: 0;
+  font-size: 11px;
+  color: var(--failure);
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+}
+
+/* 806px: the columns below plus their gaps. */
+.row {
+  display: grid;
+  /* The last column fits the confirmation (question, Cancel, Confirm revoke) so
+     the columns stay aligned and the table never scrolls sideways. */
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 140px 280px;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.head {
+  height: 26px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-disabled);
+}
+
+.data {
+  min-height: 32px;
+  border-bottom: 1px solid var(--surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.data .host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirmText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.danger {
+  color: var(--failure);
+  border-color: color-mix(in srgb, var(--failure) 45%, var(--border));
+}
+
+.danger:hover:not(:disabled) {
+  color: var(--failure);
+}
+
+.danger:disabled {
+  color: var(--text-disabled);
+  border-color: var(--border);
+}

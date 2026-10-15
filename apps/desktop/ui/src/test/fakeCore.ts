@@ -1,19 +1,33 @@
 import type { CortexClient } from "../api/client";
 import type {
   AgentDto,
+  AgentSkillsDto,
   AgentState,
+  ConnectedClientDto,
   CoreStatusDto,
   CortexEventDto,
+  AttemptDto,
   CreateAgentRequest,
+  CreateObjectiveRequest,
   CreateProjectRequest,
+  EffectiveSkillDto,
   ErrorDto,
+  InvalidSkillDto,
+  ObjectiveDto,
+  ObjectiveStatus,
   OutputLineDto,
   OutputSliceDto,
+  PendingAuthorizationDto,
   ProcessDto,
   ProjectDto,
   RuntimeDto,
+  SkillConflictDto,
+  SkillDto,
+  SkillsDto,
+  TaskDto,
   TerminalInfoDto,
   TerminalSliceDto,
+  UpdateAgentRequest,
 } from "../api/types";
 
 let clock = 0;
@@ -60,6 +74,86 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     created_at: stamp,
     updated_at: stamp,
     last_failure: null,
+    current_execution_id: null,
+    ...overrides,
+  };
+}
+
+let taskCounter = 0;
+/** A Task the dispatcher has not handed to any Agent yet. */
+export function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
+  taskCounter += 1;
+  return {
+    task_id: `task-${taskCounter}`,
+    objective_id: "objective-1",
+    title: `Task ${taskCounter}`,
+    description: `Do task ${taskCounter}`,
+    type: "implementation",
+    status: "READY",
+    priority: "normal",
+    dependencies: [],
+    requirements: [],
+    assigned_agent_id: null,
+    max_retries: 1,
+    attempts: [],
+    result: null,
+    waiting: null,
+    cause: null,
+    not_before: null,
+    created_at: tick(),
+    started_at: null,
+    finished_at: null,
+    ...overrides,
+  };
+}
+
+/** One attempt of a Task: it runs (`outcome: null`) unless the override says how it ended. */
+export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}): AttemptDto {
+  return {
+    execution_id: `execution-${taskCounter}-${agentId.slice(-4)}`,
+    attempt_number: 1,
+    agent_id: agentId,
+    runtime_id: "claude-code",
+    session_id: "session-1",
+    process_refs: [],
+    started_at: tick(),
+    finished_at: null,
+    outcome: null,
+    cause: null,
+    failure_class: null,
+    ...overrides,
+  };
+}
+
+/** What a cancellation leaves on a Task. */
+const CANCELLED: Partial<TaskDto> = {
+  status: "CANCELLED",
+  waiting: null,
+  cause: { code: "task.cancelled", message: "Cancelled by the user" },
+};
+
+/** The Objective's status as the Core derives it from its Tasks. */
+export function objectiveStatus(tasks: TaskDto[]): ObjectiveStatus {
+  if (tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING")) {
+    return "RUNNING";
+  }
+  if (tasks.some((task) => task.status === "FAILED")) return "FAILED";
+  return tasks.some((task) => task.status === "CANCELLED") ? "CANCELLED" : "COMPLETED";
+}
+
+let objectiveCounter = 0;
+/** An Objective whose Tasks carry its id; its status follows them. */
+export function makeObjective(tasks: Partial<TaskDto>[], overrides: Partial<ObjectiveDto> = {}): ObjectiveDto {
+  objectiveCounter += 1;
+  const objective_id = overrides.objective_id ?? `objective-${objectiveCounter}`;
+  const made = tasks.map((task) => makeTask({ ...task, objective_id }));
+  return {
+    objective_id,
+    project_id: "project-1",
+    title: `Objective ${objectiveCounter}`,
+    status: objectiveStatus(made),
+    created_at: tick(),
+    tasks: made,
     ...overrides,
   };
 }
@@ -78,6 +172,69 @@ export function makeProcess(agentId: string, overrides: Partial<ProcessDto> = {}
     state: "RUNNING",
     started_at: tick(),
     memory_bytes: null,
+    ...overrides,
+  };
+}
+
+let pendingCounter = 0;
+/** The code the browser page shows for any request without one of its own in `FakeCore.browserCodes`. */
+export const BROWSER_CODE = "K7MP-4XQ2";
+
+/** An authorization request that has five minutes left; the secret id grows with each one made. It has no code: the window never gets it. */
+export function makePending(overrides: Partial<PendingAuthorizationDto> = {}): PendingAuthorizationDto {
+  pendingCounter += 1;
+  return {
+    request_id: `request-secret-${pendingCounter}`,
+    client_id: `client-${pendingCounter}`,
+    client_name: "ChatGPT",
+    redirect_host: "chatgpt.com",
+    requested_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
+let connectedCounter = 0;
+export function makeConnectedClient(overrides: Partial<ConnectedClientDto> = {}): ConnectedClientDto {
+  connectedCounter += 1;
+  return {
+    client_id: `connected-${connectedCounter}`,
+    client_name: "ChatGPT",
+    redirect_hosts: ["chatgpt.com"],
+    authorized_at: tick(),
+    ...overrides,
+  };
+}
+
+let skillCounter = 0;
+/** A valid global skill the user has not enabled; the id follows the folder name, which grows with each one made. */
+export function makeSkill(overrides: Partial<SkillDto> = {}): SkillDto {
+  skillCounter += 1;
+  return {
+    skill_id: `global/skill-${skillCounter}`,
+    fingerprint: `fp-${skillCounter}`,
+    name: `skill-${skillCounter}`,
+    version: "1.0.0",
+    description: "Guidance for the agent",
+    scope: { kind: "global", target: null },
+    origin: { kind: "global", project_id: null },
+    runtimes: [],
+    content_path: `C:/skills/skill-${skillCounter}/SKILL.md`,
+    state: "disabled",
+    approved_version: null,
+    ...overrides,
+  };
+}
+
+/** One line of an Agent's effective set. */
+export function makeEffectiveSkill(skill: SkillDto, overrides: Partial<EffectiveSkillDto> = {}): EffectiveSkillDto {
+  return {
+    skill_id: skill.skill_id,
+    name: skill.name,
+    version: skill.version,
+    scope: skill.scope,
+    status: "delivered",
+    related_skill_ids: [],
     ...overrides,
   };
 }
@@ -109,6 +266,7 @@ export class FakeCore implements CortexClient {
     startup_error: null,
     data_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex",
     data_dir_display: "~\\AppData\\Local\\Cortex",
+    mcp: null,
   };
   projects: ProjectDto[] = [];
   /** What the Core lists; the default runtime with the name and hint its adapter declares. */
@@ -123,6 +281,19 @@ export class FakeCore implements CortexClient {
   ];
   agents: AgentDto[] = [];
   processes: ProcessDto[] = [];
+  /** The Objectives with their Tasks, oldest first; `updateTask` moves one the way the dispatcher would. */
+  objectives: ObjectiveDto[] = [];
+  /** The remote MCP authorization requests waiting for the user, and the clients already approved. */
+  pending: PendingAuthorizationDto[] = [];
+  /** The code each pending request shows on its browser page, by `request_id`; `BROWSER_CODE` when absent. */
+  browserCodes = new Map<string, string>();
+  mcpClients: ConnectedClientDto[] = [];
+  /** What the Core finds in the skill folders; `setSkillEnabled` moves the state of a valid one. */
+  skills: SkillDto[] = [];
+  invalidSkills: InvalidSkillDto[] = [];
+  skillConflicts: SkillConflictDto[] = [];
+  /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
+  effectiveSkills = new Map<string, AgentSkillsDto>();
   output = new Map<string, OutputLineDto[]>();
   calls: { method: string; args: unknown[] }[] = [];
   /** The latest terminal session of each Agent, by Agent id. */
@@ -134,6 +305,7 @@ export class FakeCore implements CortexClient {
   private nextTerminal = 1;
   private listeners = new Set<(event: CortexEventDto) => void>();
   private nextProject = 1;
+  private nextObjective = 1;
 
   constructor(seed: { projects?: ProjectDto[]; agents?: AgentDto[] } = {}) {
     this.projects = seed.projects ?? [makeProject()];
@@ -222,6 +394,29 @@ export class FakeCore implements CortexClient {
     return { ...agent };
   }
 
+  /** Like the Core: refused while the Agent may have a live session, and for a terminal on a runtime without one. */
+  async updateAgentConfig(agentId: string, request: UpdateAgentRequest) {
+    this.record("updateAgentConfig", agentId, request);
+    const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
+    const current = this.agents[index];
+    if (!current) throw errorDto("agent.not_found", `No agent ${agentId}`);
+    if (request.interaction === "terminal") {
+      const runtime = this.runtimes.find((candidate) => candidate.runtime_id === current.runtime_id);
+      if (!runtime?.capabilities.includes("interactive_terminal")) {
+        throw errorDto("runtime.capability_missing", `Runtime "${current.runtime_id}" has no interactive terminal`, {
+          remediation: "Use the structured interaction mode.",
+        });
+      }
+    }
+    if (["STARTING", "READY", "BUSY", "STOPPING"].includes(current.state)) {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state}`, {
+        remediation: "Stop the agent first.",
+      });
+    }
+    this.agents[index] = { ...current, interaction: request.interaction, updated_at: tick() };
+    return this.snapshot(agentId);
+  }
+
   async startAgent(agentId: string) {
     this.record("startAgent", agentId);
     this.transition(agentId, "STARTING");
@@ -256,6 +451,178 @@ export class FakeCore implements CortexClient {
   async listProcesses() {
     this.record("listProcesses");
     return this.processes.map((process) => ({ ...process, owner: { ...process.owner } }));
+  }
+
+  async listObjectives() {
+    this.record("listObjectives");
+    return structuredClone(this.objectives);
+  }
+
+  /** Like the Core: the Tasks come back `CREATED` and the Core announces each one. */
+  async createObjective(request: CreateObjectiveRequest) {
+    this.record("createObjective", request);
+    const objective_id = `objective-new-${this.nextObjective++}`;
+    const tasks = request.tasks.map((task) =>
+      makeTask({
+        objective_id,
+        title: task.title,
+        description: task.description,
+        status: "CREATED",
+        assigned_agent_id: task.assigned_agent_id ?? null,
+      }),
+    );
+    const objective: ObjectiveDto = {
+      objective_id,
+      project_id: request.project_id,
+      title: request.title,
+      status: "RUNNING",
+      created_at: tick(),
+      tasks,
+    };
+    this.objectives.push(objective);
+    for (const task of tasks) this.emit("task.created", { task_id: task.task_id, objective_id });
+    return structuredClone(objective);
+  }
+
+  /** Cancels the Task (not one that completed or failed, as in the Core) and announces it. */
+  async cancelTask(taskId: string) {
+    this.record("cancelTask", taskId);
+    const task = this.findTask(taskId);
+    if (task.status === "COMPLETED" || task.status === "FAILED") {
+      throw errorDto("task.state_conflict", `The task already ${task.status === "FAILED" ? "failed" : "completed"}`, {
+        remediation: "Nothing to cancel.",
+      });
+    }
+    if (task.status !== "CANCELLED") this.updateTask(taskId, CANCELLED);
+    return structuredClone(this.findTask(taskId));
+  }
+
+  /** Cancels every Task of the Objective that has not ended. */
+  async cancelObjective(objectiveId: string) {
+    this.record("cancelObjective", objectiveId);
+    const objective = this.objectives.find((candidate) => candidate.objective_id === objectiveId);
+    if (!objective) throw errorDto("objective.not_found", `No objective ${objectiveId}`);
+    for (const task of objective.tasks) {
+      if (task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING") {
+        this.updateTask(task.task_id, CANCELLED);
+      }
+    }
+    return structuredClone(objective);
+  }
+
+  /** Moves a Task in the Core and announces it (`task.started` for RUNNING, else `task.<status>`); the Objective's status follows. */
+  updateTask(taskId: string, patch: Partial<TaskDto>) {
+    const task = this.findTask(taskId);
+    Object.assign(task, patch);
+    const objective = this.objectives.find((candidate) => candidate.objective_id === task.objective_id)!;
+    objective.status = objectiveStatus(objective.tasks);
+    const event = task.status === "RUNNING" ? "task.started" : `task.${task.status.toLowerCase()}`;
+    this.emit(event, { task_id: task.task_id, objective_id: task.objective_id });
+  }
+
+  private findTask(taskId: string): TaskDto {
+    for (const objective of this.objectives) {
+      const task = objective.tasks.find((candidate) => candidate.task_id === taskId);
+      if (task) return task;
+    }
+    throw errorDto("task.not_found", `No task ${taskId}`);
+  }
+
+  /** A remote client asks to connect: the request is listed and the Core announces it. */
+  announceAuthorization(request: PendingAuthorizationDto = makePending()): PendingAuthorizationDto {
+    this.pending.push(request);
+    this.emit("mcp.authorization_requested", { client_id: request.client_id });
+    return request;
+  }
+
+  async listPendingAuthorizations() {
+    this.record("listPendingAuthorizations");
+    return this.pending.map((request) => ({ ...request }));
+  }
+
+  /**
+   * Like the Core: a decided request leaves the list, and approving it (with the code of its browser page, compared
+   * ignoring case, spaces and hyphens) connects its client. A wrong code changes nothing.
+   */
+  async decideAuthorization(requestId: string, approve: boolean, userCode?: string) {
+    this.record("decideAuthorization", requestId, approve, userCode);
+    const index = this.pending.findIndex((request) => request.request_id === requestId);
+    if (index < 0) {
+      throw errorDto("oauth.request_not_found", "The authorization request expired, was decided already or does not exist", {
+        remediation: "Ask the client to start the authorization again.",
+      });
+    }
+    if (approve) {
+      const normalize = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
+      if (normalize(userCode ?? "") !== normalize(this.browserCodes.get(requestId) ?? BROWSER_CODE)) {
+        throw errorDto("oauth.code_mismatch", "The code does not match this request", {
+          remediation: "Type the code shown on the browser page where you started the connection.",
+        });
+      }
+    }
+    const [request] = this.pending.splice(index, 1);
+    if (approve) {
+      this.mcpClients.push(
+        makeConnectedClient({
+          client_id: request.client_id,
+          client_name: request.client_name,
+          redirect_hosts: [request.redirect_host],
+        }),
+      );
+    }
+    this.emit("mcp.authorization_decided", { request_id: requestId, client_id: request.client_id, approved: approve });
+  }
+
+  async listMcpClients() {
+    this.record("listMcpClients");
+    return this.mcpClients.map((client) => ({ ...client, redirect_hosts: [...client.redirect_hosts] }));
+  }
+
+  async revokeMcpClient(clientId: string) {
+    this.record("revokeMcpClient", clientId);
+    const index = this.mcpClients.findIndex((client) => client.client_id === clientId);
+    if (index < 0) {
+      throw errorDto("oauth.client_not_found", "There is no connected client with that id", {
+        remediation: "Refresh the list of clients.",
+      });
+    }
+    this.mcpClients.splice(index, 1);
+    this.emit("mcp.client_revoked", { client_id: clientId });
+  }
+
+  /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */
+  async listSkills(agentId: string | null): Promise<SkillsDto> {
+    this.record("listSkills", agentId);
+    if (agentId !== null) this.snapshot(agentId);
+    return structuredClone({
+      skills: this.skills,
+      invalid: this.invalidSkills,
+      conflicts: this.skillConflicts,
+      effective:
+        agentId === null
+          ? null
+          : (this.effectiveSkills.get(agentId) ?? { agent_id: agentId, runtime_takes_skills: true, skills: [] }),
+    });
+  }
+
+  /**
+   * Like the Core: a skill that is not valid or not there is refused, and so is enabling with a fingerprint other than
+   * the one listed; enabling also settles a `changed` one.
+   */
+  async setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string) {
+    this.record("setSkillEnabled", skillId, enabled);
+    const skill = this.skills.find((candidate) => candidate.skill_id === skillId);
+    if (!skill) {
+      if (this.invalidSkills.some((invalid) => invalid.skill_id === skillId)) {
+        throw errorDto("skill.invalid_manifest", `The skill ${skillId} is not valid`);
+      }
+      throw errorDto("skill.not_found", `No skill ${skillId}`);
+    }
+    if (enabled && fingerprint !== skill.fingerprint) {
+      throw errorDto("skill.changed_since_listed", `Skill ${skillId} changed on disk since it was listed`);
+    }
+    skill.state = enabled ? "enabled" : "disabled";
+    skill.approved_version = null;
   }
 
   async sendToAgent(agentId: string, input: string) {

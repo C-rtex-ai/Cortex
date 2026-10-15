@@ -10,13 +10,15 @@ const CARD_POLL_MS = 1000;
 
 /**
  * The tail of an Agent's structured output on the card front. It is read-only:
- * the prompt and its cursor are decoration of the terminal the PTY session
- * (S5.1) will bring, and input stays in the console. Lines are rendered as text.
+ * input stays in the console. The prompt and its cursor mark a live Agent and
+ * are drawn only while it is `STARTING`, `READY` or `BUSY`; the interactive
+ * terminal is `TerminalView` (ADR 0006). Lines are rendered as text.
  */
 export function MiniTerminal({ agent }: { agent: AgentDto }) {
   const { state } = useAgents();
   useAgentOutput(agent, { intervalMs: CARD_POLL_MS, readWhenIdle: false });
   const lines = (state.output[agent.agent_id]?.lines ?? []).slice(-VISIBLE_LINES);
+  const live = agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY";
 
   return (
     <div className={styles.terminal} role="log" aria-live="off" aria-label={`${agent.display_name} output`}>
@@ -26,10 +28,12 @@ export function MiniTerminal({ agent }: { agent: AgentDto }) {
           <span className={styles.text}>{line.text}</span>
         </div>
       ))}
-      <div className={styles.prompt} aria-hidden="true">
-        <span>$</span>
-        <span className={styles.cursor} />
-      </div>
+      {live ? (
+        <div className={styles.prompt} aria-hidden="true">
+          <span>$</span>
+          <span className={styles.cursor} />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cortex_application::{ApiDependencies, CortexApi, McpAccess};
+use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::CorrelationId;
@@ -28,10 +28,14 @@ use cortex_infrastructure::filesystem::LocalFilesystem;
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::logger::FileLogger;
+use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::processes::LocalProcesses;
-use cortex_infrastructure::repositories::{FileAgentRepository, FileProjectRepository};
+use cortex_infrastructure::repositories::{
+    FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSkillApprovals,
+};
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
+use cortex_infrastructure::skills::FileSkillSource;
 use cortex_infrastructure::storage::FileStorage;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
@@ -153,6 +157,9 @@ pub fn start_with(
         Some((listener, access)) => (Some(listener), Some(access)),
         None => (None, None),
     };
+    let mcp_public_url = mcp_access
+        .as_ref()
+        .and_then(|access| access.public_url.clone());
 
     let events: Arc<dyn EventBusPort> = Arc::new(InMemoryEventBus::new(log.clone()));
     let agents = Arc::new(AgentManager::new(
@@ -202,6 +209,13 @@ pub fn start_with(
         ids: ids.clone(),
         clock,
         filesystem,
+        oauth: Arc::new(FileOAuthStore::new(Arc::clone(&storage))),
+        objectives: Arc::new(FileObjectiveRepository::new(storage.clone())),
+        orchestration: OrchestrationConfig {
+            max_parallel_tasks: loaded.config.orchestrator.max_parallel_tasks as usize,
+        },
+        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
+        skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
         projects: Arc::new(FileProjectRepository::new(storage)),
         agents,
         sessions,
@@ -219,7 +233,7 @@ pub fn start_with(
     // The Core is READY: it can answer what the clients ask.
     let mcp = mcp_listener.and_then(|listener| {
         let port = listener.port();
-        match McpServer::start(listener, Arc::clone(&api)) {
+        match McpServer::start(listener, Arc::clone(&api), mcp_public_url.clone()) {
             Ok(server) => {
                 log.log(
                     LogRecord::new(LogLevel::Info, MODULE, "mcp.started", &correlation_id)
@@ -302,6 +316,7 @@ fn prepare_mcp(
     let access = McpAccess {
         endpoint: listener.endpoint(),
         user_credential,
+        public_url: config.public_url.clone(),
     };
     Some((listener, access))
 }
@@ -353,6 +368,12 @@ impl RunningCore {
     /// when the MCP server is off or did not start.
     pub fn mcp_endpoint(&self) -> Option<&str> {
         self.mcp.as_ref().map(McpServer::endpoint)
+    }
+
+    /// The public HTTPS origin of the MCP server (`mcp.public_url`, ADR 0010),
+    /// or `None` when it is reachable only locally or not running.
+    pub fn mcp_public_url(&self) -> Option<&str> {
+        self.mcp.as_ref().and_then(McpServer::public_url)
     }
 
     /// Drains and stops the Core, then releases the data directory. The MCP

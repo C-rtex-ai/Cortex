@@ -224,15 +224,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::thread;
+    use std::time::Instant;
 
     use cortex_domain::agent::{AgentConfig, AgentDraft};
     use cortex_domain::ids::{ProjectId, RuntimeId};
     use cortex_domain::name::DisplayName;
-    use cortex_domain::testing::{FakeRuntime, FakeRuntimeSession, FakeStart, SequentialIds};
+    use cortex_domain::runtime::RuntimeCapabilities;
+    use cortex_domain::testing::{
+        FakeRuntime, FakeRuntimeRegistry, FakeRuntimeSession, FakeStart, SequentialIds,
+    };
 
     use super::*;
     use crate::fixture::{Fixture, RUNTIME, TERMINAL_RUNTIME};
-    use crate::{CreateAgentRequest, UpdateAgentRequest};
+    use crate::{
+        CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, TaskId,
+        TaskState, TaskView, UpdateAgentRequest,
+    };
 
     fn cid() -> CorrelationId {
         CorrelationId::generate(&SequentialIds::new("test"))
@@ -787,5 +794,195 @@ mod tests {
             "recovery.cortex_restart"
         );
         assert_eq!(recovered.interaction(), InteractionMode::Terminal);
+    }
+
+    #[test]
+    fn terminal_bytes_publish_no_event() {
+        let (fixture, agent, session) = ready_terminal();
+        let id = agent.agent_id();
+        let published = fixture.bus.published().len();
+
+        // More than the buffer holds, so the overflow is covered too.
+        let chunk = vec![b'z'; 32 * 1024];
+        for _ in 0..40 {
+            fake_session(&fixture, 0).emit_terminal(&chunk);
+        }
+        fixture.api.write_terminal(id, &session, "typed\r").unwrap();
+        let slice = read_all(&fixture, &agent, &session);
+
+        assert!(
+            !slice.data.is_empty() && slice.dropped > 0,
+            "the bytes flowed"
+        );
+        let events = fixture.bus.published();
+        let types: Vec<_> = events[published..]
+            .iter()
+            .map(|event| event.event_type)
+            .collect();
+        assert!(types.is_empty(), "terminal bytes are not events: {types:?}");
+    }
+
+    /// The tests below use the capabilities the Claude Code adapter declares:
+    /// the terminal and the structured mode on one runtime, so only the
+    /// Agent's mode can keep it out of the Tasks, the input and the interrupt.
+    const CLAUDE_LIKE: &str = "claude-like-runtime";
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    fn claude_like() -> Fixture {
+        Fixture::with_runtimes(
+            FakeRuntimeRegistry::default().with_runtime(FakeRuntime::declaring(
+                CLAUDE_LIKE,
+                RuntimeCapabilities {
+                    interactive_terminal: true,
+                    interactive_input: true,
+                    interrupt: true,
+                    streaming: true,
+                    turn_completion: true,
+                    ..RuntimeCapabilities::default()
+                },
+            )),
+        )
+    }
+
+    /// A started terminal Agent on the Claude-like runtime.
+    fn claude_terminal(fixture: &Fixture, name: &str) -> Agent {
+        let agent = create(fixture, name, CLAUDE_LIKE, InteractionMode::Terminal).unwrap();
+        fixture.api.start_agent(agent.agent_id()).unwrap()
+    }
+
+    fn claude_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession> {
+        fixture.runtimes.fake(CLAUDE_LIKE).sessions()[index].clone()
+    }
+
+    /// An objective of one task, assigned to `assigned` when given. The Agents
+    /// created before it made the Project.
+    fn one_task(fixture: &Fixture, assigned: Option<&Agent>) -> Result<ObjectiveView, CortexError> {
+        let project = fixture.api.list_projects().unwrap().remove(0);
+        fixture.api.create_objective(CreateObjectiveRequest {
+            project_id: project.project_id().clone(),
+            title: "Ship it".to_owned(),
+            tasks: vec![CreateTaskRequest {
+                key: "a".to_owned(),
+                title: "Task a".to_owned(),
+                description: "Do a.".to_owned(),
+                task_type: None,
+                priority: None,
+                depends_on: Vec::new(),
+                assigned_agent_id: assigned.map(|agent| agent.agent_id().clone()),
+                requirements: Vec::new(),
+                max_retries: None,
+            }],
+        })
+    }
+
+    /// Waits until the Task is `COMPLETED`; the dispatcher runs on its own
+    /// thread.
+    fn wait_completed(fixture: &Fixture, task_id: &TaskId) -> TaskView {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let view = fixture.api.get_task(task_id).unwrap();
+            if view.task.status() == TaskState::Completed {
+                return view;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the task never completed: {view:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks() {
+        let fixture = claude_like();
+        let terminal = claude_terminal(&fixture, "Coder");
+
+        let refused = one_task(&fixture, Some(&terminal)).unwrap_err();
+
+        assert_eq!(refused.code(), "task.agent_not_eligible");
+        assert_eq!(refused.category(), ErrorCategory::User);
+        assert!(refused.message().contains("terminal agent"), "{refused:?}");
+        assert!(refused.remediation().is_some());
+        assert!(fixture.api.list_objectives().unwrap().is_empty());
+        // The same runtime in structured mode is accepted: the mode was the
+        // reason, not the runtime.
+        let structured =
+            create(&fixture, "Worker", CLAUDE_LIKE, InteractionMode::Structured).unwrap();
+        one_task(&fixture, Some(&structured)).unwrap();
+        assert_eq!(fixture.api.list_objectives().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks() {
+        let fixture = claude_like();
+        let terminal = claude_terminal(&fixture, "Coder");
+        let created = one_task(&fixture, None).unwrap();
+        let task_id = created.tasks[0].task.task_id().clone();
+
+        let waiting = fixture.api.get_task(&task_id).unwrap();
+        assert_eq!(waiting.task.status(), TaskState::Ready);
+        assert_eq!(waiting.waiting.unwrap().code, "waiting.no_eligible_agent");
+        assert_eq!(state(&fixture, &terminal), AgentState::Ready);
+
+        // A structured Agent on the very same runtime takes the Task, though
+        // the terminal one came first and is just as READY: the dispatcher did
+        // consider it, and passed.
+        let structured =
+            create(&fixture, "Worker", CLAUDE_LIKE, InteractionMode::Structured).unwrap();
+        fixture.api.start_agent(structured.agent_id()).unwrap();
+        let done = wait_completed(&fixture, &task_id);
+
+        assert_eq!(
+            done.task.attempts()[0].agent_id(),
+            structured.agent_id(),
+            "the Task ran on the structured Agent"
+        );
+        assert_eq!(state(&fixture, &terminal), AgentState::Ready);
+        assert!(claude_session(&fixture, 0).inputs().is_empty());
+        assert!(claude_session(&fixture, 0).terminal_writes().is_empty());
+        assert!(!claude_session(&fixture, 0).turn_running());
+        assert!(
+            !fixture.bus.published().iter().any(|event| {
+                event.event_type == "agent.state_changed"
+                    && event.payload["agent_id"] == terminal.agent_id().as_str()
+                    && event.payload["to"] == AgentState::Busy.as_str()
+            }),
+            "the terminal Agent never became BUSY"
+        );
+    }
+
+    #[test]
+    fn a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both() {
+        let fixture = claude_like();
+        let ready = claude_terminal(&fixture, "Coder");
+        let session = session_of(&fixture, &ready);
+        // Not started: the mode is checked before the state.
+        let created = create(&fixture, "Idle", CLAUDE_LIKE, InteractionMode::Terminal).unwrap();
+
+        for target in [&ready, &created] {
+            for error in [
+                fixture.api.interrupt_agent(target.agent_id()).unwrap_err(),
+                fixture
+                    .api
+                    .send_to_agent(target.agent_id(), "hello")
+                    .unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "runtime.unsupported_in_terminal_mode");
+                assert_eq!(error.category(), ErrorCategory::User);
+                assert_eq!(error.remediation(), Some("Type in the agent terminal."));
+            }
+        }
+
+        let process = claude_session(&fixture, 0);
+        assert!(process.inputs().is_empty());
+        assert!(process.terminal_writes().is_empty());
+        assert!(!process.turn_running());
+        assert_eq!(state(&fixture, &ready), AgentState::Ready);
+        // The terminal is still its interface.
+        fixture
+            .api
+            .write_terminal(ready.agent_id(), &session, "ls\r")
+            .unwrap();
+        assert_eq!(process.terminal_writes(), [b"ls\r"]);
     }
 }

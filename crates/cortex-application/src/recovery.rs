@@ -11,9 +11,10 @@
 use cortex_domain::agent::AgentFailure;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::event_types;
-use cortex_domain::ids::{AgentId, CorrelationId};
+use cortex_domain::ids::{AgentId, CorrelationId, TaskId};
 use cortex_domain::lifecycle::{AgentState, CorePhase};
 use cortex_domain::ports::{LogLevel, LogRecord};
+use cortex_domain::task::TaskState;
 use serde_json::json;
 
 use crate::{CortexApi, Origin};
@@ -25,8 +26,12 @@ const SOURCE: &str = "Recovery";
 /// What the recovery did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryReport {
-    /// Agents persisted as `STARTING`, `READY` or `STOPPING`, now `CRASHED`.
+    /// Agents persisted as `STARTING`, `READY`, `BUSY` or `STOPPING`, now
+    /// `CRASHED`.
     pub agents_crashed: Vec<AgentId>,
+    /// Tasks persisted as `RUNNING`: their attempt ended `CRASHED` and the
+    /// retry policy decided (TODO 8.9).
+    pub tasks_reconciled: Vec<TaskId>,
     /// Live processes of the earlier run whose tree was ended.
     pub orphans_terminated: usize,
     /// Process records dropped because their process was gone or its PID
@@ -37,9 +42,12 @@ pub struct RecoveryReport {
 impl CortexApi {
     /// Reconciles what the earlier run left with the real world: ends the
     /// recorded runtime processes that are still alive (identity validated by
-    /// the Process Manager, never by name), and moves every Agent persisted as
-    /// `STARTING`, `READY` or `STOPPING` to `CRASHED` with
-    /// `recovery.cortex_restart`. Then publishes `core.recovery_completed`.
+    /// the Process Manager, never by name), moves every Agent persisted as
+    /// `STARTING`, `READY`, `BUSY` or `STOPPING` to `CRASHED` with
+    /// `recovery.cortex_restart`, and ends the attempt of every Task persisted
+    /// as `RUNNING` (`CRASHED`, then the retry policy: `READY` or `FAILED`), so
+    /// no attempt or Process is duplicated. Then publishes
+    /// `core.recovery_completed`.
     /// Idempotent: a second run finds nothing to change. Only the composition
     /// root calls it, with the startup correlation id, and only while the Core
     /// is `STARTING`: later, live Agents would be mistaken for survivors. Any
@@ -66,12 +74,20 @@ impl CortexApi {
 
     fn reconcile(&self, correlation_id: &CorrelationId) -> Result<RecoveryReport, CortexError> {
         let orphans = self.processes.reconcile_orphans(correlation_id)?;
+        let tasks_reconciled: Vec<TaskId> = self
+            .orchestrator
+            .list(correlation_id)?
+            .iter()
+            .flat_map(|objective| objective.tasks())
+            .filter(|task| task.status() == TaskState::Running)
+            .map(|task| task.task_id().clone())
+            .collect();
         let mut agents_crashed = Vec::new();
         for agent in self.agents.list(correlation_id)? {
             let from = agent.state();
             if !matches!(
                 from,
-                AgentState::Starting | AgentState::Ready | AgentState::Stopping
+                AgentState::Starting | AgentState::Ready | AgentState::Busy | AgentState::Stopping
             ) {
                 continue;
             }
@@ -96,8 +112,12 @@ impl CortexApi {
                 agents_crashed.push(crashed.agent_id().clone());
             }
         }
+        // A BUSY Agent's crash already ended its attempt (ADR 0011); this ends
+        // the rest, e.g. a Task whose BUSY was never stored.
+        self.orchestrator.reconcile_after_restart(correlation_id)?;
         let report = RecoveryReport {
             agents_crashed,
+            tasks_reconciled,
             orphans_terminated: orphans.terminated,
             process_records_dropped: orphans.dropped,
         };
@@ -107,6 +127,7 @@ impl CortexApi {
             correlation_id,
             json!({
                 "agents_crashed": report.agents_crashed.iter().map(AgentId::as_str).collect::<Vec<_>>(),
+                "tasks_reconciled": report.tasks_reconciled.iter().map(TaskId::as_str).collect::<Vec<_>>(),
                 "orphans_terminated": report.orphans_terminated,
                 "process_records_dropped": report.process_records_dropped,
             }),
@@ -115,6 +136,7 @@ impl CortexApi {
         self.log.log(
             LogRecord::new(LogLevel::Info, MODULE, "recovery.completed", correlation_id)
                 .field("agents_crashed", count(report.agents_crashed.len()))
+                .field("tasks_reconciled", count(report.tasks_reconciled.len()))
                 .field("orphans_terminated", count(report.orphans_terminated))
                 .field(
                     "process_records_dropped",
@@ -160,6 +182,7 @@ mod tests {
             AgentState::Created => &[],
             AgentState::Starting => &[AgentState::Starting],
             AgentState::Ready => &[AgentState::Starting, AgentState::Ready],
+            AgentState::Busy => &[AgentState::Starting, AgentState::Ready, AgentState::Busy],
             AgentState::Stopping => &[AgentState::Starting, AgentState::Stopping],
             AgentState::Stopped => &[
                 AgentState::Starting,
@@ -214,6 +237,7 @@ mod tests {
                     .iter()
                     .map(|agent| agent.agent_id().clone())
                     .collect(),
+                tasks_reconciled: Vec::new(),
                 orphans_terminated: 2,
                 process_records_dropped: 3,
             }
@@ -263,6 +287,7 @@ mod tests {
             summaries[0].payload,
             json!({
                 "agents_crashed": [ready.agent_id().as_str()],
+                "tasks_reconciled": [],
                 "orphans_terminated": 0,
                 "process_records_dropped": 0,
             })

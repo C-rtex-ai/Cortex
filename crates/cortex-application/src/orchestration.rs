@@ -1,0 +1,1343 @@
+//! Basic orchestration (TODO S8, ADR 0011): the use cases on Objectives and
+//! Tasks, the handling of the facts that end an attempt, and the dispatcher
+//! that hands `READY` Tasks to `READY` Agents. The domain `Orchestrator`
+//! decides every Task transition; this module only does the I/O around it:
+//! it claims the Agent through the Agent Manager (`READY → BUSY`, bound to its
+//! Session), sends the Task to the runtime adapter, and reports back what the
+//! runtime and the Agent did. No lock of the Core is held while a runtime is
+//! called.
+//!
+//! An attempt ends only on a fact: the end of the turn the Task's input
+//! started (`session.turn_completed`/`turn_failed`, which only runtimes that
+//! declare `turn_completion` report, so only their structured Agents are
+//! eligible), or the Agent leaving `BUSY` another way (stopped, crashed). An
+//! Agent that accepted the input or went quiet has not finished anything.
+
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
+use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::event::{Event, EventSubscriber, event_types};
+use cortex_domain::ids::{AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, TaskId};
+use cortex_domain::lifecycle::AgentState;
+use cortex_domain::orchestrator::{
+    Assignment, Candidate, Orchestrator, plan_dispatch, running_tasks, wait_reason,
+};
+use cortex_domain::permission::Action;
+use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
+use cortex_domain::session::SessionRegistry;
+use cortex_domain::task::{
+    AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
+    ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
+};
+use cortex_domain::time::Timestamp;
+
+use crate::CortexApi;
+use crate::agent::project_not_found;
+use crate::context::CallContext;
+
+const MODULE: &str = "application.orchestration";
+/// How long the dispatcher waits before another round after one that could
+/// not read or record something (short in tests, which inject such faults).
+#[cfg(not(test))]
+const RETRY_AFTER_ERROR: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const RETRY_AFTER_ERROR: Duration = Duration::from_millis(100);
+
+/// The orchestration settings of the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrchestrationConfig {
+    /// The most Tasks running at once (`orchestrator.max_parallel_tasks`).
+    pub max_parallel_tasks: usize,
+}
+
+/// Raw input of `create_objective`; every field is validated.
+#[derive(Debug, Clone)]
+pub struct CreateObjectiveRequest {
+    pub project_id: ProjectId,
+    pub title: String,
+    pub tasks: Vec<CreateTaskRequest>,
+}
+
+/// One Task of a `CreateObjectiveRequest`. `key` names it for `depends_on`;
+/// `None` takes the default (`implementation`, `normal`, one retry).
+#[derive(Debug, Clone)]
+pub struct CreateTaskRequest {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub depends_on: Vec<String>,
+    pub assigned_agent_id: Option<AgentId>,
+    pub requirements: Vec<String>,
+    pub max_retries: Option<u32>,
+}
+
+/// An Objective as the surfaces show it: its Tasks with why each waits, and
+/// its derived status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectiveView {
+    pub objective: Objective,
+    pub status: ObjectiveStatus,
+    pub tasks: Vec<TaskView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskView {
+    pub task: Task,
+    /// Why a `CREATED` or `READY` Task does not run; `None` otherwise, and
+    /// for a `READY` Task about to be dispatched.
+    pub waiting: Option<Waiting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl CortexApi {
+    /// Turns the user's objective into its Tasks (TODO 8.5): validated
+    /// (fields, dependencies inside the objective, no cycle; the project and
+    /// every assigned Agent exist, in that project, and can run Tasks), stored,
+    /// and the Tasks without dependencies made `READY`. The dispatcher then
+    /// hands them to Agents. Nothing is planned by an LLM.
+    pub fn create_objective(
+        &self,
+        request: CreateObjectiveRequest,
+    ) -> Result<ObjectiveView, CortexError> {
+        self.create_objective_as(&CallContext::DESKTOP, request)
+    }
+
+    /// `create_objective` for `context`, a write action.
+    pub fn create_objective_as(
+        &self,
+        context: &CallContext,
+        request: CreateObjectiveRequest,
+    ) -> Result<ObjectiveView, CortexError> {
+        self.run_use_case_as(context, Action::CreateObjective, |correlation_id| {
+            if self
+                .projects
+                .get(&request.project_id, correlation_id)?
+                .is_none()
+            {
+                return Err(project_not_found(&request.project_id, correlation_id));
+            }
+            let mut tasks = Vec::with_capacity(request.tasks.len());
+            for task in request.tasks {
+                if let Some(agent_id) = &task.assigned_agent_id {
+                    self.ensure_can_run_tasks(agent_id, &request.project_id, correlation_id)?;
+                }
+                let defaults = RetryPolicy::default();
+                tasks.push(TaskDraft {
+                    task_type: task
+                        .task_type
+                        .as_deref()
+                        .map(|raw| TaskType::parse(raw, correlation_id))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    priority: task
+                        .priority
+                        .as_deref()
+                        .map(|raw| TaskPriority::parse(raw, correlation_id))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    key: task.key,
+                    title: task.title,
+                    description: task.description,
+                    depends_on: task.depends_on,
+                    assigned_agent_id: task.assigned_agent_id,
+                    requirements: task.requirements,
+                    retry_policy: RetryPolicy {
+                        max_retries: task.max_retries.unwrap_or(defaults.max_retries),
+                        ..defaults
+                    },
+                });
+            }
+            let objective = self.orchestrator.create(
+                ObjectiveDraft {
+                    project_id: request.project_id,
+                    title: request.title,
+                    tasks,
+                },
+                correlation_id,
+            )?;
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "orchestrator.objective_created",
+                    correlation_id,
+                )
+                .field("objective_id", objective.objective_id().as_str())
+                .field(
+                    "tasks",
+                    u32::try_from(objective.tasks().len()).unwrap_or(u32::MAX),
+                ),
+            );
+            self.view(objective, correlation_id)
+        })
+    }
+
+    /// Every Objective with its Tasks, oldest first.
+    pub fn list_objectives(&self) -> Result<Vec<ObjectiveView>, CortexError> {
+        self.list_objectives_as(&CallContext::DESKTOP)
+    }
+
+    pub fn list_objectives_as(
+        &self,
+        context: &CallContext,
+    ) -> Result<Vec<ObjectiveView>, CortexError> {
+        self.run_use_case_as(context, Action::ListTasks, |correlation_id| {
+            let objectives = self.orchestrator.list(correlation_id)?;
+            let facts = self.dispatch_facts(correlation_id)?;
+            Ok(objectives
+                .iter()
+                .map(|objective| facts.view(objective, &objectives))
+                .collect())
+        })
+    }
+
+    /// One Task, with its attempts and why it waits.
+    pub fn get_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError> {
+        self.get_task_as(&CallContext::DESKTOP, task_id)
+    }
+
+    pub fn get_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::GetTask, |correlation_id| {
+            let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+            task_view(
+                self.view(objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
+    /// Cancels the Task (TODO 8.8) and every Task that depends on it. A
+    /// running attempt ends `CANCELLED` at once; its Agent is released when
+    /// no turn of it runs, else its turn is interrupted and the Agent is
+    /// released when that turn ends (or stopped if the interrupt fails).
+    /// Idempotent on a `CANCELLED` Task; `task.state_conflict` on one that
+    /// completed or failed.
+    pub fn cancel_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError> {
+        self.cancel_task_as(&CallContext::DESKTOP, task_id)
+    }
+
+    /// `cancel_task` for `context`, a control action.
+    pub fn cancel_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::CancelTask, |correlation_id| {
+            let cancellation =
+                self.orchestrator
+                    .cancel_task(task_id, "cancelled by the user", correlation_id)?;
+            for attempt in &cancellation.interrupted {
+                self.end_cancelled_attempt(
+                    &attempt.agent_id,
+                    &attempt.execution_id,
+                    correlation_id,
+                );
+            }
+            task_view(
+                self.view(cancellation.objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
+    /// Cancels every Task of the Objective that has not ended, like
+    /// `cancel_task`.
+    pub fn cancel_objective(
+        &self,
+        objective_id: &ObjectiveId,
+    ) -> Result<ObjectiveView, CortexError> {
+        self.cancel_objective_as(&CallContext::DESKTOP, objective_id)
+    }
+
+    /// `cancel_objective` for `context`, a control action.
+    pub fn cancel_objective_as(
+        &self,
+        context: &CallContext,
+        objective_id: &ObjectiveId,
+    ) -> Result<ObjectiveView, CortexError> {
+        self.run_use_case_as(context, Action::CancelObjective, |correlation_id| {
+            let cancellation = self.orchestrator.cancel_objective(
+                objective_id,
+                "cancelled by the user",
+                correlation_id,
+            )?;
+            for attempt in &cancellation.interrupted {
+                self.end_cancelled_attempt(
+                    &attempt.agent_id,
+                    &attempt.execution_id,
+                    correlation_id,
+                );
+            }
+            self.view(cancellation.objective, correlation_id)
+        })
+    }
+
+    /// The Agent of an attempt the user cancelled: released at once when none
+    /// of its turns runs; otherwise the turn is interrupted, and the end of
+    /// that turn releases it. A runtime that cannot interrupt, or an interrupt
+    /// that fails, stops the Agent instead: the cancellation never leaves the
+    /// work running.
+    fn end_cancelled_attempt(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) {
+        let released = release(
+            &self.agents,
+            &self.sessions,
+            self.log.as_ref(),
+            agent_id,
+            execution_id,
+            "task cancelled",
+            correlation_id,
+        );
+        if released {
+            return;
+        }
+        // Only a turn of this attempt is interrupted: once the session has
+        // ended or the attempt's binding is gone, nothing of it runs.
+        let interrupted = match self.sessions.bound_runtime(agent_id, execution_id) {
+            None => return,
+            Some(runtime) => runtime.interrupt(correlation_id),
+        };
+        if let Err(error) = interrupted {
+            log_problem(
+                self.log.as_ref(),
+                "orchestrator.interrupt_failed",
+                Some(agent_id),
+                &error,
+            );
+            // Only the Agent still hosting this attempt is stopped: the turn
+            // may have ended meanwhile and the Agent taken another Task.
+            match self.agents.request_stop_if(
+                agent_id,
+                |agent| agent.current_execution_id() == Some(execution_id),
+                "task cancelled: interrupt failed",
+                correlation_id,
+            ) {
+                Ok(cortex_domain::agent_manager::StopRequest::Stopping(_)) => {
+                    if let Err(error) = self.close_session(agent_id, correlation_id) {
+                        log_problem(
+                            self.log.as_ref(),
+                            "orchestrator.stop_failed",
+                            Some(agent_id),
+                            &error,
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.stop_failed",
+                    Some(agent_id),
+                    &error,
+                ),
+            }
+        }
+    }
+
+    /// Refuses an assigned Agent that could never run a Task of `project_id`.
+    fn ensure_can_run_tasks(
+        &self,
+        agent_id: &AgentId,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let agent = self.agents.get(agent_id, correlation_id)?;
+        let capabilities = self
+            .runtimes
+            .runtime(agent.runtime_id())
+            .map(|runtime| runtime.capabilities())
+            .unwrap_or_default();
+        let problem = if agent.project_id() != project_id {
+            Some("belongs to another project")
+        } else if agent.interaction() != InteractionMode::Structured {
+            Some("is a terminal agent, which takes no input from Cortex")
+        } else if !capabilities.turn_completion {
+            Some("runs on a runtime that does not report the end of a turn")
+        } else {
+            None
+        };
+        match problem {
+            None => Ok(()),
+            Some(problem) => Err(CortexError::new(
+                "task.agent_not_eligible",
+                ErrorCategory::User,
+                format!(
+                    "Agent \"{}\" ({}) {problem} and cannot run tasks",
+                    agent.display_name(),
+                    agent.agent_id()
+                ),
+                correlation_id,
+            )
+            .with_remediation(
+                "Assign a structured agent of the same project, or leave the task unassigned.",
+            )),
+        }
+    }
+
+    fn view(
+        &self,
+        objective: Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<ObjectiveView, CortexError> {
+        let objectives = self.orchestrator.list(correlation_id)?;
+        let facts = self.dispatch_facts(correlation_id)?;
+        Ok(facts.view(&objective, &objectives))
+    }
+
+    fn dispatch_facts(&self, correlation_id: &CorrelationId) -> Result<DispatchFacts, CortexError> {
+        Ok(DispatchFacts {
+            candidates: candidates(
+                &self.agents.list(correlation_id)?,
+                &self.sessions,
+                self.runtimes.as_ref(),
+            ),
+            max_parallel: self.orchestration.max_parallel_tasks,
+            now: self.clock.now(),
+        })
+    }
+}
+
+/// What the views need besides the Objectives.
+struct DispatchFacts {
+    candidates: Vec<Candidate>,
+    max_parallel: usize,
+    now: Timestamp,
+}
+
+impl DispatchFacts {
+    fn view(&self, objective: &Objective, all: &[Objective]) -> ObjectiveView {
+        let running = running_tasks(all);
+        ObjectiveView {
+            status: objective.status(),
+            tasks: objective
+                .tasks()
+                .iter()
+                .map(|task| TaskView {
+                    waiting: wait_reason(
+                        objective,
+                        task,
+                        &self.candidates,
+                        running,
+                        self.max_parallel,
+                        self.now,
+                    )
+                    .map(|reason| Waiting {
+                        code: reason.code(),
+                        message: reason.message(),
+                    }),
+                    task: task.clone(),
+                })
+                .collect(),
+            objective: objective.clone(),
+        }
+    }
+}
+
+fn task_view(
+    objective: ObjectiveView,
+    task_id: &TaskId,
+    correlation_id: &CorrelationId,
+) -> Result<TaskView, CortexError> {
+    objective
+        .tasks
+        .into_iter()
+        .find(|view| view.task.task_id() == task_id)
+        .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
+}
+
+/// What the dispatch rule knows about every Agent, in creation order.
+fn candidates(
+    agents: &[Agent],
+    sessions: &SessionRegistry,
+    runtimes: &dyn RuntimeRegistryPort,
+) -> Vec<Candidate> {
+    agents
+        .iter()
+        .map(|agent| Candidate {
+            agent_id: agent.agent_id().clone(),
+            project_id: agent.project_id().clone(),
+            state: agent.state(),
+            structured: agent.interaction() == InteractionMode::Structured,
+            capabilities: runtimes
+                .runtime(agent.runtime_id())
+                .map(|runtime| runtime.capabilities().declared())
+                .unwrap_or_default(),
+            idle: sessions.is_idle(agent.agent_id()),
+        })
+        .collect()
+}
+
+/// `BUSY → READY` for the attempt, once its Session has no turn of it
+/// running. Whether the Agent was released.
+fn release(
+    agents: &AgentManager,
+    sessions: &SessionRegistry,
+    log: &dyn LogPort,
+    agent_id: &AgentId,
+    execution_id: &ExecutionId,
+    reason: &str,
+    correlation_id: &CorrelationId,
+) -> bool {
+    match agents.release_execution(
+        agent_id,
+        execution_id,
+        reason,
+        correlation_id,
+        || sessions.turns_done(agent_id, execution_id),
+        || sessions.unbind(agent_id, execution_id),
+    ) {
+        Ok(released) => released.is_some(),
+        Err(error) => {
+            log_problem(log, "orchestrator.release_failed", Some(agent_id), &error);
+            false
+        }
+    }
+}
+
+fn log_problem(
+    log: &dyn LogPort,
+    event: &'static str,
+    agent_id: Option<&AgentId>,
+    error: &CortexError,
+) {
+    let mut record = LogRecord::new(LogLevel::Error, MODULE, event, error.correlation_id())
+        .field("code", error.code())
+        .field("message", error.message());
+    if let Some(agent_id) = agent_id {
+        record = record.field("agent_id", agent_id.as_str());
+    }
+    log.log(record);
+}
+
+/// The class of a failure to instruct a runtime: an integration problem, a
+/// runtime still busy with a turn or a session that moved may pass; anything
+/// else will not.
+fn class_of(error: &CortexError) -> FailureClass {
+    match (error.category(), error.code()) {
+        (ErrorCategory::Integration, _)
+        | (_, "runtime.turn_in_progress" | "agent.state_conflict") => FailureClass::Retryable,
+        (ErrorCategory::User | ErrorCategory::Internal, _) => FailureClass::Fatal,
+    }
+}
+
+/// How an attempt ends when its Agent no longer hosts it (Plan §9.7): a stop
+/// cancels it (the Task waits again without spending a retry); a crash or a
+/// failure of the Agent crashes or fails it, retryable; an Agent back in
+/// `READY`, or gone, means the fact that ended the attempt was lost, which
+/// the retry policy treats like a crash.
+fn end_without_agent(
+    state: Option<AgentState>,
+    reason: &str,
+    failure_code: Option<&str>,
+) -> AttemptEnd {
+    match state {
+        Some(AgentState::Stopping | AgentState::Stopped) => AttemptEnd {
+            outcome: AttemptOutcome::Cancelled,
+            cause: Some(Cause::new("agent.stopped", reason)),
+            failure_class: None,
+            result: None,
+        },
+        Some(AgentState::Failed) => AttemptEnd {
+            outcome: AttemptOutcome::Failed,
+            cause: Some(Cause::new(failure_code.unwrap_or("agent.failed"), reason)),
+            failure_class: Some(FailureClass::Retryable),
+            result: None,
+        },
+        Some(AgentState::Crashed) => AttemptEnd {
+            outcome: AttemptOutcome::Crashed,
+            cause: Some(Cause::new(failure_code.unwrap_or("agent.crashed"), reason)),
+            failure_class: Some(FailureClass::Retryable),
+            result: None,
+        },
+        _ => AttemptEnd {
+            outcome: AttemptOutcome::Crashed,
+            cause: Some(Cause::new(
+                "orchestrator.attempt_lost",
+                "The agent no longer hosts the attempt and its end was not recorded",
+            )),
+            failure_class: Some(FailureClass::Retryable),
+            result: None,
+        },
+    }
+}
+
+/// The parts of the Core the orchestration works with, shared by the facts
+/// handler and the dispatcher thread.
+pub(crate) struct Orchestration {
+    pub(crate) orchestrator: Arc<Orchestrator>,
+    pub(crate) agents: Arc<AgentManager>,
+    pub(crate) sessions: Arc<SessionRegistry>,
+    pub(crate) runtimes: Arc<dyn RuntimeRegistryPort>,
+    pub(crate) clock: Arc<dyn ClockPort>,
+    pub(crate) ids: Arc<dyn IdPort>,
+    pub(crate) log: Arc<dyn LogPort>,
+    pub(crate) config: OrchestrationConfig,
+    pub(crate) signal: Arc<Signal>,
+}
+
+/// Turns the facts that end an attempt into Orchestrator decisions, and
+/// wakes the dispatcher when an Agent or a Task may have become available.
+/// It runs on the publisher's thread, inside the command that published: it
+/// only records (no runtime is called) and never stops an Agent.
+pub(crate) struct TaskFacts(pub(crate) Arc<Orchestration>);
+
+impl EventSubscriber for TaskFacts {
+    fn on_event(&self, event: &Event) -> Result<(), CortexError> {
+        let orchestration = &self.0;
+        match event.event_type {
+            event_types::SESSION_TURN_COMPLETED | event_types::SESSION_TURN_FAILED => {
+                if let Some(execution_id) = text(event, "execution_id") {
+                    orchestration.turn_ended(event, &ExecutionId::from_string(execution_id));
+                }
+                orchestration.signal.wake();
+            }
+            event_types::AGENT_STATE_CHANGED => {
+                if text(event, "from") == Some("BUSY")
+                    && text(event, "to") != Some("READY")
+                    && let Some(execution_id) = text(event, "execution_id")
+                {
+                    orchestration.left_busy(event, &ExecutionId::from_string(execution_id));
+                }
+                orchestration.signal.wake();
+            }
+            event_types::AGENT_REMOVED
+            | event_types::SESSION_CLOSED
+            | event_types::SESSION_LOST
+            | event_types::TASK_READY => orchestration.signal.wake(),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn text<'a>(event: &'a Event, field: &str) -> Option<&'a str> {
+    event.payload.get(field).and_then(|value| value.as_str())
+}
+
+impl Orchestration {
+    /// The turn of the attempt ended: the Orchestrator decides the Task, then
+    /// the Agent is released (its Session has no turn of the attempt left).
+    /// A turn of an attempt the user already cancelled only releases it.
+    fn turn_ended(&self, event: &Event, execution_id: &ExecutionId) {
+        let end = if event.event_type == event_types::SESSION_TURN_COMPLETED {
+            AttemptEnd {
+                outcome: AttemptOutcome::Completed,
+                cause: None,
+                failure_class: None,
+                result: Some(ResultText {
+                    text: text(event, "result").map(str::to_owned),
+                    truncated: event
+                        .payload
+                        .get("result_truncated")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                }),
+            }
+        } else {
+            let kind = text(event, "cause").unwrap_or("runtime_error");
+            AttemptEnd {
+                outcome: AttemptOutcome::Failed,
+                cause: Some(Cause::new(
+                    format!("runtime.turn_{kind}"),
+                    text(event, "message").unwrap_or("The turn failed"),
+                )),
+                // Nothing in Cortex interrupts the turn of a running attempt
+                // except its cancellation, which already ended it.
+                failure_class: Some(if kind == "interrupted" {
+                    FailureClass::UserActionRequired
+                } else {
+                    FailureClass::Retryable
+                }),
+                result: None,
+            }
+        };
+        if let Err(error) =
+            self.orchestrator
+                .finish_attempt(execution_id, end, &event.correlation_id)
+        {
+            log_problem(
+                self.log.as_ref(),
+                "orchestrator.fact_not_recorded",
+                None,
+                &error,
+            );
+        }
+        if let Some(agent_id) = text(event, "agent_id") {
+            release(
+                &self.agents,
+                &self.sessions,
+                self.log.as_ref(),
+                &AgentId::from_string(agent_id),
+                execution_id,
+                "task attempt ended",
+                &event.correlation_id,
+            );
+        }
+    }
+
+    /// The Agent left `BUSY` without the turn's end: stopped (the attempt is
+    /// `CANCELLED`, the Task waits again) or crashed/failed (the retry
+    /// policy decides).
+    fn left_busy(&self, event: &Event, execution_id: &ExecutionId) {
+        let reason = text(event, "reason").unwrap_or("the agent left BUSY");
+        let to = match text(event, "to") {
+            Some("STOPPING") => AgentState::Stopping,
+            Some("CRASHED") => AgentState::Crashed,
+            Some("FAILED") => AgentState::Failed,
+            _ => return,
+        };
+        let end = end_without_agent(Some(to), reason, text(event, "failure_code"));
+        if let Err(error) =
+            self.orchestrator
+                .finish_attempt(execution_id, end, &event.correlation_id)
+        {
+            log_problem(
+                self.log.as_ref(),
+                "orchestrator.fact_not_recorded",
+                None,
+                &error,
+            );
+        }
+    }
+
+    /// One pass of the dispatcher: the light reconciliation of attempts whose
+    /// Agent no longer hosts them (a fact that could not be recorded), then
+    /// every assignment of the dispatch rule now. Returns how long until a
+    /// Task's backoff ends (`None`: nothing scheduled) and whether something
+    /// failed, after which the next round waits `RETRY_AFTER_ERROR` instead
+    /// of following every wake-up.
+    fn round(&self) -> Round {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let read = self
+            .orchestrator
+            .list(&correlation_id)
+            .and_then(|objectives| {
+                self.agents
+                    .list(&correlation_id)
+                    .map(|agents| (objectives, agents))
+            });
+        let (objectives, agents) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.dispatch_failed",
+                    None,
+                    &error,
+                );
+                return Round {
+                    next: None,
+                    trouble: true,
+                };
+            }
+        };
+        let mut trouble = !self.sweep(&objectives, &agents, &correlation_id);
+        let now = self.clock.now();
+        let candidates = candidates(&agents, &self.sessions, self.runtimes.as_ref());
+        for assignment in plan_dispatch(
+            &objectives,
+            &candidates,
+            self.config.max_parallel_tasks,
+            now,
+        ) {
+            trouble |= !self.dispatch(&assignment, &correlation_id);
+        }
+        let next = objectives
+            .iter()
+            .flat_map(|objective| objective.tasks())
+            .filter(|task| task.status() == TaskState::Ready)
+            .filter_map(Task::not_before)
+            .filter(|at| *at > now)
+            .min()
+            .map(|at| {
+                Duration::from_millis(
+                    u64::try_from(at.as_unix_millis() - now.as_unix_millis()).unwrap_or(0),
+                )
+            });
+        Round { next, trouble }
+    }
+
+    /// Ends every running attempt whose Agent no longer hosts it (Plan §31.3:
+    /// the reconciliation of a divergence). It happens only when the fact
+    /// that ended the attempt could not be recorded: the dispatcher runs
+    /// alone, so no attempt of its own is half-made here, and every other
+    /// path ends the attempt before or as the Agent leaves `BUSY`. Whether
+    /// every end was recorded.
+    fn sweep(
+        &self,
+        objectives: &[Objective],
+        agents: &[Agent],
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        let mut recorded = true;
+        for attempt in objectives
+            .iter()
+            .flat_map(|objective| objective.tasks())
+            .filter_map(Task::running_attempt)
+        {
+            let agent = agents
+                .iter()
+                .find(|agent| agent.agent_id() == attempt.agent_id());
+            if agent
+                .is_some_and(|agent| agent.current_execution_id() == Some(attempt.execution_id()))
+            {
+                continue;
+            }
+            let end = end_without_agent(
+                agent.map(Agent::state),
+                "reconciled: the agent no longer hosts the attempt",
+                agent.and_then(Agent::last_failure).map(AgentFailure::code),
+            );
+            if let Err(error) =
+                self.orchestrator
+                    .finish_attempt(attempt.execution_id(), end, correlation_id)
+            {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.fact_not_recorded",
+                    Some(attempt.agent_id()),
+                    &error,
+                );
+                recorded = false;
+            }
+        }
+        recorded
+    }
+
+    /// The Agent of a started attempt no longer hosts it (stopped, crashed or
+    /// failed before the Task was sent): the attempt ends as that fact says.
+    fn lost(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        let agent = self.agents.get(agent_id, correlation_id).ok();
+        let end = end_without_agent(
+            agent.as_ref().map(Agent::state),
+            "the agent left BUSY before the task was sent",
+            agent
+                .as_ref()
+                .and_then(Agent::last_failure)
+                .map(AgentFailure::code),
+        );
+        match self
+            .orchestrator
+            .finish_attempt(execution_id, end, correlation_id)
+        {
+            Ok(_) => true,
+            Err(error) => {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.fact_not_recorded",
+                    Some(agent_id),
+                    &error,
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether the Agent is still `BUSY` with the attempt.
+    fn hosts(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        self.agents
+            .get(agent_id, correlation_id)
+            .is_ok_and(|agent| agent.current_execution_id() == Some(execution_id))
+    }
+
+    /// Claims the Agent (`READY → BUSY`, bound to its Session), starts the
+    /// attempt, then sends the Task. A step that loses a race (the Agent
+    /// moved, the Task was cancelled) undoes what came before it; a failed
+    /// send ends the attempt `FAILED` and the retry policy decides. `false`
+    /// when something could not be recorded.
+    fn dispatch(&self, assignment: &Assignment, correlation_id: &CorrelationId) -> bool {
+        let Assignment { task_id, agent_id } = assignment;
+        let execution_id = ExecutionId::generate(self.ids.as_ref());
+        let mut bound = None;
+        let claimed = self.agents.request_busy(
+            agent_id,
+            &execution_id,
+            "task dispatched",
+            correlation_id,
+            |agent| {
+                bound = Some(self.sessions.bind_execution(
+                    agent.agent_id(),
+                    &execution_id,
+                    correlation_id,
+                )?);
+                Ok(())
+            },
+        );
+        let agent = match claimed {
+            Ok(agent) => agent,
+            Err(error) => {
+                if bound.is_some() {
+                    self.sessions.unbind(agent_id, &execution_id);
+                }
+                self.log_skipped(task_id, agent_id, &error);
+                // A refused claim is a lost race; a failed write is trouble.
+                return error.category() == ErrorCategory::User;
+            }
+        };
+        let ticket = bound.expect("a claimed agent was bound");
+        let started = self.orchestrator.start_attempt(
+            task_id,
+            AttemptStart {
+                execution_id: execution_id.clone(),
+                agent_id: agent_id.clone(),
+                runtime_id: agent.runtime_id().clone(),
+                session_id: ticket.session_id.clone(),
+                process_refs: ticket.runtime.process_id().into_iter().collect(),
+            },
+            correlation_id,
+        );
+        let objective = match started {
+            Ok(Some(objective)) => objective,
+            Ok(None) => {
+                self.release(
+                    agent_id,
+                    &execution_id,
+                    "task no longer ready",
+                    correlation_id,
+                );
+                return true;
+            }
+            Err(error) => {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.dispatch_failed",
+                    Some(agent_id),
+                    &error,
+                );
+                self.release(
+                    agent_id,
+                    &execution_id,
+                    "attempt not recorded",
+                    correlation_id,
+                );
+                return false;
+            }
+        };
+        // A stop or a crash between the claim and the start found no attempt
+        // to end: it ends now, as the Agent's state says.
+        if !self.hosts(agent_id, &execution_id, correlation_id) {
+            return self.lost(agent_id, &execution_id, correlation_id);
+        }
+        let input = objective
+            .instruction_for(task_id)
+            .expect("the started task is in its objective");
+        let turn = match self
+            .sessions
+            .begin_turn(agent_id, Some(&execution_id), correlation_id)
+        {
+            Ok(turn) => turn,
+            Err(error) => {
+                if !self.hosts(agent_id, &execution_id, correlation_id) {
+                    return self.lost(agent_id, &execution_id, correlation_id);
+                }
+                return self.fail(agent_id, &execution_id, &error, correlation_id);
+            }
+        };
+        // The user may have cancelled the Task between its start and now.
+        if !self.still_running(task_id, &execution_id, correlation_id) {
+            self.sessions.abandon_turn(agent_id, &turn.session_id);
+            self.release(agent_id, &execution_id, "task cancelled", correlation_id);
+            return true;
+        }
+        match turn.runtime.send(&input, correlation_id) {
+            Ok(()) => {
+                // A cancellation that came between the check above and the
+                // send could not interrupt a turn that had not started yet.
+                if !self.still_running(task_id, &execution_id, correlation_id)
+                    && let Err(error) = turn.runtime.interrupt(correlation_id)
+                {
+                    log_problem(
+                        self.log.as_ref(),
+                        "orchestrator.interrupt_failed",
+                        Some(agent_id),
+                        &error,
+                    );
+                }
+                if let Some(process_id) = turn.runtime.process_id()
+                    && let Err(error) =
+                        self.orchestrator
+                            .add_process_ref(&execution_id, process_id, correlation_id)
+                {
+                    log_problem(
+                        self.log.as_ref(),
+                        "orchestrator.fact_not_recorded",
+                        Some(agent_id),
+                        &error,
+                    );
+                }
+                self.log.log(
+                    LogRecord::new(
+                        LogLevel::Info,
+                        MODULE,
+                        "orchestrator.task_dispatched",
+                        correlation_id,
+                    )
+                    .field("task_id", task_id.as_str())
+                    .field("agent_id", agent_id.as_str())
+                    .field("execution_id", execution_id.as_str()),
+                );
+                true
+            }
+            Err(error) => {
+                self.sessions.abandon_turn(agent_id, &turn.session_id);
+                self.fail(agent_id, &execution_id, &error, correlation_id)
+            }
+        }
+    }
+
+    /// The attempt could not be instructed: it ends `FAILED` with the cause,
+    /// and the Agent is released. `false` when the end could not be recorded.
+    fn fail(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        error: &CortexError,
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        log_problem(
+            self.log.as_ref(),
+            "orchestrator.instruct_failed",
+            Some(agent_id),
+            error,
+        );
+        if let Err(recorded) = self.orchestrator.finish_attempt(
+            execution_id,
+            AttemptEnd {
+                outcome: AttemptOutcome::Failed,
+                cause: Some(Cause::from_error(error)),
+                failure_class: Some(class_of(error)),
+                result: None,
+            },
+            correlation_id,
+        ) {
+            log_problem(
+                self.log.as_ref(),
+                "orchestrator.fact_not_recorded",
+                Some(agent_id),
+                &recorded,
+            );
+            return false;
+        }
+        self.release(
+            agent_id,
+            execution_id,
+            "task not instructed",
+            correlation_id,
+        );
+        true
+    }
+
+    fn release(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) {
+        release(
+            &self.agents,
+            &self.sessions,
+            self.log.as_ref(),
+            agent_id,
+            execution_id,
+            reason,
+            correlation_id,
+        );
+    }
+
+    fn still_running(
+        &self,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        self.orchestrator
+            .objective_of(task_id, correlation_id)
+            .ok()
+            .and_then(|objective| {
+                objective
+                    .task(task_id)
+                    .and_then(Task::running_attempt)
+                    .map(|attempt| attempt.execution_id() == execution_id)
+            })
+            .unwrap_or(false)
+    }
+
+    fn log_skipped(&self, task_id: &TaskId, agent_id: &AgentId, error: &CortexError) {
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "orchestrator.dispatch_skipped",
+                error.correlation_id(),
+            )
+            .field("task_id", task_id.as_str())
+            .field("agent_id", agent_id.as_str())
+            .field("code", error.code()),
+        );
+    }
+}
+
+/// The outcome of one round of the dispatcher.
+struct Round {
+    /// Until the earliest backoff of a `READY` Task ends.
+    next: Option<Duration>,
+    /// Something could not be read or recorded.
+    trouble: bool,
+}
+
+/// How long `DRAINING` waits for the round in progress.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the dispatcher may do (Plan §6.6): nothing before the Core is
+/// `READY`, nothing new once it drains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Paused,
+    Running,
+    Stopped,
+}
+
+struct SignalState {
+    mode: Mode,
+    /// Something changed since the last round.
+    pending: bool,
+    /// A round is in progress.
+    in_round: bool,
+}
+
+/// Wakes the dispatcher. Waking only sets a flag, so a burst of facts costs
+/// one round, and it never blocks the publisher.
+pub(crate) struct Signal {
+    state: Mutex<SignalState>,
+    changed: Condvar,
+}
+
+impl Signal {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(SignalState {
+                mode: Mode::Paused,
+                pending: false,
+                in_round: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn wake(&self) {
+        let mut state = self.lock();
+        state.pending = true;
+        self.changed.notify_all();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SignalState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The dispatcher thread (one per Core). It runs a round when woken or when
+/// a backoff ends, only while the Core is `READY`.
+pub(crate) struct Dispatcher {
+    orchestration: Arc<Orchestration>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Dispatcher {
+    pub(crate) fn start(orchestration: Arc<Orchestration>) -> Self {
+        let worker = Arc::clone(&orchestration);
+        let thread = thread::Builder::new()
+            .name("cortex-dispatcher".to_owned())
+            .spawn(move || run(&worker))
+            .ok();
+        if thread.is_none() {
+            orchestration.log.log(
+                LogRecord::new(
+                    LogLevel::Error,
+                    MODULE,
+                    "orchestrator.dispatcher_not_started",
+                    &CorrelationId::generate(orchestration.ids.as_ref()),
+                )
+                .field("message", "the dispatcher thread could not be created"),
+            );
+        }
+        Self {
+            orchestration,
+            thread: Mutex::new(thread),
+        }
+    }
+
+    /// Asks for a round: something may have become available.
+    pub(crate) fn wake(&self) {
+        self.orchestration.signal.wake();
+    }
+
+    /// The Core is `READY`: dispatch from now on.
+    pub(crate) fn resume(&self) {
+        let signal = &self.orchestration.signal;
+        let mut state = signal.lock();
+        if state.mode == Mode::Paused {
+            state.mode = Mode::Running;
+            state.pending = true;
+            signal.changed.notify_all();
+        }
+    }
+
+    /// The Core drains: no new dispatch, and the round in progress is over
+    /// when this returns, or `PAUSE_TIMEOUT` passed (a runtime that hangs in
+    /// `send`): the shutdown goes on and stops every Agent anyway.
+    pub(crate) fn pause(&self) {
+        let signal = &self.orchestration.signal;
+        let mut state = signal.lock();
+        if state.mode == Mode::Running {
+            state.mode = Mode::Paused;
+        }
+        let (_state, waited) = signal
+            .changed
+            .wait_timeout_while(state, PAUSE_TIMEOUT, |state| state.in_round)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            self.orchestration.log.log(LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "orchestrator.pause_timeout",
+                &CorrelationId::generate(self.orchestration.ids.as_ref()),
+            ));
+        }
+    }
+
+    /// Ends the thread and waits for it. Idempotent.
+    pub(crate) fn stop(&self) {
+        {
+            let signal = &self.orchestration.signal;
+            let mut state = signal.lock();
+            state.mode = Mode::Stopped;
+            signal.changed.notify_all();
+        }
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Dispatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run(orchestration: &Orchestration) {
+    let signal = &orchestration.signal;
+    let mut next: Option<Duration> = None;
+    // After a round in trouble, wake-ups wait until then.
+    let mut cooldown: Option<Instant> = None;
+    loop {
+        {
+            let mut state = signal.lock();
+            loop {
+                let cooling = cooldown.filter(|until| *until > Instant::now());
+                match state.mode {
+                    Mode::Stopped => return,
+                    Mode::Running if state.pending && cooling.is_none() => break,
+                    Mode::Running if cooling.is_some() => {
+                        let until = cooling.expect("checked above");
+                        let (woken, _) = signal
+                            .changed
+                            .wait_timeout(state, until.saturating_duration_since(Instant::now()))
+                            .unwrap_or_else(PoisonError::into_inner);
+                        state = woken;
+                        if Instant::now() >= until {
+                            state.pending = true;
+                            cooldown = None;
+                        }
+                    }
+                    Mode::Running => {
+                        if let Some(timeout) = next {
+                            let (woken, waited) = signal
+                                .changed
+                                .wait_timeout(state, timeout)
+                                .unwrap_or_else(PoisonError::into_inner);
+                            state = woken;
+                            if waited.timed_out() {
+                                state.pending = true;
+                                next = None;
+                            }
+                        } else {
+                            state = signal
+                                .changed
+                                .wait(state)
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                    }
+                    Mode::Paused => {
+                        state = signal
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                }
+            }
+            state.pending = false;
+            state.in_round = true;
+        }
+        // A panic in a round (an adapter's bug) must neither end dispatching
+        // nor leave `in_round` set, which `pause` waits on.
+        let round =
+            panic::catch_unwind(AssertUnwindSafe(|| orchestration.round())).unwrap_or_else(|_| {
+                orchestration.log.log(LogRecord::new(
+                    LogLevel::Error,
+                    MODULE,
+                    "orchestrator.round_panicked",
+                    &CorrelationId::generate(orchestration.ids.as_ref()),
+                ));
+                Round {
+                    next: None,
+                    trouble: true,
+                }
+            });
+        next = round.next;
+        cooldown = round.trouble.then(|| Instant::now() + RETRY_AFTER_ERROR);
+        let mut state = signal.lock();
+        state.in_round = false;
+        signal.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests;

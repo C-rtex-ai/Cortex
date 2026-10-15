@@ -1,0 +1,49 @@
+/* Above the dialog backdrop (z-index 50): a dialog never keeps the window from being minimized or closed. */
+.controls {
+  position: relative;
+  z-index: 60;
+  align-self: stretch;
+  flex: none;
+  display: flex;
+}
+
+.control {
+  width: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.control svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.control:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.control:active {
+  background: var(--border);
+}
+
+.control:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Closing the window stops the Core and every Agent: the only control drawn in the failure red. */
+.close:hover {
+  background: color-mix(in srgb, var(--failure) 70%, var(--bg));
+  color: var(--text);
+}
+
+.close:active {
+  background: color-mix(in srgb, var(--failure) 55%, var(--bg));
+}

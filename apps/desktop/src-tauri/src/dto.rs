@@ -4,10 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::fmt;
 
 use cortex_application::{
-    Agent, AgentFailure, CortexError, ErrorCategory, Event, InteractionMode, OutputLine,
-    OutputSlice, ProcessSnapshot, Project, RuntimeView, TerminalInfo, TerminalSlice,
+    Agent, AgentFailure, AgentSkills, Attempt, AttemptOutcome, Cause, ConnectedClient, CortexError,
+    EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
+    ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
+    RuntimeView, SkillConflict, SkillId, SkillScope, SkillSource, SkillState, SkillView,
+    SkillsView, TaskResult, TaskView, TerminalInfo, TerminalSlice, Waiting,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -83,6 +87,81 @@ pub struct CoreStatusDto {
     pub data_dir: Option<String>,
     /// `data_dir` with the user's home directory written as `~`, for display.
     pub data_dir_display: Option<String>,
+    /// The MCP server (ADR 0008/0009); `None` when it is off or the Core did
+    /// not start.
+    pub mcp: Option<McpStatusDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpStatusDto {
+    /// The local endpoint, `http://127.0.0.1:<port>/mcp`.
+    pub endpoint: String,
+    /// The HTTPS origin configured as `mcp.public_url`; `None` when the server
+    /// is reachable only locally.
+    pub public_url: Option<String>,
+}
+
+/// An OAuth authorization request waiting for the user's decision (ADR 0010).
+/// `request_id` is the secret that names the request: the window needs it to
+/// decide, and nothing may print it, so `Debug` leaves it out. It carries no
+/// code to approve with: that one is shown only on the browser page that
+/// started the request, and the user types it here.
+#[derive(Serialize)]
+pub struct PendingAuthorizationDto {
+    pub request_id: String,
+    pub client_id: String,
+    pub client_name: String,
+    /// `host[:port]` where the browser returns after the decision.
+    pub redirect_host: String,
+    pub requested_at: String,
+    pub expires_at: String,
+}
+
+impl From<&PendingAuthorization> for PendingAuthorizationDto {
+    fn from(pending: &PendingAuthorization) -> Self {
+        Self {
+            request_id: pending.request_id.expose().to_owned(),
+            client_id: pending.client_id.clone(),
+            client_name: pending.client_name.clone(),
+            redirect_host: pending.redirect_host.clone(),
+            requested_at: pending.requested_at.to_rfc3339(),
+            expires_at: pending.expires_at.to_rfc3339(),
+        }
+    }
+}
+
+impl fmt::Debug for PendingAuthorizationDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingAuthorizationDto")
+            .field("request_id", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .field("client_name", &self.client_name)
+            .field("redirect_host", &self.redirect_host)
+            .field("requested_at", &self.requested_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// A remote MCP client the user approved (ADR 0010).
+#[derive(Debug, Serialize)]
+pub struct ConnectedClientDto {
+    pub client_id: String,
+    pub client_name: String,
+    /// `host[:port]` of each registered return address.
+    pub redirect_hosts: Vec<String>,
+    pub authorized_at: String,
+}
+
+impl From<&ConnectedClient> for ConnectedClientDto {
+    fn from(client: &ConnectedClient) -> Self {
+        Self {
+            client_id: client.client_id.clone(),
+            client_name: client.client_name.clone(),
+            redirect_hosts: client.redirect_hosts.clone(),
+            authorized_at: client.authorized_at.to_rfc3339(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +231,8 @@ pub struct AgentDto {
     /// `structured` or `terminal` (ADR 0006).
     pub interaction: &'static str,
     pub state: &'static str,
+    /// The attempt of a Task the Agent hosts; set exactly while it is `BUSY`.
+    pub current_execution_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub last_failure: Option<AgentFailureDto>,
@@ -174,9 +255,184 @@ impl From<&Agent> for AgentDto {
                 InteractionMode::Terminal => "terminal",
             },
             state: agent.state().as_str(),
+            current_execution_id: agent.current_execution_id().map(ToString::to_string),
             created_at: agent.created_at().to_rfc3339(),
             updated_at: agent.updated_at().to_rfc3339(),
             last_failure: agent.last_failure().map(AgentFailureDto::from),
+        }
+    }
+}
+
+/// Why something ended or is not running: the stable `code` and the message.
+#[derive(Debug, Serialize)]
+pub struct CauseDto {
+    pub code: String,
+    pub message: String,
+}
+
+impl From<&Cause> for CauseDto {
+    fn from(cause: &Cause) -> Self {
+        Self {
+            code: cause.code.clone(),
+            message: cause.message.clone(),
+        }
+    }
+}
+
+/// One attempt of a Task (its Execution, Plan §15.2). `outcome` is `null`
+/// while it runs.
+#[derive(Debug, Serialize)]
+pub struct AttemptDto {
+    pub execution_id: String,
+    pub attempt_number: u32,
+    pub agent_id: String,
+    pub runtime_id: String,
+    pub session_id: String,
+    pub process_refs: Vec<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub outcome: Option<&'static str>,
+    pub cause: Option<CauseDto>,
+    pub failure_class: Option<&'static str>,
+}
+
+impl From<&Attempt> for AttemptDto {
+    fn from(attempt: &Attempt) -> Self {
+        Self {
+            execution_id: attempt.execution_id().to_string(),
+            attempt_number: attempt.attempt_number(),
+            agent_id: attempt.agent_id().to_string(),
+            runtime_id: attempt.runtime_id().to_string(),
+            session_id: attempt.session_id().to_string(),
+            process_refs: attempt
+                .process_refs()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            started_at: attempt.started_at().to_rfc3339(),
+            finished_at: attempt.finished_at().map(|at| at.to_rfc3339()),
+            outcome: attempt.outcome().map(AttemptOutcome::as_str),
+            cause: attempt.cause().map(CauseDto::from),
+            failure_class: attempt.failure_class().map(|class| match class {
+                FailureClass::Retryable => "retryable",
+                FailureClass::Fatal => "fatal",
+                FailureClass::UserActionRequired => "user_action_required",
+            }),
+        }
+    }
+}
+
+/// What a `COMPLETED` Task reported; `text` is `null` when its runtime ended
+/// the turn without a final message.
+#[derive(Debug, Serialize)]
+pub struct TaskResultDto {
+    pub execution_id: String,
+    pub text: Option<String>,
+    pub truncated: bool,
+}
+
+impl From<&TaskResult> for TaskResultDto {
+    fn from(result: &TaskResult) -> Self {
+        Self {
+            execution_id: result.execution_id.to_string(),
+            text: result.text.clone(),
+            truncated: result.truncated,
+        }
+    }
+}
+
+/// Why a `CREATED` or `READY` Task does not run (codes `waiting.*`).
+#[derive(Debug, Serialize)]
+pub struct WaitingDto {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl From<&Waiting> for WaitingDto {
+    fn from(waiting: &Waiting) -> Self {
+        Self {
+            code: waiting.code,
+            message: waiting.message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskDto {
+    pub task_id: String,
+    pub objective_id: String,
+    pub title: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: &'static str,
+    pub status: &'static str,
+    pub priority: &'static str,
+    pub dependencies: Vec<String>,
+    pub requirements: Vec<String>,
+    pub assigned_agent_id: Option<String>,
+    pub max_retries: u32,
+    pub attempts: Vec<AttemptDto>,
+    pub result: Option<TaskResultDto>,
+    pub waiting: Option<WaitingDto>,
+    pub cause: Option<CauseDto>,
+    pub not_before: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl From<&TaskView> for TaskDto {
+    fn from(view: &TaskView) -> Self {
+        let task = &view.task;
+        Self {
+            task_id: task.task_id().to_string(),
+            objective_id: task.objective_id().to_string(),
+            title: task.title().to_owned(),
+            description: task.description().to_owned(),
+            task_type: task.task_type().as_str(),
+            status: task.status().as_str(),
+            priority: task.priority().as_str(),
+            dependencies: task
+                .dependencies()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            requirements: task.requirements().to_vec(),
+            assigned_agent_id: task.assigned_agent_id().map(ToString::to_string),
+            max_retries: task.retry_policy().max_retries,
+            attempts: task.attempts().iter().map(AttemptDto::from).collect(),
+            result: task.result().map(TaskResultDto::from),
+            waiting: view.waiting.as_ref().map(WaitingDto::from),
+            cause: task.cause().map(CauseDto::from),
+            not_before: task.not_before().map(|at| at.to_rfc3339()),
+            created_at: task.created_at().to_rfc3339(),
+            started_at: task.started_at().map(|at| at.to_rfc3339()),
+            finished_at: task.finished_at().map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+/// An Objective with its Tasks; `status` is derived from them.
+#[derive(Debug, Serialize)]
+pub struct ObjectiveDto {
+    pub objective_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub created_at: String,
+    pub tasks: Vec<TaskDto>,
+}
+
+impl From<&ObjectiveView> for ObjectiveDto {
+    fn from(view: &ObjectiveView) -> Self {
+        let objective = &view.objective;
+        Self {
+            objective_id: objective.objective_id().to_string(),
+            project_id: objective.project_id().to_string(),
+            title: objective.title().to_owned(),
+            status: view.status.as_str(),
+            created_at: objective.created_at().to_rfc3339(),
+            tasks: view.tasks.iter().map(TaskDto::from).collect(),
         }
     }
 }
@@ -310,6 +566,205 @@ impl From<&ProcessSnapshot> for ProcessDto {
             state: process.state.as_str(),
             started_at: process.started_at.to_rfc3339(),
             memory_bytes: None,
+        }
+    }
+}
+
+/// Where a skill applies: `kind` is `global`, `runtime`, `project` or `agent`,
+/// and `target` names the runtime, project or Agent (absent for `global`).
+#[derive(Debug, Serialize)]
+pub struct SkillScopeDto {
+    pub kind: &'static str,
+    pub target: Option<String>,
+}
+
+impl From<&SkillScope> for SkillScopeDto {
+    fn from(scope: &SkillScope) -> Self {
+        Self {
+            kind: scope.as_str(),
+            target: scope.target().map(str::to_owned),
+        }
+    }
+}
+
+/// Where the skill folder was found: `global` or `project` with its id.
+#[derive(Debug, Serialize)]
+pub struct SkillOriginDto {
+    pub kind: &'static str,
+    pub project_id: Option<String>,
+}
+
+impl From<&SkillSource> for SkillOriginDto {
+    fn from(source: &SkillSource) -> Self {
+        Self {
+            kind: source.as_str(),
+            project_id: source.project_id().map(|id| id.as_str().to_owned()),
+        }
+    }
+}
+
+/// A valid skill with the user's decision about it.
+#[derive(Debug, Serialize)]
+pub struct SkillDto {
+    pub skill_id: String,
+    /// What enabling approves: `set_skill_enabled` gets it back, and the Core
+    /// refuses it once the folder no longer matches.
+    pub fingerprint: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub scope: SkillScopeDto,
+    pub origin: SkillOriginDto,
+    pub runtimes: Vec<String>,
+    pub content_path: String,
+    /// `disabled`, `enabled` or `changed` (enabled, but the content changed since).
+    pub state: &'static str,
+    /// The version the user enabled; set exactly while `state` is `changed`.
+    pub approved_version: Option<String>,
+}
+
+impl From<&SkillView> for SkillDto {
+    fn from(skill: &SkillView) -> Self {
+        let definition = &skill.definition;
+        Self {
+            skill_id: definition.skill_id().as_str().to_owned(),
+            fingerprint: definition.fingerprint().to_owned(),
+            name: definition.name().to_owned(),
+            version: definition.version().to_owned(),
+            description: definition.description().to_owned(),
+            scope: definition.scope().into(),
+            origin: definition.source().into(),
+            runtimes: definition
+                .runtimes()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+            content_path: definition.content_path().display().to_string(),
+            state: skill.state.as_str(),
+            approved_version: match &skill.state {
+                SkillState::Changed { approved_version } => Some(approved_version.clone()),
+                SkillState::Enabled | SkillState::Disabled => None,
+            },
+        }
+    }
+}
+
+/// A skill folder that could not be read as a skill, and why.
+#[derive(Debug, Serialize)]
+pub struct InvalidSkillDto {
+    pub skill_id: String,
+    pub origin: SkillOriginDto,
+    pub folder: String,
+    pub problem: String,
+}
+
+impl From<&InvalidSkill> for InvalidSkillDto {
+    fn from(invalid: &InvalidSkill) -> Self {
+        Self {
+            skill_id: invalid.skill_id.as_str().to_owned(),
+            origin: (&invalid.source).into(),
+            folder: invalid.folder_path.display().to_string(),
+            problem: invalid.problem.clone(),
+        }
+    }
+}
+
+fn skill_ids(ids: &[SkillId]) -> Vec<String> {
+    ids.iter().map(|id| id.as_str().to_owned()).collect()
+}
+
+/// Skills that share a name for some Agents: `override` (the most specific one
+/// wins) or `ambiguous` (none is delivered until one is disabled).
+#[derive(Debug, Serialize)]
+pub struct SkillConflictDto {
+    pub name: String,
+    pub kind: &'static str,
+    pub skill_ids: Vec<String>,
+    pub agent_ids: Vec<String>,
+}
+
+impl From<&SkillConflict> for SkillConflictDto {
+    fn from(conflict: &SkillConflict) -> Self {
+        Self {
+            name: conflict.name.clone(),
+            kind: conflict.kind.as_str(),
+            skill_ids: skill_ids(&conflict.skills),
+            agent_ids: conflict
+                .agents
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// One skill that applies to an Agent and what becomes of it.
+#[derive(Debug, Serialize)]
+pub struct EffectiveSkillDto {
+    pub skill_id: String,
+    pub name: String,
+    pub version: String,
+    pub scope: SkillScopeDto,
+    /// `delivered`, `disabled`, `changed`, `incompatible_runtime`, `overridden`,
+    /// `ambiguous`, `over_limit` or `runtime_unsupported`.
+    pub status: &'static str,
+    /// The skills that override this one, or that it is ambiguous with.
+    pub related_skill_ids: Vec<String>,
+}
+
+impl From<&EffectiveSkill> for EffectiveSkillDto {
+    fn from(entry: &EffectiveSkill) -> Self {
+        Self {
+            skill_id: entry.skill_id.as_str().to_owned(),
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            scope: (&entry.scope).into(),
+            status: entry.status.as_str(),
+            related_skill_ids: skill_ids(entry.status.related()),
+        }
+    }
+}
+
+/// The skills of one Agent, in the order the Core resolved them.
+#[derive(Debug, Serialize)]
+pub struct AgentSkillsDto {
+    pub agent_id: String,
+    /// Whether the Agent's runtime declares the `skills` capability.
+    pub runtime_takes_skills: bool,
+    pub skills: Vec<EffectiveSkillDto>,
+}
+
+impl From<&AgentSkills> for AgentSkillsDto {
+    fn from(effective: &AgentSkills) -> Self {
+        Self {
+            agent_id: effective.agent_id.as_str().to_owned(),
+            runtime_takes_skills: effective.runtime_takes_skills,
+            skills: effective
+                .skills
+                .entries
+                .iter()
+                .map(EffectiveSkillDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// What `list_skills` answers; `effective` is set exactly when an Agent was named.
+#[derive(Debug, Serialize)]
+pub struct SkillsDto {
+    pub skills: Vec<SkillDto>,
+    pub invalid: Vec<InvalidSkillDto>,
+    pub conflicts: Vec<SkillConflictDto>,
+    pub effective: Option<AgentSkillsDto>,
+}
+
+impl From<&SkillsView> for SkillsDto {
+    fn from(view: &SkillsView) -> Self {
+        Self {
+            skills: view.skills.iter().map(SkillDto::from).collect(),
+            invalid: view.invalid.iter().map(InvalidSkillDto::from).collect(),
+            conflicts: view.conflicts.iter().map(SkillConflictDto::from).collect(),
+            effective: view.effective.as_ref().map(AgentSkillsDto::from),
         }
     }
 }

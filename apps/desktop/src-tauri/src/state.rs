@@ -6,7 +6,7 @@ use cortex_application::{CortexApi, CortexError, Subscription};
 use cortex_bootstrap::RunningCore;
 use tauri::{AppHandle, Runtime};
 
-use crate::dto::{CoreStatusDto, ErrorDto};
+use crate::dto::{CoreStatusDto, ErrorDto, McpStatusDto};
 use crate::events;
 
 /// Either the running Core or why it did not start: the window opens in both
@@ -49,6 +49,10 @@ impl CoreState {
                     startup_error: None,
                     data_dir_display: Some(abbreviate_home(&data_dir, home)),
                     data_dir: Some(data_dir),
+                    mcp: core.mcp_endpoint().map(|endpoint| McpStatusDto {
+                        endpoint: endpoint.to_owned(),
+                        public_url: core.mcp_public_url().map(str::to_owned),
+                    }),
                 }
             }
             Err(startup_error) => CoreStatusDto {
@@ -57,6 +61,7 @@ impl CoreState {
                 startup_error: Some(startup_error.clone()),
                 data_dir: None,
                 data_dir_display: None,
+                mcp: None,
             },
         }
     }

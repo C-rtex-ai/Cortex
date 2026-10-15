@@ -7,7 +7,7 @@ const POLL_INTERVAL_MS = 500;
 
 /** Whether an Agent in this state can still produce output. */
 export function isProducingOutput(state: AgentState): boolean {
-  return state === "STARTING" || state === "READY" || state === "STOPPING";
+  return state === "STARTING" || state === "READY" || state === "BUSY" || state === "STOPPING";
 }
 
 interface AgentOutputOptions {

@@ -8,6 +8,11 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* The window controls run to the window edge. */
+.header:has(> [data-window-controls]) {
+  padding-right: 0;
+}
+
 .title {
   margin: 0;
   font-size: 13px;

@@ -13,6 +13,9 @@ import styles from "./AgentConsole.module.css";
 /** What the console says in place of the output and the instruction field of a terminal-mode Agent. */
 export const TERMINAL_MODE_NOTE = "This agent runs in terminal mode: use the terminal in its card.";
 
+/** Why a `BUSY` Agent takes no instruction: it hosts a Task, and only cancelling the Task frees it (ADR 0011). */
+export const TASK_RUNNING_NOTE = "This agent is running a task. Cancel the task to send instructions.";
+
 /** Unsent instructions by Agent id, kept by the right panel so a tab switch does not lose them. */
 export type Drafts = Record<string, string>;
 
@@ -58,13 +61,15 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
   };
   const sendTitle = terminalMode
     ? TERMINAL_MODE_NOTE
-    : !canSend
-      ? "Start the agent to send instructions"
-      : busy
-        ? BUSY_REASON
-        : draft.trim() === ""
-          ? "Type an instruction first"
-          : undefined;
+    : agent.state === "BUSY"
+      ? TASK_RUNNING_NOTE
+      : !canSend
+        ? "Start the agent to send instructions"
+        : busy
+          ? BUSY_REASON
+          : draft.trim() === ""
+            ? "Type an instruction first"
+            : undefined;
 
   return (
     <div className={styles.console}>
@@ -106,7 +111,9 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
             ? "Not available in terminal mode"
             : canSend
               ? `Send an instruction to ${agent.display_name}`
-              : "Start the agent to send instructions"
+              : agent.state === "BUSY"
+                ? TASK_RUNNING_NOTE
+                : "Start the agent to send instructions"
         }
         value={draft}
         onChange={(value) => setDrafts((held) => ({ ...held, [id]: value }))}

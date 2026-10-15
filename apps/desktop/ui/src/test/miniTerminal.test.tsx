@@ -29,6 +29,43 @@ describe("Mini-terminal on the card front", () => {
     expect(within(card("alpha")).queryByRole("textbox")).toBeNull();
   });
 
+  it.each<[AgentState, boolean]>([
+    ["CREATED", false],
+    ["STARTING", true],
+    ["READY", true],
+    ["BUSY", true],
+    ["STOPPING", false],
+    ["STOPPED", false],
+    ["FAILED", false],
+    ["CRASHED", false],
+  ])("a %s Agent shows the prompt and cursor=%s: only a live Agent has them", async (state, shown) => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
+    await renderApp(core);
+
+    const terminal = miniTerminal("alpha");
+    expect(terminal.queryByText("$") !== null).toBe(shown);
+    expect(within(card("alpha")).getByRole("log").querySelector("[aria-hidden]") !== null).toBe(shown);
+  });
+
+  it("draws the prompt when the Agent becomes live and takes it away when it stops", async () => {
+    const alpha = makeAgent({ display_name: "alpha", state: "CREATED" });
+    const core = new FakeCore({ agents: [alpha] });
+    await renderApp(core);
+    expect(miniTerminal("alpha").queryByText("$")).toBeNull();
+
+    await act(async () => {
+      core.transition(alpha.agent_id, "STARTING");
+      core.transition(alpha.agent_id, "READY");
+    });
+    expect(await miniTerminal("alpha").findByText("$")).toBeInTheDocument();
+
+    await act(async () => {
+      core.transition(alpha.agent_id, "STOPPING");
+      core.transition(alpha.agent_id, "STOPPED");
+    });
+    await waitFor(() => expect(miniTerminal("alpha").queryByText("$")).toBeNull());
+  });
+
   it.each<AgentState>(["STARTING", "READY", "STOPPING"])("reads the output of a %s Agent", async (state) => {
     const alpha = makeAgent({ display_name: "alpha", state });
     const core = new FakeCore({ agents: [alpha] });

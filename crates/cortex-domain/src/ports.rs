@@ -11,13 +11,15 @@ use serde_json::Value;
 use crate::agent::Agent;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
-use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
+use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
+use crate::skill::{SkillApproval, SkillCatalog};
+use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
 
@@ -216,6 +218,50 @@ pub trait ProjectRepository: Send + Sync {
     ) -> Result<Option<Project>, CortexError>;
 
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>;
+}
+
+/// Persistence of Objectives with their Tasks (TODO 8.9), one aggregate per
+/// Objective, in creation order. Only the Orchestrator writes.
+pub trait ObjectiveRepository: Send + Sync {
+    /// Fails if an Objective with the same id exists.
+    fn insert(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+    /// Replaces the stored Objective; `objective.not_found` if there is none.
+    fn update(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+    fn get(
+        &self,
+        objective_id: &ObjectiveId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError>;
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
+}
+
+/// Finds skill folders (ADR 0014): the global skills directory and the
+/// `.cortex/skills` folder of each Project. Reads only; never changes a skill.
+pub trait SkillSourcePort: Send + Sync {
+    /// Every skill folder of the global directory and of `projects`, valid or
+    /// not, by source then folder name. A missing folder has no skills; one
+    /// that cannot be read is an invalid skill, never a failure of the whole
+    /// catalog.
+    fn discover(&self, projects: &[Project]) -> SkillCatalog;
+}
+
+/// Durable store of the user's decisions about skills (ADR 0014).
+pub trait SkillApprovalRepository: Send + Sync {
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>;
+    /// Stores `approval`, replacing the one of the same skill.
+    fn save(
+        &self,
+        approval: &SkillApproval,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
 }
 
 /// Durable store of Agents. `list` returns them in creation order. Only the

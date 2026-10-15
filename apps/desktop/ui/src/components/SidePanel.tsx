@@ -3,6 +3,7 @@ import { useId, useState, type KeyboardEvent } from "react";
 import { AgentConsole, type Drafts } from "./AgentConsole";
 import { OrchestratorPanel, OrchestratorStatus } from "./OrchestratorPanel";
 import styles from "./SidePanel.module.css";
+import { WindowControls } from "./WindowControls";
 
 export type PanelTab = "orchestrator" | "console";
 
@@ -19,11 +20,15 @@ interface SidePanelProps {
 
 /**
  * The right panel of the design: the Orchestrator by default, with a tab for
- * the console of the selected Agent. Both live in the same 40px header.
+ * the console of the selected Agent. Both live in the same 40px header, which
+ * is also the right end of the title bar: it drags the window and ends with
+ * the window controls.
  */
 export function SidePanel({ tab, onTabChange }: SidePanelProps) {
   const id = useId();
   const [drafts, setDrafts] = useState<Drafts>({});
+  // Each tab unmounts when hidden: its drafts live here so a switch keeps them.
+  const [instruction, setInstruction] = useState("");
   const tabId = (name: PanelTab) => `${id}-tab-${name}`;
   const panelId = `${id}-panel`;
 
@@ -43,7 +48,7 @@ export function SidePanel({ tab, onTabChange }: SidePanelProps) {
 
   return (
     <aside className={styles.panel} aria-label={tab === "console" ? "Agent console" : "Orchestrator"}>
-      <div className={styles.head}>
+      <div className={styles.head} data-tauri-drag-region="deep">
         <div className={styles.tabs} role="tablist" aria-label="Side panel" onKeyDown={onKeyDown}>
           {PANEL_TABS.map(({ id: name, label }) => (
             <button
@@ -62,9 +67,14 @@ export function SidePanel({ tab, onTabChange }: SidePanelProps) {
           ))}
         </div>
         {tab === "orchestrator" ? <OrchestratorStatus /> : null}
+        <WindowControls />
       </div>
       <div className={styles.body} id={panelId} role="tabpanel" aria-labelledby={tabId(tab)}>
-        {tab === "orchestrator" ? <OrchestratorPanel /> : <AgentConsole drafts={drafts} setDrafts={setDrafts} />}
+        {tab === "orchestrator" ? (
+          <OrchestratorPanel draft={instruction} setDraft={setInstruction} />
+        ) : (
+          <AgentConsole drafts={drafts} setDrafts={setDrafts} />
+        )}
       </div>
     </aside>
   );

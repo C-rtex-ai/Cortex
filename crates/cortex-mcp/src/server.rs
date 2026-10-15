@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::errors;
 use crate::http::{self, Head, HeadError, IO_TIMEOUT, MAX_BODY_BYTES, Response, Wait};
+use crate::oauth::{self, Endpoint};
 use crate::protocol::{self, Reply};
 use crate::tools;
 
@@ -78,11 +79,19 @@ pub struct McpServer {
 
 impl McpServer {
     /// Serves `listener` on a new thread, over the use cases of `api`.
-    pub fn start(listener: McpListener, api: Arc<CortexApi>) -> io::Result<Self> {
+    /// `public_url` (ADR 0010) is the validated HTTPS origin that reaches this
+    /// server from outside, through a tunnel: its host is accepted besides the
+    /// local ones and it is the base of the OAuth endpoints.
+    pub fn start(
+        listener: McpListener,
+        api: Arc<CortexApi>,
+        public_url: Option<String>,
+    ) -> io::Result<Self> {
         let McpListener { listener, port } = listener;
         let shared = Arc::new(Shared {
             api,
             port,
+            public_url,
             stopped: AtomicBool::new(false),
             registry: Mutex::new(Registry {
                 accepting: true,
@@ -105,6 +114,11 @@ impl McpServer {
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// The public HTTPS origin of the server, when there is one.
+    pub fn public_url(&self) -> Option<&str> {
+        self.shared.public_url.as_deref()
     }
 
     /// Stops accepting connections and closes the ones open. The threads
@@ -177,6 +191,7 @@ impl Drop for McpServer {
 struct Shared {
     api: Arc<CortexApi>,
     port: u16,
+    public_url: Option<String>,
     /// Set by `stop_accepting`; the connection threads, which wait for their
     /// peers in short slices, see it and end.
     stopped: AtomicBool,
@@ -412,45 +427,47 @@ fn respond(
             ));
         }
     };
-    let length = match check(&head, shared.port) {
-        Ok(length) => length,
+    let route = match route(&head, shared.port, shared.public_url.as_deref()) {
+        Ok(route) => route,
         Err(rejection) => return Some((rejection.into_response(), false)),
+    };
+    let length = match route {
+        Route::Mcp { length } => length,
+        Route::OAuth(endpoint) => {
+            // OAuth routes are anonymous: the connection stays one that can
+            // give its slot up.
+            let body = match endpoint.body_type() {
+                Some(media_type) => {
+                    let length = match check_content_type(&head, media_type)
+                        .and_then(|()| check_length(&head))
+                    {
+                        Ok(length) => length,
+                        Err(rejection) => return Some((rejection.into_response(), false)),
+                    };
+                    match read_request_body(stream, &head, start, length, wait) {
+                        Ok(body) => body,
+                        Err(answer) => return answer,
+                    }
+                }
+                None => Vec::new(),
+            };
+            let base = base_for(&head, shared);
+            let response = oauth::respond(&shared.api, &base, endpoint, &head, &body);
+            return Some((response, true));
+        }
     };
     let context = match shared.api.authenticate(Origin::Mcp, bearer(&head)) {
         Ok(context) => context,
-        Err(error) => return Some((unauthenticated(&error), false)),
+        Err(error) => {
+            let base = base_for(&head, shared);
+            let presented = bearer(&head).is_some();
+            return Some((unauthenticated(&error, &base, presented), false));
+        }
     };
     connection.flags.trusted.store(true, Ordering::SeqCst);
-    // A client that waits for the go-ahead before its body (curl does, for a
-    // large one) gets it now that the request is accepted.
-    let expects_continue = head
-        .header("expect")
-        .is_some_and(|expect| expect.eq_ignore_ascii_case("100-continue"));
-    if expects_continue && start.len() < length {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok()?;
-    }
-    let body = match http::read_body(stream, start, length, wait) {
+    let body = match read_request_body(stream, &head, start, length, wait) {
         Ok(body) => body,
-        // The peer stopped sending before the end of its body but may still
-        // read: tell it.
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-            let rejection = Rejection::new(
-                400,
-                "mcp.incomplete_body",
-                "The body ended before Content-Length bytes",
-            );
-            return Some((rejection.into_response(), false));
-        }
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-            let rejection = Rejection::new(
-                408,
-                "mcp.request_timeout",
-                "The body did not arrive in time",
-            );
-            return Some((rejection.into_response(), false));
-        }
-        // Stopped, or the peer is gone.
-        Err(_) => return None,
+        Err(answer) => return answer,
     };
     let reply = protocol::handle(&body, &|name, arguments| {
         tools::call(&shared.api, &context, name, arguments)
@@ -462,12 +479,72 @@ fn respond(
     Some((response, true))
 }
 
+/// The body of an accepted request; on failure, what to answer (or `None`
+/// when there is nobody to answer). A client that waits for the go-ahead
+/// before its body (curl does, for a large one) gets it here.
+fn read_request_body(
+    stream: &mut TcpStream,
+    head: &Head,
+    start: Vec<u8>,
+    length: usize,
+    wait: Wait<'_>,
+) -> Result<Vec<u8>, Option<(Response, bool)>> {
+    let expects_continue = head
+        .header("expect")
+        .is_some_and(|expect| expect.eq_ignore_ascii_case("100-continue"));
+    if expects_continue && start.len() < length {
+        stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .map_err(|_| None)?;
+    }
+    http::read_body(stream, start, length, wait).map_err(|error| match error.kind() {
+        // The peer stopped sending before the end of its body but may still
+        // read: tell it.
+        io::ErrorKind::UnexpectedEof => Some((
+            Rejection::new(
+                400,
+                "mcp.incomplete_body",
+                "The body ended before Content-Length bytes",
+            )
+            .into_response(),
+            false,
+        )),
+        io::ErrorKind::TimedOut => Some((
+            Rejection::new(
+                408,
+                "mcp.request_timeout",
+                "The body did not arrive in time",
+            )
+            .into_response(),
+            false,
+        )),
+        // Stopped, or the peer is gone.
+        _ => None,
+    })
+}
+
+/// `B` of ADR 0010 for this request: the public URL when the request came
+/// through its host, else the local origin of the server, so a client reads
+/// the metadata of the URL it connected to.
+fn base_for(head: &Head, shared: &Shared) -> String {
+    let through_public = shared.public_url.as_deref().is_some_and(|public_url| {
+        head.header("host")
+            .is_some_and(|host| is_public_host(&host.to_ascii_lowercase(), public_url))
+    });
+    match &shared.public_url {
+        Some(public_url) if through_public => public_url.clone(),
+        _ => format!("http://127.0.0.1:{}", shared.port),
+    }
+}
+
 /// The refusal of a request, before it is authenticated.
 #[derive(Debug, PartialEq, Eq)]
 struct Rejection {
     status: u16,
     code: &'static str,
     message: &'static str,
+    /// The method the resource answers, for a `405`.
+    allow: &'static str,
 }
 
 impl Rejection {
@@ -476,6 +553,7 @@ impl Rejection {
             status,
             code,
             message,
+            allow: "POST",
         }
     }
 
@@ -483,25 +561,50 @@ impl Rejection {
         let body = json!({ "error": { "code": self.code, "message": self.message } });
         let response = Response::json(self.status, &body);
         if self.status == 405 {
-            response.with_header("Allow", "POST")
+            response.with_header("Allow", self.allow)
         } else {
             response
         }
     }
 }
 
-/// Steps 1 to 6 of the ADR, in order: path, method, `Host`, `Origin`,
-/// `Content-Type`, then the length of the body, which it returns.
-fn check(head: &Head, port: u16) -> Result<usize, Rejection> {
+/// What a request asks for, once it passed the checks every route shares.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// `POST /mcp`, with the length of its body.
+    Mcp {
+        length: usize,
+    },
+    OAuth(Endpoint),
+}
+
+/// The checks of ADR 0008 (and 0009), in order: path, method, `Host`; then,
+/// for `/mcp`, `Origin` (only while the server is local-only),
+/// `Content-Type` and the length of the body.
+fn route(head: &Head, port: u16, public_url: Option<&str>) -> Result<Route, Rejection> {
     let path = head
         .target
         .split_once('?')
         .map_or(head.target.as_str(), |(path, _)| path);
+    if let Some(endpoint) = Endpoint::of(path) {
+        if head.method != endpoint.method() {
+            return Err(Rejection {
+                allow: endpoint.method(),
+                ..Rejection::new(
+                    405,
+                    "mcp.method_not_allowed",
+                    "This resource does not answer that method",
+                )
+            });
+        }
+        check_host(head, port, public_url)?;
+        return Ok(Route::OAuth(endpoint));
+    }
     if path != PATH {
         return Err(Rejection::new(
             404,
             "mcp.not_found",
-            "The only resource is POST /mcp",
+            "There is no such resource: MCP is POST /mcp",
         ));
     }
     if head.method != "POST" {
@@ -511,20 +614,27 @@ fn check(head: &Head, port: u16) -> Result<usize, Rejection> {
             "The server answers POST only: it has no event stream to GET",
         ));
     }
-    check_host(head, port)?;
-    check_origin(head)?;
-    check_content_type(head)?;
-    check_length(head)
+    check_host(head, port, public_url)?;
+    // With a public URL every call carries a bearer, which a page of another
+    // origin cannot send without a preflight this server never answers; the
+    // Host check is what stops DNS rebinding (ADR 0010).
+    if public_url.is_none() {
+        check_origin(head)?;
+    }
+    check_content_type(head, "application/json")?;
+    check_length(head).map(|length| Route::Mcp { length })
 }
 
 /// Against DNS rebinding: a page that reaches `127.0.0.1` under another name
-/// sends that name as `Host`.
-fn check_host(head: &Head, port: u16) -> Result<(), Rejection> {
+/// sends that name as `Host`. The host of the public URL is accepted too.
+fn check_host(head: &Head, port: u16, public_url: Option<&str>) -> Result<(), Rejection> {
     let mut hosts = head.all("host");
     let allowed = match (hosts.next(), hosts.next()) {
         (Some(host), None) => {
             let host = host.to_ascii_lowercase();
-            host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+            host == format!("127.0.0.1:{port}")
+                || host == format!("localhost:{port}")
+                || public_url.is_some_and(|public_url| is_public_host(&host, public_url))
         }
         _ => false,
     };
@@ -534,9 +644,21 @@ fn check_host(head: &Head, port: u16) -> Result<(), Rejection> {
         Err(Rejection::new(
             403,
             "mcp.host_not_allowed",
-            "The Host header must be 127.0.0.1 or localhost with the port of the server",
+            "The Host header must be 127.0.0.1 or localhost with the port of the server, or the \
+             host of mcp.public_url",
         ))
     }
+}
+
+/// `host` (lowercase) is the authority of `public_url` (`https://host[:port]`,
+/// validated by the configuration), the default port 443 written or not.
+fn is_public_host(host: &str, public_url: &str) -> bool {
+    let Some(authority) = public_url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = authority.to_ascii_lowercase();
+    let bare = authority.strip_suffix(":443").unwrap_or(&authority);
+    host == authority || host == bare || host == format!("{bare}:443")
 }
 
 fn check_origin(head: &Head) -> Result<(), Rejection> {
@@ -570,21 +692,26 @@ fn is_local_origin(origin: &str) -> bool {
         })
 }
 
-fn check_content_type(head: &Head) -> Result<(), Rejection> {
-    const JSON: &str = "application/json";
-    let is_json = head.header("content-type").is_some_and(|value| {
+/// The body is of `media_type` (`application/json` for `/mcp` and
+/// `/register`, a form for `/token`), parameters such as `charset` aside.
+fn check_content_type(head: &Head, media_type: &'static str) -> Result<(), Rejection> {
+    let matches = head.header("content-type").is_some_and(|value| {
         let value = value.to_ascii_lowercase();
-        value.strip_prefix(JSON).is_some_and(|rest| {
+        value.strip_prefix(media_type).is_some_and(|rest| {
             rest.is_empty() || rest.starts_with(';') || rest.starts_with([' ', '\t'])
         })
     });
-    if is_json {
+    if matches {
         Ok(())
     } else {
         Err(Rejection::new(
             415,
             "mcp.unsupported_media_type",
-            "The Content-Type must be application/json",
+            if media_type == "application/json" {
+                "The Content-Type must be application/json"
+            } else {
+                "The Content-Type must be application/x-www-form-urlencoded"
+            },
         ))
     }
 }
@@ -641,10 +768,17 @@ fn bearer(head: &Head) -> Option<&str> {
 /// A request the Core could not identify. The refusals of `auth.*` are `401`
 /// with the challenge; the Core being stopped is not the client's credential,
 /// so it is `503`.
-fn unauthenticated(error: &CortexError) -> Response {
+/// The `401` names where the client learns how to get a token (RFC 9728);
+/// when a token was presented and refused, it also says so (RFC 6750), which
+/// is what a client waits for to refresh.
+fn unauthenticated(error: &CortexError, base: &str, presented: bool) -> Response {
     let body = json!({ "error": errors::error_object(error, None) });
     if errors::kind(error) == errors::AUTHORIZATION_ERROR {
-        Response::json(401, &body).with_header("WWW-Authenticate", "Bearer")
+        let mut challenge = oauth::challenge(base);
+        if presented {
+            challenge.push_str(", error=\"invalid_token\"");
+        }
+        Response::json(401, &body).with_header("WWW-Authenticate", challenge)
     } else {
         Response::json(503, &body)
     }
@@ -682,7 +816,118 @@ mod tests {
     }
 
     fn status(head: &Head) -> Result<usize, u16> {
-        check(head, PORT).map_err(|rejection| rejection.status)
+        match route(head, PORT, None) {
+            Ok(Route::Mcp { length }) => Ok(length),
+            Ok(other) => panic!("not /mcp: {other:?}"),
+            Err(rejection) => Err(rejection.status),
+        }
+    }
+
+    const PUBLIC: &str = "https://abc123-47821.brs.devtunnels.ms";
+
+    fn public_route(headers: &[(&str, &str)]) -> Result<Route, u16> {
+        route(&head("POST", "/mcp", headers), PORT, Some(PUBLIC))
+            .map_err(|rejection| rejection.status)
+    }
+
+    #[test]
+    fn with_a_public_url_its_host_is_accepted_and_the_origin_is_not_checked() {
+        let with = |host: &'static str, origin: Option<&'static str>| {
+            let mut headers = vec![
+                ("Host", host),
+                ("Content-Type", "application/json"),
+                ("Content-Length", "2"),
+            ];
+            if let Some(origin) = origin {
+                headers.push(("Origin", origin));
+            }
+            public_route(&headers)
+        };
+
+        for host in [
+            "abc123-47821.brs.devtunnels.ms",
+            "ABC123-47821.brs.devtunnels.ms",
+            "abc123-47821.brs.devtunnels.ms:443",
+            "127.0.0.1:47821",
+        ] {
+            assert_eq!(with(host, None), Ok(Route::Mcp { length: 2 }), "{host}");
+        }
+        for host in [
+            "abc123-47821.brs.devtunnels.ms.evil.example",
+            "evil-abc123-47821.brs.devtunnels.ms",
+            "abc123-47821.brs.devtunnels.ms:8443",
+            "devtunnels.ms",
+        ] {
+            assert_eq!(with(host, None), Err(403), "{host}");
+        }
+        assert_eq!(
+            with(
+                "abc123-47821.brs.devtunnels.ms",
+                Some("https://chatgpt.com")
+            ),
+            Ok(Route::Mcp { length: 2 })
+        );
+        // Without a public URL nothing changes.
+        let local_only = route(
+            &head(
+                "POST",
+                "/mcp",
+                &[
+                    ("Host", "127.0.0.1:47821"),
+                    ("Origin", "https://chatgpt.com"),
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", "2"),
+                ],
+            ),
+            PORT,
+            None,
+        );
+        assert_eq!(local_only.map_err(|rejection| rejection.status), Err(403));
+        assert_eq!(
+            route(
+                &head(
+                    "GET",
+                    "/authorize",
+                    &[("Host", "abc123-47821.brs.devtunnels.ms")]
+                ),
+                PORT,
+                None
+            )
+            .map_err(|rejection| rejection.status),
+            Err(403),
+            "the public host means nothing without a public URL"
+        );
+    }
+
+    #[test]
+    fn the_oauth_routes_check_their_method_and_the_host() {
+        let local = [("Host", "127.0.0.1:47821")];
+        assert_eq!(
+            route(&head("GET", "/authorize?client_id=x", &local), PORT, None),
+            Ok(Route::OAuth(Endpoint::Authorize))
+        );
+        assert_eq!(
+            route(&head("POST", "/token", &local), PORT, None),
+            Ok(Route::OAuth(Endpoint::Token))
+        );
+        let wrong = route(&head("POST", "/authorize", &local), PORT, None).unwrap_err();
+        assert_eq!(wrong.status, 405);
+        assert_eq!(wrong.into_response().header("allow"), Some("GET"));
+        let wrong = route(&head("GET", "/token", &local), PORT, None).unwrap_err();
+        assert_eq!(wrong.into_response().header("allow"), Some("POST"));
+        assert_eq!(
+            route(
+                &head(
+                    "GET",
+                    "/.well-known/oauth-authorization-server",
+                    &[("Host", "x.example")]
+                ),
+                PORT,
+                None
+            )
+            .map_err(|rejection| rejection.status),
+            Err(403)
+        );
     }
 
     #[test]
@@ -716,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_get_is_told_what_is_allowed() {
-        let rejection = check(&head("GET", "/mcp", &valid_headers()), PORT).unwrap_err();
+        let rejection = route(&head("GET", "/mcp", &valid_headers()), PORT, None).unwrap_err();
         assert_eq!(rejection.status, 405);
         assert_eq!(rejection.into_response().header("Allow"), Some("POST"));
         assert_eq!(status(&head("DELETE", "/mcp", &valid_headers())), Err(405));

@@ -7,7 +7,8 @@ use crate::ports::IdPort;
 
 /// Identifier shared by every log record, error and (later) event produced by
 /// one operation, so the operation can be reconstructed (Plan §18.8).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct CorrelationId(String);
 
 impl CorrelationId {
@@ -77,6 +78,19 @@ opaque_id!(
 opaque_id!(
     /// Cortex identifier of one launched OS process; never its PID (I-A12).
     ProcessId
+);
+opaque_id!(
+    /// Stable identifier of an Objective: the user's goal and its Tasks (S8).
+    ObjectiveId
+);
+opaque_id!(
+    /// Stable identifier of a Task (Plan §15.1).
+    TaskId
+);
+opaque_id!(
+    /// Identifier of one attempt of a Task, with the fields of an Execution
+    /// (Plan §15.2); the S19 Execution keeps it.
+    ExecutionId
 );
 
 const RUNTIME_ID_RULE: &str =

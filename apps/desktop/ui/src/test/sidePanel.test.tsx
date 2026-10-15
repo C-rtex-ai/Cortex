@@ -1,7 +1,7 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { FakeCore, makeAgent } from "./fakeCore";
+import { FakeCore, makeAgent, makeProject } from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
 const orchestrator = () => within(screen.getByRole("complementary", { name: "Orchestrator" }));
@@ -9,72 +9,82 @@ const agentConsole = () => within(screen.getByRole("complementary", { name: "Age
 const tab = (name: "Orchestrator" | "Console") => screen.getByRole("tab", { name });
 
 describe("Right panel: Orchestrator", () => {
-  it("is open by default on the Orchestrator, which is unavailable and has no messages", async () => {
+  it("is open by default on the Orchestrator, which is ready and has no messages", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     await renderApp(core);
 
     const panel = orchestrator();
     expect(tab("Orchestrator")).toHaveAttribute("aria-selected", "true");
     expect(tab("Console")).toHaveAttribute("aria-selected", "false");
-    expect(panel.getByText("unavailable")).toBeInTheDocument();
-    expect(panel.queryByText("ready")).toBeNull();
-    expect(panel.getByText("The orchestrator is not available yet.")).toBeInTheDocument();
+    expect(await panel.findByText("ready")).toBeInTheDocument();
+    expect(panel.queryByText("unavailable")).toBeNull();
     // The empty state is all the list holds: the design's sample conversation never reaches the product.
     const list = panel.getByRole("log", { name: "Orchestrator messages" });
-    expect(list).toHaveTextContent(/^The orchestrator is not available yet\.$/);
-    expect(panel.queryByText(/orchestrator$/i, { selector: "span" })).toBeNull();
+    expect(await within(list).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    expect(list).toHaveTextContent(/^No instructions yet. Describe a task below.$/);
     expect(screen.queryByText(/Overall progress/)).toBeNull();
-    expect(screen.queryByText(/Queued\./)).toBeNull();
+    expect(screen.queryByText(/Queued./)).toBeNull();
   });
 
-  it("has the instruction field and Send of the design, both disabled", async () => {
+  it("has the instruction field and Send of the design; Send waits for an instruction", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    await renderApp(core);
+    const { user } = await renderApp(core);
+
+    const panel = orchestrator();
+    // The workspace has exactly one project, so the field is usable without selecting an Agent.
+    const field = panel.getByRole("textbox", { name: "Instruction for the orchestrator" });
+    expect(field).toBeEnabled();
+    expect(field).toHaveAttribute("placeholder", "Instruct the orchestrator");
+    expect(field).toHaveAttribute("rows", "3");
+    expect(panel.getByText("Enter to send")).toBeInTheDocument();
+    const send = panel.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "Type an instruction first");
+
+    await user.type(field, "Pause alpha after this step");
+    expect(send).toBeEnabled();
+    expect(send).not.toHaveAttribute("title");
+  });
+
+  it("disables the field with the reason while the project is ambiguous, and enables it with a selected Agent", async () => {
+    const alpha = makeAgent({ display_name: "alpha", project_id: "project-2" });
+    const core = new FakeCore({
+      projects: [makeProject(), makeProject({ project_id: "project-2", name: "other" })],
+      agents: [alpha],
+    });
+    const { user } = await renderApp(core);
 
     const panel = orchestrator();
     const field = panel.getByRole("textbox", { name: "Instruction for the orchestrator" });
     expect(field).toBeDisabled();
-    expect(field).toHaveAttribute("placeholder", "Instruct the orchestrator");
-    expect(field).toHaveAttribute("rows", "3");
-    expect(field).toHaveAttribute("title", "Not available yet");
-    expect(panel.getByText("Enter to send")).toBeInTheDocument();
-    const send = panel.getByRole("button", { name: "Send" });
-    expect(send).toBeDisabled();
-    expect(send).toHaveAttribute("title", "Not available yet");
-  });
-
-  it("never sends or answers, not even with text in the field and Enter", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core);
-    const panel = orchestrator();
-    const field = panel.getByRole("textbox", { name: "Instruction for the orchestrator" });
-
-    fireEvent.change(field, { target: { value: "Pause alpha after this step" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
-    await user.click(panel.getByRole("button", { name: "Send" }));
-
+    expect(field).toHaveAttribute("title", "Select an agent to choose the project of the task");
     expect(panel.getByRole("button", { name: "Send" })).toBeDisabled();
-    expect(core.callsTo("sendToAgent")).toEqual([]);
-    // Neither the instruction nor a reply is added to the list.
-    const list = panel.getByRole("log", { name: "Orchestrator messages" });
-    expect(list).toHaveTextContent(/^The orchestrator is not available yet\.$/);
+    expect(panel.getByRole("button", { name: "Send" })).toHaveAttribute(
+      "title",
+      "Select an agent to choose the project of the task",
+    );
+
+    await user.click(card("alpha"));
+    expect(panel.getByRole("textbox", { name: "Instruction for the orchestrator" })).toBeEnabled();
   });
 
-  it("shows the workspace as context without a selection and follows the selected Agent", async () => {
+  it("shows the workspace as context while the project is ambiguous and follows the selected Agent's project", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
-    const beta = makeAgent({ display_name: "beta" });
-    const core = new FakeCore({ agents: [alpha, beta] });
+    const beta = makeAgent({ display_name: "beta", project_id: "project-2" });
+    const core = new FakeCore({
+      projects: [makeProject(), makeProject({ project_id: "project-2", name: "other" })],
+      agents: [alpha, beta],
+    });
     const { user } = await renderApp(core);
     expect(orchestrator().getByText("context: workspace")).toBeInTheDocument();
 
     await user.click(card("alpha"));
-    expect(orchestrator().getByText(`context: alpha (${alpha.agent_id.slice(-8)})`)).toBeInTheDocument();
+    expect(orchestrator().getByText("context: project cortex")).toBeInTheDocument();
     // Selecting an Agent does not switch the tab.
     expect(tab("Orchestrator")).toHaveAttribute("aria-selected", "true");
 
     await user.click(card("beta"));
-    expect(orchestrator().getByText(`context: beta (${beta.agent_id.slice(-8)})`)).toBeInTheDocument();
+    expect(orchestrator().getByText("context: project other")).toBeInTheDocument();
   });
 });
 

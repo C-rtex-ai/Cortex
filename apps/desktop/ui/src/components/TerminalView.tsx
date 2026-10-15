@@ -75,6 +75,18 @@ function createEmulator(
   };
 }
 
+/**
+ * Whether the screen belongs to a running session. The screen of one that ended is
+ * kept for reading, but it takes no input, does not blink and shows no cursor, so
+ * it cannot pass for a live terminal; a new session turns all of it back on.
+ */
+function setLive(term: Terminal, live: boolean) {
+  term.options.disableStdin = !live;
+  term.options.cursorBlink = false;
+  term.options.cursorInactiveStyle = live ? "outline" : "none";
+  if (!live) term.blur();
+}
+
 /** xterm measures its cells when it opens, so the bundled font has to be in by then. */
 function fontLoaded(): Promise<unknown> {
   const family = token("--font-mono");
@@ -134,7 +146,10 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
       link.current = null;
       if (!live.current) return;
       live.current = false;
-      emulator.current?.term.write(SESSION_ENDED_NOTE);
+      if (emulator.current) {
+        emulator.current.term.write(SESSION_ENDED_NOTE);
+        setLive(emulator.current.term, false);
+      }
       setStatus("ended");
     };
     // The Agent left READY: the link of its last session drains what the CLI
@@ -142,8 +157,11 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
     // late byte of the old session never reaches the reset screen.
     const previous = link.current;
     if (session === null) {
-      if (previous) previous.finish();
-      else endSession();
+      if (previous) {
+        previous.finish();
+        // Draining sends nothing, so the screen stops looking like it takes input now.
+        if (emulator.current) setLive(emulator.current.term, false);
+      } else endSession();
       return;
     }
     previous?.close();
@@ -161,6 +179,7 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
       );
       const current = emulator.current;
       current.term.reset();
+      setLive(current.term, true);
       current.term.resize(size.cols, size.rows);
       const screen: TerminalScreen = {
         write: (data) => current.term.write(data),
@@ -207,7 +226,10 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
       role="group"
       aria-label={`${agent.display_name} terminal`}
       onKeyDown={keepKeys}
-      onClick={() => emulator.current?.term.focus()}
+      onClick={() => {
+        const term = emulator.current?.term;
+        if (live.current && term && !term.options.disableStdin) term.focus();
+      }}
     >
       <div ref={box} className={styles.screen} />
       {text ? (

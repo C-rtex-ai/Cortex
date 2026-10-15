@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 
-import type { CortexClient } from "./api/client";
+import type { CortexClient, DesktopWindow } from "./api/client";
 import { toErrorDto } from "./api/errors";
 import type { CoreStatusDto, ErrorDto } from "./api/types";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
+import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
+import { McpProvider } from "./state/McpProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
+import { SkillsProvider } from "./state/SkillsProvider";
+import { TasksProvider } from "./state/TasksProvider";
 
 const STATUS_POLL_MS = 500;
 
@@ -48,7 +52,8 @@ function useCoreGate(client: CortexClient): CoreGate {
   return gate;
 }
 
-export function App({ client }: { client: CortexClient }) {
+/** `desktopWindow` is the host window; without one (tests) the UI draws no window controls. */
+export function App({ client, desktopWindow }: { client: CortexClient; desktopWindow?: DesktopWindow }) {
   const gate = useCoreGate(client);
   const loader: LoaderState =
     gate.kind === "loading"
@@ -58,15 +63,21 @@ export function App({ client }: { client: CortexClient }) {
         : { kind: "failed", error: gate.error };
 
   return (
-    <>
+    <DesktopWindowProvider host={desktopWindow}>
       {gate.kind === "ready" ? (
         <AgentsProvider client={client}>
           <ProcessesProvider client={client}>
-            <Shell core={gate.status} />
+            <TasksProvider client={client}>
+              <McpProvider client={client}>
+                <SkillsProvider client={client}>
+                  <Shell core={gate.status} />
+                </SkillsProvider>
+              </McpProvider>
+            </TasksProvider>
           </ProcessesProvider>
         </AgentsProvider>
       ) : null}
       <Loader state={loader} />
-    </>
+    </DesktopWindowProvider>
   );
 }

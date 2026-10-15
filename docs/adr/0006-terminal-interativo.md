@@ -1,6 +1,6 @@
 # ADR 0006 — Terminal interativo real nos Agent Cards: modo por Agent, ConPTY no Process Manager e contrato aditivo de runtime
 
-- **Status:** aceito (Sessão 5.1: parte Rust e UI do terminal; falta a validação ponta a ponta na janela real)
+- **Status:** aceito (Sessão 5.1, validado na janela real em 2026-10-05; revisto em 2026-10-11, ver "Revisão de 2026-10-11")
 - **Data:** 2026-10-05
 - **Contexto:** a S5.1 (TODO 5.1; Plan §4.1, §10–12, §36–37, §47, §54.2, §57–59, §60, §65) pede, em cada Agent Card, a CLI/TUI real da Runtime Session: bytes em tempo real, input e resize, sem emulador artesanal e sem segunda execução do Agent. Este ADR registra a evidência que muda o desenho previsto, as decisões confirmadas com o usuário, o contrato (`AgentRuntime`, `ProcessPort`, Core e casos de uso), o ciclo de vida, a segurança e as limitações. Só Rust e `windows-sys` (com as features `Win32_System_Console` e `Win32_System_Pipes`): nenhum crate novo. A UI (`@xterm/xterm` e `@xterm/addon-fit`, dependências novas de npm) está em "UI (5.1.4 a 5.1.7)".
 
@@ -26,7 +26,7 @@ Logo, um mesmo Process não entrega, ao mesmo tempo, o protocolo `stream-json` e
 
 `Agent.interaction` (`InteractionMode`, `#[serde(default)]` = `structured`, sempre gravado; sem mudança de `schema_version`, como `last_failure`) é escolhido na criação (`AgentDraft`) e só muda pelo caminho de update existente (`AgentDefinitionUpdate.interaction`), portanto só **sem Session viva** (`agent.state_conflict` como o resto da definição). `create_agent` e `update_agent_config` recusam `terminal` num runtime sem a capacidade (`runtime.capability_missing`, usuário); `start` confere de novo.
 
-### Runtime (`cortex_domain::runtime`), versão 1 inalterada
+### Runtime (`cortex_domain::runtime`), versão 1 inalterada (v2 desde o ADR 0009)
 
 Aditivo, com padrão "não suportado", então nenhum adapter existente muda de versão:
 
@@ -122,6 +122,7 @@ Mesmas regras do ADR 0004 (campos `snake_case`, `invoke` com `agentId`/`sessionI
 | `read_terminal` | `{ agentId, sessionId, after: number\|null }` | `{ data: string /* base64 */, next, dropped, ended }` |
 | `write_terminal` | `{ agentId, sessionId, data: string }` | `null` |
 | `resize_terminal` | `{ agentId, sessionId, cols, rows }` | `null` |
+| `update_agent_config` (revisão de 2026-10-11) | `{ agentId, request: { interaction } }` | `AgentDto` |
 
 `AgentDto` ganha `interaction: "structured" | "terminal"` (o host o escreve com um `match` próprio, não pela serialização do Domain). O request de `create_agent` aceita `interaction`; ausente vale `structured` (`#[serde(default)]`), então um chamador anterior continua válido; um valor desconhecido é rejeitado. Os erros são os do Core (tabela do ADR), sem tradução. `read_terminal` é um *long poll* de até 250 ms numa thread de bloqueio: a UI mantém **uma** leitura em voo por terminal.
 
@@ -130,7 +131,7 @@ Mesmas regras do ADR 0004 (campos `snake_case`, `invoke` com `agentId`/`sessionI
 - `state/terminalLink.ts` (`TerminalLink`, sem React nem xterm): **um vínculo = um emulador + uma Session de um Agent**. Faz a leitura (uma chamada por vez, do cursor `next`; `dropped > 0` vira uma linha dim no emulador; base64 inválido é falha de leitura), a fila de entrada, o resize e o `close()`. Depois do `close()` o vínculo está morto: **todo resultado que chega é descartado** (cerca por geração) e nunca fala por outra Session.
 - `components/TerminalView.tsx`: o emulador do card, no mesmo box do mini-terminal do design. Ligado ao Agent por `AgentsProvider.terminal` (os quatro commands; não passam pelo reducer). Cores e fonte vêm dos tokens (`--bg`, `--text`, cursor `--primary-hover`, seleção `--primary`, `--font-mono` 11 px), scrollback de 1000 linhas; a fonte é carregada (`document.fonts.load`) **antes** de criar o emulador, porque o xterm mede as células ao abrir. Bytes só entram no emulador (`term.write(Uint8Array)`), nunca em `innerHTML`.
 - **Anexar:** só com o Agent `READY` e `agent_terminal` devolvendo uma Session. A chave do efeito é `(agent_id, updated_at enquanto READY)`: um restart pode passar pelos outros estados sem a UI vê-los (o snapshot é READY antes e depois), e o `updated_at` novo ainda reanexa. Cada anexo `reset()` o emulador, o põe no tamanho da Session e ajusta ao box na hora.
-- **Desanexar:** Session diferente (restart), `ended` do Core, desmontar o card ou falha de leitura fecham o vínculo e invalidam o que estava em voo. **Sair de `READY` não fecha na hora:** o vínculo para de enviar entrada e resize e continua lendo até o Core dizer `ended` (no máximo `FINAL_READS` = 8 leituras longas, cada uma limitada pelo Core), para a última tela, que costuma dizer por que a CLI parou, ficar visível (achado da revisão). A tela termina com uma linha dim `Session ended.`; a próxima Session a limpa. O emulador e seus listeners são descartados **uma vez**, ao desmontar (também sob StrictMode).
+- **Desanexar:** Session diferente (restart), `ended` do Core, desmontar o card ou falha de leitura fecham o vínculo e invalidam o que estava em voo. **Sair de `READY` não fecha na hora:** o vínculo para de enviar entrada e resize e continua lendo até o Core dizer `ended` (no máximo `FINAL_READS` = 8 leituras longas, cada uma limitada pelo Core), para a última tela, que costuma dizer por que a CLI parou, ficar visível (achado da revisão). A tela termina com uma linha dim `Session ended.`; a próxima Session a limpa. Desde a revisão de 2026-10-11, a tela também fica inerte (sem entrada, sem foco e sem cursor) assim que o drain começa. O emulador e seus listeners são descartados **uma vez**, ao desmontar (também sob StrictMode).
 - **Janela oculta:** a leitura pausa (`visibilitychange`) e continua do mesmo cursor; o buffer de 1 MiB do Core cobre a pausa, e o que ele perder aparece como `dropped`.
 - **Entrada:** `term.onData` junta o que vem no mesmo `requestAnimationFrame`, divide em pedaços de no máximo 16 KiB de UTF-8 (sem partir um caractere) e envia em ordem, **uma chamada por vez**; o que se digita durante uma chamada espera por ela. Depois do `close()` nada é enviado: uma tecla digitada com a Session encerrada não alcança a seguinte.
 - **Resize:** `ResizeObserver` no box → `FitAddon.proposeDimensions()` → tamanho inteiro limitado a 20–400 × 5–200 → o emulador recebe na hora e o Core, depois de 150 ms de silêncio (o primeiro, ao anexar, sem espera), só se mudou, uma chamada por vez (o que chega durante uma chamada vira o último tamanho, enviado depois dela). Um box sem tamanho (largura ou altura 0) ou uma medida não finita é ignorada: um card escondido não encolhe o console para o mínimo.
@@ -173,3 +174,63 @@ cd apps/desktop/ui && npm ci && npm test && npm run build
 ```
 
 O terceiro comando roda os testes da UI; o build é necessário para compilar o host (`frontendDist`).
+
+## Revisão de 2026-10-11 (prompt "S9: Embedded Agent Terminal")
+
+O prompt pediu o terminal real nos Agent Cards, que é o que este ADR entregou. Antes de qualquer mudança, o estado foi conferido no código e no ambiente:
+
+- **Claude Code 2.1.296:** `--input-format`/`--output-format stream-json` continuam só com `-p`, então a evidência acima vale e o modo por Agent continua.
+- **S7 (ADR 0009) e S8 (ADR 0011) não regrediram o terminal:**
+  - O contrato v2 declara `interactive_terminal`, e a suite de contrato roda o grupo terminal para o Claude Code e para o fake.
+  - Um Agent terminal fica fora das Tasks: `task.agent_not_eligible`, `waiting.no_eligible_agent` e a guarda de `bind_execution`.
+  - `send` e `interrupt` são recusados num Agent terminal com `runtime.unsupported_in_terminal_mode`.
+
+Decisões confirmadas com o usuário:
+
+1. **Trocar o modo de um Agent existente pela UI.**
+   - **Host:** o command novo `update_agent_config` (`{ agentId, request: { interaction } }` → `AgentDto`) chama o caso de uso que já existia, sem regra própria. `interaction` é obrigatório, e um valor desconhecido é rejeitado.
+   - **Regras do Core (inalteradas):** com Session viva, `agent.state_conflict`; `terminal` num runtime sem a capacidade, `runtime.capability_missing`.
+   - **UI:** o `Edit` do verso do card, antes inerte, abre o diálogo `Edit agent`.
+     - O diálogo mostra o nome só para leitura e o `Interaction` com as dicas do Add agent.
+     - `Terminal` fica desabilitado se o runtime não declara `interactive_terminal`.
+     - O erro do Core aparece no próprio diálogo.
+     - O `Edit` só fica habilitado em `CREATED/STOPPED/FAILED/CRASHED`; nos outros estados, fica desabilitado com o `title` `Stop the agent to edit it.`.
+   - Na criação, o padrão continua `structured`.
+2. **Estados honestos.**
+   - A linha da frente do card termina com o modo (`READY · Claude Code · proj · terminal`).
+   - O mini-terminal estruturado só desenha o prompt `$` com cursor em `STARTING/READY/BUSY`; antes desenhava sempre.
+   - A tela de uma Session terminal encerrada não aceita entrada (`disableStdin`) e perde o foco. Um clique nela também não a foca. Isso começa assim que o Agent sai de `READY`, durante o drain (achado da revisão).
+   - Essa tela não mostra cursor: a nota `Session ended.` termina com `ESC[?25l`, e o `reset()` da Session seguinte o devolve.
+3. **Tamanho:** o terminal continua no slot do card (cerca de 43×12), por decisão do usuário. Nenhum modo expandido foi feito.
+
+Testes acrescentados:
+
+- **Core:** um runtime falso com as capacidades do Claude Code (terminal, input, interrupt, fim de turno) e, sobre ele:
+  - uma Task atribuída a um Agent terminal é recusada;
+  - uma Task sem atribuição não vai para o Agent terminal, e um Agent estruturado do mesmo runtime a executa;
+  - `interrupt` e `send` são recusados;
+  - os bytes do terminal não publicam evento.
+- **Domain:** `bind_execution` recusa uma Session terminal.
+- **Infra:** stop de um ConPTY que inunda a saída, com graça de 300 ms e com graça zero: retorna dentro do limite, sem processo nem registro, com um único exit depois do último byte.
+- **Host:** troca de modo e volta; `runtime.capability_missing` no Codex; modo ausente ou desconhecido rejeitado; `startup_error`.
+- **UI:** diálogo `Edit agent`, prompt só ao vivo, modo na linha da frente, emulador encerrado sem entrada e sem cursor.
+
+Validação desta revisão:
+
+- `cargo test` (sem o binário `codex` do bootstrap, por causa do falso positivo do antivírus): 698 testes, 0 falhas.
+- Clippy `-D warnings` e Vitest (358 testes): sem falhas.
+- Testes ignorados com o Claude Code real: TUI e kill externo.
+- E2E na janela real com o Claude Code:
+  - criar o Agent estruturado e trocá-lo para terminal pelo `Edit`;
+  - a TUI real no card;
+  - `Edit` bloqueado com o Agent `READY`;
+  - `/exit` → `STOPPED`, com a tela encerrada sem cursor;
+  - voltar para estruturado, com o `$` só ao vivo;
+  - nenhum processo restante e shutdown limpo.
+
+Pendências conhecidas, fora do escopo pedido:
+
+- Cada `read/write/resize_terminal` lê o `agents.json`, porque o repositório não tem cache: cerca de 4 leituras por segundo por terminal ocioso.
+- A paleta ANSI de 16 cores do xterm não vem dos tokens do design.
+- Cards `READY` fora da área visível continuam lendo.
+- O CSP `style-src 'unsafe-inline'` ainda aguarda a confirmação do usuário.

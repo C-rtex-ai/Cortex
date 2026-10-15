@@ -1,5 +1,6 @@
 // Hand-written mirror of the IPC contract in docs/adr/0004-interface-de-agents.md
-// (the process commands: docs/adr/0005-controle-basico.md; the terminal ones: docs/adr/0006-terminal-interativo.md).
+// (the process commands: docs/adr/0005-controle-basico.md; the terminal ones: docs/adr/0006-terminal-interativo.md;
+// the MCP authorization ones: docs/adr/0009-mcp-acesso-remoto-oauth.md or 0010; the objective and task ones: docs/adr/0011-orquestracao-basica.md).
 
 export interface ErrorDto {
   code: string;
@@ -20,6 +21,41 @@ export interface CoreStatusDto {
   data_dir: string | null;
   /** `data_dir` with the user's home written as `~`, for display. */
   data_dir_display: string | null;
+  /** The MCP server (docs/adr/0009-mcp-acesso-remoto-oauth.md); `null` when it is off or the Core did not start. */
+  mcp: McpStatusDto | null;
+}
+
+export interface McpStatusDto {
+  /** The local endpoint, `http://127.0.0.1:<port>/mcp`. */
+  endpoint: string;
+  /** The configured HTTPS origin (`mcp.public_url`); `null` when the server is reachable only locally. */
+  public_url: string | null;
+}
+
+/**
+ * A remote client waiting for the user to approve it (ADR 0010). `request_id` is a secret: it is only passed back to decide, never shown.
+ * It carries no code to approve with: that code is shown only on the browser page that started the request, and the user types it.
+ */
+export interface PendingAuthorizationDto {
+  request_id: string;
+  client_id: string;
+  client_name: string;
+  /** `host[:port]` where the browser returns after the decision. */
+  redirect_host: string;
+  /** RFC 3339 */
+  requested_at: string;
+  /** RFC 3339 */
+  expires_at: string;
+}
+
+/** A remote client the user approved. */
+export interface ConnectedClientDto {
+  client_id: string;
+  client_name: string;
+  /** `host[:port]` of each registered return address. */
+  redirect_hosts: string[];
+  /** RFC 3339 */
+  authorized_at: string;
 }
 
 /** A registered runtime (ADR 0009). `health` is `unknown` until the Core checked it. */
@@ -43,6 +79,8 @@ export type AgentState =
   | "CREATED"
   | "STARTING"
   | "READY"
+  /** Hosting an attempt of a Task (ADR 0011): it takes no manual instruction until the Task ends or is cancelled. */
+  | "BUSY"
   | "STOPPING"
   | "STOPPED"
   | "FAILED"
@@ -64,6 +102,8 @@ export interface AgentDto {
   config: { [key: string]: string };
   interaction: InteractionMode;
   state: AgentState;
+  /** The attempt of a Task the Agent hosts; set exactly while it is `BUSY`. */
+  current_execution_id: string | null;
   /** RFC 3339 */
   created_at: string;
   /** RFC 3339 */
@@ -90,6 +130,84 @@ export interface ProcessDto {
   started_at: string;
   /** `null`: the Core does not measure memory yet. */
   memory_bytes: number | null;
+}
+
+export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+
+export type ObjectiveStatus = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+
+export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
+
+/** Why something ended or is not running: the stable `code` and the message. */
+export interface CauseDto {
+  code: string;
+  message: string;
+}
+
+/** One attempt of a Task (its Execution); `outcome` is `null` while it runs. */
+export interface AttemptDto {
+  execution_id: string;
+  attempt_number: number;
+  agent_id: string;
+  runtime_id: string;
+  session_id: string;
+  process_refs: string[];
+  /** RFC 3339 */
+  started_at: string;
+  /** RFC 3339 */
+  finished_at: string | null;
+  outcome: AttemptOutcome | null;
+  cause: CauseDto | null;
+  failure_class: "retryable" | "fatal" | "user_action_required" | null;
+}
+
+/** What a `COMPLETED` Task reported; `text` is `null` when its runtime ended the turn without a final message. */
+export interface TaskResultDto {
+  execution_id: string;
+  text: string | null;
+  truncated: boolean;
+}
+
+/** Why a `CREATED` or `READY` Task does not run; `code` is `waiting.*`. */
+export interface WaitingDto {
+  code: string;
+  message: string;
+}
+
+export interface TaskDto {
+  task_id: string;
+  objective_id: string;
+  title: string;
+  description: string;
+  type: string;
+  status: TaskStatus;
+  priority: string;
+  dependencies: string[];
+  requirements: string[];
+  assigned_agent_id: string | null;
+  max_retries: number;
+  attempts: AttemptDto[];
+  result: TaskResultDto | null;
+  waiting: WaitingDto | null;
+  /** Why the Task is `FAILED` or `CANCELLED`, or why it went back to `READY`. */
+  cause: CauseDto | null;
+  /** RFC 3339; while `READY` after a failure, no attempt starts before it. */
+  not_before: string | null;
+  /** RFC 3339 */
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** An Objective with its Tasks (oldest first in a listing); `status` is derived from the Tasks. */
+export interface ObjectiveDto {
+  objective_id: string;
+  project_id: string;
+  title: string;
+  status: ObjectiveStatus;
+  /** RFC 3339 */
+  created_at: string;
+  tasks: TaskDto[];
 }
 
 export interface OutputLineDto {
@@ -138,4 +256,111 @@ export interface CreateAgentRequest {
   runtime_id: string;
   config: { [key: string]: string };
   interaction: InteractionMode;
+}
+
+/** What the Edit dialog changes of an existing Agent; the Core refuses it while the Agent has a live session. */
+export interface UpdateAgentRequest {
+  interaction: InteractionMode;
+}
+
+/** One Task of a `CreateObjectiveRequest`; `key` names it for `depends_on`, absent options take the Core's defaults. */
+export interface CreateTaskRequest {
+  key: string;
+  title: string;
+  description: string;
+  type?: string;
+  priority?: string;
+  depends_on?: string[];
+  assigned_agent_id?: string | null;
+  requirements?: string[];
+  max_retries?: number | null;
+}
+
+export interface CreateObjectiveRequest {
+  project_id: string;
+  title: string;
+  tasks: CreateTaskRequest[];
+}
+
+/** Where a skill applies; `target` names the runtime, project or Agent, and is `null` for `global`. */
+export interface SkillScopeDto {
+  kind: "global" | "runtime" | "project" | "agent";
+  target: string | null;
+}
+
+/** Where the skill folder was found; `project_id` is set exactly for `project`. */
+export interface SkillOriginDto {
+  kind: "global" | "project";
+  project_id: string | null;
+}
+
+/** `changed` is enabled, but its content changed since: the Core does not deliver it until it is enabled again. */
+export type SkillState = "disabled" | "enabled" | "changed";
+
+export interface SkillDto {
+  skill_id: string;
+  /** What enabling approves: it goes back with `setSkillEnabled`, and the Core refuses it once the folder changed. */
+  fingerprint: string;
+  name: string;
+  version: string;
+  description: string;
+  scope: SkillScopeDto;
+  origin: SkillOriginDto;
+  /** The runtimes it is for; empty means every runtime. */
+  runtimes: string[];
+  content_path: string;
+  state: SkillState;
+  /** The version the user enabled; set exactly while `state` is `changed`. */
+  approved_version: string | null;
+}
+
+/** A skill folder that could not be read as a skill. */
+export interface InvalidSkillDto {
+  skill_id: string;
+  origin: SkillOriginDto;
+  folder: string;
+  problem: string;
+}
+
+/** `override`: the most specific skill wins. `ambiguous`: none is delivered until one is disabled. */
+export interface SkillConflictDto {
+  name: string;
+  kind: "override" | "ambiguous";
+  skill_ids: string[];
+  agent_ids: string[];
+}
+
+export type EffectiveSkillStatus =
+  | "delivered"
+  | "disabled"
+  | "changed"
+  | "incompatible_runtime"
+  | "overridden"
+  | "ambiguous"
+  | "over_limit"
+  | "runtime_unsupported";
+
+export interface EffectiveSkillDto {
+  skill_id: string;
+  name: string;
+  version: string;
+  scope: SkillScopeDto;
+  status: EffectiveSkillStatus;
+  /** The skills that override this one (`overridden`), or that it is ambiguous with (`ambiguous`). */
+  related_skill_ids: string[];
+}
+
+/** The skills of one Agent. `runtime_takes_skills` is false when its runtime cannot receive any. */
+export interface AgentSkillsDto {
+  agent_id: string;
+  runtime_takes_skills: boolean;
+  skills: EffectiveSkillDto[];
+}
+
+/** `effective` is set exactly when an Agent was named. */
+export interface SkillsDto {
+  skills: SkillDto[];
+  invalid: InvalidSkillDto[];
+  conflicts: SkillConflictDto[];
+  effective: AgentSkillsDto | null;
 }

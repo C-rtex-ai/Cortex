@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -355,6 +356,7 @@ impl Fixture {
             interaction: InteractionMode::Structured,
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -399,7 +401,7 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert_eq!(capabilities.process_strategy, ProcessStrategy::PerTurn);
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion"]
+        ["interrupt", "streaming", "turn_completion", "skills"]
     );
     let identity = fixture.runtime.identity();
     assert_eq!(identity.runtime_id.as_str(), "codex");
@@ -678,6 +680,59 @@ fn the_next_turn_resumes_the_thread_with_the_exec_flags_before_resume() {
             .any(|pair| pair == ["--model", "gpt-x"]),
         "the model goes before resume too: {args:?}"
     );
+}
+
+#[test]
+fn active_skills_reach_every_turn_as_developer_instructions_before_resume_and_nothing_else() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Say \"ok\" first".to_owned(),
+        content_path: PathBuf::from(r"C:\skills\review\SKILL.md"),
+    }];
+    let session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+    fixture.processes.last().end(ProcessState::Exited, 0);
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let first = fixture.turn(session.as_ref(), "hello");
+    answer(&first, THREAD, "ok");
+    first.end(ProcessState::Exited, 0);
+
+    let second = fixture.turn(session.as_ref(), "again");
+
+    let expected = format!(
+        "developer_instructions=\"{}\"",
+        skill_index(&[SkillRef {
+            name: "review".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Say \"ok\" first".to_owned(),
+            content_path: PathBuf::from(r"C:\skills\review\SKILL.md"),
+        }])
+        .unwrap()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+    );
+    for turn in [&first, &second] {
+        let args = &turn.spec.args;
+        let at = args.iter().position(|arg| arg == "-c").unwrap();
+        assert_eq!(args[at + 1], expected);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--sandbox", "read-only"]),
+            "the sandbox stays: {args:?}"
+        );
+        if let Some(resume) = args.iter().position(|arg| arg == "resume") {
+            assert!(at < resume, "the skills go before resume: {args:?}");
+        }
+        assert!(turn.spec.environment.is_empty());
+    }
+    assert!(second.spec.args.contains(&"resume".to_owned()));
+    assert_eq!(toml_string("a\tb\u{1}"), "\"a\\tb\\u0001\"");
 }
 
 #[test]

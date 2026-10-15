@@ -1,15 +1,22 @@
 import type {
   AgentDto,
+  ConnectedClientDto,
   CoreStatusDto,
   CortexEventDto,
   CreateAgentRequest,
+  CreateObjectiveRequest,
   CreateProjectRequest,
+  ObjectiveDto,
   OutputSliceDto,
+  PendingAuthorizationDto,
   ProcessDto,
   ProjectDto,
   RuntimeDto,
+  SkillsDto,
+  TaskDto,
   TerminalInfoDto,
   TerminalSliceDto,
+  UpdateAgentRequest,
 } from "./types";
 
 /** The terminal commands, which the Agent cards use without the rest of the client. */
@@ -30,10 +37,20 @@ export interface CortexClient {
   listAgents(): Promise<AgentDto[]>;
   getAgent(agentId: string): Promise<AgentDto>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
+  /** `agent.state_conflict` while the Agent may have a live session; `runtime.capability_missing` for `terminal` on a runtime without one. */
+  updateAgentConfig(agentId: string, request: UpdateAgentRequest): Promise<AgentDto>;
   startAgent(agentId: string): Promise<AgentDto>;
   stopAgent(agentId: string): Promise<AgentDto>;
   restartAgent(agentId: string): Promise<AgentDto>;
   listProcesses(): Promise<ProcessDto[]>;
+  /** Every Objective with its Tasks, oldest first. */
+  listObjectives(): Promise<ObjectiveDto[]>;
+  /** The Tasks come back `CREATED` or `READY`: the Core's dispatcher hands them to Agents afterwards. */
+  createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
+  /** Also cancels the Tasks that depend on it. Rejects with `task.state_conflict` for a Task that completed or failed. */
+  cancelTask(taskId: string): Promise<TaskDto>;
+  /** Cancels every Task of the Objective that has not ended. */
+  cancelObjective(objectiveId: string): Promise<ObjectiveDto>;
   sendToAgent(agentId: string, input: string): Promise<void>;
   agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>;
   /** The Agent's `ACTIVE` terminal session, or `null` (structured Agent, or no live session). */
@@ -43,6 +60,45 @@ export interface CortexClient {
   /** `data` is 1 to 16 KiB of UTF-8 text, control characters included. */
   writeTerminal(agentId: string, sessionId: string, data: string): Promise<void>;
   resizeTerminal(agentId: string, sessionId: string, cols: number, rows: number): Promise<void>;
+  /** The remote MCP authorization requests waiting for the user, oldest first. */
+  listPendingAuthorizations(): Promise<PendingAuthorizationDto[]>;
+  /** Rejects with `oauth.request_not_found` when the request expired or was decided already. */
+  /** Approving needs `userCode`, the code the browser page that started the request shows (`oauth.code_mismatch` otherwise, and nothing changes). */
+  decideAuthorization(requestId: string, approve: boolean, userCode?: string): Promise<void>;
+  /** The remote MCP clients the user approved. */
+  listMcpClients(): Promise<ConnectedClientDto[]>;
+  /** Rejects with `oauth.client_not_found` when there is no such client. */
+  revokeMcpClient(clientId: string): Promise<void>;
+  /**
+   * The skills of the global folder and of every Project (the Core scans the folders on each call), the folders that
+   * are not valid skills and the name conflicts. With `agentId` the answer also has that Agent's effective set
+   * (`effective`); rejects with `agent.not_found` for an unknown Agent.
+   */
+  listSkills(agentId: string | null): Promise<SkillsDto>;
+  /**
+   * Enabling approves the content whose `fingerprint` the listing showed, so it also settles a `changed` one; disabling
+   * ignores it. Rejects with `skill.changed_since_listed` when the folder changed after that listing, `skill.not_found`
+   * or `skill.invalid_manifest`.
+   */
+  setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
+}
+
+/**
+ * The host window, for the title bar the UI draws when the window has no
+ * native frame (Windows, `tauri.windows.conf.json`). Dragging and
+ * double-click to maximize need no method: the host handles the elements
+ * marked `data-tauri-drag-region`.
+ */
+export interface DesktopWindow {
+  /** Whether the window opened without the native frame, so the UI draws minimize, maximize and close. */
+  isFrameless(): Promise<boolean>;
+  isMaximized(): Promise<boolean>;
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** The native close button's path: the window closes and the Core shuts down. */
+  close(): Promise<void>;
+  /** Resolves to the function that cancels the subscription. */
+  onResized(handler: () => void): Promise<() => void>;
 }

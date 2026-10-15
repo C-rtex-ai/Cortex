@@ -1,0 +1,1552 @@
+//! Orchestrator: the only owner of the Task Lifecycle (Plan §5.6, §9.3,
+//! §16.7; TODO 8.2, 8.5, 8.7). It decides, deterministically and without an
+//! LLM, which Task becomes `READY`, what happens when an attempt ends (the
+//! retry policy), how a failure or a cancellation propagates to the
+//! dependents, and which `READY` Task goes to which `READY` Agent (the trivial
+//! rule of V1.5, until the Router of S12). It never starts, instructs or stops
+//! anything: the Application layer does that through the Agent Manager, the
+//! Session registry and the runtime adapters, and reports back the facts.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde_json::{Value, json};
+
+use crate::error::{CortexError, ErrorCategory};
+use crate::event::{Event, Outbox, event_types};
+use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
+use crate::lifecycle::AgentState;
+use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
+use crate::task::{
+    AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
+    REQUIRED_CAPABILITY, ResultText, Task, TaskResult, TaskState,
+};
+use crate::time::Timestamp;
+
+const SOURCE: &str = "Orchestrator";
+
+/// An attempt a cancellation ended while it ran: its Agent is still `BUSY`
+/// and must be released (or its turn interrupted) by the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptedAttempt {
+    pub task_id: TaskId,
+    pub execution_id: ExecutionId,
+    pub agent_id: AgentId,
+}
+
+/// The outcome of a cancellation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cancellation {
+    pub objective: Objective,
+    pub interrupted: Vec<InterruptedAttempt>,
+}
+
+/// Mutations read, check and write the Objective under `mutation`, so two
+/// facts about the same Task apply one after the other and a late fact finds
+/// the attempt already ended. Events are queued in the [`Outbox`] once the
+/// write succeeded and delivered after the lock is released, in commit order
+/// (Plan §18.5); a subscriber may call back into the Orchestrator. It calls
+/// no other component under its lock.
+pub struct Orchestrator {
+    objectives: Arc<dyn ObjectiveRepository>,
+    events: Arc<dyn EventBusPort>,
+    clock: Arc<dyn ClockPort>,
+    ids: Arc<dyn IdPort>,
+    mutation: Mutex<()>,
+    outbox: Outbox,
+}
+
+impl Orchestrator {
+    pub fn new(
+        objectives: Arc<dyn ObjectiveRepository>,
+        events: Arc<dyn EventBusPort>,
+        clock: Arc<dyn ClockPort>,
+        ids: Arc<dyn IdPort>,
+    ) -> Self {
+        Self {
+            objectives,
+            events,
+            clock,
+            ids,
+            mutation: Mutex::new(()),
+            outbox: Outbox::default(),
+        }
+    }
+
+    /// Validates and stores the Objective, then moves every Task without
+    /// dependencies to `READY`. Publishes `task.created` for each Task, then
+    /// `task.ready`.
+    pub fn create(
+        &self,
+        draft: ObjectiveDraft,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let now = self.clock.now();
+        let mut objective = Objective::plan(draft, self.ids.as_ref(), now, correlation_id)?;
+        let mut changes: Vec<Change> = objective.tasks().iter().map(Change::created).collect();
+        promote_ready(&mut objective, now, &mut changes, correlation_id)?;
+        {
+            let _guard = lock(&self.mutation);
+            self.objectives.insert(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+        }
+        self.flush();
+        Ok(objective)
+    }
+
+    /// Every Objective, oldest first.
+    pub fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError> {
+        self.objectives.list(correlation_id)
+    }
+
+    pub fn get(
+        &self,
+        objective_id: &ObjectiveId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        self.objectives
+            .get(objective_id, correlation_id)?
+            .ok_or_else(|| Objective::not_found_error(objective_id, correlation_id))
+    }
+
+    /// The Objective the Task belongs to; `task.not_found` if none.
+    pub fn objective_of(
+        &self,
+        task_id: &TaskId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        self.objectives
+            .list(correlation_id)?
+            .into_iter()
+            .find(|objective| objective.task(task_id).is_some())
+            .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
+    }
+
+    /// `READY → RUNNING` with a new attempt, if the Task is still `READY` and
+    /// past its backoff. `Ok(None)` means it no longer is (cancelled, or
+    /// another dispatch took it): nothing changed. Publishes `task.started`.
+    pub fn start_attempt(
+        &self,
+        task_id: &TaskId,
+        start: AttemptStart,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let now = self.clock.now();
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            if !task.is_due(now) {
+                return Ok(None);
+            }
+            let from = task
+                .move_to(TaskState::Running, None, now)
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            let attempt = task.push_attempt(start, now);
+            let fields = json!({
+                "execution_id": attempt.execution_id().as_str(),
+                "attempt_number": attempt.attempt_number(),
+                "agent_id": attempt.agent_id().as_str(),
+            });
+            let mut change = Change::moved(task, from, "attempt started");
+            for key in ["execution_id", "attempt_number", "agent_id"] {
+                change.payload[key] = fields[key].clone();
+            }
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(Some(updated))
+    }
+
+    /// Adds a process the running attempt `execution_id` used (the turn's
+    /// process of a per-turn runtime). An attempt that already ended is
+    /// immutable: nothing changes then. Publishes nothing.
+    pub fn add_process_ref(
+        &self,
+        execution_id: &ExecutionId,
+        process_id: ProcessId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let _guard = lock(&self.mutation);
+        let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+            return Ok(());
+        };
+        let added = objective
+            .task_mut(&task_id)
+            .and_then(|task| task.running_attempt_mut(execution_id))
+            .is_some_and(|attempt| attempt.add_process(process_id));
+        if added {
+            self.objectives.update(&objective, correlation_id)?;
+        }
+        Ok(())
+    }
+
+    /// Ends the running attempt `execution_id` and decides the Task's next
+    /// state (Plan §15.3, I-T12): `COMPLETED` with the result; back to
+    /// `READY` after a cancelled attempt (its Agent was stopped) or after a
+    /// retryable failure while the retry policy allows it, then no earlier
+    /// than the backoff; otherwise `FAILED`, and every Task that depends on
+    /// it, directly or not, fails with `task.dependency_failed`. A completed
+    /// Task makes `READY` the dependents whose dependencies are all
+    /// `COMPLETED`. `Ok(None)` means the attempt is unknown or already ended
+    /// (a late fact): nothing changes.
+    pub fn finish_attempt(
+        &self,
+        execution_id: &ExecutionId,
+        end: AttemptEnd,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+                return Ok(None);
+            };
+            let now = self.clock.now();
+            let mut changes = Vec::new();
+            let task = objective
+                .task_mut(&task_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            let attempt = task
+                .running_attempt_mut(execution_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            attempt.finish(&end, now);
+            let attempt_number = attempt.attempt_number();
+            let (next, cause, reason) = next_after(task, &end);
+            if next == TaskState::Completed {
+                let result = end.result.clone().unwrap_or(ResultText {
+                    text: None,
+                    truncated: false,
+                });
+                task.set_result(TaskResult {
+                    execution_id: execution_id.clone(),
+                    text: result.text,
+                    truncated: result.truncated,
+                });
+            }
+            let from = task
+                .move_to(next, cause, now)
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
+                let delay = task.retry_policy().delay_after(task.failures());
+                task.set_not_before(Some(Timestamp::from_unix_millis(
+                    now.as_unix_millis()
+                        .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)),
+                )));
+            }
+            let mut change = Change::moved(task, from, reason);
+            change.payload["execution_id"] = json!(execution_id.as_str());
+            change.payload["attempt_number"] = json!(attempt_number);
+            change.payload["attempt_outcome"] = json!(end.outcome.as_str());
+            if let Some(not_before) = task.not_before() {
+                change.payload["not_before"] = json!(not_before.to_rfc3339());
+            }
+            changes.push(change);
+            match next {
+                TaskState::Completed => {
+                    promote_ready(&mut objective, now, &mut changes, correlation_id)?;
+                }
+                TaskState::Failed => {
+                    end_dependents(
+                        &mut objective,
+                        &task_id,
+                        TaskState::Failed,
+                        &Cause::new("task.dependency_failed", "A task it depends on failed"),
+                        now,
+                        &mut changes,
+                        correlation_id,
+                    )?;
+                }
+                _ => {}
+            }
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(Some(updated))
+    }
+
+    /// The user cancels a Task (TODO 8.8): its running attempt, if any, ends
+    /// `CANCELLED` (returned in `interrupted`, its Agent still to release),
+    /// the Task becomes `CANCELLED`, and so does every Task that depends on
+    /// it, directly or not (`task.dependency_cancelled`): they could never
+    /// run. Idempotent on a `CANCELLED` Task; `task.state_conflict` on a
+    /// `COMPLETED` or `FAILED` one.
+    pub fn cancel_task(
+        &self,
+        task_id: &TaskId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Cancellation, CortexError> {
+        let cancellation = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let task = objective
+                .task(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            match task.status() {
+                TaskState::Cancelled => {
+                    return Ok(Cancellation {
+                        objective,
+                        interrupted: Vec::new(),
+                    });
+                }
+                TaskState::Completed | TaskState::Failed => {
+                    return Err(already_ended(task, correlation_id));
+                }
+                TaskState::Created | TaskState::Ready | TaskState::Running => {}
+            }
+            let now = self.clock.now();
+            let mut changes = Vec::new();
+            let mut interrupted = Vec::new();
+            cancel_one(
+                &mut objective,
+                task_id,
+                Cause::new("task.cancelled", reason),
+                now,
+                &mut changes,
+                &mut interrupted,
+                correlation_id,
+            )?;
+            end_dependents(
+                &mut objective,
+                task_id,
+                TaskState::Cancelled,
+                &Cause::new(
+                    "task.dependency_cancelled",
+                    "A task it depends on was cancelled",
+                ),
+                now,
+                &mut changes,
+                correlation_id,
+            )?;
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            Cancellation {
+                objective,
+                interrupted,
+            }
+        };
+        self.flush();
+        Ok(cancellation)
+    }
+
+    /// Cancels every Task of the Objective that has not ended, like
+    /// [`Self::cancel_task`]. Idempotent: an Objective with nothing left to
+    /// cancel is returned as it is.
+    pub fn cancel_objective(
+        &self,
+        objective_id: &ObjectiveId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Cancellation, CortexError> {
+        let cancellation = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.get(objective_id, correlation_id)?;
+            let open: Vec<TaskId> = objective
+                .tasks()
+                .iter()
+                .filter(|task| !task.status().is_terminal())
+                .map(|task| task.task_id().clone())
+                .collect();
+            let now = self.clock.now();
+            let mut changes = Vec::new();
+            let mut interrupted = Vec::new();
+            for task_id in &open {
+                cancel_one(
+                    &mut objective,
+                    task_id,
+                    Cause::new("task.cancelled", reason),
+                    now,
+                    &mut changes,
+                    &mut interrupted,
+                    correlation_id,
+                )?;
+            }
+            if !changes.is_empty() {
+                self.objectives.update(&objective, correlation_id)?;
+                self.enqueue(changes, now, correlation_id);
+            }
+            Cancellation {
+                objective,
+                interrupted,
+            }
+        };
+        self.flush();
+        Ok(cancellation)
+    }
+
+    /// Boot reconciliation (TODO 8.9, Plan §31.3): no Session survives a
+    /// restart, so the running attempt of every `RUNNING` Task ends `CRASHED`
+    /// with `recovery.cortex_restart` (retryable) and the retry policy
+    /// decides, as for any crash; a `RUNNING` Task without a running attempt
+    /// goes back to `READY`. Returns the Tasks it changed. Idempotent. Only the
+    /// boot recovery calls it, while the Core is `STARTING`.
+    pub fn reconcile_after_restart(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<TaskId>, CortexError> {
+        let mut reconciled = Vec::new();
+        for objective in self.objectives.list(correlation_id)? {
+            for task in objective.tasks() {
+                if task.status() != TaskState::Running {
+                    continue;
+                }
+                let finished = match task.running_attempt() {
+                    Some(attempt) => self
+                        .finish_attempt(
+                            attempt.execution_id(),
+                            AttemptEnd {
+                                outcome: AttemptOutcome::Crashed,
+                                cause: Some(Cause::new(
+                                    "recovery.cortex_restart",
+                                    "Cortex restarted while the attempt ran",
+                                )),
+                                failure_class: Some(FailureClass::Retryable),
+                                result: None,
+                            },
+                            correlation_id,
+                        )?
+                        .is_some(),
+                    None => self.requeue_without_attempt(task.task_id(), correlation_id)?,
+                };
+                if finished {
+                    reconciled.push(task.task_id().clone());
+                }
+            }
+        }
+        Ok(reconciled)
+    }
+
+    fn requeue_without_attempt(
+        &self,
+        task_id: &TaskId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let now = self.clock.now();
+            let Some(task) = objective.task_mut(task_id) else {
+                return Ok(false);
+            };
+            if task.status() != TaskState::Running || task.running_attempt().is_some() {
+                return Ok(false);
+            }
+            let from = task
+                .move_to(
+                    TaskState::Ready,
+                    Some(Cause::new(
+                        "recovery.task_without_attempt",
+                        "The task was running without an attempt",
+                    )),
+                    now,
+                )
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            let change = Change::moved(task, from, "recovered after restart");
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+        }
+        self.flush();
+        Ok(true)
+    }
+
+    /// The Objective and Task whose attempt `execution_id` is running.
+    fn running(
+        &self,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<(Objective, TaskId)>, CortexError> {
+        for objective in self.objectives.list(correlation_id)? {
+            let found = objective
+                .tasks()
+                .iter()
+                .find(|task| {
+                    task.running_attempt()
+                        .is_some_and(|attempt| attempt.execution_id() == execution_id)
+                })
+                .map(|task| task.task_id().clone());
+            if let Some(task_id) = found {
+                return Ok(Some((objective, task_id)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn flush(&self) {
+        self.outbox.flush(self.events.as_ref());
+    }
+
+    /// Queues the events of a mutation whose write succeeded; the caller
+    /// holds `mutation`.
+    fn enqueue(&self, changes: Vec<Change>, now: Timestamp, correlation_id: &CorrelationId) {
+        for change in changes {
+            self.outbox.push(Event {
+                event_id: EventId::generate(self.ids.as_ref()),
+                event_type: change.event_type,
+                timestamp: now,
+                source: SOURCE,
+                correlation_id: correlation_id.clone(),
+                payload: change.payload,
+            });
+        }
+    }
+}
+
+/// One event of a mutation in progress.
+struct Change {
+    event_type: &'static str,
+    payload: Value,
+}
+
+impl Change {
+    fn created(task: &Task) -> Self {
+        Self {
+            event_type: event_types::TASK_CREATED,
+            payload: json!({
+                "task_id": task.task_id().as_str(),
+                "objective_id": task.objective_id().as_str(),
+                "project_id": task.project_id().as_str(),
+                "title": task.title(),
+            }),
+        }
+    }
+
+    /// The event of `task`, which just moved from `from`.
+    fn moved(task: &Task, from: TaskState, reason: &str) -> Self {
+        let to = task.status();
+        let mut payload = json!({
+            "task_id": task.task_id().as_str(),
+            "objective_id": task.objective_id().as_str(),
+            "from": from.as_str(),
+            "to": to.as_str(),
+            "reason": reason,
+        });
+        if let Some(cause) = task.cause() {
+            payload["cause_code"] = json!(cause.code);
+        }
+        Self {
+            event_type: task_state_event_type(to),
+            payload,
+        }
+    }
+}
+
+/// The event announcing that a Task entered `state`.
+pub fn task_state_event_type(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Created => event_types::TASK_CREATED,
+        TaskState::Ready => event_types::TASK_READY,
+        TaskState::Running => event_types::TASK_STARTED,
+        TaskState::Completed => event_types::TASK_COMPLETED,
+        TaskState::Failed => event_types::TASK_FAILED,
+        TaskState::Cancelled => event_types::TASK_CANCELLED,
+    }
+}
+
+/// The Task's next state after its running attempt ended with `end`, the
+/// cause it keeps, and the reason of the event.
+fn next_after(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'static str) {
+    match end.outcome {
+        AttemptOutcome::Completed => (TaskState::Completed, None, "attempt completed"),
+        AttemptOutcome::Cancelled => (
+            TaskState::Ready,
+            end.cause.clone(),
+            "attempt cancelled; the task waits for an agent",
+        ),
+        AttemptOutcome::Failed | AttemptOutcome::Crashed => {
+            let retryable = end.failure_class == Some(FailureClass::Retryable);
+            if retryable && task.failures() <= task.retry_policy().max_retries {
+                (TaskState::Ready, end.cause.clone(), "retry after a failure")
+            } else if retryable {
+                let last = end
+                    .cause
+                    .as_ref()
+                    .map_or_else(String::new, |cause| format!(": {}", cause.message));
+                (
+                    TaskState::Failed,
+                    Some(Cause::new(
+                        "task.retries_exhausted",
+                        format!(
+                            "{} attempt(s) failed, the retry policy allows {} retr{}{last}",
+                            task.failures(),
+                            task.retry_policy().max_retries,
+                            if task.retry_policy().max_retries == 1 {
+                                "y"
+                            } else {
+                                "ies"
+                            }
+                        ),
+                    )),
+                    "retries exhausted",
+                )
+            } else {
+                (
+                    TaskState::Failed,
+                    end.cause.clone(),
+                    "the failure is not retryable",
+                )
+            }
+        }
+    }
+}
+
+/// Moves to `READY` every `CREATED` Task whose dependencies are all
+/// `COMPLETED` (Plan §16.4).
+fn promote_ready(
+    objective: &mut Objective,
+    now: Timestamp,
+    changes: &mut Vec<Change>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let completed: HashSet<TaskId> = objective
+        .tasks()
+        .iter()
+        .filter(|task| task.status() == TaskState::Completed)
+        .map(|task| task.task_id().clone())
+        .collect();
+    for task in objective.tasks_mut() {
+        if task.status() != TaskState::Created
+            || !task.dependencies().iter().all(|d| completed.contains(d))
+        {
+            continue;
+        }
+        let from = task
+            .move_to(TaskState::Ready, None, now)
+            .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+        let reason = if task.dependencies().is_empty() {
+            "no dependencies"
+        } else {
+            "dependencies completed"
+        };
+        changes.push(Change::moved(task, from, reason));
+    }
+    Ok(())
+}
+
+/// Ends with `to` every Task that depends on `task_id`, directly or not, and
+/// has not ended: they can never start (I-T10).
+fn end_dependents(
+    objective: &mut Objective,
+    task_id: &TaskId,
+    to: TaskState,
+    cause: &Cause,
+    now: Timestamp,
+    changes: &mut Vec<Change>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    for dependent in objective.dependents_of(task_id) {
+        let Some(task) = objective.task_mut(&dependent) else {
+            continue;
+        };
+        if task.status().is_terminal() {
+            continue;
+        }
+        let from = task
+            .move_to(to, Some(cause.clone()), now)
+            .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+        changes.push(Change::moved(task, from, &cause.message));
+    }
+    Ok(())
+}
+
+/// `CANCELLED` for one Task that has not ended, and its running attempt.
+fn cancel_one(
+    objective: &mut Objective,
+    task_id: &TaskId,
+    cause: Cause,
+    now: Timestamp,
+    changes: &mut Vec<Change>,
+    interrupted: &mut Vec<InterruptedAttempt>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let Some(task) = objective.task_mut(task_id) else {
+        return Ok(());
+    };
+    if task.status().is_terminal() {
+        return Ok(());
+    }
+    if let Some(execution_id) = task
+        .running_attempt()
+        .map(|attempt| attempt.execution_id().clone())
+        && let Some(attempt) = task.running_attempt_mut(&execution_id)
+    {
+        attempt.finish(
+            &AttemptEnd {
+                outcome: AttemptOutcome::Cancelled,
+                cause: Some(cause.clone()),
+                failure_class: None,
+                result: None,
+            },
+            now,
+        );
+        interrupted.push(InterruptedAttempt {
+            task_id: task_id.clone(),
+            execution_id,
+            agent_id: attempt.agent_id().clone(),
+        });
+    }
+    let from = task
+        .move_to(TaskState::Cancelled, Some(cause), now)
+        .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+    changes.push(Change::moved(task, from, "cancelled"));
+    Ok(())
+}
+
+fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "task.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Task \"{}\" ({}) is {} and cannot be cancelled",
+            task.title(),
+            task.task_id(),
+            task.status().as_str()
+        ),
+        correlation_id,
+    )
+    .with_remediation("A task that ended stays as it is; create a new objective to redo it.")
+}
+
+/// What the dispatch rule knows about an Agent. The Application layer reads it
+/// from the Agent Manager, the Session registry and the runtime registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub agent_id: AgentId,
+    pub project_id: crate::ids::ProjectId,
+    pub state: AgentState,
+    /// The Agent runs in structured mode: a terminal Agent takes no input
+    /// from Cortex and reports no turn.
+    pub structured: bool,
+    /// What its runtime declares.
+    pub capabilities: Vec<&'static str>,
+    /// Its Session is `ACTIVE` with no attempt bound and no turn running.
+    pub idle: bool,
+}
+
+impl Candidate {
+    /// Whether the Agent could ever run `task`: same project, structured, and
+    /// a runtime that reports the end of a turn and declares every
+    /// requirement of the Task.
+    pub fn eligible_for(&self, task: &Task) -> bool {
+        self.project_id == *task.project_id()
+            && self.structured
+            && self.capabilities.contains(&REQUIRED_CAPABILITY)
+            && task
+                .requirements()
+                .iter()
+                .all(|required| self.capabilities.contains(&required.as_str()))
+    }
+
+    /// Whether it can take an attempt now.
+    pub fn available(&self) -> bool {
+        self.state == AgentState::Ready && self.idle
+    }
+}
+
+/// One decision of the dispatch rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    pub task_id: TaskId,
+    pub agent_id: AgentId,
+}
+
+/// The trivial dispatch rule of V1.5 (TODO 8.5): the `READY` Tasks past their
+/// backoff, highest priority first, then oldest, then by id; each goes to its
+/// assigned Agent, or else to the first eligible available candidate (in the
+/// given order), one Task per Agent, while fewer than `max_parallel` Tasks
+/// run. FIFO within a priority; no spawn: a Task without an Agent waits.
+pub fn plan_dispatch(
+    objectives: &[Objective],
+    candidates: &[Candidate],
+    max_parallel: usize,
+    now: Timestamp,
+) -> Vec<Assignment> {
+    let mut running = running_tasks(objectives);
+    let mut due: Vec<&Task> = objectives
+        .iter()
+        .flat_map(|objective| objective.tasks())
+        .filter(|task| task.is_due(now))
+        .collect();
+    due.sort_by(|a, b| {
+        b.priority()
+            .rank()
+            .cmp(&a.priority().rank())
+            .then(a.created_at().cmp(&b.created_at()))
+            .then(a.task_id().as_str().cmp(b.task_id().as_str()))
+    });
+    let mut taken: HashSet<&AgentId> = HashSet::new();
+    let mut assignments = Vec::new();
+    for task in due {
+        if running >= max_parallel {
+            break;
+        }
+        let chosen = candidates.iter().find(|candidate| {
+            candidate.available()
+                && candidate.eligible_for(task)
+                && !taken.contains(&candidate.agent_id)
+                && task
+                    .assigned_agent_id()
+                    .is_none_or(|assigned| *assigned == candidate.agent_id)
+        });
+        if let Some(candidate) = chosen {
+            taken.insert(&candidate.agent_id);
+            running += 1;
+            assignments.push(Assignment {
+                task_id: task.task_id().clone(),
+                agent_id: candidate.agent_id.clone(),
+            });
+        }
+    }
+    assignments
+}
+
+/// The Tasks `RUNNING` now, in every Objective.
+pub fn running_tasks(objectives: &[Objective]) -> usize {
+    objectives
+        .iter()
+        .flat_map(|objective| objective.tasks())
+        .filter(|task| task.status() == TaskState::Running)
+        .count()
+}
+
+/// Why a `CREATED` or `READY` Task does not run (TODO 8.5: the reason is
+/// visible). Computed when read, from the same facts as the dispatch rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitReason {
+    /// Some dependency is not `COMPLETED` yet.
+    Dependencies { pending: usize },
+    /// A failed attempt is followed by a pause.
+    Backoff { until: Timestamp },
+    /// `max_parallel_tasks` Tasks run already.
+    ParallelLimit { limit: usize },
+    /// The assigned Agent does not exist any more.
+    AssignedAgentMissing { agent_id: AgentId },
+    /// The assigned Agent can never run it (another project, terminal mode, a
+    /// runtime without a requirement or without turn completion).
+    AssignedAgentIneligible { agent_id: AgentId },
+    /// The assigned Agent is not `READY`, or its Session is busy.
+    AgentUnavailable {
+        agent_id: AgentId,
+        state: AgentState,
+    },
+    /// No Agent of the project could ever run it.
+    NoEligibleAgent,
+    /// Eligible Agents exist, none is `READY` and free.
+    NoAvailableAgent,
+}
+
+impl WaitReason {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Dependencies { .. } => "waiting.dependencies",
+            Self::Backoff { .. } => "waiting.retry_backoff",
+            Self::ParallelLimit { .. } => "waiting.parallel_limit",
+            Self::AssignedAgentMissing { .. } => "waiting.assigned_agent_missing",
+            Self::AssignedAgentIneligible { .. } => "waiting.assigned_agent_ineligible",
+            Self::AgentUnavailable { .. } => "waiting.agent_unavailable",
+            Self::NoEligibleAgent => "waiting.no_eligible_agent",
+            Self::NoAvailableAgent => "waiting.no_available_agent",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Dependencies { pending } => {
+                format!("Waiting for {pending} task(s) it depends on to complete")
+            }
+            Self::Backoff { until } => {
+                format!("Waiting to retry after a failure, until {}", until.to_rfc3339())
+            }
+            Self::ParallelLimit { limit } => {
+                format!("{limit} task(s) already run, the most at once (orchestrator.max_parallel_tasks)")
+            }
+            Self::AssignedAgentMissing { agent_id } => {
+                format!("Its assigned agent {agent_id} no longer exists; cancel the task")
+            }
+            Self::AssignedAgentIneligible { agent_id } => format!(
+                "Its assigned agent {agent_id} cannot run it (another project, terminal mode, or a runtime without what the task requires)"
+            ),
+            Self::AgentUnavailable { agent_id, state } => match state {
+                AgentState::Ready => format!("Its agent {agent_id} is still busy with another turn"),
+                AgentState::Busy => format!("Its agent {agent_id} is working on another task"),
+                other => format!("Its agent {agent_id} is {}; start it", other.as_str()),
+            },
+            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn".to_owned(),
+            Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
+        }
+    }
+}
+
+/// Why `task` (of `objective`) waits; `None` when it is not waiting
+/// (running, ended, or about to be dispatched).
+pub fn wait_reason(
+    objective: &Objective,
+    task: &Task,
+    candidates: &[Candidate],
+    running: usize,
+    max_parallel: usize,
+    now: Timestamp,
+) -> Option<WaitReason> {
+    match task.status() {
+        TaskState::Created => {
+            let pending = task
+                .dependencies()
+                .iter()
+                .filter(|dependency| {
+                    objective
+                        .task(dependency)
+                        .is_none_or(|d| d.status() != TaskState::Completed)
+                })
+                .count();
+            return Some(WaitReason::Dependencies { pending });
+        }
+        TaskState::Ready => {}
+        _ => return None,
+    }
+    if let Some(until) = task.not_before().filter(|until| *until > now) {
+        return Some(WaitReason::Backoff { until });
+    }
+    if let Some(agent_id) = task.assigned_agent_id() {
+        let Some(candidate) = candidates.iter().find(|c| c.agent_id == *agent_id) else {
+            return Some(WaitReason::AssignedAgentMissing {
+                agent_id: agent_id.clone(),
+            });
+        };
+        if !candidate.eligible_for(task) {
+            return Some(WaitReason::AssignedAgentIneligible {
+                agent_id: agent_id.clone(),
+            });
+        }
+        if !candidate.available() {
+            return Some(WaitReason::AgentUnavailable {
+                agent_id: agent_id.clone(),
+                state: candidate.state,
+            });
+        }
+    } else {
+        let eligible: Vec<&Candidate> =
+            candidates.iter().filter(|c| c.eligible_for(task)).collect();
+        if eligible.is_empty() {
+            return Some(WaitReason::NoEligibleAgent);
+        }
+        if !eligible.iter().any(|c| c.available()) {
+            return Some(WaitReason::NoAvailableAgent);
+        }
+    }
+    (running >= max_parallel).then_some(WaitReason::ParallelLimit {
+        limit: max_parallel,
+    })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::{ProjectId, RuntimeId, SessionId};
+    use crate::task::{ObjectiveStatus, RetryPolicy, TaskDraft, TaskPriority, TaskType};
+    use crate::testing::{
+        FakeClock, InMemoryObjectiveRepository, RecordingEventBus, SequentialIds,
+    };
+
+    struct Fixture {
+        orchestrator: Orchestrator,
+        repository: Arc<InMemoryObjectiveRepository>,
+        bus: Arc<RecordingEventBus>,
+        clock: Arc<FakeClock>,
+        executions: SequentialIds,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let repository = Arc::new(InMemoryObjectiveRepository::new());
+            let bus = Arc::new(RecordingEventBus::new());
+            let clock = Arc::new(FakeClock::new(1_000));
+            Self {
+                orchestrator: Orchestrator::new(
+                    repository.clone(),
+                    bus.clone(),
+                    clock.clone(),
+                    Arc::new(SequentialIds::new("id")),
+                ),
+                repository,
+                bus,
+                clock,
+                executions: SequentialIds::new("exec"),
+            }
+        }
+
+        fn create(&self, tasks: Vec<TaskDraft>) -> Objective {
+            self.orchestrator
+                .create(
+                    ObjectiveDraft {
+                        project_id: ProjectId::from_string("project-1"),
+                        title: "Objective".to_owned(),
+                        tasks,
+                    },
+                    &cid(),
+                )
+                .unwrap()
+        }
+
+        fn task(&self, objective: &Objective, index: usize) -> Task {
+            self.orchestrator
+                .get(objective.objective_id(), &cid())
+                .unwrap()
+                .tasks()[index]
+                .clone()
+        }
+
+        fn start(&self, task: &Task, agent: &str) -> ExecutionId {
+            let execution_id = ExecutionId::generate(&self.executions);
+            self.orchestrator
+                .start_attempt(task.task_id(), start(&execution_id, agent), &cid())
+                .unwrap()
+                .expect("the task is due");
+            execution_id
+        }
+
+        fn finish(&self, execution_id: &ExecutionId, end: AttemptEnd) -> Option<Objective> {
+            self.orchestrator
+                .finish_attempt(execution_id, end, &cid())
+                .unwrap()
+        }
+
+        fn types(&self) -> Vec<String> {
+            self.bus
+                .published()
+                .iter()
+                .map(|e| e.event_type.to_owned())
+                .collect()
+        }
+    }
+
+    fn cid() -> CorrelationId {
+        CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
+        TaskDraft {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: String::new(),
+            task_type: TaskType::default(),
+            priority: TaskPriority::default(),
+            depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            retry_policy: RetryPolicy::default(),
+        }
+    }
+
+    fn start(execution_id: &ExecutionId, agent: &str) -> AttemptStart {
+        AttemptStart {
+            execution_id: execution_id.clone(),
+            agent_id: AgentId::from_string(agent),
+            runtime_id: RuntimeId::parse("test-runtime", &cid()).unwrap(),
+            session_id: SessionId::from_string("session-1"),
+            process_refs: vec![ProcessId::from_string("process-1")],
+        }
+    }
+
+    fn completed(text: &str) -> AttemptEnd {
+        AttemptEnd {
+            outcome: AttemptOutcome::Completed,
+            cause: None,
+            failure_class: None,
+            result: Some(ResultText {
+                text: Some(text.to_owned()),
+                truncated: false,
+            }),
+        }
+    }
+
+    fn failed(class: FailureClass) -> AttemptEnd {
+        AttemptEnd {
+            outcome: AttemptOutcome::Failed,
+            cause: Some(Cause::new("runtime.turn_failed", "the runtime said no")),
+            failure_class: Some(class),
+            result: None,
+        }
+    }
+
+    fn stopped() -> AttemptEnd {
+        AttemptEnd {
+            outcome: AttemptOutcome::Cancelled,
+            cause: Some(Cause::new("agent.stopped", "stop requested")),
+            failure_class: None,
+            result: None,
+        }
+    }
+
+    #[test]
+    fn creating_makes_ready_only_the_tasks_without_dependencies_and_announces_each() {
+        let fixture = Fixture::new();
+
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"]), draft("c", &[])]);
+
+        let states: Vec<_> = objective.tasks().iter().map(Task::status).collect();
+        assert_eq!(
+            states,
+            [TaskState::Ready, TaskState::Created, TaskState::Ready]
+        );
+        assert_eq!(
+            fixture.types(),
+            [
+                "task.created",
+                "task.created",
+                "task.created",
+                "task.ready",
+                "task.ready"
+            ]
+        );
+        let events = fixture.bus.published();
+        assert!(events.iter().all(|event| {
+            event.source == "Orchestrator" && event.correlation_id == events[0].correlation_id
+        }));
+        assert_eq!(events[3].payload["from"], "CREATED");
+        assert_eq!(events[3].payload["to"], "READY");
+        assert_eq!(fixture.repository.list(&cid()).unwrap(), [objective]);
+    }
+
+    #[test]
+    fn a_completed_task_keeps_its_result_and_releases_the_dependents() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![
+            draft("a", &[]),
+            draft("b", &["a"]),
+            draft("c", &["a"]),
+        ]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        assert_eq!(fixture.task(&objective, 0).status(), TaskState::Running);
+        fixture.bus.clear();
+
+        let updated = fixture.finish(&execution, completed("done")).unwrap();
+
+        let a = &updated.tasks()[0];
+        assert_eq!(a.status(), TaskState::Completed);
+        let result = a.result().unwrap();
+        assert_eq!(result.text.as_deref(), Some("done"));
+        assert_eq!(result.execution_id, execution);
+        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Completed));
+        assert_eq!(updated.tasks()[1].status(), TaskState::Ready);
+        assert_eq!(updated.tasks()[2].status(), TaskState::Ready);
+        assert_eq!(
+            fixture.types(),
+            ["task.completed", "task.ready", "task.ready"]
+        );
+        assert_eq!(
+            fixture.bus.published()[0].payload["execution_id"],
+            execution.as_str()
+        );
+    }
+
+    #[test]
+    fn a_task_whose_dependency_is_not_completed_does_not_start() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let b = fixture.task(&objective, 1);
+
+        let started = fixture
+            .orchestrator
+            .start_attempt(
+                b.task_id(),
+                start(&ExecutionId::from_string("x"), "agent-1"),
+                &cid(),
+            )
+            .unwrap();
+
+        assert_eq!(started, None);
+        assert_eq!(fixture.task(&objective, 1).status(), TaskState::Created);
+    }
+
+    #[test]
+    fn a_retryable_failure_is_retried_after_the_backoff_with_a_new_attempt() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let after = fixture
+            .finish(&first, failed(FailureClass::Retryable))
+            .unwrap();
+        let task = &after.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(task.not_before(), Some(Timestamp::from_unix_millis(6_000)));
+        assert!(!task.is_due(Timestamp::from_unix_millis(5_999)));
+        let first_attempt = task.attempts()[0].clone();
+
+        fixture.clock.set(6_000);
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-2");
+        let done = fixture.finish(&second, completed("ok")).unwrap();
+
+        let task = &done.tasks()[0];
+        assert_eq!(task.status(), TaskState::Completed);
+        assert_eq!(task.attempts().len(), 2);
+        assert_eq!(
+            task.attempts()[0],
+            first_attempt,
+            "the first attempt never changes"
+        );
+        assert_eq!(task.attempts()[1].attempt_number(), 2);
+        assert_eq!(task.attempts()[1].agent_id().as_str(), "agent-2");
+    }
+
+    #[test]
+    fn exhausting_the_retries_fails_the_task_and_every_dependent_without_a_loop() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![
+            draft("a", &[]),
+            draft("b", &["a"]),
+            draft("c", &["b"]),
+        ]);
+        let mut attempts = 0;
+        loop {
+            fixture.clock.advance(120_000);
+            let task = fixture.task(&objective, 0);
+            if task.status() != TaskState::Ready {
+                break;
+            }
+            let execution = fixture.start(&task, "agent-1");
+            fixture.finish(&execution, failed(FailureClass::Retryable));
+            attempts += 1;
+            assert!(attempts <= 10, "the retry policy must end the loop");
+        }
+
+        let ended = fixture
+            .orchestrator
+            .get(objective.objective_id(), &cid())
+            .unwrap();
+        let a = &ended.tasks()[0];
+        assert_eq!(attempts, 2, "max_retries 1 allows 2 attempts");
+        assert_eq!(a.status(), TaskState::Failed);
+        assert_eq!(a.cause().unwrap().code, "task.retries_exhausted");
+        for dependent in &ended.tasks()[1..] {
+            assert_eq!(dependent.status(), TaskState::Failed);
+            assert_eq!(dependent.cause().unwrap().code, "task.dependency_failed");
+        }
+        assert_eq!(ended.status(), ObjectiveStatus::Failed);
+    }
+
+    #[test]
+    fn a_fatal_failure_fails_the_task_at_once() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let ended = fixture
+            .finish(&execution, failed(FailureClass::Fatal))
+            .unwrap();
+
+        assert_eq!(ended.tasks()[0].status(), TaskState::Failed);
+        assert_eq!(
+            ended.tasks()[0].cause().unwrap().code,
+            "runtime.turn_failed"
+        );
+    }
+
+    #[test]
+    fn a_stopped_agent_cancels_the_attempt_and_the_task_waits_again_without_spending_a_retry() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let after = fixture.finish(&execution, stopped()).unwrap();
+
+        let task = &after.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(task.not_before(), None);
+        assert_eq!(task.failures(), 0);
+        assert_eq!(
+            task.attempts()[0].outcome(),
+            Some(AttemptOutcome::Cancelled)
+        );
+        assert_eq!(task.cause().unwrap().code, "agent.stopped");
+    }
+
+    #[test]
+    fn a_late_fact_about_an_ended_attempt_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.finish(&execution, completed("first"));
+        let before = fixture.task(&objective, 0);
+        fixture.bus.clear();
+
+        let late = fixture.finish(&execution, failed(FailureClass::Retryable));
+        fixture
+            .orchestrator
+            .add_process_ref(&execution, ProcessId::from_string("late"), &cid())
+            .unwrap();
+
+        assert_eq!(late, None);
+        assert_eq!(fixture.task(&objective, 0), before);
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn cancelling_ends_the_running_attempt_and_the_dependents_and_is_idempotent() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"]), draft("c", &[])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+
+        let cancellation = fixture
+            .orchestrator
+            .cancel_task(a.task_id(), "cancelled by the user", &cid())
+            .unwrap();
+
+        assert_eq!(
+            cancellation.interrupted,
+            [InterruptedAttempt {
+                task_id: a.task_id().clone(),
+                execution_id: execution.clone(),
+                agent_id: AgentId::from_string("agent-1"),
+            }]
+        );
+        let tasks = cancellation.objective.tasks();
+        assert_eq!(tasks[0].status(), TaskState::Cancelled);
+        assert_eq!(
+            tasks[0].attempts()[0].outcome(),
+            Some(AttemptOutcome::Cancelled)
+        );
+        assert_eq!(tasks[1].status(), TaskState::Cancelled);
+        assert_eq!(tasks[1].cause().unwrap().code, "task.dependency_cancelled");
+        assert_eq!(
+            tasks[2].status(),
+            TaskState::Ready,
+            "an independent task goes on"
+        );
+
+        fixture.bus.clear();
+        let again = fixture
+            .orchestrator
+            .cancel_task(a.task_id(), "again", &cid())
+            .unwrap();
+        assert!(again.interrupted.is_empty());
+        assert!(fixture.bus.published().is_empty());
+        assert_eq!(
+            fixture.finish(&execution, completed("too late")),
+            None,
+            "a turn that ends after the cancellation is nobody's result"
+        );
+    }
+
+    #[test]
+    fn an_ended_task_cannot_be_cancelled_but_its_objective_cancels_the_rest() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture.finish(&execution, completed("done"));
+
+        let error = fixture
+            .orchestrator
+            .cancel_task(a.task_id(), "no", &cid())
+            .unwrap_err();
+        assert_eq!(error.code(), "task.state_conflict");
+        assert_eq!(error.category(), ErrorCategory::User);
+
+        let cancelled = fixture
+            .orchestrator
+            .cancel_objective(objective.objective_id(), "stop it all", &cid())
+            .unwrap();
+        let states: Vec<_> = cancelled
+            .objective
+            .tasks()
+            .iter()
+            .map(Task::status)
+            .collect();
+        assert_eq!(states, [TaskState::Completed, TaskState::Cancelled]);
+        assert_eq!(cancelled.objective.status(), ObjectiveStatus::Cancelled);
+    }
+
+    #[test]
+    fn a_restart_crashes_the_running_attempt_once_and_requeues_the_task() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let reconciled = fixture
+            .orchestrator
+            .reconcile_after_restart(&cid())
+            .unwrap();
+        let again = fixture
+            .orchestrator
+            .reconcile_after_restart(&cid())
+            .unwrap();
+
+        let a = fixture.task(&objective, 0);
+        assert_eq!(reconciled, [a.task_id().clone()]);
+        assert!(again.is_empty(), "a second run finds nothing to change");
+        assert_eq!(a.status(), TaskState::Ready);
+        assert_eq!(a.attempts().len(), 1, "no attempt is duplicated");
+        assert_eq!(a.attempts()[0].execution_id(), &execution);
+        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Crashed));
+        assert_eq!(
+            a.attempts()[0].cause().unwrap().code,
+            "recovery.cortex_restart"
+        );
+        assert_eq!(fixture.task(&objective, 1).status(), TaskState::Ready);
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing_and_publishes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let task = fixture.task(&objective, 0);
+        fixture.bus.clear();
+        fixture.repository.fail_writes(true);
+
+        let started = fixture.orchestrator.start_attempt(
+            task.task_id(),
+            start(&ExecutionId::from_string("x"), "agent-1"),
+            &cid(),
+        );
+        let created = fixture.orchestrator.create(
+            ObjectiveDraft {
+                project_id: ProjectId::from_string("project-1"),
+                title: "Another".to_owned(),
+                tasks: vec![draft("a", &[])],
+            },
+            &cid(),
+        );
+
+        assert_eq!(started.unwrap_err().code(), "storage.write_failed");
+        assert_eq!(created.unwrap_err().code(), "storage.write_failed");
+        fixture.repository.fail_writes(false);
+        assert_eq!(fixture.task(&objective, 0), task);
+        assert_eq!(fixture.orchestrator.list(&cid()).unwrap().len(), 1);
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate {
+        Candidate {
+            agent_id: AgentId::from_string(agent),
+            project_id: ProjectId::from_string("project-1"),
+            state,
+            structured: true,
+            capabilities: vec!["interrupt", "turn_completion"],
+            idle,
+        }
+    }
+
+    #[test]
+    fn the_dispatch_rule_orders_by_priority_then_age_and_respects_the_parallel_limit() {
+        let fixture = Fixture::new();
+        let mut low = draft("low", &[]);
+        low.priority = TaskPriority::Low;
+        let mut high = draft("high", &[]);
+        high.priority = TaskPriority::High;
+        let first = fixture.create(vec![low, draft("normal", &[])]);
+        fixture.clock.advance(10);
+        let second = fixture.create(vec![high]);
+        let objectives = fixture.orchestrator.list(&cid()).unwrap();
+        let agents = [
+            candidate("a1", AgentState::Ready, true),
+            candidate("a2", AgentState::Ready, true),
+            candidate("a3", AgentState::Ready, true),
+        ];
+
+        let plan = plan_dispatch(&objectives, &agents, 2, fixture.clock.now());
+
+        assert_eq!(
+            plan,
+            [
+                Assignment {
+                    task_id: second.tasks()[0].task_id().clone(),
+                    agent_id: AgentId::from_string("a1"),
+                },
+                Assignment {
+                    task_id: first.tasks()[1].task_id().clone(),
+                    agent_id: AgentId::from_string("a2"),
+                },
+            ]
+        );
+        let low = &first.tasks()[0];
+        assert_eq!(
+            wait_reason(&first, low, &agents, 2, 2, fixture.clock.now()),
+            Some(WaitReason::ParallelLimit { limit: 2 })
+        );
+    }
+
+    #[test]
+    fn an_assigned_task_waits_for_its_agent_and_the_reason_says_why() {
+        let fixture = Fixture::new();
+        let mut assigned = draft("a", &[]);
+        assigned.assigned_agent_id = Some(AgentId::from_string("a2"));
+        let objective = fixture.create(vec![assigned, draft("b", &["a"])]);
+        let objectives = fixture.orchestrator.list(&cid()).unwrap();
+        let task = &objective.tasks()[0];
+        let now = fixture.clock.now();
+
+        let busy = [
+            candidate("a1", AgentState::Ready, true),
+            candidate("a2", AgentState::Busy, false),
+        ];
+        assert!(plan_dispatch(&objectives, &busy, 4, now).is_empty());
+        assert_eq!(
+            wait_reason(&objective, task, &busy, 1, 4, now),
+            Some(WaitReason::AgentUnavailable {
+                agent_id: AgentId::from_string("a2"),
+                state: AgentState::Busy,
+            })
+        );
+        assert_eq!(
+            wait_reason(&objective, &objective.tasks()[1], &busy, 1, 4, now),
+            Some(WaitReason::Dependencies { pending: 1 })
+        );
+        assert_eq!(
+            wait_reason(&objective, task, &busy[..1], 0, 4, now),
+            Some(WaitReason::AssignedAgentMissing {
+                agent_id: AgentId::from_string("a2"),
+            })
+        );
+
+        let free = [candidate("a2", AgentState::Ready, true)];
+        assert_eq!(plan_dispatch(&objectives, &free, 4, now).len(), 1);
+        assert_eq!(wait_reason(&objective, task, &free, 0, 4, now), None);
+    }
+
+    #[test]
+    fn only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible()
+     {
+        let fixture = Fixture::new();
+        let mut needs_streaming = draft("a", &[]);
+        needs_streaming.requirements = vec!["streaming".to_owned()];
+        let objective = fixture.create(vec![needs_streaming]);
+        let task = &objective.tasks()[0];
+        let now = fixture.clock.now();
+        let mut terminal = candidate("terminal", AgentState::Ready, true);
+        terminal.structured = false;
+        let mut elsewhere = candidate("elsewhere", AgentState::Ready, true);
+        elsewhere.project_id = ProjectId::from_string("project-2");
+        let mut no_turns = candidate("no-turns", AgentState::Ready, true);
+        no_turns.capabilities = vec!["streaming"];
+        let without_streaming = candidate("plain", AgentState::Ready, true);
+        let ineligible = [terminal, elsewhere, no_turns, without_streaming];
+
+        assert!(plan_dispatch(std::slice::from_ref(&objective), &ineligible, 4, now).is_empty());
+        assert_eq!(
+            wait_reason(&objective, task, &ineligible, 0, 4, now),
+            Some(WaitReason::NoEligibleAgent)
+        );
+
+        let mut able = candidate("able", AgentState::Stopped, false);
+        able.capabilities = vec!["streaming", "turn_completion"];
+        assert_eq!(
+            wait_reason(&objective, task, &[able.clone()], 0, 4, now),
+            Some(WaitReason::NoAvailableAgent)
+        );
+        able.state = AgentState::Ready;
+        able.idle = true;
+        assert_eq!(plan_dispatch(&[objective], &[able], 4, now).len(), 1);
+    }
+}

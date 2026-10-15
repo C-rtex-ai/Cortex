@@ -221,6 +221,7 @@ impl Fixture {
             interaction: InteractionMode::Structured,
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -412,6 +413,90 @@ fn the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission
             ),
         ]
     );
+}
+
+#[test]
+fn active_skills_are_config_instructions_by_path_and_the_permission_rules_stay() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    let skill = |name: &str| SkillRef {
+        name: name.to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: fixture.dir.path().join(name).join("SKILL.md"),
+    };
+    request.skills = vec![skill("review"), skill("style")];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+    fixture.start(&[]).unwrap();
+
+    let launched = fixture.processes.launched();
+    let variables = |at: usize| -> Vec<(String, String)> {
+        launched[at]
+            .spec
+            .environment
+            .iter()
+            .map(|var| (var.name.clone(), var.value.expose().to_owned()))
+            .collect()
+    };
+    let with_skills = variables(0);
+    assert_eq!(with_skills[0].0, "OPENCODE_PERMISSION");
+    assert_eq!(with_skills[1].0, "OPENCODE_CONFIG_CONTENT");
+    let config: serde_json::Value = serde_json::from_str(&with_skills[1].1).unwrap();
+    assert_eq!(
+        config,
+        json!({"instructions": [
+            fixture.dir.path().join("review").join("SKILL.md").display().to_string(),
+            fixture.dir.path().join("style").join("SKILL.md").display().to_string(),
+        ]})
+    );
+    assert_eq!(variables(1), with_skills[..1], "no skills, no config");
+    assert_eq!(launched[0].spec.args, launched[1].spec.args);
+}
+
+#[test]
+fn the_users_own_config_variable_is_extended_never_replaced() {
+    let skills = [SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: PathBuf::from(r"C:\skills\review\SKILL.md"),
+    }];
+    let config = |environment: Vec<EnvVar>| -> Option<serde_json::Value> {
+        environment
+            .iter()
+            .find(|var| var.name == "OPENCODE_CONFIG_CONTENT")
+            .map(|var| serde_json::from_str(var.value.expose()).unwrap())
+    };
+
+    let merged = config(with_skill_instructions(
+        Vec::new(),
+        &skills,
+        Some(r#"{"model": "x/y", "instructions": ["C:\\mine.md"]}"#),
+    ));
+    let not_an_object = with_skill_instructions(Vec::new(), &skills, Some("[1, 2]"));
+    let requested = with_skill_instructions(
+        vec![EnvVar {
+            name: "opencode_config_content".to_owned(),
+            value: Secret::new("{}"),
+        }],
+        &skills,
+        None,
+    );
+
+    assert_eq!(
+        merged,
+        Some(json!({
+            "model": "x/y",
+            "instructions": [r"C:\mine.md", r"C:\skills\review\SKILL.md"],
+        }))
+    );
+    assert!(not_an_object.is_empty(), "left alone, no skills added");
+    assert_eq!(requested.len(), 1);
+    assert_eq!(requested[0].value.expose(), "{}");
 }
 
 #[test]
@@ -1535,6 +1620,7 @@ impl RuntimeContractHarness for OpenCodeHarness {
             interaction,
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -1591,7 +1677,7 @@ fn the_adapter_declares_only_what_the_integration_provides() {
 
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion"]
+        ["interrupt", "streaming", "turn_completion", "skills"]
     );
     assert_eq!(
         capabilities.process_strategy,

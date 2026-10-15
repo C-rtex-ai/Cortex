@@ -48,6 +48,15 @@
 //!   the credential of the Session, for one) and the adapter turns none of
 //!   them into CLI flags. An adapter may add variables of its own that
 //!   configure its CLI (ADR 0009), never under a name the request uses.
+//! - `RuntimeStartRequest::skills` (ADR 0014) holds the active skills of the
+//!   Agent, only for a runtime that declares `skills` (empty otherwise). The
+//!   adapter hands the CLI their references (name, version, description, the
+//!   path of the content), never a copy of the content, in every interaction
+//!   mode it supports, through instructions the CLI reads as guidance. A
+//!   skill grants no permission: the only access an adapter may add for one
+//!   is reading the skill's own folder, when the CLI would otherwise refuse
+//!   to read its content. The field and the capability were added without a
+//!   version change: an adapter that does not declare `skills` gets none.
 //! - Errors are `CortexError`s with stable codes: `runtime.not_installed`,
 //!   `runtime.invalid_config`, `runtime.start_failed`,
 //!   `runtime.capability_missing`, `runtime.unsupported_in_terminal_mode`,
@@ -91,6 +100,7 @@ use crate::agent::{AgentConfig, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
 use crate::process::{EnvVar, OutputStream, ProcessExit};
+use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
 
 /// The version of the `AgentRuntime` contract this Core implements.
@@ -146,6 +156,9 @@ pub struct RuntimeCapabilities {
     /// Every turn ends with a `TurnEnded` event. A runtime without it gives
     /// no signal that a turn is over.
     pub turn_completion: bool,
+    /// The session's CLI is told about the Agent's active skills
+    /// (`RuntimeStartRequest::skills`).
+    pub skills: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -158,6 +171,7 @@ impl RuntimeCapabilities {
             (self.interrupt, "interrupt"),
             (self.streaming, "streaming"),
             (self.turn_completion, "turn_completion"),
+            (self.skills, "skills"),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -238,6 +252,9 @@ pub struct RuntimeStartRequest {
     /// environment; forwarded unchanged to their `ProcessSpec`. They may hold
     /// a credential: never log them.
     pub environment: Vec<EnvVar>,
+    /// The Agent's active skills, by reference; empty for a runtime that does
+    /// not declare `skills`.
+    pub skills: Vec<SkillRef>,
 }
 
 /// A started session. Every operation but `process_id` may block on the
@@ -417,11 +434,15 @@ mod tests {
         let capabilities = RuntimeCapabilities {
             interrupt: true,
             turn_completion: true,
+            skills: true,
             process_strategy: ProcessStrategy::PerTurn,
             ..RuntimeCapabilities::default()
         };
 
-        assert_eq!(capabilities.declared(), ["interrupt", "turn_completion"]);
+        assert_eq!(
+            capabilities.declared(),
+            ["interrupt", "turn_completion", "skills"]
+        );
         assert_eq!(capabilities.process_strategy.as_str(), "per_turn");
     }
 }

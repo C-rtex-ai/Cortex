@@ -8,16 +8,21 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::event::event_types;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::oauth::OAuthStore;
+use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    ProjectRepository, RuntimeRegistryPort, SecretPort,
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
+    ObjectiveRepository, ProcessPort, ProjectRepository, RuntimeRegistryPort, SecretPort,
+    SkillApprovalRepository, SkillSourcePort,
 };
 use cortex_domain::session::SessionRegistry;
 use serde_json::{Value, json};
 
-use crate::credentials::{RefusedCredentials, SessionCredentials};
+use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
+use crate::oauth::OAuthState;
+use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
 
 mod agent;
@@ -26,10 +31,13 @@ mod credentials;
 mod events;
 #[cfg(test)]
 mod fixture;
+mod oauth;
+mod orchestration;
 mod project;
 mod recovery;
 mod runtime;
 mod runtimes;
+mod skills;
 mod terminal;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
@@ -37,17 +45,39 @@ pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
-pub use cortex_domain::ids::{AgentId, ProcessId, ProjectId, SessionId};
+pub use cortex_domain::ids::{
+    AgentId, ExecutionId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
+};
 pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::secret::Secret;
+pub use cortex_domain::skill::{
+    ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
+    SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
+};
+pub use cortex_domain::task::{
+    Attempt, AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
+    ObjectiveStatus, RetryPolicy, Task, TaskPriority, TaskResult, TaskState, TaskType,
+};
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
+pub use oauth::{
+    AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
+    ClientAuth, ClientRedirect, ClientRegistration, CodeExchange, ConnectedClient, IssuedTokens,
+    PendingAuthorization, RedirectOutcome, RefreshExchange, RegisteredClient, WaitingAuthorization,
+};
+pub use orchestration::{
+    CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, OrchestrationConfig, TaskView,
+    Waiting,
+};
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
+pub use skills::{AgentSkills, SkillDecision, SkillView, SkillsView};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
@@ -81,6 +111,16 @@ pub struct ApiDependencies {
     /// The Cortex MCP server; `None` when it is off or did not start, and then
     /// no Session gets a credential.
     pub mcp: Option<McpAccess>,
+    /// Durable store of the OAuth clients and refresh tokens of the MCP
+    /// endpoint (ADR 0010).
+    pub oauth: Arc<dyn OAuthStore>,
+    /// Objectives and their Tasks (ADR 0011).
+    pub objectives: Arc<dyn ObjectiveRepository>,
+    pub orchestration: OrchestrationConfig,
+    /// The skill folders (ADR 0014).
+    pub skill_source: Arc<dyn SkillSourcePort>,
+    /// The user's decisions about skills.
+    pub skill_approvals: Arc<dyn SkillApprovalRepository>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -102,12 +142,25 @@ pub struct CortexApi {
     secrets: Arc<dyn SecretPort>,
     permissions: Arc<dyn PermissionCheck>,
     mcp: Option<McpAccess>,
+    oauth_store: Arc<dyn OAuthStore>,
+    oauth: OAuthState,
     credentials: SessionCredentials,
-    refused_credentials: RefusedCredentials,
+    refused_credentials: LogThrottle,
+    /// Throttles the records of anonymous OAuth registrations.
+    registrations_logged: LogThrottle,
     agent_events: Arc<AgentEventFeed>,
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
     runtime_health: Arc<RuntimeHealthBoard>,
+    /// Owner of the Task Lifecycle (ADR 0011).
+    orchestrator: Arc<Orchestrator>,
+    orchestration: OrchestrationConfig,
+    /// Hands `READY` Tasks to `READY` Agents while the Core is `READY`.
+    dispatcher: Dispatcher,
+    /// Keeps the facts that end attempts reaching the Orchestrator.
+    _task_facts: Subscription,
+    skill_source: Arc<dyn SkillSourcePort>,
+    skill_approvals: Arc<dyn SkillApprovalRepository>,
 }
 
 impl CortexApi {
@@ -121,6 +174,27 @@ impl CortexApi {
             deps.ids.clone(),
             deps.log.clone(),
         ));
+        let orchestrator = Arc::new(Orchestrator::new(
+            deps.objectives,
+            deps.events.clone(),
+            deps.clock.clone(),
+            deps.ids.clone(),
+        ));
+        let orchestration = Arc::new(Orchestration {
+            orchestrator: Arc::clone(&orchestrator),
+            agents: Arc::clone(&deps.agents),
+            sessions: Arc::clone(&deps.sessions),
+            runtimes: Arc::clone(&deps.runtimes),
+            clock: Arc::clone(&deps.clock),
+            ids: Arc::clone(&deps.ids),
+            log: Arc::clone(&deps.log),
+            config: deps.orchestration,
+            signal: Arc::new(Signal::new()),
+        });
+        let task_facts = deps
+            .events
+            .subscribe(Arc::new(TaskFacts(Arc::clone(&orchestration))));
+        let dispatcher = Dispatcher::start(orchestration);
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -140,11 +214,20 @@ impl CortexApi {
             secrets: deps.secrets,
             permissions: deps.permissions,
             mcp: deps.mcp,
+            oauth_store: deps.oauth,
+            oauth: OAuthState::default(),
             credentials: SessionCredentials::default(),
-            refused_credentials: RefusedCredentials::default(),
+            refused_credentials: LogThrottle::default(),
+            registrations_logged: LogThrottle::default(),
             agent_events,
             _agent_events_feed: feed,
             runtime_health,
+            orchestrator,
+            orchestration: deps.orchestration,
+            dispatcher,
+            _task_facts: task_facts,
+            skill_source: deps.skill_source,
+            skill_approvals: deps.skill_approvals,
         }
     }
 
@@ -160,11 +243,18 @@ impl CortexApi {
     /// so none of them runs after the composition root releases the data
     /// directory (I-L3). Calling it from inside a use case or an event
     /// subscriber therefore never returns.
+    ///
+    /// The dispatcher of Tasks follows the phase: it starts handing Tasks to
+    /// Agents at `READY`, stops at `DRAINING` (once its round in progress is
+    /// over) and its thread ends before `STOPPED`.
     pub fn advance_lifecycle(
         &self,
         next: CorePhase,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
+        if next == CorePhase::Stopped && self.phase() == CorePhase::Draining {
+            self.dispatcher.stop();
+        }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
             admission = self
@@ -189,6 +279,11 @@ impl CortexApi {
         // Subscribers run on this thread and may call the API, which takes
         // the admission lock.
         drop(admission);
+        match next {
+            CorePhase::Ready => self.dispatcher.resume(),
+            CorePhase::Draining => self.dispatcher.pause(),
+            CorePhase::Starting | CorePhase::Stopped => {}
+        }
         let announced = match next {
             CorePhase::Ready => Some(event_types::CORE_READY),
             CorePhase::Draining => Some(event_types::CORE_SHUTDOWN_STARTED),
@@ -452,6 +547,10 @@ fn permission_denied(
         Caller::Agent { agent_id, .. } => (
             format!("Agent {agent_id}"),
             "Only the user may do this: ask them to do it in Cortex.",
+        ),
+        Caller::Client { client_id } => (
+            format!("Client {client_id}"),
+            "The permission policy denies this action to this client.",
         ),
     };
     CortexError::new(

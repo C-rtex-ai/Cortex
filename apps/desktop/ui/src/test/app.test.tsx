@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../App";
@@ -13,6 +13,7 @@ describe("Core startup", () => {
       phase: null,
       data_dir: null,
       data_dir_display: null,
+      mcp: null,
       startup_error: errorDto("core.startup_failed", "The Agent registry could not be opened", {
         category: "internal",
         remediation: "Check the data directory permissions.",
@@ -73,8 +74,10 @@ describe("Core startup", () => {
     const core = new FakeCore();
     render(<App client={core} />);
     await screen.findByRole("heading", { name: "Agents" });
-    expect(screen.getByText("ready")).toBeInTheDocument();
-    expect(screen.getByText("v0.1.0")).toBeInTheDocument();
+    // The Orchestrator tab says "ready" as well: the sidebar group is the Core.
+    const status = screen.getByRole("group", { name: "Core status" });
+    expect(within(status).getByText("ready")).toBeInTheDocument();
+    expect(within(status).getByText("v0.1.0")).toBeInTheDocument();
   });
 
   it("shows the data directory the Core reports as the workspace, with the full path as its title", async () => {

@@ -37,6 +37,7 @@ describe("Agent console", () => {
     ["CREATED", true, false, false, false],
     ["STARTING", false, true, false, false],
     ["READY", false, true, true, true],
+    ["BUSY", false, true, true, false],
     ["STOPPING", false, false, false, false],
     ["STOPPED", true, false, true, false],
     ["FAILED", true, false, true, false],

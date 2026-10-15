@@ -154,6 +154,8 @@ Para um Agent gerenciado usar o Cortex MCP, o projeto declara o servidor com as 
 
 ## Limitações e evolução
 
+- **Acesso remoto:** o ADR 0010 estende este servidor com OAuth 2.1 e `mcp.public_url` para clientes como o ChatGPT atrás de um túnel. Sem `public_url`, tudo o que está descrito aqui continua valendo; com ela, o `Host` público é aceito e o `Origin` deixa de ser checado.
+
 - Sem push: a ponte de eventos é por polling. SSE e `notifications/*` podem vir depois, sem mudar as tools.
 - Sem tool de leitura da saída do Agent: `send_message` entrega, mas a resposta só aparece na UI (`agent_output`). É candidata natural à próxima versão do contrato.
 - `interrupt` (S7, com a capability), `tasks.list` (S8), mensagens (S9) e o resto da tabela do Plan §40.3 ficam para as sessões donas.

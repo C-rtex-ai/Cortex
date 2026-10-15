@@ -19,10 +19,16 @@ pub enum Action {
     StopAgent,
     InterruptAgent,
     ListRuntimes,
+    ListTasks,
+    GetTask,
+    CreateObjective,
+    CancelTask,
+    CancelObjective,
+    ListSkills,
 }
 
 impl Action {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 16] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -33,6 +39,12 @@ impl Action {
         Self::StopAgent,
         Self::InterruptAgent,
         Self::ListRuntimes,
+        Self::ListTasks,
+        Self::GetTask,
+        Self::CreateObjective,
+        Self::CancelTask,
+        Self::CancelObjective,
+        Self::ListSkills,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +59,12 @@ impl Action {
             Self::StopAgent => "stop_agent",
             Self::InterruptAgent => "interrupt_agent",
             Self::ListRuntimes => "list_runtimes",
+            Self::ListTasks => "list_tasks",
+            Self::GetTask => "get_task",
+            Self::CreateObjective => "create_objective",
+            Self::CancelTask => "cancel_task",
+            Self::CancelObjective => "cancel_objective",
+            Self::ListSkills => "list_skills",
         }
     }
 
@@ -56,11 +74,20 @@ impl Action {
             | Self::ListAgents
             | Self::GetAgent
             | Self::ReadAgentEvents
-            | Self::ListRuntimes => ActionClass::Read,
+            | Self::ListRuntimes
+            | Self::ListTasks
+            | Self::GetTask
+            | Self::ListSkills => ActionClass::Read,
             // Creating an Agent is administrative; sending reaches a runtime.
-            Self::CreateAgent | Self::SendToAgent => ActionClass::Write,
-            // Interrupting ends the runtime's current work (ADR 0009).
-            Self::StartAgent | Self::StopAgent | Self::InterruptAgent => ActionClass::Control,
+            // An Objective's Tasks reach runtimes through the dispatcher.
+            Self::CreateAgent | Self::SendToAgent | Self::CreateObjective => ActionClass::Write,
+            // Interrupting ends the runtime's current work (ADR 0009), and so
+            // does cancelling a running Task (ADR 0011).
+            Self::StartAgent
+            | Self::StopAgent
+            | Self::InterruptAgent
+            | Self::CancelTask
+            | Self::CancelObjective => ActionClass::Control,
         }
     }
 }
@@ -153,6 +180,20 @@ mod tests {
                 ActionClass::Control,
             ),
             (Action::ListRuntimes, "list_runtimes", ActionClass::Read),
+            (Action::ListTasks, "list_tasks", ActionClass::Read),
+            (Action::GetTask, "get_task", ActionClass::Read),
+            (
+                Action::CreateObjective,
+                "create_objective",
+                ActionClass::Write,
+            ),
+            (Action::CancelTask, "cancel_task", ActionClass::Control),
+            (
+                Action::CancelObjective,
+                "cancel_objective",
+                ActionClass::Control,
+            ),
+            (Action::ListSkills, "list_skills", ActionClass::Read),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());

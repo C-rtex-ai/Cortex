@@ -1,0 +1,51 @@
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+/* Executing: the healthy dot with a ring, as a BUSY Agent shows. */
+.running {
+  background: var(--healthy);
+  border-color: var(--text);
+}
+
+.healthy {
+  background: var(--healthy);
+  border-color: var(--healthy);
+}
+
+/* Ready for an Agent but not started. */
+.waiting {
+  border-color: var(--healthy);
+}
+
+.pending {
+  border-color: var(--text-secondary);
+}
+
+.idle {
+  background: var(--text-disabled);
+  border-color: var(--text-disabled);
+}
+
+.failure {
+  background: var(--failure);
+  border-color: var(--failure);
+}
+
+.label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}

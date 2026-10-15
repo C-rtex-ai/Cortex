@@ -1,0 +1,109 @@
+import { useState } from "react";
+
+import { toErrorDto } from "../api/errors";
+import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
+import { useAgents } from "../state/AgentsProvider";
+import { useTasks } from "../state/TasksProvider";
+import { agentName, excerpt, isOpenTask, lastAttempt, taskDetail } from "../taskView";
+import { Button } from "./Button";
+import { ErrorNotice } from "./ErrorNotice";
+import { TaskStatus } from "./TaskStatus";
+import styles from "./TaskTable.module.css";
+
+const COLUMNS = ["Objective", "Task", "Status", "Attempts", "Detail"];
+
+/** "2 · FAILED · alpha": how many attempts there were, and how the last one went on which Agent. */
+function attemptsLabel(task: TaskDto, agents: AgentDto[], loaded: boolean): string {
+  const last = lastAttempt(task);
+  if (!last) return "0";
+  return `${task.attempts.length} · ${last.outcome ?? "RUNNING"} · ${agentName(last.agent_id, agents, loaded)}`;
+}
+
+/** The Tasks screen body: every Task of every Objective, oldest first, with its attempts and what it reported. */
+export function TaskTable() {
+  const { objectives, error, cancelling, cancelTask } = useTasks();
+  const { state } = useAgents();
+  const [actionError, setActionError] = useState<ErrorDto | null>(null);
+
+  const cancel = async (task: TaskDto) => {
+    setActionError(null);
+    try {
+      await cancelTask(task.task_id);
+    } catch (reason) {
+      setActionError(toErrorDto(reason));
+    }
+  };
+
+  const rows = (objectives ?? []).flatMap((objective: ObjectiveDto) =>
+    objective.tasks.map((task) => ({ objective, task })),
+  );
+
+  let empty: string | null = null;
+  if (objectives === null) empty = error ? null : "Loading tasks…";
+  else if (rows.length === 0) empty = "No tasks yet. Send an instruction to the orchestrator.";
+
+  return (
+    <div className={styles.area}>
+      {actionError || error ? (
+        <div className={styles.notice}>
+          <ErrorNotice
+            error={actionError ?? error!}
+            onDismiss={actionError ? () => setActionError(null) : undefined}
+          />
+        </div>
+      ) : null}
+      <div role="table" aria-label="Tasks" className={styles.table}>
+        <div role="row" className={`${styles.row} ${styles.head}`}>
+          {COLUMNS.map((name) => (
+            <span key={name} role="columnheader">
+              {name}
+            </span>
+          ))}
+          <span role="columnheader" aria-label="Actions" />
+        </div>
+        {rows.map(({ objective, task }) => {
+          const detail = taskDetail(task);
+          const attempts = attemptsLabel(task, state.agents, state.loaded);
+          return (
+            <div key={task.task_id} role="row" className={`${styles.row} ${styles.data}`}>
+              <span role="cell" className={styles.name} title={objective.title}>
+                {objective.title}
+              </span>
+              <span role="cell" className={`${styles.name} ${styles.task}`} title={task.title}>
+                {task.title}
+              </span>
+              <span role="cell">
+                <TaskStatus status={task.status} />
+              </span>
+              <span role="cell" className={styles.name} title={attempts}>
+                {attempts}
+              </span>
+              <span
+                role="cell"
+                className={`${styles.name} ${task.status === "FAILED" ? styles.cause : ""}`}
+                title={detail ? (detail.code ? `${detail.text} (${detail.code})` : detail.text) : undefined}
+              >
+                {detail ? excerpt(detail.text) : ""}
+                {detail?.truncated ? " (truncated)" : ""}
+              </span>
+              <span role="cell" className={styles.actions}>
+                {isOpenTask(task) ? (
+                  <Button
+                    size="sm"
+                    aria-label={`Cancel task ${task.title}`}
+                    disabled={cancelling.has(task.task_id)}
+                    title={cancelling.has(task.task_id) ? "Cancelling…" : undefined}
+                    onClick={() => void cancel(task)}
+                  >
+                    Cancel
+                  </Button>
+                ) : null}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {empty ? <p className={styles.empty}>{empty}</p> : null}
+    </div>
+  );
+}

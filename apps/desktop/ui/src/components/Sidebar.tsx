@@ -28,22 +28,31 @@ const SECTIONS: { label: string; items: string[] }[] = [
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-export type Screen = "agents" | "processes";
+export type Screen = "agents" | "tasks" | "processes" | "mcp" | "skills";
 
 /** Only these items have a screen; the others are placeholders until their Core part exists. */
-const SCREENS: Record<string, Screen> = { Agents: "agents", Processes: "processes" };
+const SCREENS: Record<string, Screen> = {
+  Agents: "agents",
+  Tasks: "tasks",
+  Processes: "processes",
+  MCP: "mcp",
+  Skills: "skills",
+};
 
 interface SidebarProps {
   core: CoreStatusDto;
   screen: Screen;
   onNavigate: (screen: Screen) => void;
+  /** Remote MCP authorization requests waiting for the user; the MCP item shows the count while it is not zero. */
+  pendingAuthorizations?: number;
 }
 
-export function Sidebar({ core, screen, onNavigate }: SidebarProps) {
+export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0 }: SidebarProps) {
   const ready = core.phase === "READY";
   return (
     <nav className={styles.sidebar} aria-label="Primary">
-      <div className={styles.brand}>
+      {/* The left end of the title bar: it drags the window. */}
+      <div className={styles.brand} data-tauri-drag-region="deep">
         <img className={styles.mark} src={logoUrl} alt="" />
         <span className={styles.wordmark}>CORTEX</span>
       </div>
@@ -80,6 +89,18 @@ export function Sidebar({ core, screen, onNavigate }: SidebarProps) {
                     <path d={ICONS[name]} />
                   </svg>
                   <span>{name}</span>
+                  {name === "MCP" && pendingAuthorizations > 0 ? (
+                    <>
+                      {/* The space keeps the name of the button readable: "MCP 2 pending ...". */}{" "}
+                      <span
+                        className={styles.badge}
+                        role="img"
+                        aria-label={`${pendingAuthorizations} pending authorization ${pendingAuthorizations === 1 ? "request" : "requests"}`}
+                      >
+                        {pendingAuthorizations}
+                      </span>
+                    </>
+                  ) : null}
                 </button>
               );
             })}

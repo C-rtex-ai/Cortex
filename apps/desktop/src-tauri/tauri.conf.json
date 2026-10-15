@@ -3,7 +3,8 @@
   "productName": "Cortex",
   "identifier": "dev.cortex.desktop",
   "build": {
-    "frontendDist": "../ui/dist"
+    "frontendDist": "../ui/dist",
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../ui" }
   },
   "app": {
     "windows": [
@@ -18,6 +19,17 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Cortex",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop control surface for AI coding-agent CLIs",
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

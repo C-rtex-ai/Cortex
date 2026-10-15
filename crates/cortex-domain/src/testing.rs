@@ -11,10 +11,12 @@ use std::time::Duration;
 use crate::agent::{Agent, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
-use crate::ids::{AgentId, CorrelationId, ProcessId, ProjectId, RuntimeId};
+use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
+use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ProcessHandle,
-    ProcessObserver, ProcessPort, ProjectRepository, RuntimeRegistryPort,
+    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ObjectiveRepository,
+    ProcessHandle, ProcessObserver, ProcessPort, ProjectRepository, RuntimeRegistryPort,
+    SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec, ProcessState,
@@ -26,6 +28,8 @@ use crate::runtime::{
     RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
     capability_missing, turn_in_progress, unsupported_in_terminal_mode,
 };
+use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
+use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
 
@@ -237,6 +241,214 @@ impl AgentRepository for InMemoryAgentRepository {
     }
 }
 
+/// A `SkillSourcePort` whose catalog the test sets; the Projects asked for
+/// filter its project skills.
+#[derive(Default)]
+pub struct FakeSkillSource {
+    catalog: Mutex<SkillCatalog>,
+}
+
+impl FakeSkillSource {
+    pub fn set(&self, catalog: SkillCatalog) {
+        *lock(&self.catalog) = catalog;
+    }
+}
+
+impl SkillSourcePort for FakeSkillSource {
+    fn discover(&self, projects: &[Project]) -> SkillCatalog {
+        let asked = |source: &crate::skill::SkillSource| match source.project_id() {
+            None => true,
+            Some(project_id) => projects
+                .iter()
+                .any(|project| project.project_id() == project_id),
+        };
+        let catalog = lock(&self.catalog);
+        SkillCatalog {
+            skills: catalog
+                .skills
+                .iter()
+                .filter(|skill| asked(skill.source()))
+                .cloned()
+                .collect(),
+            invalid: catalog
+                .invalid
+                .iter()
+                .filter(|invalid| asked(&invalid.source))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct InMemorySkillApprovals {
+    approvals: Mutex<Vec<SkillApproval>>,
+}
+
+impl SkillApprovalRepository for InMemorySkillApprovals {
+    fn list(&self, _: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError> {
+        Ok(lock(&self.approvals).clone())
+    }
+
+    fn save(&self, approval: &SkillApproval, _: &CorrelationId) -> Result<(), CortexError> {
+        let mut approvals = lock(&self.approvals);
+        match approvals
+            .iter_mut()
+            .find(|stored| stored.skill_id == approval.skill_id)
+        {
+            Some(stored) => *stored = approval.clone(),
+            None => approvals.push(approval.clone()),
+        }
+        Ok(())
+    }
+}
+
+/// Objectives in memory, like the file repository: whole aggregates, in
+/// creation order.
+#[derive(Default)]
+pub struct InMemoryObjectiveRepository {
+    objectives: Mutex<Vec<Objective>>,
+    fail_writes: AtomicBool,
+}
+
+impl InMemoryObjectiveRepository {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// While `true`, `insert` and `update` fail with an `Integration` error
+    /// and change nothing.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl ObjectiveRepository for InMemoryObjectiveRepository {
+    fn insert(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        let mut objectives = lock(&self.objectives);
+        if objectives
+            .iter()
+            .any(|stored| stored.objective_id() == objective.objective_id())
+        {
+            return Err(CortexError::new(
+                "objective.duplicate_id",
+                ErrorCategory::Internal,
+                format!("Objective {} already exists", objective.objective_id()),
+                correlation_id,
+            ));
+        }
+        objectives.push(objective.clone());
+        Ok(())
+    }
+
+    fn update(
+        &self,
+        objective: &Objective,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        let mut objectives = lock(&self.objectives);
+        let stored = objectives
+            .iter_mut()
+            .find(|stored| stored.objective_id() == objective.objective_id())
+            .ok_or_else(|| Objective::not_found_error(objective.objective_id(), correlation_id))?;
+        *stored = objective.clone();
+        Ok(())
+    }
+
+    fn get(
+        &self,
+        objective_id: &ObjectiveId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        Ok(lock(&self.objectives)
+            .iter()
+            .find(|stored| stored.objective_id() == objective_id)
+            .cloned())
+    }
+
+    fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError> {
+        Ok(lock(&self.objectives).clone())
+    }
+}
+
+/// The OAuth records in memory. `seed` plays a file written by an earlier run.
+#[derive(Default)]
+pub struct InMemoryOAuthStore {
+    records: Mutex<OAuthRecords>,
+    fail_loads: AtomicBool,
+    fail_saves: AtomicBool,
+    saves: AtomicUsize,
+}
+
+impl InMemoryOAuthStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What is stored now.
+    pub fn records(&self) -> OAuthRecords {
+        lock(&self.records).clone()
+    }
+
+    pub fn seed(&self, records: OAuthRecords) {
+        *lock(&self.records) = records;
+    }
+
+    /// While `true`, `load` fails like a record that is not valid.
+    pub fn fail_loads(&self, fail: bool) {
+        self.fail_loads.store(fail, Ordering::SeqCst);
+    }
+
+    /// While `true`, `save` fails with an `Integration` error and stores
+    /// nothing.
+    pub fn fail_saves(&self, fail: bool) {
+        self.fail_saves.store(fail, Ordering::SeqCst);
+    }
+
+    /// How many times `save` stored something.
+    pub fn saves(&self) -> usize {
+        self.saves.load(Ordering::SeqCst)
+    }
+}
+
+impl OAuthStore for InMemoryOAuthStore {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<OAuthRecords, CortexError> {
+        if self.fail_loads.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "mcp.oauth_record_invalid",
+                ErrorCategory::User,
+                "Injected invalid OAuth record",
+                correlation_id,
+            )
+            .with_remediation("Delete mcp_oauth.json and try again."));
+        }
+        Ok(self.records())
+    }
+
+    fn save(
+        &self,
+        records: &OAuthRecords,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.fail_saves.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        *lock(&self.records) = records.clone();
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
 type Subscribers = Vec<(u64, Arc<dyn EventSubscriber>)>;
 
 /// Records what was published, so a test can assert on the events a component
@@ -445,6 +657,7 @@ pub struct FakeRuntime {
     health_checks: AtomicUsize,
     sessions: Mutex<Vec<Arc<FakeRuntimeSession>>>,
     environments: Mutex<Vec<Vec<(String, String)>>>,
+    skills: Mutex<Vec<Vec<SkillRef>>>,
     peak_running: AtomicUsize,
 }
 
@@ -467,6 +680,7 @@ impl FakeRuntime {
             health_checks: AtomicUsize::new(0),
             sessions: Mutex::default(),
             environments: Mutex::default(),
+            skills: Mutex::default(),
             peak_running: AtomicUsize::new(0),
         }
     }
@@ -477,6 +691,17 @@ impl FakeRuntime {
             runtime_id,
             RuntimeCapabilities {
                 interactive_terminal: true,
+                ..RuntimeCapabilities::default()
+            },
+        )
+    }
+
+    /// A fake that declares `skills` and records the ones each start gets.
+    pub fn taking_skills(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                skills: true,
                 ..RuntimeCapabilities::default()
             },
         )
@@ -549,6 +774,11 @@ impl FakeRuntime {
     /// first, also for the starts that failed.
     pub fn environments(&self) -> Vec<Vec<(String, String)>> {
         lock(&self.environments).clone()
+    }
+
+    /// The skills each start request carried, oldest first.
+    pub fn skills(&self) -> Vec<Vec<SkillRef>> {
+        lock(&self.skills).clone()
     }
 
     /// Pretend processes alive: one per persistent session that has not
@@ -626,6 +856,7 @@ impl AgentRuntime for FakeRuntime {
                 .map(|var| (var.name.clone(), var.value.expose().to_owned()))
                 .collect(),
         );
+        lock(&self.skills).push(request.skills.clone());
         if start == FakeStart::FailToLaunch {
             return Err(CortexError::new(
                 "runtime.not_installed",
@@ -683,6 +914,8 @@ struct FakeProcess {
     /// Turns started so far.
     turns: usize,
     inputs: Vec<String>,
+    /// `send` fails while the session lives, like a broken pipe.
+    failing_sends: bool,
     /// What was typed into the terminal, one entry per write.
     writes: Vec<Vec<u8>>,
     /// The size of the pretend console.
@@ -705,6 +938,12 @@ impl FakeRuntimeSession {
             state: Mutex::default(),
             changed: Condvar::new(),
         }
+    }
+
+    /// While `true`, `send` fails with `runtime.send_failed` and starts no
+    /// turn, though the session stays alive.
+    pub fn fail_sends(&self, fail: bool) {
+        lock(&self.state).failing_sends = fail;
     }
 
     /// How the next turns of this session end.
@@ -935,7 +1174,7 @@ impl RuntimeSession for FakeRuntimeSession {
         }
         {
             let mut process = lock(&self.state);
-            if process.ended.is_some() {
+            if process.ended.is_some() || process.failing_sends {
                 return Err(CortexError::new(
                     "runtime.send_failed",
                     ErrorCategory::Integration,

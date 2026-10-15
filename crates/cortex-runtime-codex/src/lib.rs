@@ -33,7 +33,13 @@
 //!   still alive 10 s after its last event is ended, so none lingers between
 //!   turns;
 //! - interrupt and stop end the turn's process tree: its stdin is already
-//!   closed, so there is nothing cooperative left to ask.
+//!   closed, so there is nothing cooperative left to ask;
+//! - skills (ADR 0014): every turn gets the index of the Agent's active skills
+//!   as Codex's developer instructions, `-c developer_instructions=<index>` (a
+//!   TOML string), before `resume`: one line per skill with the path of its
+//!   content, which the agent reads when the work matches. It replaces any
+//!   `developer_instructions` of the user's Codex config for that run, and
+//!   changes nothing else: the sandbox stays read-only.
 //!
 //! A turn ends when its process is gone, with one `TurnEnded`: completed (the
 //! last `agent_message` is the result) if `turn.completed` was seen, interrupted
@@ -69,6 +75,7 @@ use cortex_domain::runtime::{
     RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
     turn_in_progress,
 };
+use cortex_domain::skill::{SkillRef, skill_index};
 use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
@@ -176,6 +183,7 @@ impl AgentRuntime for CodexRuntime {
             interrupt: true,
             streaming: true,
             turn_completion: true,
+            skills: true,
             process_strategy: ProcessStrategy::PerTurn,
             ..RuntimeCapabilities::default()
         }
@@ -231,6 +239,7 @@ impl AgentRuntime for CodexRuntime {
                 working_dir: request.working_dir,
                 cd,
                 model_args,
+                skill_args: skill_arguments(&request.skills),
                 environment: request.environment,
                 owner: ProcessOwner {
                     session_id: request.session_id,
@@ -270,6 +279,39 @@ fn model_arguments(
         args.extend(["--model".to_owned(), value.trim().to_owned()]);
     }
     Ok(args)
+}
+
+/// The index of the Agent's active skills as Codex's developer instructions;
+/// nothing without skills.
+fn skill_arguments(skills: &[SkillRef]) -> Vec<String> {
+    skill_index(skills)
+        .map(|index| {
+            vec![
+                "-c".to_owned(),
+                format!("developer_instructions={}", toml_string(&index)),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+/// `text` as a TOML basic string, which is how `-c` reads a value.
+fn toml_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            control if control.is_control() => {
+                quoted.push_str(&format!("\\u{:04X}", u32::from(control)));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn is_exe(path: &Path) -> bool {
@@ -388,6 +430,8 @@ struct Launch {
     /// `working_dir` as the argument of `--cd`.
     cd: String,
     model_args: Vec<String>,
+    /// The Agent's active skills, the same for every turn.
+    skill_args: Vec<String>,
     environment: Vec<EnvVar>,
     owner: ProcessOwner,
 }
@@ -423,6 +467,7 @@ impl Launch {
         .to_vec();
         args.push(self.cd.clone());
         args.extend(self.model_args.iter().cloned());
+        args.extend(self.skill_args.iter().cloned());
         if let Some(thread_id) = thread_id {
             args.extend(["resume".to_owned(), thread_id.to_owned()]);
         }

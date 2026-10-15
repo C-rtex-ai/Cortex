@@ -431,6 +431,8 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Registro de implementação (ADR 0006; decisões confirmadas com o usuário, 2026-10-05):** a "Arquitetura pretendida" acima (o mesmo Process com PTY **e** o protocolo `stream-json`) é impossível com o Claude Code 2.1.289: `--input-format/--output-format stream-json` só existem com `-p` (headless, sem TUI) e a TUI interativa não tem canal estruturado; um segundo CLI é proibido (5.1.2). Evidência registrada e desenho compatível aprovado antes de qualquer mudança (5.1.3): **modo de interação por Agent** (`structured`, padrão, = runtime NDJSON da S4 inalterado; `terminal` = a TUI real do Claude Code num **ConPTY** no slot do terminal do card, via **@xterm/xterm** + `@xterm/addon-fit`, um Process por Session, sem console estruturado nem `send` nesse modo). Capability aditiva `interactive_terminal` (contrato v1 inalterado); ConPTY com `windows-sys` direto mantendo processo suspenso, Job Object, registro antes do resume e recovery; leitura por long-poll limitado (buffer de 1 MiB por Agent), escrita até 16 KiB, resize 20–400 × 5–200, tudo cercado pela Session atual e fail-closed. Saída com código 0 no modo terminal (ex.: `/exit`) leva o Agent a `STOPPED`; as demais, `CRASHED`. Revisão adversarial: 3 achados menores corrigidos (`.cmd/.bat` recusado no pseudoconsole, remediação por modo com o motivo da saída e drain da última tela ao sair de `READY`, ordem de fechamento nas falhas de spawn). Validação: Rust 307 testes, Vitest 241, E2E na janela real com o Claude Code (TUI no card, digitação, resize, `/exit` → `STOPPED`, kill externo → `CRASHED`, stop, shutdown sem órfãos, dois cards com entrada isolada) e regressão estruturada S2/S4/S5 (25/25). **Limitação:** o terminal tem o tamanho do slot do card do design (~43×12); a TUI funciona, mas apertada (ver ADR 0006).
 
+**Revisão (2026-10-11, prompt "S9: Embedded Agent Terminal"; ADR 0006, "Revisão de 2026-10-11"):** o prompt descrevia esta S5.1, já concluída; a S9 do TODO (comunicação entre agentes) continua pendente. A auditoria do estado real confirmou que S7/S8 não regrediram o terminal e que o Claude Code 2.1.296 segue com `stream-json` só em `-p`. Decisões confirmadas com o usuário: trocar o modo de um Agent parado pelo `Edit` do verso do card (command novo `update_agent_config` sobre o caso de uso existente; o padrão continua `structured`); prompt `$` do mini-terminal só com o Agent vivo e o modo na linha da frente do card; tela de Session encerrada sem entrada nem cursor; o terminal **continua no slot do card** (sem modo expandido, decisão do usuário). Testes acrescentados: Agent terminal num runtime com as capacidades do Claude Code fora de Tasks/`send`/`interrupt`, bytes de terminal fora do Event Bus, `bind_execution` recusando Session terminal, stop de ConPTY inundando a saída, host e UI do `Edit`. Validação: Rust 698 (sem o binário `codex`), Vitest 358, testes reais ignorados do Claude Code (TUI, kill externo) e E2E na janela real (troca de modo, TUI no card, `/exit` → `STOPPED`, volta a estruturado, sem processos restantes). Pendências registradas no ADR: leitura do `agents.json` a cada chamada de terminal, paleta ANSI sem tokens, CSP `unsafe-inline` a confirmar.
+
 ---
 
 # V1.5 — Orquestração
@@ -498,6 +500,13 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 - **Limitações.**
   - Não há tool de leitura da saída do Agent: a resposta a `send_message` só aparece na UI.
   - O Claude Code só aplica `permissions.allow` do projeto em pasta confiada.
+- **Extensão: acesso remoto por OAuth 2.1 (ADR 0010, 2026-10-10; decidido com o usuário).**
+  - **Origem:** o ChatGPT, ligado por um túnel do VS Code, recebia "acesso negado". Três causas: túnel privado, `Host`/`Origin` não locais e falta de OAuth.
+  - **O que mudou:** o Cortex virou authorization server com discovery RFC 9728/8414, DCR, PKCE S256 e refresh com rotação. `mcp.public_url` aceita o host do túnel. O cliente aprovado age como o usuário.
+  - **Aprovação:** acontece na janela, **digitando o código** que o navegador mostra; a janela nunca o exibe. A vista MCP da sidebar tem pedidos, clientes conectados e Revogar.
+  - **Revisão adversarial:** 11 achados, todos corrigidos. Os principais: aprovação por clique permitia pedidos sósia; um flood despejava pedidos alheios; log de registro sem throttle; detalhes internos em rotas anônimas.
+  - **Validação:** 624 testes Rust e 297 Vitest. E2E na app real com um cliente que imita o ChatGPT atrás do túnel: discovery → DCR → código errado recusado → aprovação com o código do navegador → token → tools → refresh → revogação → 401.
+  - **Pendências:** a conexão com o ChatGPT de verdade depende do usuário (porta pública no VS Code, `public_url`, conector com OAuth). O teste `codex` da S7 é apagado pelo Kaspersky (falso positivo heurístico) e, no ambiente do usuário, não roda.
 
 ## [x] Sessão 7 — Runtime adapters
 
@@ -565,7 +574,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
   - Sem seletor de runtime nem botão de interrupt na UI.
   - Capabilities `confirmed`, catálogo de modelos e `attach` ficam na S18/S22.
 
-## [ ] Sessão 8 — Orquestração básica
+## [x] Sessão 8 — Orquestração básica
 
 **Plan:** §15, §16.7, §9.3, §9.4, §55.2, §5.6 · **Depende de:** S3, S5, S7 · **Paralela com:** S6, S10
 
@@ -576,35 +585,44 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 **Componentes afetados:** Domain (Task, Orchestrator, tentativas), Agent Manager (estado `BUSY`), Persistence (Tasks), MCP/UI (consulta de Tasks).
 
 **Tarefas**
-- [ ] 8.1 Entidade **Task**: `task_id`, `project_id`, `title`, `description`, `type`, `status`, `priority`, `dependencies` (IDs), `requirements`, `owner`, `parent_task_id?`, `assigned_agent_id?` (afinidade; **pode ser nula**), `retry_policy`, `timeout`, `result`, `attempts[]`, timestamps e `correlation_id`. Task ≠ Process; Task pode existir sem Agent.
+- [x] 8.1 Entidade **Task**: `task_id`, `project_id`, `title`, `description`, `type`, `status`, `priority`, `dependencies` (IDs), `requirements`, `owner`, `parent_task_id?`, `assigned_agent_id?` (afinidade; **pode ser nula**), `retry_policy`, `timeout`, `result`, `attempts[]`, timestamps e `correlation_id`. Task ≠ Process; Task pode existir sem Agent. *(`timeout` ficou de fora: sem Supervisor ninguém o aplicaria; ver registro.)*
   - Teste: Task sem Agent é válida; persistência e recarga preservam todos os campos.
-- [ ] 8.2 Ciclo simples da Task, **dono: Orchestrator**: `CREATED→READY→RUNNING→COMPLETED|FAILED|CANCELLED`; `COMPLETED` exige `result`; `COMPLETED` e `RUNNING` exclusivos. Eventos `task.created/ready/started/completed/failed/cancelled`.
+- [x] 8.2 Ciclo simples da Task, **dono: Orchestrator**: `CREATED→READY→RUNNING→COMPLETED|FAILED|CANCELLED`; `COMPLETED` exige `result`; `COMPLETED` e `RUNNING` exclusivos. Eventos `task.created/ready/started/completed/failed/cancelled`.
   - Teste: tabela de transições válidas e inválidas (`COMPLETED→RUNNING`); toda transição emite evento com `correlation_id`.
-- [ ] 8.3 **Tentativa** embutida na Task com os campos de Execution (Plan §15.2): `execution_id` (gerado), `attempt_number`, `agent_id`, `runtime_id`, `session_id`, `process_refs`, `started_at/finished_at`, `outcome`, `cause`, `failure_class`, `result_ref`. Tentativa terminada é **imutável**; **retry cria nova tentativa**, nunca reabre.
+- [x] 8.3 **Tentativa** embutida na Task com os campos de Execution (Plan §15.2): `execution_id` (gerado), `attempt_number`, `agent_id`, `runtime_id`, `session_id`, `process_refs`, `started_at/finished_at`, `outcome`, `cause`, `failure_class`, `result_ref`. Tentativa terminada é **imutável**; **retry cria nova tentativa**, nunca reabre. *(O resultado fica em `Task.result` com o `execution_id` que o produziu, no lugar de `result_ref`.)*
   - Teste: segunda tentativa não altera a primeira; nº de tentativas ≤ `max_retries + 1`.
-- [ ] 8.4 Agent `BUSY` ⇔ `current_execution_id` (a tentativa ativa): estender a tabela de transições do Agent (`READY→BUSY→READY`, `BUSY→STOPPING|CRASHED|FAILED`). Agent `BUSY` não recebe segunda tentativa.
+- [x] 8.4 Agent `BUSY` ⇔ `current_execution_id` (a tentativa ativa): estender a tabela de transições do Agent (`READY→BUSY→READY`, `BUSY→STOPPING|CRASHED|FAILED`). Agent `BUSY` não recebe segunda tentativa.
   - Teste: `Agent BUSY` sem `current_execution_id` é inválido; invariantes I-A6 e I-T2 verificadas.
-- [ ] 8.5 **Orchestrator simples**: `CreateObjective` cria uma Task ou pequeno conjunto informado pelo usuário (sem Planner/LLM); marca `READY` quando dependências estão `COMPLETED`; valida estrutura mínima (IDs existentes, **sem ciclos**) — essa verificação será reaproveitada pelo Graph Validator na S19. Despacho simples FIFO limitado por `max_parallel_tasks`, **apenas a Agents `READY` já existentes** (atribuído ou escolhido por regra trivial até a S12). Sem spawn.
+- [x] 8.5 **Orchestrator simples**: `CreateObjective` cria uma Task ou pequeno conjunto informado pelo usuário (sem Planner/LLM); marca `READY` quando dependências estão `COMPLETED`; valida estrutura mínima (IDs existentes, **sem ciclos**) — essa verificação será reaproveitada pelo Graph Validator na S19. Despacho simples FIFO limitado por `max_parallel_tasks`, **apenas a Agents `READY` já existentes** (atribuído ou escolhido por regra trivial até a S12). Sem spawn.
   - Teste: dependência não concluída impede início; dois independentes rodam em paralelo até o limite; sem Agent `READY` a Task fica `READY` com motivo visível.
-- [ ] 8.6 Execução: Agent `READY→BUSY`, tentativa criada, comando enviado pelo adapter; evento de conclusão (7.2) leva a tentativa e a Task a `COMPLETED`/falha; Agent volta a `READY`.
+- [x] 8.6 Execução: Agent `READY→BUSY`, tentativa criada, comando enviado pelo adapter; evento de conclusão (7.2) leva a tentativa e a Task a `COMPLETED`/falha; Agent volta a `READY`.
   - Teste: sucesso, falha do adapter e morte do Process (tentativa `CRASHED`, Agent `CRASHED`) com o desfecho correto na Task.
-- [ ] 8.7 Falha e retry **decididos pelo Orchestrator** conforme `retry_policy` (teto e backoff): falha retryable cria nova tentativa (a Task **não** falha); esgotado/fatal → Task `FAILED`; dependentes diretos e transitivos ficam `FAILED(cause=dependency_failed)` (a S19 os converte em `BLOCKED`). Falhas propagadas explicitamente.
+- [x] 8.7 Falha e retry **decididos pelo Orchestrator** conforme `retry_policy` (teto e backoff): falha retryable cria nova tentativa (a Task **não** falha); esgotado/fatal → Task `FAILED`; dependentes diretos e transitivos ficam `FAILED(cause=dependency_failed)` (a S19 os converte em `BLOCKED`). Falhas propagadas explicitamente.
   - Teste: 1ª tentativa falha → 2ª sucede → Task `COMPLETED` com 2 tentativas; esgotar retries → Task `FAILED` sem loop.
-- [ ] 8.8 Cancelamento (`CancelTask`) interrompe a tentativa ativa, libera o Agent e marca `CANCELLED`.
-- [ ] 8.9 Persistência de Tasks e tentativas no Domain State (versão de schema); no boot, Task `RUNNING` sem Agent/Process confirmado é reconciliada para `READY` (retry seguro) conforme Plan §31.3.
+- [x] 8.8 Cancelamento (`CancelTask`) interrompe a tentativa ativa, libera o Agent e marca `CANCELLED`.
+- [x] 8.9 Persistência de Tasks e tentativas no Domain State (versão de schema); no boot, Task `RUNNING` sem Agent/Process confirmado é reconciliada para `READY` (retry seguro) conforme Plan §31.3.
   - Teste: reiniciar com Task `RUNNING` não duplica tentativa nem Process.
-- [ ] 8.10 Superfícies: UI com lista de Tasks (status, tentativas, motivo de espera) e MCP `tasks.list`, `tasks.create`, `tasks.status`.
+- [x] 8.10 Superfícies: UI com lista de Tasks (status, tentativas, motivo de espera) e MCP `tasks.list`, `tasks.create`, `tasks.status`. *(Nomes snake_case como na S6: `list_tasks`, `create_objective`, `get_task_status`, mais `cancel_task`.)*
   - Teste: tool MCP e UI mostram o mesmo estado.
 
 **Validação:** objetivo com 3 Tasks (A → B,C) executado por 2 Agents reais ou falsos; forçar uma falha em B e observar retry, e cancelar C em outra rodada.
 
 **Critérios de conclusão**
-- [ ] Task, tentativa, Agent e Process são entidades distintas com estados próprios e donos únicos.
-- [ ] Retry sempre cria nova tentativa; tentativas terminadas são imutáveis; histórico preservado.
-- [ ] Nenhum LLM em decisões determinísticas; nenhum spawn; Task sem Agent antes do routing é válida.
-- [ ] Reiniciar o Cortex não duplica trabalho.
+- [x] Task, tentativa, Agent e Process são entidades distintas com estados próprios e donos únicos.
+- [x] Retry sempre cria nova tentativa; tentativas terminadas são imutáveis; histórico preservado.
+- [x] Nenhum LLM em decisões determinísticas; nenhum spawn; Task sem Agent antes do routing é válida.
+- [x] Reiniciar o Cortex não duplica trabalho.
 
 **Fora do escopo:** Planner (LLM), Graph Validator formal, Scheduler formal e fila de admissão, Supervisor (timeouts e stall), routing inteligente (S12), spawning, estado `BLOCKED`/`WAITING`/`REVIEWING` da Task, review, worktrees, Execution como entidade separada (S19).
+
+**Registro de implementação (ADR 0011; decisões confirmadas com o usuário, 2026-10-10):**
+
+- **Decisões.** Agent `BUSY` com `current_execution_id` e vínculo da tentativa na Session (input manual e despacho nunca se misturam); **Objective** como agregado persistido (`objectives.json`, 1–10 Tasks, dependências por chave, status derivado); **1 Task = 1 turno** num Agent estruturado cujo runtime declara `turn_completion`, resultado = texto final do turno; retry padrão 1, backoff 5 s ×2 até 60 s; `orchestrator.max_parallel_tasks` (padrão 2). Superfícies: MCP + painel Orchestrator (1 Task por mensagem) + tela Tasks.
+- **Core.** Dono do ciclo da Task: `Orchestrator` (domínio, determinístico; `plan_dispatch` e `wait_reason` puros). A aplicação faz só o I/O: dispatcher em thread própria acordado por eventos (sem polling), `TaskFacts` assinante do Event Bus que transforma fim de turno e saída de `BUSY` em decisões. Nenhum runtime chamado sob lock; ordem de locks inalterada.
+- **Desvios do texto acima.** `timeout` fica para o Supervisor (S19): um campo sem quem o aplique seria estado simulado. `result_ref` = `Task.result` com o `execution_id`. "Bloqueio" segue o TODO: dependentes de Task que falhou ficam `FAILED(task.dependency_failed)`; dependentes de Task cancelada, `CANCELLED(task.dependency_cancelled)`. Parar o Agent cancela a tentativa sem gastar retry (decisão humana registrada, I-T6). A instrução enviada leva os resultados das dependências diretas.
+- **Validação.** Rust (domínio 140, aplicação 152, infraestrutura 111, MCP 67, adapters 113, composition root incluindo `orchestration` 3 e `tasks_mcp` 4, desktop 31) e Vitest 329; fmt e clippy limpos. E2E na app real com 2 Agents Claude Code (haiku): A → B,C com B e C em paralelo; processo do Agent morto → tentativa `CRASHED` → retry `COMPLETED`; envio manual a `BUSY` recusado; cancelamento com interrupt real; objetivo pelo painel; regressão V1.0; fechamento sem órfãos e sem segredo no log. O teste `codex` da S7 não roda neste ambiente (antivírus), como antes.
+- **Revisão adversarial.** Sem achado alto; 4 médios e 12 baixos corrigidos (liberação do Agent em duas fases, reconciliação leve a cada rodada, cooldown após erro, cercas de cancel/interrupt, pânico e timeout do dispatcher, rascunho do painel, contexto por projeto, Restart em `BUSY`, entre outros).
+- **Pendências e dependências para a S9.** Sem Supervisor, um CLI travado mantém a Task `RUNNING` até o cancelamento (S19). `poll_agent_events` não traz o `execution_id`. A S9 (mensagens) deve transformar delegação em Task por `create_objective`/Orchestrator, sem segundo mecanismo, e respeitar o vínculo da Session (um Agent `BUSY` não recebe mensagem como input manual). A landing page (S15) ainda descreve Tasks como planejadas.
 
 ## [ ] Sessão 9 — Comunicação entre agentes
 
@@ -637,7 +655,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Fora do escopo:** Context Manager e envelopes (S20), spawning (S23), roles/grupos complexos, discordância entre revisores, ordenação global.
 
-## [ ] Sessão 10 — Skills globais
+## [x] Sessão 10 — Skills globais
 
 **Plan:** §41 · **Depende de:** S3, S7 · **Paralela com:** S6, S8
 
@@ -648,22 +666,31 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 **Componentes afetados:** Skills registry, Domain State, adapters (aplicação de skills ativas), UI/CLI de gerência.
 
 **Tarefas**
-- [ ] 10.1 Skill como recurso versionado: nome, origem, descrição, escopo (global/projeto/agente/runtime), versão e conteúdo referenciável; manifesto **validado** antes de habilitar.
+- [x] 10.1 Skill como recurso versionado: nome, origem, descrição, escopo (global/projeto/agente/runtime), versão e conteúdo referenciável; manifesto **validado** antes de habilitar.
   - Teste: manifesto inválido não habilita; persistência com `schema_version`.
-- [ ] 10.2 Skills locais do projeto e globais; detecção de **conflito** de nome/origem apresentada ao usuário (nunca resolvida por "último carregado").
+- [x] 10.2 Skills locais do projeto e globais; detecção de **conflito** de nome/origem apresentada ao usuário (nunca resolvida por "último carregado").
   - Teste: duas skills com o mesmo nome em escopos distintos geram conflito explícito.
-- [ ] 10.3 Precedência global → projeto → agente; o mais específico refina e **nunca sobrescreve silenciosamente**.
-- [ ] 10.4 Habilitar/desabilitar sem apagar a definição; evento `skill.changed`.
-- [ ] 10.5 Aplicação: o runtime recebe **apenas skills ativas**, por referência quando o adapter permitir (capability), sem duplicar conteúdo por Agent. Skills **não concedem permissões**.
+- [x] 10.3 Precedência global → projeto → agente; o mais específico refina e **nunca sobrescreve silenciosamente**.
+- [x] 10.4 Habilitar/desabilitar sem apagar a definição; evento `skill.changed`.
+- [x] 10.5 Aplicação: o runtime recebe **apenas skills ativas**, por referência quando o adapter permitir (capability), sem duplicar conteúdo por Agent. Skills **não concedem permissões**.
   - Teste: skill desabilitada não chega ao adapter; skill não altera permissões efetivas.
 
 **Validação:** criar skill global e de projeto, habilitar/desabilitar, iniciar um Agent e conferir o conjunto efetivo entregue ao adapter.
 
 **Critérios de conclusão**
-- [ ] Conjunto efetivo de skills é determinístico e explicável; nada sobrescrito em silêncio.
-- [ ] Skill não eleva privilégio.
+- [x] Conjunto efetivo de skills é determinístico e explicável; nada sobrescrito em silêncio.
+- [x] Skill não eleva privilégio.
 
 **Fora do escopo:** marketplace/instalação remota, execução de código de skill, Context Manager, skills por Task.
+
+**Registro de implementação (ADR 0014; decisões confirmadas com o usuário, 2026-10-15):**
+
+- **Decisões.** Skill = pasta com `skill.json` (manifesto estrito do Cortex) + conteúdo Markdown; globais em `<data dir>/skills`, de projeto em `<raiz>/.cortex/skills`, lidas a cada uso. Conflito: escopos distintos → o mais específico é entregue e o conflito aparece (`override`); mesmo escopo, pastas distintas → nenhuma é entregue (`ambiguous`). Entrega por referência com a capability `skills`: índice nas instruções do CLI (Claude Code `--append-system-prompt`, Codex `-c developer_instructions`, OpenCode `instructions` em `OPENCODE_CONFIG_CONTENT`). Superfícies: tela Skills no desktop e `list_skills` (MCP, só leitura); habilitar só pelo desktop.
+- **Core.** `skill.rs` (domínio: manifesto, escopo, precedência global < runtime < project < agent, `resolve` puro e determinístico com o motivo de cada exclusão, conflitos derivados dos Agents existentes, índice); `FileSkillSource` (infraestrutura: só arquivos regulares, sem links nem subpastas, limites de tamanho e de quantidade, fingerprint de todos os arquivos da pasta); aprovações no registro `skills` (`schema_version` 1); `set_skill_enabled` exige o fingerprint mostrado (`skill.changed_since_listed` se a pasta mudou) e publica `skill.changed`; `start_session` resolve o conjunto fora de qualquer lock e o passa em `RuntimeStartRequest::skills` (contrato v2, capability aditiva).
+- **Desvios do texto acima.** A precedência ganhou o escopo `runtime` entre global e projeto. Conteúdo alterado depois de habilitado fica `changed` e não é entregue até nova aprovação (atualização explícita, Plan §41.4–41.5). Para o Claude Code ler skills fora do Project, cada pasta entregue vira `--add-dir` (leitura; edição continua negada, verificado no CLI 2.1.296): é o único acesso que uma skill acrescenta, e o fingerprint cobre tudo o que ele expõe. Fixar versão por Project fica para depois.
+- **Validação.** fmt e clippy limpos; Rust: domínio 154, aplicação 165, infraestrutura 87 + 32, MCP 68, adapters 37/37/43, composition root 77 (11 suítes, inclusive `skills`), desktop 35; Vitest 387; site de docs `build` + `check`. E2E na app real com dados isolados: skill global e de projeto habilitadas pela tela; Claude Code (haiku), Codex e OpenCode (`opencode/big-pickle`) responderam, num turno real, o conteúdo das duas; skill desabilitada pela tela deixou de chegar após o restart; fingerprint obsoleto recusado; sem segredo no log nem órfão no fechamento. O teste de integração `codex` do composition root não roda neste ambiente (antivírus), como antes.
+- **Revisão.** Um revisor independente: sem achado alto; 3 médios e 8 baixos corrigidos (aprovação cobrindo todos os arquivos e recusa de links nas raízes, habilitar com o fingerprint mostrado, desabilitar skill `changed` sem aprovar, orçamento do índice, limite de pastas, pasta-link reportada, separadores de linha na descrição, mescla do `OPENCODE_CONFIG_CONTENT` herdado, chave React dos conflitos, aviso de que sessões em andamento mantêm o conjunto, doc comment fora do lugar).
+- **Limitações.** O runtime lê o conteúdo depois da conferência do início da sessão (uma edição nesse intervalo chega até o próximo início; no Codex, a cada turno da sessão). Pastas de skill sem subpastas por enquanto.
 
 ## [ ] Sessão 11 — Hooks e behaviors
 
@@ -774,6 +801,12 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Fora do escopo:** documentação de recursos V2, landing page, tutorial de arquitetura interna.
 
+**Registro de implementação (2026-10-13, parcial: a sessão continua `[ ]`).** Antecipado por pedido do usuário junto com a janela sem moldura no Windows ([ADR 0012](../docs/adr/0012-janela-sem-moldura-e-instalador.md)).
+- Feito: `README.md`, `docs/installation.md` (pré-requisitos, instalador, configuração, variáveis, dados e logs, CLIs e autenticação, troubleshooting com verificação concreta, desinstalação sem perder dados), `docs/development.md`, `docs/user-guide.md` e `docs/release.md`. Todos auditados contra o código por um verificador adversarial, com os links internos checados.
+- Feito: primeiro instalador `Cortex_0.1.0_x64-setup.exe` (NSIS por usuário, sem assinatura) via `npm run installer`. Artefato, hash, script NSIS gerado e binário empacotado validados (janela 30/30, fluxo de agente real 8/8).
+- Feito: site oficial `apps/docs` gerado de `README.md` e `docs/*.md` ([ADR 0013](../docs/adr/0013-site-de-documentacao.md)), com busca, `docs/reference.md` (comandos, 14 ferramentas MCP e ações da interface, guardada pelo teste `tools::reference_docs`) e `docs/releases.md`. O serviço `docs` está no `vercel.json` (sem publicar), e a landing linka `/docs/` (pendência da S15 resolvida).
+- Falta para fechar: 14.1 e 14.4 numa máquina limpa (instalar, abrir, atualizar e desinstalar só com a documentação), validação que o usuário vai fazer; atualizar os docs quando S9–S13 mudarem o produto (S14 depende de S1–S13).
+
 ## [ ] Sessão 15 — Landing page
 
 **Plan:** §1 · **Depende de:** S14 · **Paralela com:** —
@@ -797,7 +830,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 
 **Fora do escopo:** novas funcionalidades, métricas inventadas, simulações de recursos inexistentes.
 
-**Registro de implementação (antecipada, 2026-10-07):** por prioridade do usuário, uma primeira versão foi feita antes das dependências (ADR 0007): `apps/landing`, estática, só com âncoras internas. Cobre 15.1, 15.2 e 15.4 para o estado atual do produto; **15.3 segue pendente** (links para documentação e instalação, que dependem da S14). A sessão permanece `[ ]`; ao fechá-la, atualizar a página com o estado então vigente.
+**Registro de implementação (antecipada, 2026-10-07):** por prioridade do usuário, uma primeira versão foi feita antes das dependências (ADR 0007): `apps/landing`, estática, só com âncoras internas. Cobre 15.1 e 15.2 para o estado atual do produto; a 15.4 foi conferida contra um levantamento de evidências do repositório (a revisão independente linha a linha não foi concluída); **15.3 segue pendente** (links para documentação e instalação, que dependem da S14). A sessão permanece `[ ]`; ao fechá-la, atualizar a página com o estado então vigente.
 
 ## Fim da V1.5
 
