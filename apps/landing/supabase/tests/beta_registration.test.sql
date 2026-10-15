@@ -122,8 +122,9 @@ begin
   update beta.send_gates set next_send_at = '-infinity' where subject = beta.hmac('send|ana@example.invalid');
   r := public.beta_restore(P, 'ana@example.invalid', 'ip-c');
   assert r ? 'code' and r->>'purpose' = 'restore', format('member restore: %s', r); n := n + 1;
-  -- (code, code_id and send_to are for the Edge Function only; it never forwards them to the browser)
-  assert (select array_agg(k order by k) from jsonb_object_keys(r - 'code' - 'code_id' - 'send_to' - 'email') k)
+  -- (code, code_id, send_to and send_name are for the Edge Function only; it never forwards them to the browser)
+  assert r->>'send_name' = 'Ana Lima', format('member restore greets the stored name: %s', r);
+  assert (select array_agg(k order by k) from jsonb_object_keys(r - 'code' - 'code_id' - 'send_to' - 'send_name' - 'email') k)
        = (select array_agg(k order by k) from jsonb_object_keys(r2 - 'email') k), 'restore answers have the same keys';
   n := n + 1;
   r := public.beta_restore(P, 'ana@example.invalid', 'ip-c');
@@ -304,7 +305,7 @@ begin
 
   -- Aliases of one mailbox are one participant; the code goes to the address that registered.
   r := public.beta_register(P2, 'Gi', 'gi.doe+beta@googlemail.com', 'ip-p1');
-  assert r ? 'code' and r->>'send_to' = 'gi.doe+beta@googlemail.com', format('alias register: %s', r);
+  assert r ? 'code' and r->>'send_to' = 'gi.doe+beta@googlemail.com' and r->>'send_name' = 'Gi', format('alias register: %s', r);
   v_code := r->>'code';
   assert (select email_canonical from beta.participants where program_id = P2) = 'gidoe@gmail.com', 'canonical form';
   n := n + 1;
@@ -321,7 +322,8 @@ begin
   r2 := public.beta_register(P2, 'Hu', 'hu@example.invalid', 'ip-p4');
   assert r ? 'code' and r2 ? 'code', format('both issued: %s / %s', r, r2);
   assert r->>'send_to' = 'gi.doe+beta@googlemail.com', 'member code goes to the registered address';
-  assert (r - 'code' - 'code_id' - 'email' - 'send_to' - 'purpose') = (r2 - 'code' - 'code_id' - 'email' - 'send_to' - 'purpose'),
+  assert r->>'send_name' = 'Gi' and r2->>'send_name' = 'Hu', format('greeted by the stored name, not the typed one: %s', r);
+  assert (r - 'code' - 'code_id' - 'email' - 'send_to' - 'send_name' - 'purpose') = (r2 - 'code' - 'code_id' - 'email' - 'send_to' - 'send_name' - 'purpose'),
     format('member vs new: %s / %s', r, r2); n := n + 1;
 
   -- At most two unconfirmed holds per client network, and members from that network get the same answer.

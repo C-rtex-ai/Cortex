@@ -3,12 +3,13 @@
 //
 // Environment (Edge Function secrets):
 //   SUPABASE_URL, SUPABASE_SECRET_KEYS or SUPABASE_SERVICE_ROLE_KEY   provided by the platform
-//   RESEND_API_KEY     Resend API key; without it (or BETA_EMAIL_FROM) registration answers email_not_configured
-//   BETA_EMAIL_FROM    sender on a domain verified in Resend, e.g. "Cortex <beta@your-domain>"
-//   BETA_EMAIL_REPLY_TO        optional reply-to address
+//   EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, EMAILJS_PUBLIC_KEY, EMAILJS_PRIVATE_KEY
+//                      EmailJS service (Gmail), verification template and account keys; without all four,
+//                      registration answers email_not_configured. The account must allow API calls from
+//                      non-browser applications (EmailJS Account > Security).
 //   BETA_ALLOWED_ORIGINS       extra comma-separated origins (the production site and localhost dev origins are built in)
 
-import { createResendMailer } from "./email.ts";
+import { createEmailJsMailer } from "./email.ts";
 import { createHandler } from "./handler.ts";
 import type { Json } from "./handler.ts";
 
@@ -77,9 +78,13 @@ async function signer(bucket: string, object: string, expiresIn: number): Promis
 
 // Secrets are read on every request, so ones added in the dashboard apply at once, even to a warm instance.
 function mailer() {
-  const apiKey = env("RESEND_API_KEY");
-  const from = env("BETA_EMAIL_FROM");
-  return apiKey && from ? createResendMailer({ apiKey, from, replyTo: env("BETA_EMAIL_REPLY_TO") }) : null;
+  const serviceId = env("EMAILJS_SERVICE_ID");
+  const templateId = env("EMAILJS_TEMPLATE_ID");
+  const publicKey = env("EMAILJS_PUBLIC_KEY");
+  const privateKey = env("EMAILJS_PRIVATE_KEY");
+  return serviceId && templateId && publicKey && privateKey
+    ? createEmailJsMailer({ serviceId, templateId, publicKey, privateKey })
+    : null;
 }
 
 function allowedOrigins() {

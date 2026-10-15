@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { buildCodeEmail, createResendMailer } from "./email.ts";
+import { createEmailJsMailer, EMAILJS_SEND_URL } from "./email.ts";
 import type { MailResult, OutgoingEmail } from "./email.ts";
 import { clientIp, createHandler, rateLimitKey } from "./handler.ts";
 import type { Deps, Json } from "./handler.ts";
@@ -57,7 +57,7 @@ function setup(answers: Record<string, Json | Error> = {}, overrides: Partial<De
     signed,
     failMail: (
       status: number | null = 422,
-      error = "validation_error: Invalid `to` field",
+      error = "The recipients address is corrupted",
       cause: "sender" | "message" = "message",
     ) => {
       mailResult = { ok: false, status, error, cause };
@@ -85,6 +85,8 @@ const issued: Json = {
   code_expires_at: "2026-10-14T22:10:00Z",
   hold_expires_at: "2026-10-14T22:10:00Z",
   resend_at: "2026-10-14T22:01:00Z",
+  send_to: "ana@example.com",
+  send_name: "Ana",
 };
 
 describe("status", () => {
@@ -176,13 +178,7 @@ describe("register", () => {
       args: { p_program: "cortex-beta", p_name: "Ana", p_email: "Ana@Example.com", p_ip: "203.0.113.9" },
     });
     assert.equal(t.emails.length, 1);
-    const email = t.emails[0];
-    assert.equal(email.to, "ana@example.com");
-    assert.equal(email.idempotencyKey, CODE_ID);
-    assert.match(email.subject, /042117/);
-    assert.match(email.text, /042117/);
-    assert.match(email.text, /expires in 10 minutes/);
-    assert.match(email.text, /registration form/);
+    assert.deepEqual(t.emails[0], { to: "ana@example.com", name: "Ana", code: "042117" });
     assert.deepEqual(t.calls[1], { fn: "beta_record_delivery", args: { p_code_id: CODE_ID, p_delivered: true } });
     assert.equal(t.pauses.length, 0);
   });
@@ -201,7 +197,7 @@ describe("register", () => {
       purpose: "register",
       cause: "message",
       provider_status: 422,
-      provider_error: "validation_error: Invalid `to` field",
+      provider_error: "The recipients address is corrupted",
     });
 
     const kept = setup({ beta_resend: issued, beta_record_delivery: { ok: true, released: false } });
@@ -215,15 +211,15 @@ describe("register", () => {
     assert.deepEqual(res3.body, { ok: false, error: "email_delivery_failed", released: false });
   });
 
-  it("a sender-side refusal (unverified domain) is reported as email unavailable, not as a bad address", async () => {
+  it("a sender-side refusal (API disabled for servers) is reported as email unavailable, not as a bad address", async () => {
     const t = setup({ beta_register: issued, beta_record_delivery: { ok: true, released: true } });
-    t.failMail(403, "validation_error: The cortex-ai.example domain is not verified", "sender");
+    t.failMail(403, "API calls are disabled for non-browser applications", "sender");
     const res = await read(await t.handle(post("register", { name: "Ana", email: "ana@example.com" })));
     assert.equal(res.status, 503);
     assert.deepEqual(res.body, { ok: false, error: "email_not_configured", released: true });
     assert.deepEqual(t.calls[1], { fn: "beta_record_delivery", args: { p_code_id: CODE_ID, p_delivered: false } });
     assert.equal(t.logs.find((l) => l.event === "beta_email_failed")?.detail.cause, "sender");
-    assert.ok(!JSON.stringify(res.body).includes("domain"));
+    assert.ok(!JSON.stringify(res.body).includes("browser"));
   });
 
   it("sends the code to the address that registered, not the alias typed now", async () => {
@@ -233,6 +229,18 @@ describe("register", () => {
     assert.equal(t.emails[0].to, "ana@example.com");
     assert.equal(res.body.email, "ana+x@example.com");
     assert.equal(res.body.send_to, undefined);
+  });
+
+  it("greets the recipient by the stored name, never the one typed in this request", async () => {
+    const member = setup({ beta_register: { ...issued, purpose: "restore", send_name: "Ana Lima" } });
+    const res = await read(await member.handle(post("register", { name: "Someone else", email: "ana@example.com" })));
+    assert.equal(res.status, 200);
+    assert.equal(member.emails[0].name, "Ana Lima");
+    assert.equal(res.body.send_name, undefined);
+
+    const unnamed = setup({ beta_resend: { ...issued, send_name: undefined } });
+    await unnamed.handle(post("resend", { email: "ana@example.com" }));
+    assert.equal(unnamed.emails[0].name, "");
   });
 
   it("does not email again for an answer without a new code, and takes as long as a send", async () => {
@@ -292,7 +300,7 @@ describe("resend and restore", () => {
     const b = await read(await stranger.handle(post("restore", { email: "x@example.com" })));
     assert.equal(a.status, b.status);
     assert.deepEqual(Object.keys(a.body).sort(), Object.keys(b.body).sort());
-    assert.match(member.emails[0].text, /sign-in code/);
+    assert.deepEqual(member.emails[0], { to: "ana@example.com", name: "Ana", code: "042117" });
     assert.equal(stranger.emails.length, 0);
     assert.equal(stranger.pauses.length, 1);
   });
@@ -417,80 +425,84 @@ describe("client address", () => {
 });
 
 describe("email", () => {
-  it("explains the code, its expiry and why it was sent, without any user text", () => {
-    const mail = buildCodeEmail({
-      code: "042117",
-      purpose: "register",
-      expiresAt: "2026-10-14T22:10:00Z",
-      now: Date.parse("2026-10-14T22:00:00Z"),
-    });
-    assert.equal(mail.subject, "042117 is your Cortex beta code");
-    assert.match(mail.text, /expires in 10 minutes \(at 22:10 UTC\) and works only once/);
-    assert.match(mail.text, /registration form/);
-    assert.match(mail.text, /ignore this email/);
-    assert.match(mail.html, /042117/);
-    assert.doesNotMatch(mail.html, /<script/i);
-  });
-
-  it("the Resend sender reports acceptance and never throws", async () => {
+  const options = { serviceId: "service_x", templateId: "template_x", publicKey: "pub_x", privateKey: "priv_x" };
+  const message = { to: "ana@example.com", name: "Ana", code: "042117" };
+  const answering = (...responses: (() => Response)[]) => {
     const seen: { url: string; init: RequestInit }[] = [];
-    const ok = createResendMailer({
-      apiKey: "re_test",
-      from: "Cortex <beta@example.com>",
+    const waits: number[] = [];
+    const mailer = createEmailJsMailer({
+      ...options,
       fetch: async (url, init) => {
         seen.push({ url: String(url), init: init ?? {} });
-        return new Response("{}", { status: 200 });
+        return responses[Math.min(seen.length - 1, responses.length - 1)]();
+      },
+      wait: async (ms) => {
+        waits.push(ms);
       },
     });
-    const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
-    assert.deepEqual(await ok(message), { ok: true });
-    assert.equal(seen[0].url, "https://api.resend.com/emails");
-    const headers = seen[0].init.headers as Record<string, string>;
-    assert.equal(headers.Authorization, "Bearer re_test");
-    assert.equal(headers["Idempotency-Key"], CODE_ID);
-    assert.deepEqual(JSON.parse(String(seen[0].init.body)).to, ["ana@example.com"]);
+    return { mailer, seen, waits };
+  };
 
-    const rejected = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response("{}", { status: 422 }) });
-    assert.deepEqual(await rejected(message), { ok: false, status: 422, error: "{}", cause: "message" });
-    const offline = createResendMailer({ apiKey: "k", from: "f", fetch: async () => { throw new TypeError("offline"); } });
-    assert.deepEqual(await offline(message), { ok: false, status: null, error: "TypeError", cause: "message" });
+  it("sends exactly the template variables through the EmailJS REST API", async () => {
+    const t = answering(() => new Response("OK", { status: 200 }));
+    assert.deepEqual(await t.mailer(message), { ok: true });
+    assert.equal(t.seen.length, 1);
+    assert.equal(t.seen[0].url, EMAILJS_SEND_URL);
+    assert.equal(t.seen[0].url, "https://api.emailjs.com/api/v1.0/email/send");
+    assert.equal(t.seen[0].init.method, "POST");
+    assert.deepEqual(t.seen[0].init.headers, { "Content-Type": "application/json" });
+    assert.deepEqual(JSON.parse(String(t.seen[0].init.body)), {
+      service_id: "service_x",
+      template_id: "template_x",
+      user_id: "pub_x",
+      accessToken: "priv_x",
+      template_params: { to_email: "ana@example.com", name: "Ana", verification_code: "042117" },
+    });
+    assert.deepEqual(t.waits, []);
   });
 
-  it("the Resend sender tells sender-side refusals from message-side ones", async () => {
-    const answer = (status: number, name: string, text: string) =>
-      createResendMailer({
-        apiKey: "k",
-        from: "f",
-        fetch: async () => new Response(JSON.stringify({ statusCode: status, name, message: text }), { status }),
-      });
-    const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
-    const cause = async (status: number, name: string, text: string) => {
-      const result = await answer(status, name, text)(message);
+  it("reports refusals and outages as failures and never throws", async () => {
+    const corrupted = answering(() => new Response("The recipients address is corrupted", { status: 422 }));
+    assert.deepEqual(await corrupted.mailer(message), {
+      ok: false, status: 422, error: "The recipients address is corrupted", cause: "message",
+    });
+    const down = answering(() => new Response("Bad Gateway", { status: 502 }));
+    assert.deepEqual(await down.mailer(message), { ok: false, status: 502, error: "Bad Gateway", cause: "message" });
+    const offline = createEmailJsMailer({ ...options, fetch: async () => { throw new TypeError("offline"); } });
+    assert.deepEqual(await offline(message), { ok: false, status: null, error: "TypeError", cause: "message" });
+    const redirected = answering(() => new Response("", { status: 301 }));
+    assert.equal((await redirected.mailer(message)).ok, false);
+  });
+
+  it("tells configuration refusals from message-side ones", async () => {
+    const cause = async (status: number, text: string) => {
+      const result = await answering(() => new Response(text, { status })).mailer(message);
       return result.ok ? "ok" : result.cause;
     };
-    assert.equal(await cause(403, "validation_error", "The cortex-ai.example domain is not verified."), "sender");
-    assert.equal(await cause(401, "missing_api_key", "Missing API key in the authorization header"), "sender");
-    assert.equal(await cause(422, "validation_error", "Invalid `from` field. The email address needs to follow ..."), "sender");
-    assert.equal(await cause(422, "validation_error", "Invalid `to` field. The email address needs to follow ..."), "message");
-    assert.equal(await cause(429, "rate_limit_exceeded", "Too many requests"), "message");
-    assert.equal(await cause(500, "internal_server_error", "Unexpected error"), "message");
+    assert.equal(await cause(400, "The Public Key is invalid"), "sender");
+    assert.equal(await cause(400, "The service ID is invalid"), "sender");
+    assert.equal(await cause(403, "API calls are disabled for non-browser applications"), "sender");
+    assert.equal(await cause(412, "Gmail_API: Invalid grant. Please reconnect your Gmail account"), "sender");
+    assert.equal(await cause(422, "The recipients address is empty"), "sender");
+    assert.equal(await cause(422, "The recipients address is corrupted"), "message");
+    assert.equal(await cause(500, "Internal error"), "message");
   });
 
-  it("the Resend sender explains a refusal without leaking addresses", async () => {
-    const body = JSON.stringify({
-      statusCode: 403,
-      name: "validation_error",
-      message: "You can only send testing emails to your own email address (owner@example.com).",
-    });
-    const refused = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response(body, { status: 403 }) });
-    const message = { to: "ana@example.com", subject: "s", text: "t", html: "h", idempotencyKey: CODE_ID };
-    assert.deepEqual(await refused(message), {
-      ok: false,
-      status: 403,
-      error: "validation_error: You can only send testing emails to your own email address ([email]).",
-      cause: "sender",
-    });
-    const plain = createResendMailer({ apiKey: "k", from: "f", fetch: async () => new Response("Bad Gateway", { status: 502 }) });
-    assert.deepEqual(await plain(message), { ok: false, status: 502, error: "Bad Gateway", cause: "message" });
+  it("retries once after the one-request-per-second limit, then gives up", async () => {
+    const later = answering(() => new Response("Too Many Requests", { status: 429 }), () => new Response("OK"));
+    assert.deepEqual(await later.mailer(message), { ok: true });
+    assert.equal(later.seen.length, 2);
+    assert.deepEqual(later.waits, [1100]);
+
+    const busy = answering(() => new Response("Too Many Requests", { status: 429 }));
+    assert.deepEqual(await busy.mailer(message), { ok: false, status: 429, error: "Too Many Requests", cause: "message" });
+    assert.equal(busy.seen.length, 2);
+  });
+
+  it("explains a refusal without leaking addresses, keys or the code", async () => {
+    const t = answering(() => new Response("Account owner@example.com: sending is blocked", { status: 412 }));
+    const result = await t.mailer(message);
+    assert.deepEqual(result, { ok: false, status: 412, error: "Account [email]: sending is blocked", cause: "sender" });
+    for (const secret of ["priv_x", "042117", "ana@example.com"]) assert.ok(!JSON.stringify(result).includes(secret));
   });
 });

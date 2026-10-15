@@ -4,8 +4,7 @@
 // explicit allow-list of fields so codes, hashes and storage details never reach the browser.
 // Side effects come in through Deps, so the same code runs under Deno and under `node --test`.
 
-import { buildCodeEmail } from "./email.ts";
-import type { CodePurpose, Mailer } from "./email.ts";
+import type { Mailer } from "./email.ts";
 
 export type Json = Record<string, unknown>;
 /** Calls public.<fn> with named arguments; throws on transport or HTTP errors. */
@@ -180,11 +179,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const code = result.code;
     const codeId = result.code_id;
     if (typeof code === "string" && typeof codeId === "string") {
-      const purpose: CodePurpose = result.purpose === "restore" ? "restore" : "register";
-      const message = buildCodeEmail({ code, purpose, expiresAt: String(result.code_expires_at), now: now() });
-      // The registered address, which may differ from the alias typed now (same mailbox by canonical form).
+      const purpose = result.purpose === "restore" ? "restore" : "register";
+      // The registered address, which may differ from the alias typed now (same mailbox by canonical form), and
+      // the name stored with it (a member is greeted by their own name, not one typed in this request).
       const to = typeof result.send_to === "string" ? result.send_to : String(result.email);
-      const sent = await deps.mailer!({ to, idempotencyKey: codeId, ...message });
+      const name = typeof result.send_name === "string" ? result.send_name : "";
+      const sent = await deps.mailer!({ to, name, code });
       if (!sent.ok) {
         const recorded = await recordDelivery(codeId, false);
         log("beta_email_failed", {
