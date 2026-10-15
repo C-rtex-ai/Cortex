@@ -1047,9 +1047,8 @@ describe("floating apply button", () => {
     const watchers = new Map();
     const observe = (el, onChange) => watchers.set(el, onChange);
     const section = document.getElementById("beta");
-    const hero = document.querySelector(".hero");
-    const apply = createApplyButton({ section, hero, observe });
-    return { apply, link: apply.element, onScreen: (el, on) => watchers.get(el)(on), section, hero };
+    const apply = createApplyButton({ section, observe });
+    return { apply, link: apply.element, onScreen: (el, on) => watchers.get(el)(on), section };
   }
 
   it("links to the beta section with the requested wording", () => {
@@ -1059,13 +1058,12 @@ describe("floating apply button", () => {
     expect(link.classList.contains("is-shown")).toBe(false);
   });
 
-  it("shows only while registration is open and neither the hero nor the form is on screen", () => {
-    const { apply, link, onScreen, section, hero } = setupButton();
+  it("shows from the top of the page while registration is open, and hides once the beta section is on screen", () => {
+    const { apply, link, onScreen, section } = setupButton();
     apply.setView("register");
+    // At the top of the page only the hero is visible: the button is already there.
+    onScreen(section, false);
     expect(link.classList.contains("is-shown")).toBe(true);
-    onScreen(hero, true);
-    expect(link.classList.contains("is-shown")).toBe(false);
-    onScreen(hero, false);
     onScreen(section, true);
     expect(link.classList.contains("is-shown")).toBe(false);
     onScreen(section, false);

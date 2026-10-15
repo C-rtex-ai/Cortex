@@ -6,14 +6,20 @@
 //   RESEND_API_KEY     Resend API key; without it (or BETA_EMAIL_FROM) registration answers email_not_configured
 //   BETA_EMAIL_FROM    sender on a domain verified in Resend, e.g. "Cortex <beta@your-domain>"
 //   BETA_EMAIL_REPLY_TO        optional reply-to address
-//   BETA_ALLOWED_ORIGINS       comma-separated origins of the deployed landing page (localhost dev origins are built in)
+//   BETA_ALLOWED_ORIGINS       extra comma-separated origins (the production site and localhost dev origins are built in)
 
 import { createResendMailer } from "./email.ts";
 import { createHandler } from "./handler.ts";
 import type { Json } from "./handler.ts";
 
 const PROGRAM = "cortex-beta";
-const DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"];
+const SITE_ORIGINS = [
+  "https://cortex-ai.pntr.dev",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
+];
 
 const env = (name: string): string | undefined => Deno.env.get(name)?.trim() || undefined;
 
@@ -78,7 +84,7 @@ function mailer() {
 
 function allowedOrigins() {
   return new Set([
-    ...DEV_ORIGINS,
+    ...SITE_ORIGINS,
     ...(env("BETA_ALLOWED_ORIGINS") ?? "").split(",").map((origin) => origin.trim().replace(/\/+$/, "")).filter(Boolean),
   ]);
 }

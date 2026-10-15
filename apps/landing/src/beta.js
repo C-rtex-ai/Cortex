@@ -908,9 +908,9 @@ export function createBeta(opts = {}) {
   return { start, destroy };
 }
 
-// Floating "Apply now" link to the beta form. It shows only while registration is open (the form's register view),
-// and stays out of the way while the hero or the beta section itself is on screen.
-export function createApplyButton({ doc = document, section, hero = null, observe } = {}) {
+// Floating "Apply now" link to the beta form. It shows from the top of the page while registration is open (the
+// form's register view) and steps aside once the beta section itself is on screen.
+export function createApplyButton({ doc = document, section, observe } = {}) {
   const link = doc.createElement("a");
   link.className = "beta-cta";
   link.href = "#beta";
@@ -937,11 +937,10 @@ export function createApplyButton({ doc = document, section, hero = null, observ
   });
   doc.body.append(link);
 
-  // IntersectionObserver reports both elements right after observe(); without it the button only follows the view.
-  const state = { view: null, sectionOnScreen: false, heroOnScreen: false };
+  // IntersectionObserver reports the section right after observe(); without it the button only follows the view.
+  const state = { view: null, sectionOnScreen: false };
   const update = () => {
-    const shown = state.view === "register" && !state.sectionOnScreen && !state.heroOnScreen;
-    link.classList.toggle("is-shown", shown);
+    link.classList.toggle("is-shown", state.view === "register" && !state.sectionOnScreen);
   };
   const watch =
     observe ??
@@ -950,7 +949,6 @@ export function createApplyButton({ doc = document, section, hero = null, observ
       new IntersectionObserver((entries) => onChange(entries.some((e) => e.isIntersecting)), { threshold: 0 }).observe(el);
     });
   if (section) watch(section, (on) => ((state.sectionOnScreen = on), update()));
-  if (hero) watch(hero, (on) => ((state.heroOnScreen = on), update()));
   update();
 
   return {
@@ -966,7 +964,7 @@ export function createApplyButton({ doc = document, section, hero = null, observ
 export function init() {
   const root = document.getElementById("beta-app");
   if (!root) return null;
-  const apply = createApplyButton({ section: document.getElementById("beta"), hero: document.querySelector(".hero") });
+  const apply = createApplyButton({ section: document.getElementById("beta") });
   const beta = createBeta({
     root,
     apiBase: import.meta.env?.VITE_BETA_API_URL || DEFAULT_API,
