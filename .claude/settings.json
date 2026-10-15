@@ -1,14 +1,25 @@
 {
   "hooks": {
-    "PreToolUse": [
+    "PostToolUse": [
       {
-        "matcher": "Workflow",
+        "matcher": "Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/workflow-guard.py\"",
-            "timeout": 15,
-            "statusMessage": "Checking workflow agent policy"
+            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_commit.py\" track",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_commit.py\" stop",
+            "timeout": 20,
+            "statusMessage": "Checking for uncommitted session changes"
           }
         ]
       }
