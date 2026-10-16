@@ -394,6 +394,30 @@ fn outside_path_the_native_and_winget_install_folders_are_found() {
 }
 
 #[test]
+fn an_npm_install_is_reported_as_unsupported_never_as_missing() {
+    let fixture = Fixture::new();
+    let npm = tempfile::tempdir().unwrap();
+    fs::write(npm.path().join("claude.cmd"), b"").unwrap();
+    let runtime = ClaudeCodeRuntime::new(fixture.processes.clone(), None)
+        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
+
+    let error = runtime.health(&cid()).unwrap_err();
+    assert_eq!(error.code(), "runtime.unsupported_install");
+    assert!(error.message().contains("claude.cmd"));
+    assert!(
+        error
+            .remediation()
+            .unwrap()
+            .contains("does not install a second copy")
+    );
+
+    // A native claude.exe anywhere Cortex looks still wins.
+    fs::write(npm.path().join("claude.exe"), b"").unwrap();
+    assert!(runtime.health(&cid()).is_ok());
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
 fn health_names_the_executable_the_locator_finds() {
     let fixture = Fixture::new();
     let dir = tempfile::tempdir().unwrap();

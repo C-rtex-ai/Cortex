@@ -432,7 +432,12 @@ fn find_v2(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
         .filter(|dir| dir.join(NPM_SHIM).is_file())
         .cloned()
         .chain(npm)
-        .map(|dir| NPM_V2_NATIVE.iter().fold(dir, |dir, part| dir.join(part)).join(EXECUTABLE))
+        .map(|dir| {
+            NPM_V2_NATIVE
+                .iter()
+                .fold(dir, |dir, part| dir.join(part))
+                .join(EXECUTABLE)
+        })
         .find(|candidate| candidate.is_file())
 }
 

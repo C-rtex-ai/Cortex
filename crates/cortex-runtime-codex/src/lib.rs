@@ -82,6 +82,8 @@ use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
 const EXECUTABLE: &str = "codex.exe";
+/// What an npm install puts in `PATH` instead.
+const NPM_SHIM: &str = "codex.cmd";
 /// Where the CLI installs itself, checked after `PATH`: the official
 /// standalone installer's `bin` (which it adds to the user's `PATH`) and a
 /// winget portable install's links folder.
@@ -176,12 +178,29 @@ impl CodexRuntime {
             ))),
             Some(configured) => Ok(configured.clone()),
             None => locate(self.locator.as_ref()).ok_or_else(|| {
-                not_installed(
-                    format!(
-                        "Codex ({EXECUTABLE}) was not found in PATH or in its usual install folders"
+                match find_in_dirs(&self.locator.search_path(), NPM_SHIM) {
+                    // Installed, only not in a form Cortex runs: never
+                    // "missing", so nothing installs a second copy.
+                    Some(shim) => CortexError::new(
+                        "runtime.unsupported_install",
+                        ErrorCategory::Integration,
+                        format!(
+                            "Codex is installed through npm ({}); Cortex runs only {EXECUTABLE}, never a .cmd launcher",
+                            shim.display()
+                        ),
+                        correlation_id,
+                    )
+                    .with_remediation(format!(
+                        "Set `runtimes.{RUNTIME_ID}.executable` in Cortex's config.json to the {EXECUTABLE} that install \
+                         ships, or move to OpenAI's standalone installer yourself; Cortex does not install a second copy."
+                    )),
+                    None => not_installed(
+                        format!(
+                            "Codex ({EXECUTABLE}) was not found in PATH or in its usual install folders"
+                        ),
+                        correlation_id,
                     ),
-                    correlation_id,
-                )
+                }
             }),
         }
     }

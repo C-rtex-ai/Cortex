@@ -71,6 +71,8 @@ pub const RUNTIME_ID: &str = "claude-code";
 /// The native installer's executable. An npm install only provides a `.cmd`
 /// shim, which would need a shell (Plan §47.5): its path must be configured.
 const EXECUTABLE: &str = "claude.exe";
+/// What an npm install puts in `PATH` instead.
+const NPM_SHIM: &str = "claude.cmd";
 /// Where the CLI installs itself when its folder is not in `PATH`: the native
 /// installer (`%USERPROFILE%\.local\bin`, which it does not add to `PATH`)
 /// and a winget portable install (its links folder). Checked after `PATH`.
@@ -138,6 +140,26 @@ impl ClaudeCodeRuntime {
             Some(configured) => configured.is_file().then(|| configured.clone()),
             None => locate(self.locator.as_ref()),
         };
+        if found.is_none()
+            && self.executable.is_none()
+            && let Some(shim) = find_in_dirs(&self.locator.search_path(), NPM_SHIM)
+        {
+            // It is installed, only not in a form Cortex runs: never "missing",
+            // so nothing installs a second copy.
+            return Err(CortexError::new(
+                "runtime.unsupported_install",
+                ErrorCategory::Integration,
+                format!(
+                    "Claude Code is installed through npm ({}); Cortex runs only the native {EXECUTABLE}, never a .cmd launcher",
+                    shim.display()
+                ),
+                correlation_id,
+            )
+            .with_remediation(format!(
+                "Set `runtimes.{RUNTIME_ID}.executable` in Cortex's config.json to the {EXECUTABLE} of that install, \
+                 or move to the native installer yourself; Cortex does not install a second copy."
+            )));
+        }
         found.ok_or_else(|| {
             let message = match &self.executable {
                 Some(configured) => format!(

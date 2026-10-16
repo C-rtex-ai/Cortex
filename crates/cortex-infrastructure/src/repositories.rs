@@ -314,7 +314,8 @@ impl SetupRecordRepository for FileSetupRecord {
 
     fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.finished_at(correlation_id)?.is_some() {
+        // An unreadable record is replaced: it holds nothing but this flag.
+        if let Ok(Some(_)) = self.finished_at(correlation_id) {
             return Ok(());
         }
         let fields = serde_json::to_value(SetupFields { finished_at: at }).map_err(|error| {
@@ -980,9 +981,18 @@ line two"
             r#"{"schema_version":1,"finished_at":"soon"}"#,
         )
         .unwrap();
-        let error = FileSetupRecord::new(storage())
-            .finished_at(&cid())
-            .unwrap_err();
-        assert_eq!(error.code(), CORRUPT_RECORD);
+        let broken = FileSetupRecord::new(storage());
+        assert_eq!(
+            broken.finished_at(&cid()).unwrap_err().code(),
+            CORRUPT_RECORD
+        );
+        // Finishing again replaces it: the record holds nothing else.
+        broken
+            .finish(Timestamp::from_unix_millis(11), &cid())
+            .unwrap();
+        assert_eq!(
+            broken.finished_at(&cid()).unwrap(),
+            Some(Timestamp::from_unix_millis(11))
+        );
     }
 }

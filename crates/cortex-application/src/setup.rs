@@ -262,7 +262,8 @@ impl RuntimeSetupBoard {
     }
 
     /// Starts a check of each runtime that has none yet (`all`: of each one),
-    /// except those an install job is working on. Returns at once.
+    /// except those an install job is working on and those a check is
+    /// running for (its result is as fresh). Returns at once.
     fn check(self: &Arc<Self>, all: bool) {
         let mut started = Vec::new();
         {
@@ -279,8 +280,7 @@ impl RuntimeSetupBoard {
                     .task
                     .as_ref()
                     .is_some_and(|task| task.state.is_active());
-                let unchecked = entry.check.is_none() && entry.in_flight == 0;
-                if busy || !(all || unchecked) {
+                if busy || entry.in_flight > 0 || !(all || entry.check.is_none()) {
                     continue;
                 }
                 entry.started += 1;
@@ -299,43 +299,46 @@ impl RuntimeSetupBoard {
                     .entry(runtime.runtime_id().as_str().to_owned())
                     .or_default();
                 entry.in_flight -= 1;
-                record(entry, sequence, check);
+                if let Some(check) = check {
+                    record(entry, sequence, check);
+                }
             });
         }
     }
 
     /// Finds the CLI as a start would, then asks it for its version and its
-    /// sign-in. Blocks for at most two probe timeouts.
+    /// sign-in. Blocks for at most two probe timeouts. `None` when `cancel`
+    /// stopped a probe: nothing was learnt, and nothing is recorded.
     fn diagnose(
         &self,
         runtime: &dyn AgentRuntime,
         cancel: &AtomicBool,
         correlation_id: &CorrelationId,
-    ) -> Check {
+    ) -> Option<Check> {
         let at = self.clock.now();
         let report = match runtime.health(correlation_id) {
             Ok(report) => report,
             Err(error) => {
-                return Check {
+                return Some(Check {
                     at,
                     found: Found::Missing {
                         code: error.code().to_owned(),
                         message: error.message().to_owned(),
                         remediation: error.remediation().map(str::to_owned),
                     },
-                };
+                });
             }
         };
         let (Some(setup), Some(executable)) = (runtime.setup(), report.executable) else {
             // Nothing to ask: what health says is all that is known.
-            return Check {
+            return Some(Check {
                 at,
                 found: Found::Answering {
                     executable: None,
                     version: None,
                     sign_in: SignIn::Unknown,
                 },
-            };
+            });
         };
         let probe = |args: &[&str]| {
             let mut spec = CommandSpec::new(&executable, args, PROBE_TIMEOUT);
@@ -351,26 +354,27 @@ impl RuntimeSetupBoard {
             .commands
             .run(&version_spec, &mut |_| {}, cancel, correlation_id)
         {
+            Ok(outcome) if outcome.cancelled => return None,
             Ok(outcome) if outcome.succeeded() => {
                 parse_version(&outcome.stdout).or_else(|| parse_version(&outcome.stderr))
             }
             Ok(outcome) => {
-                return Check {
+                return Some(Check {
                     at,
                     found: Found::Unresponsive {
                         problem: probe_problem(&executable, setup.version_args, &outcome),
                         executable,
                     },
-                };
+                });
             }
             Err(error) => {
-                return Check {
+                return Some(Check {
                     at,
                     found: Found::Unresponsive {
                         problem: error.message().to_owned(),
                         executable,
                     },
-                };
+                });
             }
         };
         let sign_in_spec = probe(setup.sign_in.args);
@@ -379,19 +383,18 @@ impl RuntimeSetupBoard {
             .commands
             .run(&sign_in_spec, &mut |_| {}, cancel, correlation_id)
         {
-            Ok(outcome) if !outcome.timed_out && !outcome.cancelled => {
-                (setup.sign_in.read)(&outcome)
-            }
+            Ok(outcome) if outcome.cancelled => return None,
+            Ok(outcome) if !outcome.timed_out => (setup.sign_in.read)(&outcome),
             _ => SignIn::Unknown,
         };
-        Check {
+        Some(Check {
             at,
             found: Found::Answering {
                 executable: Some(executable),
                 version,
                 sign_in,
             },
-        }
+        })
     }
 
     /// Starts a job over `selected`, in order. Refused while one runs.
@@ -468,7 +471,16 @@ impl RuntimeSetupBoard {
             InstallState::Checking,
             Some("Looking for an existing installation…".to_owned()),
         );
-        let before = self.record_check(runtime, cancel, correlation_id);
+        let Some(before) = self.record_check(runtime, cancel, correlation_id) else {
+            self.end_task(
+                runtime,
+                InstallState::Cancelled,
+                Some("Cancelled.".to_owned()),
+                None,
+            );
+            self.log_install(&runtime_id, &setup, "cancelled", None, correlation_id);
+            return;
+        };
         match &before.found {
             Found::Answering { version, .. } => {
                 let message = match version {
@@ -622,7 +634,24 @@ impl RuntimeSetupBoard {
             InstallState::Verifying,
             Some(format!("Checking {name}…")),
         );
-        let after = self.record_check(runtime, cancel, correlation_id);
+        let Some(after) = self.record_check(runtime, cancel, correlation_id) else {
+            self.end_task(
+                runtime,
+                InstallState::Cancelled,
+                Some(format!(
+                    "Cancelled while checking {name} after its installer ended."
+                )),
+                Some("Check again to see whether it is installed.".to_owned()),
+            );
+            self.log_install(
+                &runtime_id,
+                &setup,
+                "cancelled",
+                outcome.exit_code,
+                correlation_id,
+            );
+            return;
+        };
         let result = match (&after.found, outcome.succeeded()) {
             (Found::Answering { version, .. }, _) => {
                 let message = match version {
@@ -678,27 +707,29 @@ impl RuntimeSetupBoard {
         );
     }
 
-    /// Runs a check now, on this thread, and records it.
+    /// Runs a check now, on this thread, and records it; `None` when it was
+    /// cancelled.
     fn record_check(
         &self,
         runtime: &dyn AgentRuntime,
         cancel: &AtomicBool,
         correlation_id: &CorrelationId,
-    ) -> Check {
+    ) -> Option<Check> {
         let runtime_id = runtime.runtime_id().as_str().to_owned();
         let sequence = {
             let mut state = self.state();
             let entry = state.entries.entry(runtime_id.clone()).or_default();
             entry.started += 1;
+            entry.in_flight += 1;
             entry.started
         };
         let check = self.diagnose(runtime, cancel, correlation_id);
         let mut state = self.state();
-        record(
-            state.entries.entry(runtime_id).or_default(),
-            sequence,
-            check.clone(),
-        );
+        let entry = state.entries.entry(runtime_id).or_default();
+        entry.in_flight -= 1;
+        if let Some(check) = &check {
+            record(entry, sequence, check.clone());
+        }
         check
     }
 
@@ -838,6 +869,23 @@ fn item(runtime: &dyn AgentRuntime, entry: Option<&Entry>, job_running: bool) ->
     let (status, executable, version, message, remediation) = match check.map(|check| &check.found)
     {
         None => (SetupStatus::Checking, None, None, None, None),
+        Some(Found::Missing { message, .. })
+            if setup
+                .as_ref()
+                .is_some_and(|setup| setup.configured_executable.is_some()) =>
+        {
+            // The user chose where it lives; installing elsewhere would not fix it.
+            (
+                SetupStatus::Unavailable,
+                None,
+                None,
+                Some(message.clone()),
+                Some(format!(
+                    "Fix or remove `runtimes.{}.executable` in config.json, then restart Cortex.",
+                    identity.runtime_id.as_str()
+                )),
+            )
+        }
         Some(
             found @ Found::Missing {
                 message,
@@ -1018,8 +1066,25 @@ impl CortexApi {
     /// each runtime never checked; a later call shows its result.
     pub fn runtime_setup(&self) -> Result<RuntimeSetupView, CortexError> {
         self.run_use_case("runtime_setup", Access::Read, |correlation_id| {
-            let first_run = self.setup_record.finished_at(correlation_id)?.is_none()
-                && self.agents.list(correlation_id)?.is_empty();
+            // The record only decides whether to offer the first run: when it
+            // cannot be read, the setup is not offered on its own, and the
+            // screen still works.
+            let finished = match self.setup_record.finished_at(correlation_id) {
+                Ok(finished) => finished.is_some(),
+                Err(error) => {
+                    self.log.log(
+                        LogRecord::new(
+                            LogLevel::Warn,
+                            MODULE,
+                            "setup.record_unreadable",
+                            correlation_id,
+                        )
+                        .field("code", error.code()),
+                    );
+                    true
+                }
+            };
+            let first_run = !finished && self.agents.list(correlation_id)?.is_empty();
             self.runtime_setup.check(false);
             Ok(self.runtime_setup.view(first_run))
         })

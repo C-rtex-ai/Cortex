@@ -743,21 +743,21 @@ mod tests {
             [
                 (
                     "claude-code",
-                    "not_installed",
+                    "unavailable",
                     "winget",
                     "claude auth login",
                     false
                 ),
                 (
                     "codex",
-                    "not_installed",
+                    "unavailable",
                     "vendor_installer",
                     "codex login",
                     false
                 ),
                 (
                     "opencode",
-                    "not_installed",
+                    "unavailable",
                     "npm",
                     "opencode auth login",
                     false
@@ -773,6 +773,12 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("does not exist")
+        );
+        assert!(
+            json["runtimes"][0]["remediation"]
+                .as_str()
+                .unwrap()
+                .contains("Fix or remove `runtimes.claude-code.executable`")
         );
         assert_eq!(json["runtimes"][2]["sign_in_required"], false);
         assert!(json["runtimes"][0]["task"].is_null());

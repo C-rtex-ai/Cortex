@@ -536,6 +536,121 @@ fn shutting_down_cancels_the_job_and_refuses_new_ones() {
 }
 
 #[test]
+fn a_path_set_in_config_json_that_does_not_exist_is_unavailable_not_offered() {
+    let fixture = fixture();
+    respond(&fixture, 0, 0);
+    let mut configured = spec("Fake.ToolA", true);
+    configured.configured_executable = Some(PathBuf::from("D:/tools/tool-a.exe"));
+    fixture.runtimes.fake(TOOL).set_setup(Some(configured));
+    fixture.runtimes.fake(TOOL).set_unavailable(Some(
+        "The configured executable D:/tools/tool-a.exe does not exist",
+    ));
+
+    let item = checked(&fixture, TOOL);
+
+    assert_eq!(item.status, SetupStatus::Unavailable);
+    assert!(!item.can_install);
+    assert!(
+        item.remediation
+            .unwrap()
+            .contains("Fix or remove `runtimes.tool-a.executable`")
+    );
+}
+
+#[test]
+fn a_cancel_while_verifying_ends_the_task_cancelled_and_records_nothing() {
+    let fixture = fixture();
+    fixture
+        .runtimes
+        .fake(TOOL)
+        .set_unavailable(Some("not found"));
+    let installed = Arc::new(AtomicBool::new(false));
+    {
+        let runtimes = Arc::clone(&fixture.runtimes);
+        let installed = Arc::clone(&installed);
+        fixture
+            .commands
+            .respond(move |spec: &CommandSpec| -> FakeAnswer {
+                let mut outcome = CommandOutcome {
+                    exit_code: Some(0),
+                    ..CommandOutcome::default()
+                };
+                if spec.executable.to_string_lossy().ends_with("-installer") {
+                    runtimes.fake(TOOL).set_unavailable(None);
+                    installed.store(true, Ordering::SeqCst);
+                } else if installed.load(Ordering::SeqCst) {
+                    // The first start after the install is slow, and the user cancels it.
+                    outcome = CommandOutcome {
+                        cancelled: true,
+                        ..CommandOutcome::default()
+                    };
+                }
+                (Vec::new(), Ok(outcome))
+            });
+    }
+
+    fixture.api.install_runtimes(&[TOOL.to_owned()]).unwrap();
+
+    let task = task_ended(&fixture, TOOL);
+    assert_eq!(task.state, InstallState::Cancelled);
+    assert!(task.message.unwrap().contains("after its installer ended"));
+    // The check before the install stays: the cancelled one taught nothing.
+    assert_eq!(item_of(&fixture, TOOL).status, SetupStatus::NotInstalled);
+}
+
+#[test]
+fn checking_again_never_overlaps_a_running_check() {
+    let fixture = fixture();
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    {
+        let (running, peak) = (Arc::clone(&running), Arc::clone(&peak));
+        fixture.commands.respond(move |spec| {
+            if spec.executable.as_path() == Path::new("tool-a.exe") && spec.args == ["--version"] {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(40));
+                running.fetch_sub(1, Ordering::SeqCst);
+            }
+            (
+                Vec::new(),
+                Ok(CommandOutcome {
+                    exit_code: Some(0),
+                    ..CommandOutcome::default()
+                }),
+            )
+        });
+    }
+    for _ in 0..4 {
+        fixture.api.check_runtime_setup().unwrap();
+    }
+    checked(&fixture, TOOL);
+    assert_eq!(peak.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_unreadable_setup_record_never_disables_the_screen() {
+    let fixture = fixture();
+    respond(&fixture, 0, 0);
+    fixture.setup_record.set_unreadable(true);
+
+    let view = fixture.api.runtime_setup().unwrap();
+
+    assert!(
+        !view.first_run,
+        "an unreadable record does not offer the first run"
+    );
+    assert_eq!(view.runtimes.len(), 3);
+    assert!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "setup.record_unreadable")
+    );
+}
+
+#[test]
 fn an_older_check_never_overwrites_a_newer_one() {
     let check = |at: i64| Check {
         at: Timestamp::from_unix_millis(at),

@@ -602,6 +602,26 @@ fn the_executable_is_the_first_codex_exe_in_path() {
 }
 
 #[test]
+fn an_npm_install_is_reported_as_unsupported_never_as_missing() {
+    let fixture = Fixture::new();
+    let npm = tempfile::tempdir().unwrap();
+    fs::write(npm.path().join("codex.cmd"), b"").unwrap();
+    let runtime = CodexRuntime::new(fixture.processes.clone(), None)
+        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
+
+    let error = runtime.health(&cid()).unwrap_err();
+    assert_eq!(error.code(), "runtime.unsupported_install");
+    assert!(error.message().contains("codex.cmd"));
+    assert!(
+        error
+            .remediation()
+            .unwrap()
+            .contains("`runtimes.codex.executable`")
+    );
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
 fn outside_path_the_standalone_install_folder_is_found() {
     let local = tempfile::tempdir().unwrap();
     let locator = FixedLocator::default().with_folder(KnownFolder::LocalAppData, local.path());

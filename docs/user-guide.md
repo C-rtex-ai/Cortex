@@ -139,7 +139,7 @@ One row per agent CLI (Claude Code, Codex, OpenCode) with what Cortex found: sta
 | Free models only | OpenCode with no provider signed in; `opencode auth login` adds one. |
 | Installed — sign-in not verified | Found, but its sign-in state could not be read. |
 | Not installed | Not found. |
-| Unavailable | Found but not usable: it does not answer, `config.json` points at a missing file, or it is an unsupported version (OpenCode 2). The message says which and what to do. |
+| Unavailable | Found but not usable: it does not answer, `config.json` points at a missing file, it is installed only through npm (a `.cmd` launcher Cortex does not run), or it is an unsupported version (OpenCode 2). The message says which and what to do. |
 
 Each CLI that is not installed has a checkbox, checked by default. **Install selected** runs, one at a time, each checked CLI's official installer for your Windows user: winget for Claude Code, OpenAI's installer script for Codex, npm for OpenCode (which needs Node.js). While it runs each row shows its progress; **Cancel** stops the current installer and skips the rest. Afterwards each row says Installed, Already installed — kept, Failed (with the reason, what to do and the command to run by hand, all copyable) or Cancelled; a failed row can be installed again. Cortex never reinstalls, replaces or downgrades a CLI that is already there, never installs over a path set in `config.json`, and never asks for administrator rights. Installing a CLI gives no account, subscription or credits. Details: [installation](installation.md#first-start-agent-cli-setup).
 

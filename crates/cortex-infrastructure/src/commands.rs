@@ -10,7 +10,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -38,6 +38,9 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const MAX_STREAM_BYTES: usize = 64 * 1024;
 /// Characters of a line handed to the caller.
 const MAX_LINE_CHARS: usize = 400;
+/// Bytes kept of one line while it is read; the rest of a longer one is
+/// dropped, so output without line ends cannot grow without bound.
+const MAX_LINE_BYTES: usize = 8 * 1024;
 
 pub struct SystemCommands {
     locator: Arc<dyn ExecutableLocator>,
@@ -179,6 +182,7 @@ impl CommandPort for SystemCommands {
                         "winget",
                         "--scope",
                         "user",
+                        "--no-upgrade",
                         "--silent",
                         "--accept-package-agreements",
                         "--accept-source-agreements",
@@ -213,7 +217,16 @@ impl CommandPort for SystemCommands {
                         "--no-fund",
                         "--no-audit",
                     ]));
-                    (node, args, Vec::new())
+                    // The package's install scripts call `node`: with Node.js
+                    // installed after Cortex started, only this PATH has it.
+                    let mut dirs = node
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    dirs.extend(self.locator.search_path());
+                    let environment = current_path(dirs).into_iter().collect();
+                    (node, args, environment)
                 }
                 InstallMethod::VendorPowerShell { url, environment } => {
                     if !is_plain_https_url(url) {
@@ -240,10 +253,11 @@ impl CommandPort for SystemCommands {
                         "-Command".to_owned(),
                         script,
                     ];
-                    let environment = environment
+                    let mut environment: Vec<(String, String)> = environment
                         .iter()
                         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                         .collect();
+                    environment.extend(current_path(self.locator.search_path()));
                     (powershell, args, environment)
                 }
             };
@@ -254,6 +268,13 @@ impl CommandPort for SystemCommands {
             timeout,
         })
     }
+}
+
+/// `PATH` set to `dirs`, so an installer sees the tools the user has now;
+/// `None` when they cannot be joined into one value.
+fn current_path(dirs: Vec<PathBuf>) -> Option<(String, String)> {
+    let joined = env::join_paths(dirs).ok()?;
+    Some(("PATH".to_owned(), joined.into_string().ok()?))
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -305,32 +326,73 @@ enum Stream {
 }
 
 /// Reads `source` into lines on a thread of its own; `None` ends the stream.
-/// A carriage return also ends a line, so progress bars arrive as they are
-/// redrawn.
+/// A carriage return ends a line as a line feed does, as soon as it arrives,
+/// so progress bars come through as they are redrawn. A line keeps at most
+/// `MAX_LINE_BYTES`.
 fn read_lines(
-    source: impl Read + Send + 'static,
+    mut source: impl Read + Send + 'static,
     stream: Stream,
     sender: Sender<Option<(Stream, String)>>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let mut reader = BufReader::new(source);
-        let mut buffer = Vec::new();
+        let mut lines = LineSplitter::default();
+        let mut chunk = [0u8; 4096];
         loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer) {
+            match source.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let text = String::from_utf8_lossy(&buffer);
-                    for part in text.trim_end_matches(['\n', '\r']).split('\r') {
-                        if sender.send(Some((stream, part.to_owned()))).is_err() {
+                Ok(read) => {
+                    for line in lines.push(&chunk[..read]) {
+                        if sender.send(Some((stream, line))).is_err() {
                             return;
                         }
                     }
                 }
             }
         }
+        if let Some(line) = lines.finish()
+            && sender.send(Some((stream, line))).is_err()
+        {
+            return;
+        }
         let _ = sender.send(None);
     })
+}
+
+/// Splits bytes into lines at `\n` or `\r`, keeping at most
+/// `MAX_LINE_BYTES` of each.
+#[derive(Default)]
+struct LineSplitter {
+    line: Vec<u8>,
+    /// The last byte ended a line with `\r`: a `\n` right after it is the
+    /// same line end.
+    after_cr: bool,
+}
+
+impl LineSplitter {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for &byte in bytes {
+            match byte {
+                b'\n' if self.after_cr => self.after_cr = false,
+                b'\n' | b'\r' => {
+                    lines.push(String::from_utf8_lossy(&self.line).into_owned());
+                    self.line.clear();
+                    self.after_cr = byte == b'\r';
+                }
+                _ => {
+                    self.after_cr = false;
+                    if self.line.len() < MAX_LINE_BYTES {
+                        self.line.push(byte);
+                    }
+                }
+            }
+        }
+        lines
+    }
+
+    fn finish(self) -> Option<String> {
+        (!self.line.is_empty()).then(|| String::from_utf8_lossy(&self.line).into_owned())
+    }
 }
 
 /// The last `MAX_STREAM_BYTES` of a stream.
@@ -476,12 +538,14 @@ mod tests {
                 "winget",
                 "--scope",
                 "user",
+                "--no-upgrade",
                 "--silent",
                 "--accept-package-agreements",
                 "--accept-source-agreements",
                 "--disable-interactivity",
             ])
         );
+        assert!(spec.environment.is_empty());
         assert_eq!(spec.timeout, Duration::from_secs(60));
     }
 
@@ -534,6 +598,13 @@ mod tests {
                 "--no-audit"
             ])
         );
+        // node.exe's folder leads the PATH its install scripts see.
+        let (name, value) = &spec.environment[0];
+        assert_eq!(name, "PATH");
+        assert_eq!(
+            env::split_paths(value).next(),
+            Some(node_dir.path().to_path_buf())
+        );
     }
 
     #[cfg(windows)]
@@ -565,9 +636,10 @@ mod tests {
                 .any(|arg| arg.to_lowercase().contains("executionpolicy"))
         );
         assert_eq!(
-            spec.environment,
-            vec![("TOOL_NON_INTERACTIVE".to_owned(), "1".to_owned())]
+            spec.environment[0],
+            ("TOOL_NON_INTERACTIVE".to_owned(), "1".to_owned())
         );
+        assert_eq!(spec.environment[1].0, "PATH");
     }
 
     #[cfg(windows)]
@@ -724,6 +796,20 @@ mod tests {
             .run(&spec, &mut |_| {}, &AtomicBool::new(false), &cid())
             .unwrap_err();
         assert_eq!(error.code(), "setup.launch_failed");
+    }
+
+    #[test]
+    fn lines_end_at_cr_or_lf_as_they_arrive_and_stay_bounded() {
+        let mut lines = LineSplitter::default();
+        assert_eq!(lines.push(b"10%\r20"), ["10%"]);
+        assert_eq!(lines.push(b"%\r\ndone\nnext"), ["20%", "done"]);
+        assert_eq!(lines.finish().as_deref(), Some("next"));
+
+        let mut long = LineSplitter::default();
+        assert!(long.push(&vec![b'x'; MAX_LINE_BYTES * 3]).is_empty());
+        let line = long.push(b"\n").pop().unwrap();
+        assert_eq!(line.len(), MAX_LINE_BYTES);
+        assert_eq!(LineSplitter::default().finish(), None);
     }
 
     #[test]

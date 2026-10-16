@@ -1505,12 +1505,30 @@ impl CommandPort for FakeCommands {
     }
 }
 
-/// The setup record in memory.
+/// The setup record in memory; `set_unreadable` makes reads fail like a
+/// corrupt file.
 #[derive(Default)]
-pub struct InMemorySetupRecord(Mutex<Option<Timestamp>>);
+pub struct InMemorySetupRecord(Mutex<Option<Timestamp>>, AtomicBool);
+
+impl InMemorySetupRecord {
+    pub fn set_unreadable(&self, unreadable: bool) {
+        self.1.store(unreadable, Ordering::SeqCst);
+    }
+}
 
 impl SetupRecordRepository for InMemorySetupRecord {
-    fn finished_at(&self, _: &CorrelationId) -> Result<Option<Timestamp>, CortexError> {
+    fn finished_at(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Timestamp>, CortexError> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "storage.corrupt_record",
+                ErrorCategory::Integration,
+                "Injected unreadable setup record",
+                correlation_id,
+            ));
+        }
         Ok(*lock(&self.0))
     }
 

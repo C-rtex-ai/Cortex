@@ -7,7 +7,7 @@
 ## Decisões (confirmadas com o usuário)
 
 1. **Configuração dos CLIs na primeira execução do Cortex**, não dentro do NSIS. A última página do setup já abre o Cortex. Uma página própria no NSIS exigiria copiar o template inteiro do Tauri (cerca de 1000 linhas, alternativa recusada na ADR 0012), e progresso, nova tentativa e verificação seriam difíceis de fazer e de testar em script NSIS. A tela **Runtimes** (sidebar → SYSTEM) abre sozinha na primeira execução e continua disponível depois para conferir, repetir e seguir os passos manuais.
-2. **Publicação no CortexBETA:** a migração e a Edge Function foram aplicadas pelo agente. O upload do `.exe` ao bucket privado fica com o usuário, pelo dashboard, porque o agente não tem a chave de serviço. O registro do objeto é um SQL validado (`beta_publish_installer`).
+2. **Publicação no CortexBETA:** em 2026-10-16 o agente aplicou a migração `beta_installer_metadata` e publicou a Edge Function `beta` (versão 18, `verify_jwt` desligado como antes). Os 132 testes SQL passaram no projeto, numa transação desfeita no fim. O upload do `.exe` ao bucket privado fica com o usuário, pelo dashboard, porque o agente não tem a chave de serviço. Depois do upload, o objeto é registrado por um SQL validado (`beta_publish_installer`).
 3. **Versão 0.2.0.** O build muda a descoberta e acrescenta a configuração, então não reaproveita o número nem o SHA-256 publicados da 0.1.0.
 4. **Git:** commit em `feat/windows-installer-agent-setup`, sem push.
 
@@ -15,7 +15,7 @@
 
 | CLI | Método | Por quê |
 | --- | --- | --- |
-| Claude Code | `winget install --id Anthropic.ClaudeCode --exact --source winget --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity` | A página de setup da Anthropic lista o pacote. O winget confere o SHA-256 do manifesto, instala por usuário (portable) e não abre shell. O instalador nativo (`irm https://claude.ai/install.ps1 \| iex`) fica como passo manual. |
+| Claude Code | `winget install --id Anthropic.ClaudeCode --exact --source winget --scope user --no-upgrade --silent --accept-package-agreements --accept-source-agreements --disable-interactivity` | A página de setup da Anthropic lista o pacote. O winget confere o SHA-256 do manifesto, instala por usuário (portable) e não abre shell. O instalador nativo (`irm https://claude.ai/install.ps1 \| iex`) fica como passo manual. |
 | Codex | o instalador standalone da OpenAI, `irm https://chatgpt.com/codex/install.ps1 \| iex`, em `powershell.exe -NoLogo -NoProfile -NonInteractive -Command`, com `CODEX_NON_INTERACTIVE=1` | É o método do README do Codex. Instala por usuário, sem Node, confere o SHA-256 do pacote e cria o layout que o adapter já conhece. O pacote winget `OpenAI.Codex` atrasa versões e traz só o exe, sem os auxiliares do sandbox. O npm exigiria Node e um caminho aninhado não verificado. |
 | OpenCode | `npm install --global opencode-ai`, executado como `node.exe <npm-cli.js>` | É o método da documentação do OpenCode e o layout que o adapter já acha. O winget `SST.opencode` não é do fornecedor. O zip do GitHub exigiria download e extração próprios do Cortex. |
 
@@ -69,6 +69,19 @@
 ## Release e CI
 
 `.github/workflows/windows-installer.yml` roda em `windows-latest`, por tag `v*.*.*` igual à versão do `Cargo.toml` ou por disparo manual. Testa UI e Rust, roda `npm run installer`, escreve `SHA256SUMS.txt` e guarda o artefato por 30 dias. Não usa segredo, não assina e não publica. O beta é privado e o GitHub Releases de um repositório privado não serve aos testadores. A assinatura está documentada em `docs/release.md` (certificado OV/EV ou serviço de nuvem, `certificateThumbprint`/`signCommand`). Não há certificado, e o build é declarado não assinado.
+
+## Revisão independente (2026-10-16)
+
+Um revisor somente leitura reportou 8 achados, todos confirmados e corrigidos:
+
+1. **Instalação via npm detectada (alta).** Claude Code ou Codex instalados por npm, com só `claude.cmd`/`codex.cmd` no `PATH`, apareciam como "não instalados" e seriam instalados uma segunda vez. Agora são `runtime.unsupported_install`: indisponível e nunca instalável.
+2. **`PATH` atual no npm.** A instalação npm recebe o `PATH` atual, com a pasta do `node.exe` à frente, porque os scripts do pacote chamam `node`. O instalador do fornecedor também recebe o `PATH` atual.
+3. **Checagens sem sobreposição.** "Check again" não sobrepõe uma checagem em andamento, e as checagens do job contam como em andamento.
+4. **Cancelar durante uma checagem.** Encerra a tarefa como cancelada e não registra o runtime como "não responde".
+5. **Leitura limitada da saída.** A saída é lida em blocos, com `\r` e `\n` encerrando a linha na hora e cada linha limitada a 8 KiB.
+6. **`--no-upgrade` no winget,** conferido em `winget install --help`.
+7. **Caminho configurado que não existe.** Aparece como indisponível, com "Fix or remove", sem oferta de instalação.
+8. **`setup.json` ilegível.** Não desativa a tela: a primeira execução deixa de ser oferecida, e `finish` regrava o arquivo.
 
 ## Validação
 
