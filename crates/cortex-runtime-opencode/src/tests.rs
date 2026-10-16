@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::terminal::TerminalSize;
-use cortex_domain::testing::SequentialIds;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
+use cortex_domain::testing::{FixedLocator, SequentialIds};
 
 use super::*;
 
@@ -606,16 +605,13 @@ fn the_executable_is_the_first_opencode_exe_in_path() {
     let third = tempfile::tempdir().unwrap();
     fs::write(second.path().join("opencode.exe"), b"").unwrap();
     fs::write(third.path().join("opencode.exe"), b"").unwrap();
-    let path: OsString = env::join_paths([first.path(), second.path(), third.path()]).unwrap();
+    let path = dirs([first.path(), second.path(), third.path()]);
 
     assert_eq!(
         find_in_path(&path),
         Some(second.path().join("opencode.exe"))
     );
-    assert_eq!(
-        find_in_path(&env::join_paths([first.path()]).unwrap()),
-        None
-    );
+    assert_eq!(find_in_path(&dirs([first.path()])), None);
 }
 
 #[test]
@@ -629,7 +625,7 @@ fn without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used() {
         .join("node_modules")
         .join("opencode-ai")
         .join("bin");
-    let path: OsString = env::join_paths([bare.path(), npm.path()]).unwrap();
+    let path = dirs([bare.path(), npm.path()]);
 
     assert_eq!(
         find_in_path(&path),
@@ -642,12 +638,104 @@ fn without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used() {
 
     let direct = tempfile::tempdir().unwrap();
     fs::write(direct.path().join("opencode.exe"), b"").unwrap();
-    let both: OsString = env::join_paths([npm.path(), direct.path()]).unwrap();
+    let both = dirs([npm.path(), direct.path()]);
     assert_eq!(
         find_in_path(&both),
         Some(direct.path().join("opencode.exe")),
         "an opencode.exe in PATH wins over the npm layout"
     );
+}
+
+fn dirs<const N: usize>(paths: [&Path; N]) -> Vec<PathBuf> {
+    paths.iter().map(|path| path.to_path_buf()).collect()
+}
+
+#[test]
+fn outside_path_the_npm_global_folder_is_found() {
+    let roaming = tempfile::tempdir().unwrap();
+    let locator = FixedLocator::default().with_folder(KnownFolder::RoamingAppData, roaming.path());
+    assert!(
+        locate(None, &locator)
+            .unwrap_err()
+            .contains("npm's global folder")
+    );
+
+    let native = roaming
+        .path()
+        .join("npm")
+        .join("node_modules")
+        .join("opencode-ai")
+        .join("bin");
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("opencode.exe"), b"").unwrap();
+    assert_eq!(locate(None, &locator), Ok(native.join("opencode.exe")));
+}
+
+#[test]
+fn opencode_2_from_npm_is_reported_as_unsupported_never_as_missing() {
+    let npm = tempfile::tempdir().unwrap();
+    fs::write(npm.path().join("opencode.cmd"), b"").unwrap();
+    let v2 = npm.path().join("node_modules").join("@opencode").join("cli").join("bin");
+    fs::create_dir_all(&v2).unwrap();
+    fs::write(v2.join("opencode.exe"), b"").unwrap();
+    let fixture = Fixture::new();
+    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), None)
+        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
+
+    let error = runtime.health(&cid()).unwrap_err();
+    assert_eq!(error.code(), "runtime.unsupported_version");
+    assert!(error.message().contains("OpenCode 2"));
+    assert!(error.remediation().unwrap().contains("`runtimes.opencode.executable`"));
+
+    // The same through npm's global folder when it is not in PATH.
+    let roaming = tempfile::tempdir().unwrap();
+    let global = roaming.path().join("npm").join("node_modules").join("@opencode").join("cli").join("bin");
+    fs::create_dir_all(&global).unwrap();
+    fs::write(global.join("opencode.exe"), b"").unwrap();
+    let folder = FixedLocator::default().with_folder(KnownFolder::RoamingAppData, roaming.path());
+    assert_eq!(find_v2(&folder), Some(global.join("opencode.exe")));
+
+    // An OpenCode 1 found first wins, and a configured path is never second-guessed.
+    let v1 = npm.path().join("node_modules").join("opencode-ai").join("bin");
+    fs::create_dir_all(&v1).unwrap();
+    fs::write(v1.join("opencode.exe"), b"").unwrap();
+    assert_eq!(runtime.health(&cid()).unwrap().executable, Some(v1.join("opencode.exe")));
+    let configured = OpenCodeRuntime::new(fixture.processes.clone(), Some(v2.join("opencode.exe")))
+        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
+    assert!(configured.health(&cid()).is_ok());
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn setup_is_the_npm_package_and_providers_list_counts_credentials() {
+    let fixture = Fixture::new();
+    let setup = fixture.runtime.setup().unwrap();
+    assert_eq!(
+        setup.install,
+        InstallMethod::NpmGlobal {
+            package: "opencode-ai"
+        }
+    );
+    assert_eq!(setup.sign_in.args, ["providers", "list"]);
+    assert_eq!(setup.sign_in_command, "opencode auth login");
+    assert!(
+        !setup.sign_in_required,
+        "free models work without a provider"
+    );
+
+    let answer = |exit_code: Option<i32>, stdout: &str| {
+        (setup.sign_in.read)(&CommandOutcome {
+            exit_code,
+            stdout: stdout.to_owned(),
+            ..CommandOutcome::default()
+        })
+    };
+    let one = "\u{1b}[0m┌  Credentials ~/.local/share/opencode/auth.json\n│\n●  anthropic \u{1b}[90mapi\n│\n└  1 credentials\n";
+    let none = "┌  Credentials C:/x/auth.json\n│\n└  \u{1b}[90m0 credentials\u{1b}[0m\n";
+    assert_eq!(answer(Some(0), one), SignIn::SignedIn);
+    assert_eq!(answer(Some(0), none), SignIn::SignedOut);
+    assert_eq!(answer(Some(0), "something else"), SignIn::Unknown);
+    assert_eq!(answer(Some(1), one), SignIn::Unknown);
 }
 
 // ---- Handshake ----

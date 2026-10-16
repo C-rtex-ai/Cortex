@@ -6,13 +6,15 @@ use cortex_domain::agent::Agent;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::ports::{
-    AgentRepository, ObjectiveRepository, ProjectRepository, SkillApprovalRepository, StoragePort,
+    AgentRepository, ObjectiveRepository, ProjectRepository, SetupRecordRepository,
+    SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
 use cortex_domain::skill::SkillApproval;
 use cortex_domain::task::Objective;
-use serde::Serialize;
+use cortex_domain::time::Timestamp;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::storage::CORRUPT_RECORD;
 
@@ -20,6 +22,7 @@ const PROJECTS_RECORD: &str = "projects";
 const AGENTS_RECORD: &str = "agents";
 const OBJECTIVES_RECORD: &str = "objectives";
 const SKILLS_RECORD: &str = "skills";
+const SETUP_RECORD: &str = "setup";
 const SCHEMA_VERSION: u32 = 1;
 
 /// Projects stored as the `projects` record.
@@ -257,6 +260,74 @@ impl SkillApprovalRepository for FileSkillApprovals {
             }
             Ok(())
         })
+    }
+}
+
+/// The first-run runtime setup (ADR 0015), stored as the `setup` record
+/// `{"finished_at": <unix ms>}`.
+pub struct FileSetupRecord {
+    storage: Arc<dyn StoragePort>,
+    writer: Mutex<()>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupFields {
+    finished_at: Timestamp,
+}
+
+impl FileSetupRecord {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            storage,
+            writer: Mutex::new(()),
+        }
+    }
+}
+
+impl SetupRecordRepository for FileSetupRecord {
+    fn finished_at(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Timestamp>, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(SETUP_RECORD, SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(None);
+        };
+        let fields: SetupFields = serde_path_to_error::deserialize(fields).map_err(|error| {
+            CortexError::new(
+                CORRUPT_RECORD,
+                ErrorCategory::Integration,
+                format!(
+                    "Record \"{SETUP_RECORD}\" is not valid: {}: {}",
+                    error.path(),
+                    error.inner()
+                ),
+                correlation_id,
+            )
+            .with_remediation("Delete setup.json to see the first-run setup again.")
+        })?;
+        Ok(Some(fields.finished_at))
+    }
+
+    fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.finished_at(correlation_id)?.is_some() {
+            return Ok(());
+        }
+        let fields = serde_json::to_value(SetupFields { finished_at: at }).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{SETUP_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage
+            .write_record(SETUP_RECORD, SCHEMA_VERSION, &fields, correlation_id)
     }
 }
 
@@ -875,5 +946,43 @@ line two"
                 .unwrap();
         assert_eq!(stored["schema_version"], 1);
         assert_eq!(stored["skills"][0]["enabled"], false);
+    }
+
+    #[test]
+    fn the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file() {
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let record = FileSetupRecord::new(storage());
+        assert_eq!(record.finished_at(&cid()).unwrap(), None);
+
+        record
+            .finish(Timestamp::from_unix_millis(7), &cid())
+            .unwrap();
+        record
+            .finish(Timestamp::from_unix_millis(9), &cid())
+            .unwrap();
+        assert_eq!(
+            FileSetupRecord::new(storage()).finished_at(&cid()).unwrap(),
+            Some(Timestamp::from_unix_millis(7))
+        );
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("setup.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored, json!({"schema_version": 1, "finished_at": 7}));
+
+        fs::write(
+            dir.path().join("setup.json"),
+            r#"{"schema_version":1,"finished_at":"soon"}"#,
+        )
+        .unwrap();
+        let error = FileSetupRecord::new(storage())
+            .finished_at(&cid())
+            .unwrap_err();
+        assert_eq!(error.code(), CORRUPT_RECORD);
     }
 }

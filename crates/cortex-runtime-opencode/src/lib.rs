@@ -62,6 +62,10 @@ use cortex_domain::runtime::{
     TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
+use cortex_domain::setup::{
+    CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
+    RuntimeSetup, SignIn, SignInProbe, in_known_folder, strip_ansi,
+};
 use cortex_domain::skill::SkillRef;
 use serde_json::{Value, json};
 
@@ -71,6 +75,13 @@ const EXECUTABLE: &str = "opencode.exe";
 const NPM_SHIM: &str = "opencode.cmd";
 /// Where that install keeps the native binary, relative to the shim.
 const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
+/// Where OpenCode 2 (npm package `@opencode/cli`) keeps it. It takes over the
+/// same `opencode` command and replaces OpenCode 1, whose ACP this adapter was
+/// verified against; it is reported, never run and never installed over.
+const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
+/// The npm package Cortex installs (ADR 0015): `npm install -g opencode-ai`,
+/// the method OpenCode's docs list, which this adapter was verified against.
+const NPM_PACKAGE: &str = "opencode-ai";
 /// OpenCode exits within a second of its stdin closing.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The only Agent config key this runtime understands.
@@ -98,26 +109,52 @@ pub struct OpenCodeRuntime {
     runtime_id: RuntimeId,
     executable: Option<PathBuf>,
     processes: Arc<dyn ProcessPort>,
+    locator: Arc<dyn ExecutableLocator>,
     /// What a session's handshake said, once one did.
     cli_version: Arc<Mutex<Option<String>>>,
 }
 
 impl OpenCodeRuntime {
     /// `executable` is the configured path; `None` looks `opencode.exe` up in
-    /// `PATH` (and in an npm global install) at every start and health check.
+    /// `PATH` (and in an npm global install) at every start and health check,
+    /// through the process environment unless `with_locator` says otherwise.
     pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self {
         Self {
             runtime_id: RuntimeId::try_from(RUNTIME_ID.to_owned())
                 .expect("the runtime id is a valid slug"),
             executable,
             processes,
+            locator: Arc::new(EnvironmentLocator),
             cli_version: Arc::new(Mutex::new(None)),
         }
     }
 
+    /// Finds executables through `locator`: the composition root passes one
+    /// that also sees the `PATH` the user has now (ADR 0015).
+    pub fn with_locator(mut self, locator: Arc<dyn ExecutableLocator>) -> Self {
+        self.locator = locator;
+        self
+    }
+
     fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
-        let path = env::var_os("PATH");
-        locate(self.executable.as_deref(), path.as_deref()).map_err(|message| {
+        if self.executable.is_none()
+            && let Some(v2) = find_v2(self.locator.as_ref())
+        {
+            return Err(CortexError::new(
+                "runtime.unsupported_version",
+                ErrorCategory::Integration,
+                format!(
+                    "OpenCode 2 (npm package @opencode/cli) is installed at {}; Cortex supports OpenCode 1 (npm package opencode-ai)",
+                    v2.display()
+                ),
+                correlation_id,
+            )
+            .with_remediation(format!(
+                "Keep OpenCode 2 and use Claude Code or Codex agents, or set `runtimes.{RUNTIME_ID}.executable` \
+                 in Cortex's config.json to an OpenCode 1 {EXECUTABLE}."
+            )));
+        }
+        locate(self.executable.as_deref(), self.locator.as_ref()).map_err(|message| {
             CortexError::new(
                 "runtime.not_installed",
                 ErrorCategory::Integration,
@@ -178,6 +215,26 @@ impl AgentRuntime for OpenCodeRuntime {
         let executable = self.resolve_executable(correlation_id)?;
         Ok(HealthReport {
             detail: format!("{} found", executable.display()),
+            executable: Some(executable),
+        })
+    }
+
+    fn setup(&self) -> Option<RuntimeSetup> {
+        Some(RuntimeSetup {
+            install: InstallMethod::NpmGlobal {
+                package: NPM_PACKAGE,
+            },
+            manual_install: "npm install -g opencode-ai",
+            docs_url: "https://opencode.ai/docs/",
+            version_args: &["--version"],
+            probe_environment: &[("OPENCODE_DISABLE_AUTOUPDATE", "1")],
+            sign_in: SignInProbe {
+                args: &["providers", "list"],
+                read: read_sign_in,
+            },
+            sign_in_command: "opencode auth login",
+            sign_in_required: false,
+            configured_executable: self.executable.clone(),
         })
     }
 
@@ -330,7 +387,7 @@ fn with_permission_policy(mut environment: Vec<EnvVar>) -> Vec<EnvVar> {
 
 /// The executable: the configured file, or the first one `PATH` offers; the
 /// error says what was looked for.
-fn locate(configured: Option<&Path>, path: Option<&OsStr>) -> Result<PathBuf, String> {
+fn locate(configured: Option<&Path>, locator: &dyn ExecutableLocator) -> Result<PathBuf, String> {
     if let Some(configured) = configured {
         if !configured.is_file() {
             return Err(format!(
@@ -349,14 +406,65 @@ fn locate(configured: Option<&Path>, path: Option<&OsStr>) -> Result<PathBuf, St
         }
         return Ok(configured.to_owned());
     }
-    path.and_then(find_in_path)
-        .ok_or_else(|| format!("OpenCode ({EXECUTABLE}) was not found in PATH"))
+    find_in_path(&locator.search_path())
+        .or_else(|| {
+            // npm's default global prefix, when its folder is not in PATH.
+            in_known_folder(locator, KnownFolder::RoamingAppData, &["npm"])
+                .map(|npm| NPM_NATIVE.iter().fold(npm, |dir, part| dir.join(part)))
+                .map(|dir| dir.join(EXECUTABLE))
+                .filter(|candidate| candidate.is_file())
+        })
+        .ok_or_else(|| {
+            format!("OpenCode ({EXECUTABLE}) was not found in PATH or in npm's global folder")
+        })
 }
 
-/// The first `opencode.exe` in a `PATH` value; failing that, the native binary
-/// an npm global install keeps beside its `opencode.cmd` shim.
-fn find_in_path(path: &OsStr) -> Option<PathBuf> {
-    let dirs: Vec<PathBuf> = env::split_paths(path).collect();
+/// The native binary of an npm install of OpenCode 2, beside an `opencode.cmd`
+/// shim in the search path or in npm's default global folder, when no
+/// OpenCode 1 is found first.
+fn find_v2(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
+    let dirs = locator.search_path();
+    if find_in_path(&dirs).is_some() {
+        return None;
+    }
+    let npm = in_known_folder(locator, KnownFolder::RoamingAppData, &["npm"]);
+    dirs.iter()
+        .filter(|dir| dir.join(NPM_SHIM).is_file())
+        .cloned()
+        .chain(npm)
+        .map(|dir| NPM_V2_NATIVE.iter().fold(dir, |dir, part| dir.join(part)).join(EXECUTABLE))
+        .find(|candidate| candidate.is_file())
+}
+
+/// `opencode providers list` exits 0 either way and ends with `N credentials`
+/// (with colour codes even in a pipe): one or more is a provider signed in,
+/// none is OpenCode's free models only. Provider names are not read.
+fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
+    if outcome.exit_code != Some(0) {
+        return SignIn::Unknown;
+    }
+    let text = strip_ansi(&outcome.stdout);
+    let count = text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let number = line
+            .strip_suffix("credentials")
+            .or_else(|| line.strip_suffix("credential"))?;
+        number
+            .trim()
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|digits| digits.parse::<u32>().ok())
+    });
+    match count {
+        Some(0) => SignIn::SignedOut,
+        Some(_) => SignIn::SignedIn,
+        None => SignIn::Unknown,
+    }
+}
+
+/// The first `opencode.exe` in the search path; failing that, the native
+/// binary an npm global install keeps beside its `opencode.cmd` shim.
+fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter()
         .map(|dir| dir.join(EXECUTABLE))
         .find(|candidate| candidate.is_file())

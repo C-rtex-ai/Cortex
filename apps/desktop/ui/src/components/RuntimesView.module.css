@@ -1,0 +1,325 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.firstRun {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.firstRunText {
+  min-width: 0;
+}
+
+.firstRunTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.firstRunNote {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.firstRunActions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 0;
+}
+
+.section {
+  padding: 0 16px;
+}
+
+/* The columns plus their gaps; the area scrolls sideways below it. */
+.table {
+  min-width: 660px;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The CLI's line and the column heads share the columns; the heads start past the checkbox column. */
+.line {
+  display: grid;
+  grid-template-columns: 140px 240px 96px minmax(140px, 1fr);
+  column-gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.head {
+  height: 26px;
+  padding-left: 28px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-disabled);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pick {
+  display: flex;
+  align-items: center;
+  height: 20px;
+}
+
+.checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.checkbox:disabled {
+  cursor: default;
+}
+
+.checkbox:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: 2px;
+}
+
+.body {
+  min-width: 0;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stateText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.rechecking {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  border: 1px solid transparent;
+}
+
+.healthy {
+  background: var(--healthy);
+  border-color: var(--healthy);
+}
+
+/* Installed and answering, but not known to be usable yet: the healthy ring without the fill. */
+.partial {
+  border-color: var(--healthy);
+}
+
+/* Something is left for the user to do (sign in): a ring, as on the Skills screen. */
+.attention {
+  border-color: var(--text);
+}
+
+.idle {
+  background: var(--text-disabled);
+  border-color: var(--text-disabled);
+}
+
+.failure {
+  background: var(--failure);
+  border-color: var(--failure);
+}
+
+.transition {
+  border-color: var(--text-secondary);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message,
+.remediation {
+  margin: 2px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.message {
+  color: var(--text-secondary);
+}
+
+.remediation {
+  color: var(--text);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 6px 0 0;
+}
+
+.details dt {
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-disabled);
+}
+
+.details dd {
+  min-width: 0;
+  margin: 0;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.code {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text);
+}
+
+.copyResult {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+
+.task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
+.task .state {
+  align-self: center;
+}
+
+.taskMessage {
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.taskRemediation {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--text);
+}
+
+.empty {
+  margin: 0;
+  padding-top: 12px;
+  color: var(--text-disabled);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.summary {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.note {
+  max-width: 640px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

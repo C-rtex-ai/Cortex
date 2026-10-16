@@ -12,6 +12,7 @@ import type {
   ProcessDto,
   ProjectDto,
   RuntimeDto,
+  RuntimeSetupDto,
   SkillsDto,
   TaskDto,
   TerminalInfoDto,
@@ -81,6 +82,19 @@ export interface CortexClient {
    * or `skill.invalid_manifest`.
    */
   setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
+  /** The agent CLIs and the install job (ADR 0015). A CLI never checked is checked in the background: read again to see the result. */
+  runtimeSetup(): Promise<RuntimeSetupDto>;
+  /** Checks every CLI again in the background. */
+  checkRuntimeSetup(): Promise<void>;
+  /**
+   * Starts a background job that runs the official installer of each CLI. Rejects with `setup.busy` while a job runs,
+   * `setup.unknown_runtime` or `setup.nothing_selected`.
+   */
+  installRuntimes(runtimeIds: string[]): Promise<void>;
+  /** Ends the running installer; harmless without a job. */
+  cancelRuntimeInstall(): Promise<void>;
+  /** Records that the first-run setup was done or skipped. */
+  finishRuntimeSetup(): Promise<void>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

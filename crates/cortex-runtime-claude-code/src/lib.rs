@@ -44,8 +44,6 @@
 //! (the CLI gets its close event), then the tree is ended after the grace.
 
 use std::collections::BTreeMap;
-use std::env;
-use std::ffi::OsStr;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -61,6 +59,10 @@ use cortex_domain::runtime::{
     RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
     RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
 };
+use cortex_domain::setup::{
+    CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
+    RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder,
+};
 use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal::TerminalSize;
 use serde_json::{Value, json};
@@ -69,6 +71,20 @@ pub const RUNTIME_ID: &str = "claude-code";
 /// The native installer's executable. An npm install only provides a `.cmd`
 /// shim, which would need a shell (Plan §47.5): its path must be configured.
 const EXECUTABLE: &str = "claude.exe";
+/// Where the CLI installs itself when its folder is not in `PATH`: the native
+/// installer (`%USERPROFILE%\.local\bin`, which it does not add to `PATH`)
+/// and a winget portable install (its links folder). Checked after `PATH`.
+const KNOWN_LOCATIONS: [(KnownFolder, &[&str]); 2] = [
+    (KnownFolder::UserProfile, &[".local", "bin", EXECUTABLE]),
+    (
+        KnownFolder::LocalAppData,
+        &["Microsoft", "WinGet", "Links", EXECUTABLE],
+    ),
+];
+/// The official install Cortex runs (ADR 0015): the winget package that
+/// Anthropic's setup page lists, for the current user; winget checks the
+/// download against the manifest's SHA-256.
+const WINGET_PACKAGE: &str = "Anthropic.ClaudeCode";
 const READY_REQUEST_ID: &str = "cortex-initialize";
 /// Interrupt requests are `cortex-interrupt-<n>`, `n` counting from 1.
 const INTERRUPT_REQUEST_PREFIX: &str = "cortex-interrupt-";
@@ -87,6 +103,7 @@ pub struct ClaudeCodeRuntime {
     runtime_id: RuntimeId,
     executable: Option<PathBuf>,
     processes: Arc<dyn ProcessPort>,
+    locator: Arc<dyn ExecutableLocator>,
     /// The CLI's version, once a session's handshake has told it.
     cli_version: Arc<Mutex<Option<String>>>,
     interrupt_timeout: Duration,
@@ -94,22 +111,32 @@ pub struct ClaudeCodeRuntime {
 
 impl ClaudeCodeRuntime {
     /// `executable` is the configured path; `None` looks `claude.exe` up in
-    /// `PATH` at every start.
+    /// `PATH`, then in its usual install folders, at every start and health
+    /// check, through the process environment unless `with_locator` says
+    /// otherwise.
     pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self {
         Self {
             runtime_id: RuntimeId::try_from(RUNTIME_ID.to_owned())
                 .expect("the runtime id is a valid slug"),
             executable,
             processes,
+            locator: Arc::new(EnvironmentLocator),
             cli_version: Arc::new(Mutex::new(None)),
             interrupt_timeout: INTERRUPT_TIMEOUT,
         }
     }
 
+    /// Finds executables through `locator`: the composition root passes one
+    /// that also sees the `PATH` the user has now (ADR 0015).
+    pub fn with_locator(mut self, locator: Arc<dyn ExecutableLocator>) -> Self {
+        self.locator = locator;
+        self
+    }
+
     fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
         let found = match &self.executable {
             Some(configured) => configured.is_file().then(|| configured.clone()),
-            None => env::var_os("PATH").and_then(|path| find_in_path(&path)),
+            None => locate(self.locator.as_ref()),
         };
         found.ok_or_else(|| {
             let message = match &self.executable {
@@ -117,7 +144,9 @@ impl ClaudeCodeRuntime {
                     "The configured Claude Code executable {} does not exist",
                     configured.display()
                 ),
-                None => format!("Claude Code ({EXECUTABLE}) was not found in PATH"),
+                None => format!(
+                    "Claude Code ({EXECUTABLE}) was not found in PATH or in its usual install folders"
+                ),
             };
             CortexError::new(
                 "runtime.not_installed",
@@ -126,7 +155,7 @@ impl ClaudeCodeRuntime {
                 correlation_id,
             )
             .with_remediation(format!(
-                "Install Claude Code with its native installer, or set \
+                "Install Claude Code from Cortex's Runtimes screen, with winget or with its native installer, or set \
                  `runtimes.{RUNTIME_ID}.executable` in Cortex's config.json to the full path of {EXECUTABLE}."
             ))
         })
@@ -162,6 +191,26 @@ impl AgentRuntime for ClaudeCodeRuntime {
         let executable = self.resolve_executable(correlation_id)?;
         Ok(HealthReport {
             detail: format!("{} found", executable.display()),
+            executable: Some(executable),
+        })
+    }
+
+    fn setup(&self) -> Option<RuntimeSetup> {
+        Some(RuntimeSetup {
+            install: InstallMethod::Winget {
+                package_id: WINGET_PACKAGE,
+            },
+            manual_install: "winget install Anthropic.ClaudeCode",
+            docs_url: "https://code.claude.com/docs/en/setup",
+            version_args: &["--version"],
+            probe_environment: &[("DISABLE_AUTOUPDATER", "1")],
+            sign_in: SignInProbe {
+                args: &["auth", "status", "--json"],
+                read: read_sign_in,
+            },
+            sign_in_command: "claude auth login",
+            sign_in_required: true,
+            configured_executable: self.executable.clone(),
         })
     }
 
@@ -304,11 +353,28 @@ fn skill_arguments(skills: &[SkillRef]) -> Vec<String> {
     args
 }
 
-/// The first `claude.exe` in a `PATH` value.
-fn find_in_path(path: &OsStr) -> Option<PathBuf> {
-    env::split_paths(path)
-        .map(|dir| dir.join(EXECUTABLE))
-        .find(|candidate| candidate.is_file())
+/// The first `claude.exe` of the search path, else of the usual install
+/// folders.
+fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
+    find_in_dirs(&locator.search_path(), EXECUTABLE).or_else(|| {
+        KNOWN_LOCATIONS
+            .iter()
+            .filter_map(|(folder, parts)| in_known_folder(locator, *folder, parts))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// `claude auth status --json` exits 0 when signed in and 1 when not; its
+/// JSON says `loggedIn`. Nothing else of it (account, organization) is read.
+fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
+    let logged_in = serde_json::from_str::<Value>(outcome.stdout.trim())
+        .ok()
+        .and_then(|status| status.get("loggedIn").and_then(Value::as_bool));
+    match (outcome.exit_code, logged_in) {
+        (Some(0), Some(true) | None) => SignIn::SignedIn,
+        (Some(0 | 1), Some(false)) | (Some(1), None) => SignIn::SignedOut,
+        _ => SignIn::Unknown,
+    }
 }
 
 fn initialize_request() -> Value {

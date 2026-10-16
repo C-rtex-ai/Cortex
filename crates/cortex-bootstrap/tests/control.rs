@@ -407,6 +407,7 @@ mod real_processes {
         fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
             Ok(HealthReport {
                 detail: "cmd.exe".to_owned(),
+                executable: None,
             })
         }
 
@@ -588,6 +589,7 @@ mod real_processes {
         fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
             Ok(HealthReport {
                 detail: "cmd.exe".to_owned(),
+                executable: None,
             })
         }
 

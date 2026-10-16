@@ -20,6 +20,7 @@ pub mod resource;
 pub mod runtime;
 pub mod secret;
 pub mod session;
+pub mod setup;
 pub mod skill;
 pub mod task;
 pub mod terminal;

@@ -17,9 +17,10 @@ use cortex_domain::resource::ProcessSlots;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::testing::{
-    FakeClock, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry, FakeSkillSource,
-    InMemoryAgentRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
-    InMemoryProjectRepository, InMemorySkillApprovals, RecordingEventBus, SequentialIds,
+    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
+    FakeSkillSource, InMemoryAgentRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
+    InMemoryProjectRepository, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
+    SequentialIds,
 };
 
 use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig};
@@ -107,6 +108,8 @@ pub(crate) struct Fixture {
     /// An existing directory whose path contains spaces.
     pub(crate) root: PathBuf,
     pub(crate) skill_source: Arc<FakeSkillSource>,
+    pub(crate) commands: Arc<FakeCommands>,
+    pub(crate) setup_record: Arc<InMemorySetupRecord>,
 }
 
 impl Fixture {
@@ -245,6 +248,8 @@ impl Fixture {
         let processes = Arc::new(FakeProcessPort::new());
         let objectives = Arc::new(InMemoryObjectiveRepository::new());
         let skill_source = Arc::new(FakeSkillSource::default());
+        let commands = Arc::new(FakeCommands::default());
+        let setup_record = Arc::new(InMemorySetupRecord::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -275,6 +280,8 @@ impl Fixture {
             },
             skill_source: skill_source.clone(),
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
+            commands: commands.clone(),
+            setup_record: setup_record.clone(),
         });
         Self {
             api,
@@ -291,6 +298,8 @@ impl Fixture {
             sessions,
             root,
             skill_source,
+            commands,
+            setup_record,
         }
     }
 }

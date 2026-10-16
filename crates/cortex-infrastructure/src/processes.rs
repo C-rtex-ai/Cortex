@@ -1081,7 +1081,7 @@ fn kill_failed(process: &Shared, correlation_id: &CorrelationId) -> CortexError 
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     //! Job Object of one process tree.
 
     use std::io;
@@ -1110,10 +1110,10 @@ mod job {
     /// How often `wait_empty` looks again; it only runs while a tree ends.
     const EMPTY_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
-    pub(super) struct Job(OwnedHandle);
+    pub(crate) struct Job(OwnedHandle);
 
     impl Job {
-        pub(super) fn new() -> io::Result<Self> {
+        pub(crate) fn new() -> io::Result<Self> {
             // SAFETY: no security attributes and no name are valid arguments;
             // the returned handle is owned here and closed on drop.
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -1141,12 +1141,12 @@ mod job {
         }
 
         /// Puts the suspended `child` in the job.
-        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+        pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
             self.assign_handle(child.as_raw_handle())
         }
 
         /// Puts the suspended process `process`, given by its handle, in the job.
-        pub(super) fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
+        pub(crate) fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
             // SAFETY: both handles are valid for the duration of the call.
             if unsafe { AssignProcessToJobObject(self.raw(), process) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -1155,7 +1155,7 @@ mod job {
         }
 
         /// Ends every process of the job. Ending an empty job succeeds.
-        pub(super) fn terminate(&self, exit_code: u32) -> io::Result<()> {
+        pub(crate) fn terminate(&self, exit_code: u32) -> io::Result<()> {
             // SAFETY: the job handle is valid.
             if unsafe { TerminateJobObject(self.raw(), exit_code) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -1164,7 +1164,7 @@ mod job {
         }
 
         /// Whether the job became empty within `timeout`.
-        pub(super) fn wait_empty(&self, timeout: Duration) -> bool {
+        pub(crate) fn wait_empty(&self, timeout: Duration) -> bool {
             let deadline = Instant::now() + timeout;
             loop {
                 match self.active_processes() {
@@ -1201,13 +1201,13 @@ mod job {
 
     /// No console window for console programs; created suspended so that
     /// `assign` puts the process in its job before it runs.
-    pub(super) fn create_suspended(command: &mut Command) {
+    pub(crate) fn create_suspended(command: &mut Command) {
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
     /// Lets the process created suspended, which `assign` put in its job, run.
     /// It has one thread to resume.
-    pub(super) fn resume(child: &Child) -> io::Result<()> {
+    pub(crate) fn resume(child: &Child) -> io::Result<()> {
         let pid = child.id();
         // SAFETY: plain call; the snapshot handle is owned below.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
@@ -1251,7 +1251,7 @@ mod job {
 }
 
 #[cfg(not(windows))]
-mod job {
+pub(crate) mod job {
     //! Process trees are only controlled on Windows for now (Plan §47).
 
     use std::io;
@@ -1260,36 +1260,36 @@ mod job {
 
     use crate::pty::Handle;
 
-    pub(super) struct Job;
+    pub(crate) struct Job;
 
     impl Job {
-        pub(super) fn new() -> io::Result<Self> {
+        pub(crate) fn new() -> io::Result<Self> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "process trees are only controlled on Windows",
             ))
         }
 
-        pub(super) fn assign(&self, _child: &Child) -> io::Result<()> {
+        pub(crate) fn assign(&self, _child: &Child) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 
-        pub(super) fn assign_handle(&self, _process: Handle) -> io::Result<()> {
+        pub(crate) fn assign_handle(&self, _process: Handle) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 
-        pub(super) fn terminate(&self, _exit_code: u32) -> io::Result<()> {
+        pub(crate) fn terminate(&self, _exit_code: u32) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 
-        pub(super) fn wait_empty(&self, _timeout: Duration) -> bool {
+        pub(crate) fn wait_empty(&self, _timeout: Duration) -> bool {
             unreachable!("no job exists outside Windows")
         }
     }
 
-    pub(super) fn create_suspended(_command: &mut Command) {}
+    pub(crate) fn create_suspended(_command: &mut Command) {}
 
-    pub(super) fn resume(_child: &Child) -> io::Result<()> {
+    pub(crate) fn resume(_child: &Child) -> io::Result<()> {
         unreachable!("no job exists outside Windows")
     }
 }

@@ -807,6 +807,11 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 - Feito: site oficial `apps/docs` gerado de `README.md` e `docs/*.md` ([ADR 0013](../docs/adr/0013-site-de-documentacao.md)), com busca, `docs/reference.md` (comandos, 14 ferramentas MCP e ações da interface, guardada pelo teste `tools::reference_docs`) e `docs/releases.md`. O serviço `docs` está no `vercel.json` (sem publicar), e a landing linka `/docs/` (pendência da S15 resolvida).
 - Falta para fechar: 14.1 e 14.4 numa máquina limpa (instalar, abrir, atualizar e desinstalar só com a documentação), validação que o usuário vai fazer; atualizar os docs quando S9–S13 mudarem o produto (S14 depende de S1–S13).
 
+**Registro de implementação (2026-10-16, instalador 0.2.0 do beta; a sessão continua `[ ]`).** Pedido do usuário fora da ordem do TODO ([ADR 0015](../docs/adr/0015-instalador-beta-e-configuracao-de-agentes.md); decisões confirmadas com o usuário: configuração dos CLIs na primeira execução, versão 0.2.0, migração e deploy no CortexBETA com upload do `.exe` feito pelo usuário, commit em branch sem push).
+- Feito: tela **Runtimes**, aberta sozinha na primeira execução, que verifica Claude Code, Codex e OpenCode (executável, versão, login, por comandos somente leitura) e instala os que faltam com o método oficial de cada um: winget, o instalador da OpenAI e npm. Os três vêm marcados, o que já existe é mantido, nada é instalado por cima de um caminho configurado e o login fica com cada CLI. Também: descoberta pelo `PATH` atual do registro e por pastas conhecidas (o CLI recém-instalado é achado sem reiniciar), `setup.json` e o OpenCode 2 reconhecido e recusado como versão não suportada.
+- Feito: download do beta com versão, tamanho e SHA-256 vindos do servidor (migração `20261016120000_beta_installer_metadata.sql`, `beta_publish_installer`), script `installer-metadata.mjs`, workflow `.github/workflows/windows-installer.yml` e docs atualizados (installation, release, user-guide, README).
+- Falta: a instalação real dos três CLIs numa máquina limpa (os testes usam comandos falsos e `cmd.exe`), além do 14.1/14.4 acima; o primeiro run do workflow de CI (só roda depois do push); assinatura de código (não há certificado).
+
 ## [ ] Sessão 15 — Landing page
 
 **Plan:** §1 · **Depende de:** S14 · **Paralela com:** —

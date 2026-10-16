@@ -105,6 +105,30 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
   });
 
+  it("enables Runtimes right after Processes in SYSTEM and navigates to it, marking it when it is open", async () => {
+    const onNavigate = renderSidebar();
+    const system = screen.getByText("SYSTEM").parentElement!;
+    expect(within(system).getAllByRole("button").map((item) => item.textContent)).toEqual([
+      "Processes",
+      "Runtimes",
+      "Resources",
+      "Events",
+    ]);
+    const runtimes = screen.getByRole("button", { name: "Runtimes" });
+    expect(runtimes).not.toHaveAttribute("aria-disabled");
+    expect(runtimes).not.toHaveAttribute("title");
+    expect(runtimes).not.toHaveAttribute("aria-current");
+    expect(runtimes.querySelector("svg path")).toHaveAttribute("d");
+
+    await userEvent.click(runtimes);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("runtimes");
+
+    cleanup();
+    renderSidebar("runtimes");
+    expect(screen.getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
   describe("pending authorizations badge", () => {
     it("shows nothing while no request is pending", () => {
       renderSidebar();

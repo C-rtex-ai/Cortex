@@ -73,6 +73,11 @@ fn main() -> ExitCode {
                 commands::revoke_mcp_client,
                 commands::list_skills,
                 commands::set_skill_enabled,
+                commands::runtime_setup,
+                commands::check_runtime_setup,
+                commands::install_runtimes,
+                commands::cancel_runtime_install,
+                commands::finish_runtime_setup,
             ])
             .setup(|app| {
                 app.state::<CoreState>()

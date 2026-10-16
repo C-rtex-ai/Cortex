@@ -1,6 +1,6 @@
 # Cortex
 
-Cortex is a Windows desktop application that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Version 0.1.0, distributed as an unsigned per-user Windows installer (`Cortex_0.1.0_x64-setup.exe`) or built from source.
+Cortex is a Windows desktop application that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Version 0.2.0, distributed as an unsigned per-user Windows installer (`Cortex_0.2.0_x64-setup.exe`) or built from source.
 
 ## What problem it solves
 
@@ -12,6 +12,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 - Three runtime adapters: Claude Code (structured or terminal mode), Codex (structured, read-only sandbox) and OpenCode (structured, over ACP). The window creates only Claude Code agents; Codex and OpenCode agents are created through the MCP `create_agent` tool.
 - Orchestrator panel and Tasks screen: one instruction becomes one Objective with one Task, taken by an eligible READY structured Agent of the project. Retries, waiting reasons and Cancel are supported.
 - MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 14 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
+- Runtimes screen, opened on first start: shows for each CLI whether it is found, its version and whether it is signed in, and installs the missing ones you select with their official installers (winget for Claude Code, OpenAI's installer for Codex, npm for OpenCode). Existing installs are kept; signing in stays with each CLI. A CLI installed while Cortex runs is found without a restart.
 - Processes screen, structured JSON logs with rotation, and a configuration file read at startup.
 
 ## Limitations
@@ -26,7 +27,7 @@ The full list is in the [user guide](docs/user-guide.md).
 
 ## Platform and prerequisites
 
-- Windows with the Microsoft Edge WebView2 runtime. No minimum Windows version is declared in the repository.
+- Windows x64 with the Microsoft Edge WebView2 runtime (the installer adds it when missing). Developed and tested on Windows 11; Windows 10 version 1809 or later is expected to work but is untested.
 - To build from source: Rust 1.89 or newer (the development machine uses `x86_64-pc-windows-msvc`) with the Tauri 2 Windows prerequisites, and Node.js with npm (20.19+ or 22.12+ to build the UI; the UI tests need a newer Node, see [docs/installation.md](docs/installation.md)).
 - At least one agent CLI installed and logged in as the Windows user that runs Cortex. None is needed to start Cortex.
 
@@ -51,7 +52,7 @@ Details, lifecycle and the layering rules (checked by `crates/cortex-bootstrap/t
 
 ## Install
 
-Run `Cortex_0.1.0_x64-setup.exe` (per-user, no administrator rights; build it with `npm run installer`, see [docs/release.md](docs/release.md)), or run from source with `Start.bat` (below). Prerequisites, the installer, configuration, data locations, troubleshooting and uninstall are in [docs/installation.md](docs/installation.md).
+Run `Cortex_0.2.0_x64-setup.exe` (per-user, no administrator rights; build it with `npm run installer`, see [docs/release.md](docs/release.md)), or run from source with `Start.bat` (below). Prerequisites, the installer, configuration, data locations, troubleshooting and uninstall are in [docs/installation.md](docs/installation.md).
 
 ## Development setup and commands
 
@@ -98,7 +99,7 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 - [docs/development.md](docs/development.md): architecture, lifecycle, build and test
 - [docs/reference.md](docs/reference.md): command reference, the 14 MCP tools with parameters and results, and the actions of the window
 - [docs/release.md](docs/release.md): versioning, building the installer, signing and validation
-- [docs/releases.md](docs/releases.md): the releases built so far (0.1.0), with size and SHA-256
+- [docs/releases.md](docs/releases.md): the releases built so far (0.1.0, 0.2.0), with size and SHA-256
 - [docs/adr/](docs/adr/): design record, ADR 0001 to 0013 (Portuguese)
 - [Planning/Plan.md](Planning/Plan.md) and [Planning/TODO.md](Planning/TODO.md): architecture and roadmap
 

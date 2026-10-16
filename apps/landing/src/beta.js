@@ -12,6 +12,15 @@ const RESEND_COOLDOWN_MS = 60_000;
 const NAME_MAX = 80;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CODE_RE = /^\d{6}$/;
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const FILE_NAME_RE = /^[A-Za-z0-9._-]+\.exe$/;
+const MIB = 1024 * 1024;
+const COPIED_MS = 2000;
+// Same origin as this page: the documentation site is served under /docs/.
+const INSTALL_DOCS = "/docs/installation.html#install-with-the-windows-installer";
+const REQUIREMENTS = "Tested on Windows 11. Windows 10 version 1809 or later, 64-bit, is the stated minimum but untested.";
+const BYTES = new Intl.NumberFormat("en-US");
 
 const MSG = {
   network: "Could not reach the server. Check your connection and try again.",
@@ -34,7 +43,12 @@ const MSG = {
   accessCheckFailed: "Could not check your saved access. Reload the page to try again.",
   notPublished: "The installer is not published yet. Your access stays saved in this browser.",
   notPublishedUnsaved: "The installer is not published yet. Your browser did not save your access, so it lasts only until you leave this page.",
+  notSaved: "Your browser did not save your access, so it lasts only until you leave this page.",
   badLink: "The download link was not valid. Try again in a moment.",
+  installerLoading: "Loading installer details…",
+  installerCheckFailed: "Could not load the installer details. Try again in a moment.",
+  copied: "SHA-256 copied.",
+  copyFailed: "Could not copy automatically. The SHA-256 is selected; press Ctrl+C to copy it.",
 };
 
 let instances = 0;
@@ -113,6 +127,19 @@ function longWaitText(seconds) {
   return `${hours} hour${hours === 1 ? "" : "s"}`;
 }
 
+// The installer description from the API, or null. Only these fields are read, and each must have the expected form.
+function readInstaller(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { version, file_name: fileName, size_bytes: size, sha256 } = value;
+  if (typeof version !== "string" || !VERSION_RE.test(version)) return null;
+  if (typeof fileName !== "string" || fileName.length > 200 || !FILE_NAME_RE.test(fileName)) return null;
+  if (!Number.isSafeInteger(size) || size < 1) return null;
+  if (typeof sha256 !== "string" || !SHA256_RE.test(sha256)) return null;
+  return { version, fileName, size, sha256 };
+}
+
+const mib = (bytes) => `${(bytes / MIB).toFixed(1)} MiB`;
+
 function waitText(seconds) {
   const n = Math.ceil(Number(seconds));
   if (!(n > 0)) return "a moment";
@@ -184,6 +211,11 @@ export function createBeta(opts = {}) {
   const later = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const stopLater = opts.clearTimeout ?? ((id) => globalThis.clearTimeout(id));
   const navigate = opts.navigate ?? ((url) => window.location.assign(url));
+  // Read when the panel is drawn: missing in insecure contexts and some browsers, where no copy button is offered.
+  const clipboard = () => {
+    const c = opts.clipboard !== undefined ? opts.clipboard : root.ownerDocument.defaultView?.navigator?.clipboard;
+    return typeof c?.writeText === "function" ? c : null;
+  };
   const doc = root.ownerDocument;
   const uid = `beta${++instances}`;
 
@@ -196,7 +228,9 @@ export function createBeta(opts = {}) {
     statusState: "loading", // loading | ok | error
     lastAvailable: null,
     token: null,
-    access: null, // { participant, capacity, installerAvailable, alreadyRegistered, restored, saved }
+    // { participant, capacity, alreadyRegistered, restored, saved, installerAvailable, installer, installerState }
+    // installer: { version, fileName, size, sha256 } or null; installerState: loading | ok | error
+    access: null,
     busy: false,
     expiryState: null,
   };
@@ -204,6 +238,7 @@ export function createBeta(opts = {}) {
   let ticker = null;
   let poller = null;
   let statusPending = null;
+  let installerPending = null;
   let destroyed = false;
 
   const notice = h("p", { class: "beta-notice", role: "status", "aria-live": "polite" });
@@ -511,18 +546,16 @@ export function createBeta(opts = {}) {
     const lead = a.alreadyRegistered
       ? h("p", {}, "This address already held a place, so access is restored in this browser. You hold place ", place, ".")
       : h("p", {}, a.restored ? "This browser has access to place " : "Your email is confirmed. You hold place ", place, ".");
-    ui.download = h("button", { type: "button", class: "btn btn-primary", onclick: download, disabled: !a.installerAvailable }, "Download Cortex for Windows");
-    const note = a.installerAvailable
-      ? a.saved
-        ? "Windows installer for v0.1.0. It is unsigned."
-        : "Windows installer for v0.1.0. It is unsigned. Your browser did not save your access, so it lasts only until you leave this page."
-      : a.saved
-        ? MSG.notPublished
-        : MSG.notPublishedUnsaved;
+    const noteId = `${uid}-install-note`;
+    ui.download = h("button", { type: "button", class: "btn btn-primary", onclick: download, "aria-describedby": noteId }, "Download for Windows");
+    ui.installNote = h("p", { class: "beta-muted", id: noteId });
+    ui.installerStatus = h("p", { class: "beta-muted" });
+    ui.facts = h("dl", { class: "beta-facts" });
+    ui.hashCommand = h("code", { class: "mono beta-command" });
     const who = p.name || p.email
       ? h("p", { class: "beta-muted" }, "Registered as ", h("span", { class: "beta-email" }, [p.name, p.email ? `(${p.email})` : ""].filter(Boolean).join(" ")), ".")
       : null;
-    return h(
+    const view = h(
       "div",
       { class: "beta-form" },
       buildTitle(restored ? "Access restored" : "Email confirmed"),
@@ -530,8 +563,108 @@ export function createBeta(opts = {}) {
       who,
       buildErrorSlot(),
       h("div", { class: "beta-actions" }, ui.download),
-      h("p", { class: "beta-muted", id: `${uid}-install-note` }, note),
+      ui.installNote,
+      h(
+        "div",
+        { class: "beta-installer", role: "group", "aria-label": "Windows installer" },
+        ui.installerStatus,
+        ui.facts,
+      ),
+      h(
+        "p",
+        {},
+        "The installer is unsigned, so Windows SmartScreen may stop it. Compare its SHA-256 first, in PowerShell: ",
+        ui.hashCommand,
+        ". If it matches, choose More info, then Run anyway.",
+      ),
+      h(
+        "p",
+        {},
+        "On first start, Cortex offers to install Claude Code, Codex and OpenCode. All three are optional integrations. Installing one does not give you an account, a subscription or API credits; each signs in with its own login.",
+      ),
+      h("p", {}, h("a", { href: INSTALL_DOCS, class: "beta-doc-link" }, "Installation and troubleshooting")),
     );
+    renderInstaller();
+    return view;
+  }
+
+  // Fills the installer part of the success view from state.access, in place, so focus and the button stay put.
+  function renderInstaller() {
+    const a = state.access;
+    if (!a || !ui.facts) return;
+    const installer = a.installerState === "ok" ? a.installer : null;
+    const failed = a.installerState === "error";
+    // When the details could not be loaded, the download stays possible if verification reported an installer.
+    const canDownload = installer != null || (failed && a.installerAvailable);
+    if (!ui.download.hasAttribute("aria-busy")) ui.download.disabled = !canDownload;
+
+    const note = a.installerState === "ok" && !installer
+      ? a.saved ? MSG.notPublished : MSG.notPublishedUnsaved
+      : a.saved ? "" : MSG.notSaved;
+    ui.installNote.textContent = note;
+    ui.installNote.hidden = !note;
+
+    if (a.installerState === "loading") {
+      ui.installerStatus.replaceChildren(MSG.installerLoading);
+      ui.installerStatus.setAttribute("aria-busy", "true");
+      ui.installerStatus.hidden = false;
+    } else if (failed) {
+      ui.installerStatus.replaceChildren(linkButton("Load the installer details again", retryInstaller));
+      ui.installerStatus.removeAttribute("aria-busy");
+      ui.installerStatus.hidden = false;
+    } else {
+      ui.installerStatus.replaceChildren();
+      ui.installerStatus.removeAttribute("aria-busy");
+      ui.installerStatus.hidden = true;
+    }
+
+    const row = (label, ...value) => [h("dt", {}, label), h("dd", {}, ...value)];
+    const rows = [];
+    if (installer) rows.push(row("Version", h("span", { class: "mono" }, installer.version)));
+    rows.push(row("Architecture", "x64"));
+    rows.push(row("Requirements", REQUIREMENTS, " The setup installs the WebView2 runtime if it is missing, which needs an internet connection."));
+    if (installer) {
+      const bytes = `${BYTES.format(installer.size)} bytes`;
+      rows.push(row("Size", h("span", { title: bytes }, mib(installer.size)), h("span", { class: "sr-only" }, ` (${bytes})`)));
+      const hash = h("code", { class: "mono beta-hash" }, installer.sha256);
+      rows.push(row("SHA-256", h("span", { class: "beta-hash-row" }, hash, copyButton(installer.sha256, hash))));
+    }
+    ui.facts.replaceChildren(...rows.flat());
+    ui.hashCommand.textContent = `Get-FileHash .\\${installer ? installer.fileName : "<file>"} -Algorithm SHA256`;
+  }
+
+  function copyButton(sha256, hashEl) {
+    const clip = clipboard();
+    if (!clip) return null; // no Clipboard API: the hash stays selectable (one click selects all of it)
+    const label = h("span", {}, "Copy");
+    const button = h("button", { type: "button", class: "btn btn-sm beta-copy" }, label, h("span", { class: "sr-only" }, " SHA-256"));
+    button.addEventListener("click", async () => {
+      try {
+        await clip.writeText(sha256);
+        label.textContent = "Copied";
+        setNotice(MSG.copied);
+        later(() => {
+          label.textContent = "Copy";
+        }, COPIED_MS);
+      } catch {
+        selectText(hashEl);
+        setNotice(MSG.copyFailed);
+      }
+    });
+    return button;
+  }
+
+  function selectText(el) {
+    try {
+      const selection = doc.defaultView?.getSelection?.();
+      if (!selection || typeof doc.createRange !== "function") return;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch {
+      // selection unavailable: the hash is still on screen to copy by hand
+    }
   }
 
   // ---- availability ----
@@ -730,12 +863,50 @@ export function createBeta(opts = {}) {
       participant: data.participant,
       capacity: data.capacity,
       installerAvailable: data.installer_available === true,
+      installer: null,
+      installerState: "loading",
       alreadyRegistered: data.already_registered === true,
       restored: false,
       saved,
     };
     show("success");
     refreshStatus();
+    loadInstaller();
+  }
+
+  // The installer's version, size and SHA-256 come with /access (verify does not carry them).
+  function loadInstaller() {
+    const a = state.access;
+    if (installerPending || !a || state.token == null) return installerPending;
+    const token = state.token;
+    a.installerState = "loading";
+    renderInstaller();
+    installerPending = (async () => {
+      const res = await request("POST", "/access", { token });
+      installerPending = null;
+      if (destroyed || state.access !== a) return;
+      if (res.ok) {
+        a.installer = readInstaller(res.data.installer);
+        a.installerAvailable = res.data.installer_available === true;
+        a.installerState = "ok";
+        renderInstaller();
+      } else if (isUnauthorized(res)) {
+        forgetToken();
+        goRestore({ notice: MSG.accessLost });
+      } else {
+        a.installerState = "error";
+        renderInstaller();
+        setError(MSG.installerCheckFailed);
+      }
+    })();
+    return installerPending;
+  }
+
+  function retryInstaller() {
+    if (state.busy) return;
+    setError("");
+    loadInstaller();
+    ui.title?.focus(); // the retry link is replaced by the loading line
   }
 
   async function submitResend() {
@@ -783,6 +954,13 @@ export function createBeta(opts = {}) {
       setError("");
       const res = await request("POST", "/download", { token: state.token });
       if (res.ok) {
+        // The answer describes the file being signed; it replaces details that were missing or are now outdated.
+        const installer = readInstaller(res.data.installer);
+        if (installer && state.access) {
+          state.access.installer = installer;
+          state.access.installerState = "ok";
+          renderInstaller();
+        }
         const url = res.data.url;
         if (typeof url === "string" && url.startsWith("https://")) {
           setNotice("The download is starting.");
@@ -795,11 +973,15 @@ export function createBeta(opts = {}) {
         goRestore({ notice: MSG.accessLost });
       } else if (res.data?.error === "installer_not_available") {
         state.access.installerAvailable = false;
+        state.access.installer = null;
+        state.access.installerState = "ok";
         show("success", { notice: state.access.saved ? MSG.notPublished : MSG.notPublishedUnsaved });
       } else {
         reportError(res, "download");
       }
     });
+    // busy() re-enables the button; whether it may be enabled depends on what is known about the installer now.
+    if (state.view === "success") renderInstaller();
   }
 
   // ---- countdowns ----
@@ -867,6 +1049,8 @@ export function createBeta(opts = {}) {
           participant: res.data.participant,
           capacity: res.data.capacity,
           installerAvailable: res.data.installer_available === true,
+          installer: readInstaller(res.data.installer),
+          installerState: "ok",
           alreadyRegistered: false,
           restored: true,
           saved: true,

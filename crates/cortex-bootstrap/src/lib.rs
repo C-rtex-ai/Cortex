@@ -20,18 +20,22 @@ use cortex_domain::ports::{
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::session::SessionRegistry;
+use cortex_domain::setup::ExecutableLocator;
 use cortex_infrastructure::clock::SystemClock;
+use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::CortexDirs;
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::LocalFilesystem;
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
+use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::processes::LocalProcesses;
 use cortex_infrastructure::repositories::{
-    FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSkillApprovals,
+    FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
+    FileSkillApprovals,
 };
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
@@ -58,6 +62,9 @@ pub struct BootOptions {
 pub struct RuntimeContext<'a> {
     pub processes: Arc<dyn ProcessPort>,
     pub config: &'a CortexConfig,
+    /// Finds the CLIs in the `PATH` the user has now, not only the one Cortex
+    /// started with (ADR 0015).
+    pub locator: Arc<dyn ExecutableLocator>,
 }
 
 /// Starts the Core with the production runtimes: Claude Code (ADR 0003),
@@ -77,19 +84,23 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
             .map(Path::to_path_buf)
     };
     let processes = || Arc::clone(&context.processes);
+    let locator = || Arc::clone(&context.locator);
     vec![
-        Arc::new(ClaudeCodeRuntime::new(
-            processes(),
-            executable(cortex_runtime_claude_code::RUNTIME_ID),
-        )),
-        Arc::new(CodexRuntime::new(
-            processes(),
-            executable(cortex_runtime_codex::RUNTIME_ID),
-        )),
-        Arc::new(OpenCodeRuntime::new(
-            processes(),
-            executable(cortex_runtime_opencode::RUNTIME_ID),
-        )),
+        Arc::new(
+            ClaudeCodeRuntime::new(
+                processes(),
+                executable(cortex_runtime_claude_code::RUNTIME_ID),
+            )
+            .with_locator(locator()),
+        ),
+        Arc::new(
+            CodexRuntime::new(processes(), executable(cortex_runtime_codex::RUNTIME_ID))
+                .with_locator(locator()),
+        ),
+        Arc::new(
+            OpenCodeRuntime::new(processes(), executable(cortex_runtime_opencode::RUNTIME_ID))
+                .with_locator(locator()),
+        ),
     ]
 }
 
@@ -181,9 +192,11 @@ pub fn start_with(
         log.clone(),
         storage.clone(),
     ));
+    let locator: Arc<dyn ExecutableLocator> = Arc::new(SystemLocator);
     let adapters = runtimes(&RuntimeContext {
         processes: Arc::clone(&processes),
         config: &loaded.config,
+        locator: Arc::clone(&locator),
     })
     .into_iter()
     .filter(|runtime| {
@@ -216,6 +229,8 @@ pub fn start_with(
         },
         skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
+        commands: Arc::new(SystemCommands::new(locator)),
+        setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
         projects: Arc::new(FileProjectRepository::new(storage)),
         agents,
         sessions,

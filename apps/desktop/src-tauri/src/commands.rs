@@ -15,8 +15,8 @@ use tauri::State;
 
 use crate::dto::{
     AgentDto, ConnectedClientDto, CoreStatusDto, ErrorDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, SkillsDto, TaskDto,
-    TerminalInfoDto, TerminalSliceDto,
+    PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto, SkillsDto,
+    TaskDto, TerminalInfoDto, TerminalSliceDto,
 };
 use crate::state::CoreState;
 
@@ -474,6 +474,49 @@ pub async fn set_skill_enabled(
         .await
 }
 
+/// The Runtimes screen (ADR 0015): each runtime's CLI (found, version,
+/// signed in), its install offer and the install job, and whether to offer
+/// the first-run setup. A runtime never checked is checked in the
+/// background; poll to see the result.
+#[tauri::command]
+pub async fn runtime_setup(state: State<'_, CoreState>) -> Result<RuntimeSetupDto, ErrorDto> {
+    state
+        .call(|api| api.runtime_setup().map(|view| RuntimeSetupDto::from(&view)))
+        .await
+}
+
+/// Checks every runtime's CLI again, in the background.
+#[tauri::command]
+pub async fn check_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.call(CortexApi::check_runtime_setup).await
+}
+
+/// Starts installing the CLIs of `runtime_ids` with their official
+/// installers; an installed CLI is kept as it is. `setup.busy` while an
+/// install runs, `setup.unknown_runtime` for an id Cortex cannot install,
+/// `setup.nothing_selected` for none.
+#[tauri::command]
+pub async fn install_runtimes(
+    state: State<'_, CoreState>,
+    runtime_ids: Vec<String>,
+) -> Result<(), ErrorDto> {
+    state
+        .call(move |api| api.install_runtimes(&runtime_ids))
+        .await
+}
+
+/// Cancels the running install: its installer's process tree ends.
+#[tauri::command]
+pub async fn cancel_runtime_install(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.call(CortexApi::cancel_runtime_install).await
+}
+
+/// The user went through the first-run setup; it is not offered on its own again.
+#[tauri::command]
+pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.call(CortexApi::finish_runtime_setup).await
+}
+
 /// The commands that take an Agent id and answer with its new snapshot.
 async fn agent_call(
     state: &CoreState,
@@ -637,6 +680,123 @@ mod tests {
             ]
         );
         assert!(block_on(list_projects(harness.state())).unwrap().is_empty());
+    }
+
+    /// A Harness whose three runtimes are set to paths that do not exist: no
+    /// test asks a real CLI anything, and setup never installs over a
+    /// configured path.
+    fn without_any_cli() -> Harness {
+        Harness::start_with_config(|root| {
+            let missing = |name: &str| root.join("No Such Dir").join(name);
+            Some(json!({
+                "schema_version": 1,
+                "runtimes": {
+                    "claude-code": {"executable": missing("claude.exe")},
+                    "codex": {"executable": missing("codex.exe")},
+                    "opencode": {"executable": missing("opencode.exe")}
+                }
+            }))
+        })
+    }
+
+    #[test]
+    fn runtime_setup_lists_each_cli_with_its_official_install_and_the_first_run() {
+        let harness = without_any_cli();
+
+        let first = block_on(runtime_setup(harness.state())).unwrap();
+        assert!(first.first_run);
+        assert!(!first.installing);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let setup = loop {
+            let setup = block_on(runtime_setup(harness.state())).unwrap();
+            if setup
+                .runtimes
+                .iter()
+                .all(|item| !item.checking && item.status != "checking")
+            {
+                break setup;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the checks did not end"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+
+        let json = serde_json::to_value(&setup).unwrap();
+        let rows: Vec<_> = json["runtimes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["runtime_id"].as_str().unwrap(),
+                    item["status"].as_str().unwrap(),
+                    item["install"]["method"].as_str().unwrap(),
+                    item["sign_in_command"].as_str().unwrap(),
+                    item["can_install"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "claude-code",
+                    "not_installed",
+                    "winget",
+                    "claude auth login",
+                    false
+                ),
+                (
+                    "codex",
+                    "not_installed",
+                    "vendor_installer",
+                    "codex login",
+                    false
+                ),
+                (
+                    "opencode",
+                    "not_installed",
+                    "npm",
+                    "opencode auth login",
+                    false
+                ),
+            ]
+        );
+        assert_eq!(
+            json["runtimes"][0]["install"]["source"],
+            "winget package Anthropic.ClaudeCode"
+        );
+        assert!(
+            json["runtimes"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not exist")
+        );
+        assert_eq!(json["runtimes"][2]["sign_in_required"], false);
+        assert!(json["runtimes"][0]["task"].is_null());
+
+        block_on(finish_runtime_setup(harness.state())).unwrap();
+        assert!(!block_on(runtime_setup(harness.state())).unwrap().first_run);
+        assert!(harness.data_dir().join("setup.json").is_file());
+    }
+
+    #[test]
+    fn install_runtimes_refuses_what_it_cannot_install_and_cancel_is_harmless() {
+        let harness = without_any_cli();
+
+        for (ids, code) in [
+            (vec!["gemini".to_owned()], "setup.unknown_runtime"),
+            (Vec::new(), "setup.nothing_selected"),
+        ] {
+            let error = block_on(install_runtimes(harness.state(), ids)).unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.category, ErrorCategoryDto::User);
+        }
+        block_on(cancel_runtime_install(harness.state())).unwrap();
+        block_on(check_runtime_setup(harness.state())).unwrap();
+        assert!(!block_on(runtime_setup(harness.state())).unwrap().installing);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::error::Error as _;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::event::event_types;
@@ -14,9 +15,10 @@ use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
     ObjectiveRepository, ProcessPort, ProjectRepository, RuntimeRegistryPort, SecretPort,
-    SkillApprovalRepository, SkillSourcePort,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use cortex_domain::session::SessionRegistry;
+use cortex_domain::setup::CommandPort;
 use serde_json::{Value, json};
 
 use crate::credentials::{LogThrottle, SessionCredentials};
@@ -24,6 +26,7 @@ use crate::events::AgentEventFeed;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
+use crate::setup::RuntimeSetupBoard;
 
 mod agent;
 mod context;
@@ -37,6 +40,7 @@ mod project;
 mod recovery;
 mod runtime;
 mod runtimes;
+mod setup;
 mod skills;
 mod terminal;
 
@@ -77,12 +81,17 @@ pub use orchestration::{
 };
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
+pub use setup::{
+    InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
+};
 pub use skills::{AgentSkills, SkillDecision, SkillView, SkillsView};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
 /// Source of the `core.*` events published by the lifecycle.
 const CORE_SOURCE: &str = "Core";
+/// How long the shutdown waits for a cancelled install job to end.
+const SETUP_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Whether a use case changes persisted state; only those wait for `READY`.
 #[derive(Clone, Copy)]
@@ -121,6 +130,11 @@ pub struct ApiDependencies {
     pub skill_source: Arc<dyn SkillSourcePort>,
     /// The user's decisions about skills.
     pub skill_approvals: Arc<dyn SkillApprovalRepository>,
+    /// Runs the version, sign-in and install commands of runtime setup
+    /// (ADR 0015).
+    pub commands: Arc<dyn CommandPort>,
+    /// Whether the first-run setup was finished.
+    pub setup_record: Arc<dyn SetupRecordRepository>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -161,6 +175,9 @@ pub struct CortexApi {
     _task_facts: Subscription,
     skill_source: Arc<dyn SkillSourcePort>,
     skill_approvals: Arc<dyn SkillApprovalRepository>,
+    /// Owner of the runtime setup checks and install job (ADR 0015).
+    runtime_setup: Arc<RuntimeSetupBoard>,
+    setup_record: Arc<dyn SetupRecordRepository>,
 }
 
 impl CortexApi {
@@ -195,6 +212,13 @@ impl CortexApi {
             .events
             .subscribe(Arc::new(TaskFacts(Arc::clone(&orchestration))));
         let dispatcher = Dispatcher::start(orchestration);
+        let runtime_setup = Arc::new(RuntimeSetupBoard::new(
+            deps.commands,
+            Arc::clone(&deps.runtimes),
+            deps.clock.clone(),
+            deps.ids.clone(),
+            deps.log.clone(),
+        ));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -228,6 +252,8 @@ impl CortexApi {
             _task_facts: task_facts,
             skill_source: deps.skill_source,
             skill_approvals: deps.skill_approvals,
+            runtime_setup,
+            setup_record: deps.setup_record,
         }
     }
 
@@ -281,7 +307,11 @@ impl CortexApi {
         drop(admission);
         match next {
             CorePhase::Ready => self.dispatcher.resume(),
-            CorePhase::Draining => self.dispatcher.pause(),
+            CorePhase::Draining => {
+                self.dispatcher.pause();
+                // An installer must not outlive the Core.
+                self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
+            }
             CorePhase::Starting | CorePhase::Stopped => {}
         }
         let announced = match next {

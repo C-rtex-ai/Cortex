@@ -28,6 +28,8 @@ export interface Deps {
 
 const MAX_BODY_BYTES = 4096;
 const DOWNLOAD_TTL_SECONDS = 120;
+/** file_size_limit of the private bucket beta-installers. */
+const MAX_INSTALLER_BYTES = 209_715_200;
 
 const ERROR_STATUS: Record<string, number> = {
   invalid_request: 400,
@@ -67,6 +69,23 @@ const pick = (source: Json, keys: readonly string[]): Json => {
   for (const key of keys) if (key in source) out[key] = source[key];
   return out;
 };
+
+/**
+ * The public description of the published installer, picked through an explicit allow-list: exactly version,
+ * file_name, size_bytes, sha256 and published_at, each of the expected form. Anything else (other keys, other types,
+ * a partial object) gives null, so the browser never sees a half-described installer or a field it was not meant to.
+ */
+export function installerInfo(value: unknown): Json | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const { version, file_name, size_bytes, sha256, published_at } = value as Json;
+  if (typeof version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) return null;
+  if (typeof file_name !== "string" || file_name.length > 200 || !/^[A-Za-z0-9._-]+\.exe$/.test(file_name)) return null;
+  if (typeof size_bytes !== "number" || !Number.isSafeInteger(size_bytes)) return null;
+  if (size_bytes < 1 || size_bytes > MAX_INSTALLER_BYTES) return null;
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+  if (typeof published_at !== "string" || !Number.isFinite(Date.parse(published_at))) return null;
+  return { version, file_name, size_bytes, sha256, published_at };
+}
 
 /**
  * Rate-limit key for a client address: IPv4 as is, IPv6 reduced to its /64 (one subscriber usually owns a whole /64,
@@ -277,12 +296,21 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           if (token === null) return failure("invalid_request", origin);
           const result = await deps.rpc("beta_access", { p_program: program, p_token: token, p_ip: ip });
           if (result.ok !== true) return fromRpcError(action, result, origin);
+          // Only an installer published with its metadata is offered; installer_bucket and installer_object are
+          // used here to sign and never forwarded.
+          const installer = installerInfo(result.installer);
+          const available = result.installer_available === true && installer !== null;
+          if (result.installer_available === true && installer === null) log("beta_installer_metadata_missing", { action });
           if (action === "access") {
-            return respond(200, pick(result, ["ok", "capacity", "access_expires_at", "participant", "installer_available"]), origin);
+            return respond(200, {
+              ...pick(result, ["ok", "capacity", "access_expires_at", "participant"]),
+              installer_available: available,
+              installer,
+            }, origin);
           }
           const bucket = result.installer_bucket;
           const object = result.installer_object;
-          if (result.installer_available !== true || typeof bucket !== "string" || typeof object !== "string") {
+          if (!available || typeof bucket !== "string" || typeof object !== "string") {
             return failure("installer_not_available", origin);
           }
           const url = await deps.signer(bucket, object, DOWNLOAD_TTL_SECONDS);
@@ -290,7 +318,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             log("beta_sign_failed", { action });
             return failure("installer_not_available", origin);
           }
-          return respond(200, { ok: true, url, expires_in: DOWNLOAD_TTL_SECONDS }, origin);
+          return respond(200, { ok: true, url, expires_in: DOWNLOAD_TTL_SECONDS, installer }, origin);
         }
       }
       return failure("not_found", origin);

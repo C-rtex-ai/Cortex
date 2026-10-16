@@ -364,3 +364,78 @@ export interface SkillsDto {
   conflicts: SkillConflictDto[];
   effective: AgentSkillsDto | null;
 }
+
+/**
+ * What the check of a CLI found. `ready`: installed, answering and signed in. `sign_in_required`: installed, not signed
+ * in. `limited`: OpenCode with no provider signed in, only its free models work. `installed`: installed and answering,
+ * sign-in state unknown (never shown as ready). `unavailable`: found but not usable (`message`/`remediation` say why).
+ */
+export type RuntimeSetupStatus =
+  | "checking"
+  | "not_installed"
+  | "installed"
+  | "sign_in_required"
+  | "limited"
+  | "ready"
+  | "unavailable";
+
+/** The official installer Cortex runs for a CLI; `source` is already written for display, e.g. "winget package Anthropic.ClaudeCode". */
+export interface RuntimeInstallDto {
+  method: "winget" | "npm" | "vendor_installer";
+  source: string;
+  /** What the user can run to install it themselves. */
+  manual_command: string;
+  docs_url: string;
+}
+
+export type RuntimeInstallTaskState =
+  | "queued"
+  | "checking"
+  | "installing"
+  | "verifying"
+  | "installed"
+  | "already_installed"
+  | "failed"
+  | "cancelled";
+
+/** The part of an install job for one CLI; `ended_at` is set once it reached its result. */
+export interface RuntimeInstallTaskDto {
+  state: RuntimeInstallTaskState;
+  message: string | null;
+  remediation: string | null;
+  /** RFC 3339 */
+  started_at: string;
+  /** RFC 3339 */
+  ended_at: string | null;
+}
+
+export interface RuntimeSetupItemDto {
+  runtime_id: string;
+  display_name: string;
+  status: RuntimeSetupStatus;
+  /** A re-check is running; `status` is the previous one. */
+  checking: boolean;
+  /** RFC 3339 */
+  checked_at: string | null;
+  executable: string | null;
+  version: string | null;
+  /** What the check found, or what is still to do. */
+  message: string | null;
+  remediation: string | null;
+  install: RuntimeInstallDto | null;
+  /** Cortex may install it now: not found, not configured elsewhere, and no job running. */
+  can_install: boolean;
+  /** e.g. "claude auth login" */
+  sign_in_command: string | null;
+  sign_in_required: boolean;
+  task: RuntimeInstallTaskDto | null;
+}
+
+/** What `runtime_setup` answers (ADR 0015): the Runtimes screen. A CLI never checked is checked in the background. */
+export interface RuntimeSetupDto {
+  /** The first-run setup was neither done nor skipped yet. */
+  first_run: boolean;
+  /** An install job runs. */
+  installing: boolean;
+  runtimes: RuntimeSetupItemDto[];
+}

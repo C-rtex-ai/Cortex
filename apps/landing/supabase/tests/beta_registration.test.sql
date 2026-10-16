@@ -1,6 +1,8 @@
--- Database tests for the beta registration functions (migration 20261014220000_beta_registration.sql).
--- Run the whole file as one statement (Supabase SQL editor or the MCP execute_sql tool). It works on a scratch
--- program and always ends by raising an exception, so everything it wrote is rolled back:
+-- Database tests for the beta registration functions (migration 20261014220000_beta_registration.sql and the
+-- migrations after it, up to 20261016120000_beta_installer_metadata.sql).
+-- Run the whole file as one statement (Supabase SQL editor or the MCP execute_sql tool). It works on scratch
+-- programs (and a scratch storage bucket) and always ends by raising an exception, so everything it wrote is rolled
+-- back:
 --   success -> ERROR: BETA_SQL_TESTS_PASSED checks=<n>
 --   failure -> ERROR: <the failed check>
 -- now() is constant inside one transaction, so expiry is simulated by moving timestamps back.
@@ -8,6 +10,11 @@ do $$
 declare
   P constant text := 'selftest-sql';
   P2 constant text := 'selftest-sql2';
+  P3 constant text := 'selftest-sql3';
+  B constant text := 'selftest-sql-installers';
+  O constant text := 'windows/x64/0.2.0/Cortex_0.2.0_x64-setup.exe';
+  v_token3 text;
+  v_sha text;
   r jsonb;
   r2 jsonb;
   s jsonb;
@@ -114,6 +121,8 @@ begin
   assert v_token2 <> v_token, 'token rotated'; n := n + 1;
   r := public.beta_access(P, v_token2, 'ip-b');
   assert r->>'ok' = 'true', 'new token works'; n := n + 1;
+  assert r ? 'installer' and jsonb_typeof(r->'installer') = 'null' and r->>'installer_available' = 'false',
+    format('access before any installer is published: %s', r); n := n + 1;
 
   -- Restore answers the same for members and strangers; only members get a code.
   r2 := public.beta_restore(P, 'nobody@example.invalid', 'ip-c');
@@ -381,6 +390,131 @@ begin
   assert not exists (select 1 from beta.rate_limits where bucket in ('register:all', 'verify:all')), 'old global buckets';
   assert exists (select 1 from beta.rate_limits where bucket = 'send:all'), 'send:all counts real sends'; n := n + 1;
 
+  -- Installer metadata (migration 20261016120000), on a third scratch program with its own scratch bucket and a
+  -- verified participant inserted directly (the registration flow is covered above).
+  insert into storage.buckets (id, name, public, file_size_limit) values (B, B, false, 209715200);
+  insert into beta.programs (id, capacity, installer_bucket) values (P3, 2, B);
+  v_token3 := translate(rtrim(encode(extensions.gen_random_bytes(32), 'base64'), '='), '+/', '-_');
+  insert into beta.participants (program_id, name, email, status, slot_no, verified_at, access_token_hash, access_expires_at)
+  values (P3, 'Lu', 'lu@example.invalid', 'verified', 1, now(), extensions.digest(v_token3, 'sha256'), now() + interval '1 day');
+  v_sha := encode(extensions.digest('cortex-selftest-installer', 'sha256'), 'hex');
+
+  r := public.beta_access(P3, v_token3, 'ip-inst');
+  assert r->>'ok' = 'true' and jsonb_typeof(r->'installer') = 'null' and r->>'installer_available' = 'false',
+    format('unpublished installer: %s', r); n := n + 1;
+
+  -- Publishing checks its inputs before anything else.
+  r := public.beta_publish_installer('no-such-program', O, '0.2.0', v_sha);
+  assert r->>'error' = 'unknown_program', format('publish to unknown program: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, '0.2.0', 'abc');
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'sha256', format('short sha: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, '0.2.0', repeat('g', 64));
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'sha256', format('non-hex sha: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, '0.2.0', null);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'sha256', format('null sha: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, 'v0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'version', format('prefixed version: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, '0.2', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'version', format('short version: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, O, null, v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'version', format('null version: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, '/' || O, '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('leading slash: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows/../Cortex_0.2.0_x64-setup.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('dot-dot: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows/x64/0.2.0/Cortex_0.2.0_x64.msi', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('not an exe: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, repeat('a', 197) || '.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('201-character path: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows//Cortex_0.2.0_x64-setup.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('empty segment: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows/x64/it''s.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('quote in path: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, null, '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_request' and r->>'field' = 'object', format('null path: %s', r); n := n + 1;
+
+  -- The object must exist in the program's bucket, with a size within the bucket limit.
+  r := public.beta_publish_installer(P3, O, '0.2.0', v_sha);
+  assert r->>'error' = 'object_not_found', format('missing object: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P, O, '0.2.0', v_sha);
+  assert r->>'error' = 'object_not_found', format('program without a bucket: %s', r); n := n + 1;
+  insert into storage.objects (bucket_id, name, metadata) values
+    (B, 'windows/x64/0.2.0/nosize.exe', '{"mimetype": "application/x-msdownload"}'::jsonb),
+    (B, 'windows/x64/0.2.0/huge.exe', '{"size": 209715201}'::jsonb),
+    (B, 'windows/x64/0.2.0/empty.exe', '{"size": 0}'::jsonb),
+    (B, O, '{"size": 88342123, "mimetype": "application/x-msdownload"}'::jsonb);
+  r := public.beta_publish_installer(P3, 'windows/x64/0.2.0/nosize.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_size', format('no size: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows/x64/0.2.0/huge.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_size', format('over the bucket limit: %s', r); n := n + 1;
+  r := public.beta_publish_installer(P3, 'windows/x64/0.2.0/empty.exe', '0.2.0', v_sha);
+  assert r->>'error' = 'invalid_size', format('empty file: %s', r); n := n + 1;
+  insert into storage.buckets (id, name, public, file_size_limit) values (B || '2', B || '2', false, 209715200);
+  update beta.programs set installer_bucket = B || '2' where id = P2;
+  r := public.beta_publish_installer(P2, O, '0.2.0', v_sha);
+  assert r->>'error' = 'object_not_found', format('object of another bucket: %s', r); n := n + 1;
+  assert (select installer_object is null and installer_version is null and installer_size is null
+             and installer_sha256 is null and installer_published_at is null
+            from beta.programs where id = P3), 'a refused publish records nothing'; n := n + 1;
+
+  -- A valid publish records the five columns (sha lowercased) and access describes the installer.
+  r := public.beta_publish_installer(P3, O, '0.2.0', upper(v_sha));
+  assert r = jsonb_build_object('ok', true, 'version', '0.2.0', 'object', O, 'size_bytes', 88342123),
+    format('publish: %s', r); n := n + 1;
+  assert (select installer_object = O and installer_version = '0.2.0' and installer_size = 88342123
+             and installer_sha256 = v_sha and installer_published_at = now() and installer_bucket = B
+            from beta.programs where id = P3), 'publish stored the metadata'; n := n + 1;
+  r := public.beta_access(P3, v_token3, 'ip-inst');
+  assert r->>'ok' = 'true' and r->>'installer_available' = 'true', format('published access: %s', r);
+  assert (select array_agg(k order by k) from jsonb_object_keys(r->'installer') k)
+       = array['file_name', 'published_at', 'sha256', 'size_bytes', 'version'], format('installer keys: %s', r);
+  assert r->'installer'->>'version' = '0.2.0'
+     and r->'installer'->>'file_name' = 'Cortex_0.2.0_x64-setup.exe'
+     and (r->'installer'->'size_bytes') = to_jsonb(88342123)
+     and r->'installer'->>'sha256' = v_sha
+     and (r->'installer'->>'published_at')::timestamptz = now(), format('installer metadata: %s', r); n := n + 1;
+  -- (installer_bucket and installer_object are for the Edge Function's signer; it never forwards them)
+  assert r->>'installer_bucket' = B and r->>'installer_object' = O, format('signer fields: %s', r); n := n + 1;
+
+  -- The table keeps the metadata whole and tied to an object, whoever writes it.
+  begin
+    update beta.programs set installer_version = null where id = P3;
+    assert false, 'partial metadata accepted';
+  exception when check_violation then n := n + 1;
+  end;
+  begin
+    update beta.programs set installer_object = null where id = P3;
+    assert false, 'metadata without an object accepted';
+  exception when check_violation then n := n + 1;
+  end;
+  begin
+    update beta.programs set installer_sha256 = upper(installer_sha256) where id = P3;
+    assert false, 'uppercase sha accepted';
+  exception when check_violation then n := n + 1;
+  end;
+  begin
+    update beta.programs set installer_size = 209715201 where id = P3;
+    assert false, 'size over the bucket limit accepted';
+  exception when check_violation then n := n + 1;
+  end;
+  begin
+    update beta.programs set installer_version = '0.2.0-beta' where id = P3;
+    assert false, 'non-numeric version accepted';
+  exception when check_violation then n := n + 1;
+  end;
+
+  -- Unpublishing clears all five columns; the bucket stays, access shows no installer again.
+  r := public.beta_unpublish_installer('no-such-program');
+  assert r->>'error' = 'unknown_program', format('unpublish unknown program: %s', r); n := n + 1;
+  r := public.beta_unpublish_installer(P3);
+  assert r->>'ok' = 'true', format('unpublish: %s', r);
+  assert (select installer_object is null and installer_version is null and installer_size is null
+             and installer_sha256 is null and installer_published_at is null and installer_bucket = B
+            from beta.programs where id = P3), 'unpublish cleared the columns'; n := n + 1;
+  r := public.beta_access(P3, v_token3, 'ip-inst');
+  assert r->>'ok' = 'true' and jsonb_typeof(r->'installer') = 'null' and r->>'installer_available' = 'false'
+     and jsonb_typeof(r->'installer_object') = 'null', format('access after unpublish: %s', r); n := n + 1;
+
   -- Privileges: nothing for anon/authenticated; service_role only through the functions.
   set local role anon;
   begin perform public.beta_status(P); assert false, 'anon ran beta_status';
@@ -389,11 +523,19 @@ begin
   exception when insufficient_privilege then n := n + 1; end;
   begin perform 1 from beta.participants; assert false, 'anon read participants';
   exception when insufficient_privilege then n := n + 1; end;
+  begin perform public.beta_publish_installer(P3, O, '0.2.0', v_sha); assert false, 'anon published an installer';
+  exception when insufficient_privilege then n := n + 1; end;
+  begin perform public.beta_unpublish_installer(P3); assert false, 'anon unpublished an installer';
+  exception when insufficient_privilege then n := n + 1; end;
   reset role;
   set local role authenticated;
   begin perform public.beta_verify(P, 'ana@example.invalid', '000000', 'ip-z'); assert false, 'authenticated ran verify';
   exception when insufficient_privilege then n := n + 1; end;
   begin perform 1 from beta.verification_codes; assert false, 'authenticated read codes';
+  exception when insufficient_privilege then n := n + 1; end;
+  begin perform public.beta_publish_installer(P3, O, '0.2.0', v_sha); assert false, 'authenticated published an installer';
+  exception when insufficient_privilege then n := n + 1; end;
+  begin perform public.beta_unpublish_installer(P3); assert false, 'authenticated unpublished an installer';
   exception when insufficient_privilege then n := n + 1; end;
   reset role;
   set local role service_role;
@@ -402,6 +544,12 @@ begin
   begin perform 1 from beta.participants; assert false, 'service_role read participants directly';
   exception when insufficient_privilege then n := n + 1; end;
   begin perform beta.new_code(); assert false, 'service_role ran a helper';
+  exception when insufficient_privilege then n := n + 1; end;
+  r := public.beta_publish_installer(P3, O, '0.2.0', v_sha);
+  assert r->>'ok' = 'true', format('service_role publishes an installer: %s', r); n := n + 1;
+  r := public.beta_unpublish_installer(P3);
+  assert r->>'ok' = 'true', format('service_role unpublishes an installer: %s', r); n := n + 1;
+  begin update beta.programs set installer_version = null where id = P3; assert false, 'service_role wrote programs directly';
   exception when insufficient_privilege then n := n + 1; end;
   reset role;
 

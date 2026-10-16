@@ -3,12 +3,14 @@
 //! configuration). It depends only on the Domain.
 
 pub mod clock;
+pub mod commands;
 pub mod config;
 pub mod dirs;
 pub mod event_bus;
 pub mod filesystem;
 pub mod ids;
 pub mod instance_lock;
+pub mod locator;
 pub mod logger;
 pub mod oauth_store;
 mod orphans;

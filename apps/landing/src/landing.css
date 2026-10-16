@@ -1703,9 +1703,75 @@ tbody tr:last-child td {
   color: var(--healthy);
 }
 
+/* Download panel: the installer's facts, in the same lines and type as the rest of the section */
+
+.beta-installer {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.beta-installer > p:not(:empty) {
+  margin: 0 0 8px;
+}
+
+.beta-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.beta-facts dt {
+  color: var(--fg-2);
+}
+
+.beta-facts dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+}
+
+.beta-hash-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.beta-hash,
+.beta-command {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.beta-command {
+  color: var(--fg);
+}
+
+.beta-doc-link {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.beta-doc-link:hover {
+  color: var(--healthy);
+}
+
 @media (max-width: 640px) {
   .beta-app {
     padding: 16px;
+  }
+
+  .beta-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .beta-facts dd + dt {
+    margin-top: 8px;
   }
 }
 

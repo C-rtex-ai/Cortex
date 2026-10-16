@@ -4,10 +4,10 @@ How a Cortex release is versioned, built, checked and what it does not cover yet
 
 ## Versioning
 
-- There is one version for the whole product: `version` in `[workspace.package]` of the root `Cargo.toml` (currently `0.1.0`). Every crate inherits it, including `cortex-desktop`.
+- There is one version for the whole product: `version` in `[workspace.package]` of the root `Cargo.toml` (currently `0.2.0`). Every crate inherits it, including `cortex-desktop`.
 - `apps/desktop/src-tauri/tauri.conf.json` has no `version` field, so the installer, the executable's file properties and the uninstall entry all take the Cargo version.
 - The npm `version` fields (`apps/desktop/ui/package.json`, `apps/landing/package.json`) are `0.0.0` and are not part of the product version.
-- To cut a new release, bump `[workspace.package] version`, rebuild, and add a section to [releases.md](releases.md) with the new artifact's facts. Nothing is tagged or published automatically: the repository has no CI.
+- To cut a new release, bump `[workspace.package] version`, rebuild, and add a section to [releases.md](releases.md) with the new artifact's facts. A tag `v<version>` (the same version) makes the CI workflow build the installer on a Windows runner ([Continuous build](#continuous-build)); nothing is published automatically.
 
 ## Building the installer
 
@@ -34,6 +34,17 @@ Prerequisites on the build machine, on top of those for building from source in 
 
 The packaging settings live in `apps/desktop/src-tauri/tauri.conf.json` (`bundle`): NSIS target only, per-user install mode (`bundle.windows.nsis.installMode: "currentUser"`), publisher `Cortex`, the icon `icons/icon.ico`. The generated NSIS script is kept at `target\release\nsis\x64\installer.nsi` and is the most direct way to see what an installer will do.
 
+## Continuous build
+
+`.github/workflows/windows-installer.yml` builds the installer on a GitHub-hosted Windows runner when a tag `v<major>.<minor>.<patch>` is pushed, or when it is started by hand (Actions → Windows installer → Run workflow). It:
+
+1. checks that the tag equals `[workspace.package] version` (a mismatch fails the run);
+2. runs `npm ci`, `npm run typecheck`, `npm test` and `npm run build` in `apps/desktop/ui`, then `cargo test --workspace --locked`;
+3. deletes any `target\release\bundle` left in the cache and runs `npm run installer`;
+4. writes `SHA256SUMS.txt` (`<sha256>  Cortex_<version>_x64-setup.exe`), puts size, SHA-256 and signature status in the run summary, and keeps the setup and `SHA256SUMS.txt` as a workflow artifact for 30 days.
+
+It uses no secret, signs nothing and publishes nothing. Download the artifact from the run page; its SHA-256 must match the run summary. The runner's toolchain is the current stable Rust and Node 24, so a CI build is not byte-identical to a local one: always publish the SHA-256 of the exact file you distribute.
+
 ## What the installer contains
 
 - `cortex-desktop.exe`, the release build. The UI is embedded in it; there are no resource files, sidecars or DLLs to ship. Tauri links the WebView2 loader statically.
@@ -52,14 +63,23 @@ Consequences:
 - `Get-AuthenticodeSignature` reports `NotSigned` for both the setup and `cortex-desktop.exe`.
 - Users should check the SHA-256 of the file against the value published in [releases.md](releases.md) before running it.
 
-Signing can be added later through `bundle.windows.certificateThumbprint` / `signCommand` in `tauri.conf.json` once a certificate exists.
+### Adding code signing
+
+Signing needs an Authenticode code-signing certificate issued to the publisher: an OV or EV certificate from a certificate authority (usually on a hardware token or in a cloud HSM), or a cloud signing service such as Azure Trusted Signing. None exists for Cortex today; do not create a self-signed certificate for releases, since Windows does not trust it.
+
+Once one exists, Tauri signs the executable and the setup during `npm run installer` when `bundle.windows` in `tauri.conf.json` says how:
+
+- a certificate in the Windows certificate store: `"certificateThumbprint": "<SHA-1 thumbprint>"`, `"digestAlgorithm": "sha256"`, `"timestampUrl": "<the CA's RFC 3161 timestamp server>"`;
+- a cloud or HSM signer: `"signCommand": "<signing tool> ... %1"`, where `%1` is the file to sign.
+
+Keep the certificate, its password and any service credentials out of the repository. In CI, import them from encrypted secrets in a separate signing step that runs only on tags. After signing, check both files with `Get-AuthenticodeSignature` (status `Valid`, the publisher's name as signer) and publish the SHA-256 of the signed setup. Until then every release note must say the build is unsigned.
 
 ## Validating a build
 
-Checks that need no installation (all were run for 0.1.0):
+Checks that need no installation (all were run for 0.1.0 and 0.2.0):
 
 ```powershell
-$f = "target\release\bundle\nsis\Cortex_0.1.0_x64-setup.exe"
+$f = "target\release\bundle\nsis\Cortex_0.2.0_x64-setup.exe"
 (Get-Item $f).Length
 Get-FileHash $f -Algorithm SHA256
 Get-AuthenticodeSignature $f | Select-Object Status
@@ -71,7 +91,7 @@ Get-AuthenticodeSignature $f | Select-Object Status
 
 Checks that need an installation (a clean Windows user or VM is best):
 
-1. Run the setup and finish it with the desktop-shortcut box checked. Confirm `%LOCALAPPDATA%\Cortex\cortex-desktop.exe`, the Start Menu entry "Cortex" and the entry "Cortex" (version 0.1.0, publisher Cortex) in Settings → Apps → Installed apps.
-2. Launch Cortex from the Start Menu. Confirm the frameless window (drag, edge resize, double-click to maximize, the three window buttons) and that the Core reaches READY.
+1. Run the setup and finish it with the desktop-shortcut box checked. Confirm `%LOCALAPPDATA%\Cortex\cortex-desktop.exe`, the Start Menu entry "Cortex" and the entry "Cortex" (version 0.2.0, publisher Cortex) in Settings → Apps → Installed apps.
+2. Let the last page start Cortex. On a user with no Cortex data, the Runtimes screen opens in setup mode: each CLI shows what was found, missing ones are checked for install. Install at least one missing CLI (or confirm that existing ones are kept), then Continue. Confirm the frameless window (drag, edge resize, double-click to maximize, the three window buttons) and that the Core reaches READY.
 3. Create and start an agent, send a message, stop it, close the window.
 4. Uninstall from Settings. Confirm the shortcuts and the Settings entry are gone and that `%LOCALAPPDATA%\Cortex` still holds `config.json`, `logs\` and the other data files.

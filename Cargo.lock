@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-application"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-bootstrap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-application",
  "cortex-domain",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-application",
  "cortex-bootstrap",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-infrastructure"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-domain",
  "serde",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-application",
  "serde",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-claude-code"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-codex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-opencode"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cortex-domain",
  "serde_json",

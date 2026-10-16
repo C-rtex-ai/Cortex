@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:functions": "node --test supabase/functions/beta/handler.test.ts"
+    "test:functions": "node --test supabase/functions/beta/handler.test.ts",
+    "test:scripts": "node --test scripts/installer-metadata.test.mjs",
+    "installer:metadata": "node scripts/installer-metadata.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",

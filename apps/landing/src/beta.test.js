@@ -30,6 +30,24 @@ const verified = (over = {}) =>
     ...over,
   });
 const failure = (httpStatus, error, extra = {}) => json(httpStatus, { ok: false, error, ...extra });
+const SHA = "0123456789abcdef".repeat(4);
+const INSTALLER = {
+  version: "0.2.0",
+  file_name: "Cortex_0.2.0_x64-setup.exe",
+  size_bytes: 3_250_586,
+  sha256: SHA,
+  published_at: iso(T0 - 3_600_000),
+};
+const access = (over = {}) =>
+  json(200, {
+    ok: true,
+    capacity: 15,
+    access_expires_at: iso(T0 + 86_400_000),
+    participant: { name: "Ana", email: "ana@example.com", slot_no: 4, verified_at: iso(T0) },
+    installer_available: true,
+    installer: INSTALLER,
+    ...over,
+  });
 
 // A handler is a response, a queue of responses (the last one repeats) or a function returning one.
 function createApi(handlers = {}) {
@@ -136,6 +154,8 @@ const baseHandlers = (more = {}) => ({
   "GET /status": status(),
   "POST /register": codeSent(),
   "POST /verify": verified(),
+  // The installer's details are read after a verify, from /access.
+  "POST /access": access(),
   ...more,
 });
 
@@ -324,7 +344,7 @@ describe("register and verify", () => {
     const t = text(h.root);
     expect(t).toContain("Email confirmed");
     expect(t).toContain("You hold place 4 of 15");
-    expect(btn(h.root, "Download Cortex for Windows").disabled).toBe(false);
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
     expect(h.session.getItem("cortex.beta.flow")).toBeNull();
     expect(h.api.count("GET /status")).toBeGreaterThanOrEqual(2);
@@ -343,12 +363,12 @@ describe("register and verify", () => {
     await toVerify(h);
     await confirm(h.root);
 
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
     expect(h.api.last("POST /download").body).toEqual({ token: "tok-123" });
     expect(h.navigate).toHaveBeenCalledWith("https://files.test/cortex.exe?sig=abc");
 
-    await click(h.root, "Download Cortex for Windows");
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
+    await click(h.root, "Download for Windows");
     expect(h.navigate).toHaveBeenCalledTimes(1);
     expect(h.root.querySelector(".beta-error").textContent).toContain("download link was not valid");
   });
@@ -365,10 +385,15 @@ describe("register and verify", () => {
   });
 
   it("disables the install button with an explanation when the installer is not available", async () => {
-    const h = await boot({ handlers: baseHandlers({ "POST /verify": verified({ installer_available: false }) }) });
+    const h = await boot({
+      handlers: baseHandlers({
+        "POST /verify": verified({ installer_available: false }),
+        "POST /access": access({ installer_available: false, installer: null }),
+      }),
+    });
     await toVerify(h);
     await confirm(h.root);
-    expect(btn(h.root, "Download Cortex for Windows").disabled).toBe(true);
+    expect(btn(h.root, "Download for Windows").disabled).toBe(true);
     expect(text(h.root)).toContain("installer is not published yet");
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
   });
@@ -377,9 +402,9 @@ describe("register and verify", () => {
     const h = await boot({ handlers: baseHandlers({ "POST /download": failure(503, "installer_not_available") }) });
     await toVerify(h);
     await confirm(h.root);
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
     expect(text(h.root)).toContain("installer is not published yet");
-    expect(btn(h.root, "Download Cortex for Windows").disabled).toBe(true);
+    expect(btn(h.root, "Download for Windows").disabled).toBe(true);
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
     expect(h.navigate).not.toHaveBeenCalled();
   });
@@ -391,10 +416,10 @@ describe("register and verify", () => {
     await toVerify(h);
     await confirm(h.root);
     for (let i = 0; i < 2; i += 1) {
-      await click(h.root, "Download Cortex for Windows");
+      await click(h.root, "Download for Windows");
       expect(h.root.querySelector(".beta-error").textContent).toContain("service returned an error");
       expect(text(h.root)).not.toContain("installer is not published yet");
-      expect(btn(h.root, "Download Cortex for Windows").disabled).toBe(false);
+      expect(btn(h.root, "Download for Windows").disabled).toBe(false);
     }
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
     expect(h.navigate).not.toHaveBeenCalled();
@@ -413,7 +438,7 @@ describe("register and verify", () => {
     });
     await toVerify(h);
     await confirm(h.root);
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
     expect(storage.getItem("cortex.beta.access")).toBe("tok-newer");
     expect(text(h.root)).toContain("saved access is no longer valid");
     expect(field(h.root, "email")).toBeTruthy();
@@ -423,7 +448,7 @@ describe("register and verify", () => {
     const h = await boot({ handlers: baseHandlers({ "POST /download": failure(401, "unauthorized") }) });
     await toVerify(h);
     await confirm(h.root);
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
     expect(h.storage.getItem("cortex.beta.access")).toBeNull();
     expect(text(h.root)).toContain("Get a sign-in code");
     expect(text(h.root)).toContain("saved access is no longer valid");
@@ -959,6 +984,112 @@ describe("errors and recovery", () => {
   });
 });
 
+describe("download panel", () => {
+  async function verifiedPanel(more = {}, opts = {}) {
+    const h = await boot({ handlers: baseHandlers(more), ...opts });
+    await toVerify(h);
+    await confirm(h.root);
+    return h;
+  }
+
+  const fact = (root, label) => {
+    const dt = [...root.querySelectorAll(".beta-facts dt")].find((el) => el.textContent === label);
+    return dt?.nextElementSibling?.textContent.replace(/\s+/g, " ").trim() ?? null;
+  };
+
+  it("shows the published installer's version, architecture, requirements, size and SHA-256", async () => {
+    const h = await verifiedPanel();
+    expect(h.api.last("POST /access").body).toEqual({ token: "tok-123" });
+    expect(fact(h.root, "Version")).toBe("0.2.0");
+    expect(fact(h.root, "Architecture")).toBe("x64");
+    expect(fact(h.root, "Requirements")).toContain("Tested on Windows 11");
+    expect(fact(h.root, "Requirements")).toContain("Windows 10 version 1809 or later, 64-bit");
+    expect(fact(h.root, "Requirements")).toContain("untested");
+    expect(fact(h.root, "Size")).toContain("3.1 MiB");
+    expect(fact(h.root, "Size")).toContain("3,250,586 bytes");
+    expect(fact(h.root, "SHA-256")).toContain(SHA);
+    expect(h.root.querySelector(".beta-command").textContent).toBe(
+      "Get-FileHash .\\Cortex_0.2.0_x64-setup.exe -Algorithm SHA256",
+    );
+    const t = text(h.root);
+    expect(t).toContain("unsigned");
+    expect(t).toContain("Run anyway");
+    expect(t).toContain("Claude Code, Codex and OpenCode");
+    expect(t).toContain("optional");
+    expect(t).toContain("does not give you an account, a subscription or API credits");
+    expect(t).not.toContain("v0.1.0");
+    const docs = [...h.root.querySelectorAll("a")].find((a) => a.textContent === "Installation and troubleshooting");
+    expect(docs.getAttribute("href")).toBe("/docs/installation.html#install-with-the-windows-installer");
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
+  });
+
+  it("says the details are loading, and keeps the button off until they arrive", async () => {
+    let release;
+    const h = await verifiedPanel({ "POST /access": () => new Promise((resolve) => (release = resolve)) });
+    expect(text(h.root)).toContain("Loading installer details");
+    expect(btn(h.root, "Download for Windows").disabled).toBe(true);
+    release(access());
+    await settle();
+    expect(text(h.root)).not.toContain("Loading installer details");
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
+  });
+
+  it("drops installer details of an unexpected form", async () => {
+    const h = await verifiedPanel({
+      "POST /access": access({ installer: { ...INSTALLER, sha256: "not-a-hash", file_name: "../evil.exe" } }),
+    });
+    expect(fact(h.root, "SHA-256")).toBeNull();
+    expect(fact(h.root, "Version")).toBeNull();
+    expect(btn(h.root, "Download for Windows").disabled).toBe(true);
+    expect(text(h.root)).toContain("not published yet");
+  });
+
+  it("keeps the download possible when the details fail to load, and loads them again on request", async () => {
+    const h = await verifiedPanel({ "POST /access": [failure(500, "server_error"), access()] });
+    expect(h.root.querySelector(".beta-error").textContent).toContain("Could not load the installer details");
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
+    expect(fact(h.root, "Version")).toBeNull();
+    await click(h.root, "Load the installer details again");
+    expect(h.api.count("POST /access")).toBe(2);
+    expect(fact(h.root, "Version")).toBe("0.2.0");
+  });
+
+  it("returns to the sign-in code when the token no longer works", async () => {
+    const h = await verifiedPanel({ "POST /access": failure(401, "unauthorized") });
+    expect(h.storage.getItem("cortex.beta.access")).toBeNull();
+    expect(text(h.root)).toContain("saved access is no longer valid");
+  });
+
+  it("takes the description of the file being signed from the download answer", async () => {
+    const newer = { ...INSTALLER, version: "0.2.1", file_name: "Cortex_0.2.1_x64-setup.exe" };
+    const h = await verifiedPanel({
+      "POST /download": json(200, { ok: true, url: "https://files.test/c.exe?sig=1", expires_in: 120, installer: newer }),
+    });
+    await click(h.root, "Download for Windows");
+    expect(h.navigate).toHaveBeenCalledWith("https://files.test/c.exe?sig=1");
+    expect(fact(h.root, "Version")).toBe("0.2.1");
+  });
+
+  it("copies the SHA-256 when the Clipboard API is there, and offers no button when it is not", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const h = await verifiedPanel();
+      await click(h.root, "Copy");
+      expect(writeText).toHaveBeenCalledWith(SHA);
+      expect(text(h.root)).toContain("SHA-256 copied");
+      h.beta.destroy();
+
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      const bare = await verifiedPanel();
+      expect(btn(bare.root, "Copy")).toBeUndefined();
+      expect(fact(bare.root, "SHA-256")).toContain(SHA);
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    }
+  });
+});
+
 describe("saved access", () => {
   it("restores access on load from a stored token", async () => {
     const storage = memoryStore({ "cortex.beta.access": "tok-abc" });
@@ -971,14 +1102,17 @@ describe("saved access", () => {
           access_expires_at: iso(T0 + 86_400_000),
           participant: { name: "Ana", email: "ana@example.com", slot_no: 9, verified_at: iso(T0) },
           installer_available: true,
+          installer: INSTALLER,
         }),
       },
     });
     expect(h.api.last("POST /access").body).toEqual({ token: "tok-abc" });
+    expect(h.api.count("POST /access")).toBe(1);
+    expect(text(h.root)).toContain("Cortex_0.2.0_x64-setup.exe");
     const t = text(h.root);
     expect(t).toContain("Access restored");
     expect(t).toContain("9 of 15");
-    expect(btn(h.root, "Download Cortex for Windows").disabled).toBe(false);
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
     expect(storage.getItem("cortex.beta.access")).toBe("tok-abc");
   });
 
@@ -1029,7 +1163,7 @@ describe("without storage", () => {
     await confirm(h.root);
     expect(text(h.root)).toContain("You hold place 4 of 15");
     expect(text(h.root)).toContain("lasts only until you leave this page");
-    await click(h.root, "Download Cortex for Windows");
+    await click(h.root, "Download for Windows");
     expect(h.navigate).toHaveBeenCalledWith("https://files.test/cortex.exe");
   });
 

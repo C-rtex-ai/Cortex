@@ -55,8 +55,6 @@
 //! Codex's JSONL stream carries no version, so `identity().cli_version` stays
 //! `None`.
 
-use std::env;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -75,11 +73,32 @@ use cortex_domain::runtime::{
     RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
     turn_in_progress,
 };
+use cortex_domain::setup::{
+    CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
+    RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder,
+};
 use cortex_domain::skill::{SkillRef, skill_index};
 use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
 const EXECUTABLE: &str = "codex.exe";
+/// Where the CLI installs itself, checked after `PATH`: the official
+/// standalone installer's `bin` (which it adds to the user's `PATH`) and a
+/// winget portable install's links folder.
+const KNOWN_LOCATIONS: [(KnownFolder, &[&str]); 2] = [
+    (
+        KnownFolder::LocalAppData,
+        &["Programs", "OpenAI", "Codex", "bin", EXECUTABLE],
+    ),
+    (
+        KnownFolder::LocalAppData,
+        &["Microsoft", "WinGet", "Links", EXECUTABLE],
+    ),
+];
+/// The official install Cortex runs (ADR 0015): OpenAI's standalone
+/// installer from the Codex README, per user, which checks the SHA-256 of
+/// what it downloads. `CODEX_NON_INTERACTIVE` answers its prompts with no.
+const INSTALLER_URL: &str = "https://chatgpt.com/codex/install.ps1";
 /// Every process of this runtime has its stdin closed from the start, so there
 /// is nothing cooperative to wait for: the grace only lets one that is already
 /// exiting finish.
@@ -105,21 +124,32 @@ pub struct CodexRuntime {
     runtime_id: RuntimeId,
     executable: Option<PathBuf>,
     processes: Arc<dyn ProcessPort>,
+    locator: Arc<dyn ExecutableLocator>,
     /// How long a turn's process may outlive its last event.
     exit_watchdog: Duration,
 }
 
 impl CodexRuntime {
     /// `executable` is the configured path; `None` looks `codex.exe` up in
-    /// `PATH` at every start and health check.
+    /// `PATH`, then in its usual install folders, at every start and health
+    /// check, through the process environment unless `with_locator` says
+    /// otherwise.
     pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self {
         Self {
             runtime_id: RuntimeId::try_from(RUNTIME_ID.to_owned())
                 .expect("the runtime id is a valid slug"),
             executable,
             processes,
+            locator: Arc::new(EnvironmentLocator),
             exit_watchdog: EXIT_WATCHDOG,
         }
+    }
+
+    /// Finds executables through `locator`: the composition root passes one
+    /// that also sees the `PATH` the user has now (ADR 0015).
+    pub fn with_locator(mut self, locator: Arc<dyn ExecutableLocator>) -> Self {
+        self.locator = locator;
+        self
     }
 
     fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
@@ -145,14 +175,14 @@ impl CodexRuntime {
                  {EXECUTABLE}: a .cmd shim (npm) needs a shell, which Cortex never uses."
             ))),
             Some(configured) => Ok(configured.clone()),
-            None => env::var_os("PATH")
-                .and_then(|path| find_in_path(&path))
-                .ok_or_else(|| {
-                    not_installed(
-                        format!("Codex ({EXECUTABLE}) was not found in PATH"),
-                        correlation_id,
-                    )
-                }),
+            None => locate(self.locator.as_ref()).ok_or_else(|| {
+                not_installed(
+                    format!(
+                        "Codex ({EXECUTABLE}) was not found in PATH or in its usual install folders"
+                    ),
+                    correlation_id,
+                )
+            }),
         }
     }
 }
@@ -203,6 +233,27 @@ impl AgentRuntime for CodexRuntime {
         let executable = self.resolve_executable(correlation_id)?;
         Ok(HealthReport {
             detail: format!("{} found", executable.display()),
+            executable: Some(executable),
+        })
+    }
+
+    fn setup(&self) -> Option<RuntimeSetup> {
+        Some(RuntimeSetup {
+            install: InstallMethod::VendorPowerShell {
+                url: INSTALLER_URL,
+                environment: &[("CODEX_NON_INTERACTIVE", "1")],
+            },
+            manual_install: "irm https://chatgpt.com/codex/install.ps1 | iex",
+            docs_url: "https://github.com/openai/codex#readme",
+            version_args: &["--version"],
+            probe_environment: &[],
+            sign_in: SignInProbe {
+                args: &["login", "status"],
+                read: read_sign_in,
+            },
+            sign_in_command: "codex login",
+            sign_in_required: true,
+            configured_executable: self.executable.clone(),
         })
     }
 
@@ -319,11 +370,27 @@ fn is_exe(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
 }
 
-/// The first `codex.exe` in a `PATH` value.
-fn find_in_path(path: &OsStr) -> Option<PathBuf> {
-    env::split_paths(path)
-        .map(|dir| dir.join(EXECUTABLE))
-        .find(|candidate| candidate.is_file())
+/// The first `codex.exe` of the search path, else of the usual install
+/// folders.
+fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
+    find_in_dirs(&locator.search_path(), EXECUTABLE).or_else(|| {
+        KNOWN_LOCATIONS
+            .iter()
+            .filter_map(|(folder, parts)| in_known_folder(locator, *folder, parts))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// `codex login status` exits 0 when signed in; signed out, it exits 1 and
+/// its last line is `Not logged in` (other failures also exit 1). The line
+/// that names the method may hold a masked key: only the exit code and that
+/// one fixed line are read.
+fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
+    match outcome.exit_code {
+        Some(0) => SignIn::SignedIn,
+        Some(1) if outcome.last_line() == Some("Not logged in") => SignIn::SignedOut,
+        _ => SignIn::Unknown,
+    }
 }
 
 /// A Codex thread id is a UUID; anything else is not passed to the CLI. One

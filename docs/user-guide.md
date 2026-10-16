@@ -1,14 +1,14 @@
 # User guide
 
-Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and lets you control them from one window. This guide describes what the app does today (version 0.1.0). Anything not built yet is labelled "not implemented".
+Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and lets you control them from one window. This guide describes what the app does today (version 0.2.0). Anything not built yet is labelled "not implemented".
 
 Design record: `docs/adr/0001` to `0011` (Portuguese). Roadmap: [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md).
 
 ## 1. Requirements and starting the app
 
 - Windows only. The code compiles on other systems with stubs, but starting agents needs ConPTY and Job Objects, which exist only in the Windows build. Nothing runs agents elsewhere.
-- Install Cortex with `Cortex_0.1.0_x64-setup.exe` and start it from the Start Menu ([installation](installation.md#install-with-the-windows-installer)), or run it from source with `Start.bat` in the repository root. It builds the UI (`npm install` the first time, then `npm run build` in `apps/desktop/ui`), builds `cortex-desktop` with cargo, and starts `target\debug\cortex-desktop.exe`. `Start.bat release` builds and runs the release binary, which has no console window. Needs Node.js with npm, Rust 1.89 or newer and the Tauri 2 Windows prerequisites.
-- You need at least one agent CLI. From the window you can create only Claude Code agents, so install Claude Code with its native installer so that `claude.exe` is on `PATH` (see 8.2 for other locations).
+- Install Cortex with `Cortex_0.2.0_x64-setup.exe` and start it from the Start Menu ([installation](installation.md#install-with-the-windows-installer)), or run it from source with `Start.bat` in the repository root. It builds the UI (`npm install` the first time, then `npm run build` in `apps/desktop/ui`), builds `cortex-desktop` with cargo, and starts `target\debug\cortex-desktop.exe`. `Start.bat release` builds and runs the release binary, which has no console window. Needs Node.js with npm, Rust 1.89 or newer and the Tauri 2 Windows prerequisites.
+- You need at least one agent CLI, signed in. From the window you can create only Claude Code agents. The Runtimes screen (section 7) shows which CLIs Cortex finds and installs the missing ones you select; you can also install them yourself (see 8.2 for where Cortex looks).
 - One Cortex instance per data directory. A second launch fails with `instance.already_running`.
 
 ## 2. First launch
@@ -16,7 +16,8 @@ Design record: `docs/adr/0001` to `0011` (Portuguese). Roadmap: [Plan.md](../Pla
 1. A splash screen shows the logo and a progress bar. While the Core starts it says "Core is starting" (the Core phase in lower case). It stays at least 450 ms.
 2. If the Core cannot start (bad `config.json`, another instance, unwritable data directory) the splash shows "Cortex Core could not start" with the error message, a remediation line, the error code, a correlation ID and a collapsible list of causes. The window stays open so you can read it. See section 12.
 3. When the Core is ready the workspace appears, on the Agents screen with the Orchestrator panel open on the right. On the first launch Cortex creates `%LOCALAPPDATA%\Cortex` and writes a default `config.json` there.
-4. A new install shows "No agents yet." and a New agent button. The sidebar footer shows WORKSPACE with the Core phase (`ready`), the version (`v0.1.0`) and the data directory, with your home folder abbreviated to `~` (hover for the full path).
+4. On the first start of an installation with no agents, the window opens on the Runtimes screen in setup mode ("Set up agent CLIs"), described in section 7. **Skip for now**, or **Continue** after an install, leads to the Agents screen, and the setup is not offered on its own again.
+5. A new install shows "No agents yet." and a New agent button. The sidebar footer shows WORKSPACE with the Core phase (`ready`), the version (`v0.2.0`) and the data directory, with your home folder abbreviated to `~` (hover for the full path).
 
 Closing the window shuts the Core down: running agents are stopped and their process trees are ended.
 
@@ -121,11 +122,26 @@ Tasks screen: a table with Objective, Task, Status, Attempts (`count · last out
 
 There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
 
-## 7. Processes and MCP screens
+## 7. Processes, Runtimes and MCP screens
 
 ### Processes
 
 Lists the runtime processes the Core has alive: PID, PPID, command, owner (agent name and short ID), kind (always `runtime`), started (local time) and Memory. Memory shows a dash: the Core does not measure it. Search filters by PID, command or owner. Refresh re-reads the list; it also follows Core events. The CLI process of a terminal-mode agent appears here like any other.
+
+### Runtimes
+
+One row per agent CLI (Claude Code, Codex, OpenCode) with what Cortex found: status, version and executable. Cortex finds a CLI the way an agent start would, then asks it for its version and whether it is signed in, with read-only commands; their answers are never stored or logged. **Check again** repeats the checks.
+
+| Status | Meaning |
+| --- | --- |
+| Ready | Found, answers, and signed in. |
+| Sign-in required | Found, but not signed in. The row shows the command to run in a terminal (`claude auth login`, `codex login`). |
+| Free models only | OpenCode with no provider signed in; `opencode auth login` adds one. |
+| Installed — sign-in not verified | Found, but its sign-in state could not be read. |
+| Not installed | Not found. |
+| Unavailable | Found but not usable: it does not answer, `config.json` points at a missing file, or it is an unsupported version (OpenCode 2). The message says which and what to do. |
+
+Each CLI that is not installed has a checkbox, checked by default. **Install selected** runs, one at a time, each checked CLI's official installer for your Windows user: winget for Claude Code, OpenAI's installer script for Codex, npm for OpenCode (which needs Node.js). While it runs each row shows its progress; **Cancel** stops the current installer and skips the rest. Afterwards each row says Installed, Already installed — kept, Failed (with the reason, what to do and the command to run by hand, all copyable) or Cancelled; a failed row can be installed again. Cortex never reinstalls, replaces or downgrades a CLI that is already there, never installs over a path set in `config.json`, and never asks for administrator rights. Installing a CLI gives no account, subscription or credits. Details: [installation](installation.md#first-start-agent-cli-setup).
 
 ### MCP
 
@@ -171,17 +187,17 @@ Data directory: `%LOCALAPPDATA%\Cortex`, or the absolute path in the `CORTEX_DAT
 
 ### 8.2 Runtime executables
 
-Claude Code: `claude.exe` from the native installer. An npm install only gives a `.cmd` shim, which Cortex does not run; point `runtimes.claude-code.executable` at the real `claude.exe`. Codex: `codex.exe` (a `.cmd` is refused). OpenCode: `opencode.exe`, or the npm global layout next to its `opencode.cmd` shim is found automatically. A desktop app can see a different `PATH` than your terminal, so setting the executable explicitly is the reliable option. See [ADR 0009](adr/0009-runtime-adapters.md).
+Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your user and machine `PATH` as Windows has them now (so a CLI installed while Cortex runs is found without a restart), then each CLI's usual install folder. Claude Code: `claude.exe` (also `%USERPROFILE%\.local\bin` from the native installer and winget's links folder). An npm install only gives a `.cmd` shim, which Cortex does not run; point `runtimes.claude-code.executable` at the real `claude.exe`. Codex: `codex.exe` (also `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` from OpenAI's installer; a `.cmd` is refused). OpenCode: `opencode.exe`, or the npm global layout next to its `opencode.cmd` shim; OpenCode 2 is refused as unsupported. The full list is in [installation](installation.md#agent-cli-prerequisites-and-authentication); see also [ADR 0009](adr/0009-runtime-adapters.md) and [ADR 0015](adr/0015-instalador-beta-e-configuracao-de-agentes.md).
 
 ### 8.3 Files in the data directory
 
-`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret), `mcp_oauth.json` (secret), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
+`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret), `mcp_oauth.json` (secret), `setup.json` (when the first-run setup was finished), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
 
 ## 9. Visible but not available
 
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
-- Sidebar items: Context, Resources, Events, Tools, Skills, Hooks, Behaviours. Only Agents, Tasks, Processes and MCP open a screen.
+- Sidebar items: Context, Resources, Events, Tools, Hooks, Behaviours. Agents, Tasks, Processes, Runtimes, MCP and Skills open a screen.
 - Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
 - Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 - Processes: the Memory column.
@@ -206,7 +222,8 @@ Planned in [TODO.md](../Planning/TODO.md), not built: communication between agen
 | Splash: "Cortex Core could not start", code `instance.already_running` | Look for another Cortex window or `cortex-desktop.exe` in Task Manager. | Close it, or set `CORTEX_DATA_DIR` to another absolute path to run a second instance. |
 | Splash: `config.invalid` | The message names the field. Open `%LOCALAPPDATA%\Cortex\config.json`. | Fix the field (section 8.1). Deleting the file regenerates the defaults and drops your runtime paths. |
 | Splash: `dirs.invalid_data_dir` or `dirs.unresolved` | Is `CORTEX_DATA_DIR` set and absolute? Is `%LOCALAPPDATA%` defined? | Set `CORTEX_DATA_DIR` to an absolute, writable folder, or unset it. |
-| Start fails with `runtime.not_installed` | In a terminal, `where claude.exe`. The message says whether `PATH` or a configured path failed. | Install Claude Code with its native installer, or set `runtimes.claude-code.executable` to the full path of `claude.exe`, then restart Cortex. |
+| Start fails with `runtime.not_installed` | The Runtimes screen, or `where claude.exe` in a terminal. The message says whether the CLI was not found or a configured path does not exist. | Install the CLI from the Runtimes screen or by hand, or set `runtimes.<id>.executable` to its full path (that setting needs a restart of Cortex). |
+| A Runtimes install fails | The row's message (it ends with the installer's last line) and its remediation. | Fix what it names (winget or Node.js missing, network), then install again, or run the copyable command in a terminal. |
 | Start fails with `resource.limit_reached` | The message gives "N of M runtime processes". The Processes screen shows what is alive. | Stop another agent, or raise `resources.max_active_processes` and restart Cortex. |
 | Agent CRASHED right after opening Cortex, code `recovery.cortex_restart` | Cortex ended abruptly (crash, killed process, incomplete shutdown) while the agent was active. A normal close leaves agents STOPPED. | Start it again. |
 | Agent FAILED or CRASHED, `runtime.exited_unexpectedly` | Read the Console output (structured) or the card terminal (terminal mode) for the CLI's own error. | Fix the cause the CLI reports, then Start. |

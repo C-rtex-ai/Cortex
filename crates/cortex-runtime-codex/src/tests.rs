@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +8,8 @@ use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::secret::Secret;
 use cortex_domain::terminal::TerminalSize;
-use cortex_domain::testing::SequentialIds;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
+use cortex_domain::testing::{FixedLocator, SequentialIds};
 use serde_json::json;
 
 use super::*;
@@ -594,13 +593,80 @@ fn the_executable_is_the_first_codex_exe_in_path() {
     let second = tempfile::tempdir().unwrap();
     fs::write(second.path().join("codex.exe"), b"").unwrap();
     fs::write(second.path().join("codex.cmd"), b"").unwrap();
-    let path: OsString = env::join_paths([first.path(), second.path()]).unwrap();
 
-    assert_eq!(find_in_path(&path), Some(second.path().join("codex.exe")));
     assert_eq!(
-        find_in_path(&env::join_paths([first.path()]).unwrap()),
-        None
+        locate(&FixedLocator::searching([first.path(), second.path()])),
+        Some(second.path().join("codex.exe"))
     );
+    assert_eq!(locate(&FixedLocator::searching([first.path()])), None);
+}
+
+#[test]
+fn outside_path_the_standalone_install_folder_is_found() {
+    let local = tempfile::tempdir().unwrap();
+    let locator = FixedLocator::default().with_folder(KnownFolder::LocalAppData, local.path());
+    assert_eq!(locate(&locator), None);
+
+    let bin = local
+        .path()
+        .join("Programs")
+        .join("OpenAI")
+        .join("Codex")
+        .join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex.exe"), b"").unwrap();
+    assert_eq!(locate(&locator), Some(bin.join("codex.exe")));
+
+    let fixture = Fixture::new();
+    let runtime =
+        CodexRuntime::new(fixture.processes.clone(), None).with_locator(Arc::new(locator));
+    assert_eq!(
+        runtime.health(&cid()).unwrap().executable,
+        Some(bin.join("codex.exe"))
+    );
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn setup_is_the_standalone_installer_and_login_status_is_read_by_exit_code() {
+    let fixture = Fixture::new();
+    let setup = CodexRuntime::new(fixture.processes.clone(), None)
+        .setup()
+        .unwrap();
+    assert_eq!(
+        setup.install,
+        InstallMethod::VendorPowerShell {
+            url: "https://chatgpt.com/codex/install.ps1",
+            environment: &[("CODEX_NON_INTERACTIVE", "1")],
+        }
+    );
+    assert_eq!(setup.sign_in.args, ["login", "status"]);
+    assert_eq!(setup.sign_in_command, "codex login");
+    assert!(setup.sign_in_required);
+
+    let answer = |exit_code: Option<i32>, stderr: &str| {
+        (setup.sign_in.read)(&CommandOutcome {
+            exit_code,
+            stderr: stderr.to_owned(),
+            ..CommandOutcome::default()
+        })
+    };
+    assert_eq!(
+        answer(Some(0), "Logged in using ChatGPT\n"),
+        SignIn::SignedIn
+    );
+    assert_eq!(
+        answer(
+            Some(1),
+            "WARNING: proceeding, even though we could not create PATH aliases\nNot logged in\n"
+        ),
+        SignIn::SignedOut
+    );
+    assert_eq!(
+        answer(Some(1), "Error checking login status: io\n"),
+        SignIn::Unknown
+    );
+    assert_eq!(answer(None, ""), SignIn::Unknown);
 }
 
 #[test]

@@ -10,6 +10,7 @@ const ICONS: Record<string, string> = {
   Context: "M2.5 4h11M2.5 8h11M2.5 12h7",
   Processes:
     "M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3zM5 7l2 1.5L5 10M8.5 10.5h2.5",
+  Runtimes: "M8 2.5l5.5 3l-5.5 3l-5.5-3zM2.5 8.5l5.5 3l5.5-3M2.5 11l5.5 3l5.5-3",
   Resources: "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z",
   Events: "M6.5 4h7M6.5 8h7M6.5 12h7M2.5 4h.01M2.5 8h.01M2.5 12h.01",
   MCP: "M4 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM12 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM6 8h4",
@@ -23,18 +24,19 @@ const ICONS: Record<string, string> = {
 
 const SECTIONS: { label: string; items: string[] }[] = [
   { label: "CORE", items: ["Agents", "Tasks", "Context"] },
-  { label: "SYSTEM", items: ["Processes", "Resources", "Events"] },
+  { label: "SYSTEM", items: ["Processes", "Runtimes", "Resources", "Events"] },
   { label: "EXTENSIONS", items: ["MCP", "Tools"] },
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-export type Screen = "agents" | "tasks" | "processes" | "mcp" | "skills";
+export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills";
 
 /** Only these items have a screen; the others are placeholders until their Core part exists. */
 const SCREENS: Record<string, Screen> = {
   Agents: "agents",
   Tasks: "tasks",
   Processes: "processes",
+  Runtimes: "runtimes",
   MCP: "mcp",
   Skills: "skills",
 };

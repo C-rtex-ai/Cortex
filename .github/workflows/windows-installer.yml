@@ -1,0 +1,112 @@
+# Builds the Cortex Windows installer on a Windows runner (ADR 0015).
+#
+# Runs on a version tag (v<major>.<minor>.<patch>, which must equal
+# [workspace.package] version in Cargo.toml) or by hand. It tests, builds the
+# NSIS setup with `npm run installer`, writes its SHA-256 and keeps both as a
+# workflow artifact. It publishes nothing: the beta installer is private and
+# is uploaded to the beta bucket by hand (apps/landing/README.md, "Publishing
+# a beta installer"). No secret is used and nothing is signed (docs/release.md).
+name: Windows installer
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Product version
+        id: version
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1
+          $version = $line.Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag" -and "v$version" -ne "${{ github.ref_name }}") {
+            Write-Error "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
+          }
+          "version=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - name: UI dependencies
+        working-directory: apps/desktop/ui
+        run: npm ci
+
+      - name: UI type check and tests
+        working-directory: apps/desktop/ui
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: UI build (embedded in the host)
+        working-directory: apps/desktop/ui
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Build the installer
+        working-directory: apps/desktop/ui
+        run: |
+          # A cached target/ may hold installers of earlier versions.
+          Remove-Item -Recurse -Force ../../../target/release/bundle -ErrorAction SilentlyContinue
+          npm run installer
+
+      - name: Checksum and facts
+        id: facts
+        run: |
+          $name = "Cortex_${{ steps.version.outputs.version }}_x64-setup.exe"
+          $setup = Get-Item "target/release/bundle/nsis/$name" -ErrorAction SilentlyContinue
+          if (-not $setup) { Write-Error "The installer $name was not produced" }
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($setup.Name)" | Out-File -Encoding ascii target/release/bundle/nsis/SHA256SUMS.txt
+          $signature = (Get-AuthenticodeSignature $setup.FullName).Status
+          "Installer: $($setup.Name)"
+          "Size: $($setup.Length) bytes"
+          "SHA-256: $hash"
+          "Signature: $signature"
+          "artifact=$($setup.BaseName)-run$env:GITHUB_RUN_NUMBER" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "### $($setup.Name)`n`n- Size: $($setup.Length) bytes`n- SHA-256: ``$hash```n- Signature: $signature" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.facts.outputs.artifact }}
+          path: |
+            target/release/bundle/nsis/Cortex_${{ steps.version.outputs.version }}_x64-setup.exe
+            target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

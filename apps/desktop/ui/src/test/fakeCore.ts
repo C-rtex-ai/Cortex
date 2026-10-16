@@ -21,6 +21,9 @@ import type {
   ProcessDto,
   ProjectDto,
   RuntimeDto,
+  RuntimeInstallTaskDto,
+  RuntimeSetupDto,
+  RuntimeSetupItemDto,
   SkillConflictDto,
   SkillDto,
   SkillsDto,
@@ -239,6 +242,70 @@ export function makeEffectiveSkill(skill: SkillDto, overrides: Partial<Effective
   };
 }
 
+/** The CLIs of the production runtimes with their official installers, as the Core lists them. */
+const INSTALLS: Record<string, Pick<RuntimeSetupItemDto, "display_name" | "install" | "sign_in_command">> = {
+  "claude-code": {
+    display_name: "Claude Code",
+    install: {
+      method: "winget",
+      source: "winget package Anthropic.ClaudeCode",
+      manual_command: "winget install --id Anthropic.ClaudeCode -e",
+      docs_url: "https://docs.claude.com/en/docs/claude-code/setup",
+    },
+    sign_in_command: "claude auth login",
+  },
+  codex: {
+    display_name: "Codex",
+    install: {
+      method: "vendor_installer",
+      source: "official installer script of OpenAI",
+      manual_command: "irm https://example.test/codex/install.ps1 | iex",
+      docs_url: "https://example.test/codex",
+    },
+    sign_in_command: "codex login",
+  },
+  opencode: {
+    display_name: "OpenCode",
+    install: {
+      method: "npm",
+      source: "npm package opencode-ai",
+      manual_command: "npm install -g opencode-ai",
+      docs_url: "https://example.test/opencode",
+    },
+    sign_in_command: "opencode auth login",
+  },
+};
+
+/** A CLI the check did not find, which Cortex may install; `runtime_id` picks the name and installer of a known one. */
+export function makeSetupItem(overrides: Partial<RuntimeSetupItemDto> = {}): RuntimeSetupItemDto {
+  const runtime_id = overrides.runtime_id ?? "claude-code";
+  const known = INSTALLS[runtime_id] ?? { display_name: runtime_id, install: null, sign_in_command: null };
+  return {
+    runtime_id,
+    ...known,
+    status: "not_installed",
+    checking: false,
+    checked_at: tick(),
+    executable: null,
+    version: null,
+    message: "The command was not found on PATH",
+    remediation: null,
+    can_install: true,
+    sign_in_required: false,
+    task: null,
+    ...overrides,
+  };
+}
+
+/** The part of an install job for one CLI; it runs (`ended_at: null`) unless its state is a result. */
+export function makeInstallTask(
+  state: RuntimeInstallTaskDto["state"],
+  overrides: Partial<RuntimeInstallTaskDto> = {},
+): RuntimeInstallTaskDto {
+  const ended = ["installed", "already_installed", "failed", "cancelled"].includes(state);
+  return { state, message: null, remediation: null, started_at: tick(), ended_at: ended ? tick() : null, ...overrides };
+}
+
 /** Base64 of text (as UTF-8) or of raw bytes, the way the host sends terminal bytes. */
 export function base64(data: string | Uint8Array): string {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
@@ -294,6 +361,8 @@ export class FakeCore implements CortexClient {
   skillConflicts: SkillConflictDto[] = [];
   /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
   effectiveSkills = new Map<string, AgentSkillsDto>();
+  /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
+  setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
   output = new Map<string, OutputLineDto[]>();
   calls: { method: string; args: unknown[] }[] = [];
   /** The latest terminal session of each Agent, by Agent id. */
@@ -623,6 +692,62 @@ export class FakeCore implements CortexClient {
     }
     skill.state = enabled ? "enabled" : "disabled";
     skill.approved_version = null;
+  }
+
+  async runtimeSetup(): Promise<RuntimeSetupDto> {
+    this.record("runtimeSetup");
+    return structuredClone(this.setup);
+  }
+
+  /** Like the Core: refused while a job runs; otherwise every CLI is checked again (`checking` until a test ends it). */
+  async checkRuntimeSetup() {
+    this.record("checkRuntimeSetup");
+    if (this.setup.installing) throw errorDto("setup.busy", "An install is running", { remediation: "Wait for it to end." });
+    for (const item of this.setup.runtimes) item.checking = true;
+  }
+
+  /**
+   * Like the Core: refused while a job runs, for nothing or for an id it does not list; otherwise the job starts with
+   * every CLI queued and nothing installable until it ends.
+   */
+  async installRuntimes(runtimeIds: string[]) {
+    this.record("installRuntimes", runtimeIds);
+    if (this.setup.installing) {
+      throw errorDto("setup.busy", "Another install is running", { remediation: "Wait for it to end or cancel it." });
+    }
+    if (runtimeIds.length === 0) throw errorDto("setup.nothing_selected", "No CLI was selected");
+    const unknown = runtimeIds.find((id) => !this.setup.runtimes.some((item) => item.runtime_id === id));
+    if (unknown) throw errorDto("setup.unknown_runtime", `No runtime ${unknown}`);
+    this.setup.installing = true;
+    for (const item of this.setup.runtimes) {
+      item.can_install = false;
+      if (runtimeIds.includes(item.runtime_id)) item.task = makeInstallTask("queued");
+    }
+  }
+
+  async cancelRuntimeInstall() {
+    this.record("cancelRuntimeInstall");
+  }
+
+  async finishRuntimeSetup() {
+    this.record("finishRuntimeSetup");
+    this.setup.first_run = false;
+  }
+
+  /** Changes what the Core says about one CLI, as a check or the job would. */
+  updateSetupItem(runtimeId: string, patch: Partial<RuntimeSetupItemDto>) {
+    const item = this.setup.runtimes.find((candidate) => candidate.runtime_id === runtimeId);
+    if (!item) throw new Error(`unknown runtime ${runtimeId}`);
+    Object.assign(item, patch);
+  }
+
+  /** The job is over: each CLI gets its patch (its result), and the ones not installed can be installed again. */
+  endInstall(results: Record<string, Partial<RuntimeSetupItemDto>>) {
+    this.setup.installing = false;
+    for (const item of this.setup.runtimes) {
+      Object.assign(item, results[item.runtime_id] ?? {});
+      item.can_install = item.status === "not_installed";
+    }
   }
 
   async sendToAgent(agentId: string, input: string) {

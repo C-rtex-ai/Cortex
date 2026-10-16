@@ -9,6 +9,7 @@ import { AgentsProvider } from "./state/AgentsProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
 import { McpProvider } from "./state/McpProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
+import { RuntimeSetupProvider } from "./state/RuntimeSetupProvider";
 import { SkillsProvider } from "./state/SkillsProvider";
 import { TasksProvider } from "./state/TasksProvider";
 
@@ -70,7 +71,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
             <TasksProvider client={client}>
               <McpProvider client={client}>
                 <SkillsProvider client={client}>
-                  <Shell core={gate.status} />
+                  <RuntimeSetupProvider client={client}>
+                    <Shell core={gate.status} />
+                  </RuntimeSetupProvider>
                 </SkillsProvider>
               </McpProvider>
             </TasksProvider>

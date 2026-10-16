@@ -264,6 +264,16 @@ pub trait SkillApprovalRepository: Send + Sync {
     ) -> Result<(), CortexError>;
 }
 
+/// Durable record of the first-run runtime setup (ADR 0015): whether and when
+/// the user finished it, so the window offers it once.
+pub trait SetupRecordRepository: Send + Sync {
+    fn finished_at(&self, correlation_id: &CorrelationId)
+    -> Result<Option<Timestamp>, CortexError>;
+    /// Records that the setup was finished at `at`; a later call keeps the
+    /// first time.
+    fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
 /// Durable store of Agents. `list` returns them in creation order. Only the
 /// Agent Manager calls the writing operations.
 pub trait AgentRepository: Send + Sync {

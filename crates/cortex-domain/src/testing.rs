@@ -16,7 +16,7 @@ use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
     AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ObjectiveRepository,
     ProcessHandle, ProcessObserver, ProcessPort, ProjectRepository, RuntimeRegistryPort,
-    SkillApprovalRepository, SkillSourcePort,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec, ProcessState,
@@ -27,6 +27,10 @@ use crate::runtime::{
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
     RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
     capability_missing, turn_in_progress, unsupported_in_terminal_mode,
+};
+use crate::setup::{
+    CommandOutcome, CommandPort, CommandSpec, ExecutableLocator, InstallMethod, KnownFolder,
+    RuntimeSetup,
 };
 use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
 use crate::task::Objective;
@@ -659,6 +663,7 @@ pub struct FakeRuntime {
     environments: Mutex<Vec<Vec<(String, String)>>>,
     skills: Mutex<Vec<Vec<SkillRef>>>,
     peak_running: AtomicUsize,
+    setup: Mutex<Option<RuntimeSetup>>,
 }
 
 impl FakeRuntime {
@@ -682,6 +687,7 @@ impl FakeRuntime {
             environments: Mutex::default(),
             skills: Mutex::default(),
             peak_running: AtomicUsize::new(0),
+            setup: Mutex::new(None),
         }
     }
 
@@ -753,6 +759,11 @@ impl FakeRuntime {
     /// `None` makes it healthy again.
     pub fn set_unavailable(&self, reason: Option<&str>) {
         *lock(&self.health) = reason.map(str::to_owned);
+    }
+
+    /// What `setup` declares from now on (ADR 0015); none by default.
+    pub fn set_setup(&self, setup: Option<RuntimeSetup>) {
+        *lock(&self.setup) = setup;
     }
 
     /// How long `health` takes from now on, like a slow check.
@@ -831,6 +842,7 @@ impl AgentRuntime for FakeRuntime {
         match lock(&self.health).clone() {
             None => Ok(HealthReport {
                 detail: "the fake runtime is always there".to_owned(),
+                executable: Some(PathBuf::from(format!("{}.exe", self.runtime_id.as_str()))),
             }),
             Some(reason) => Err(CortexError::new(
                 "runtime.not_installed",
@@ -840,6 +852,10 @@ impl AgentRuntime for FakeRuntime {
             )
             .with_remediation("Install the fake runtime.")),
         }
+    }
+
+    fn setup(&self) -> Option<RuntimeSetup> {
+        lock(&self.setup).clone()
     }
 
     fn start(
@@ -1372,6 +1388,170 @@ impl ProcessPort for FakeProcessPort {
             ));
         }
         Ok(*lock(&self.orphans))
+    }
+}
+
+/// What a [`FakeCommands`] answers to one command: the lines it writes, then
+/// how it ends.
+pub type FakeAnswer = (Vec<String>, Result<CommandOutcome, CortexError>);
+
+type Responder = Box<dyn FnMut(&CommandSpec) -> FakeAnswer + Send>;
+
+/// Runs no process: every command is recorded and answered by the
+/// responder the test sets (by default, exit code 0 and no output). An
+/// install command is `<method kind>-installer` with the method's source as
+/// its argument, unless the tools are said to be missing.
+pub struct FakeCommands {
+    runs: Mutex<Vec<CommandSpec>>,
+    responder: Mutex<Responder>,
+    tools_missing: AtomicBool,
+    /// While set, an install command waits for its cancel, like a slow one.
+    hold_installs: AtomicBool,
+}
+
+impl Default for FakeCommands {
+    fn default() -> Self {
+        Self {
+            runs: Mutex::default(),
+            responder: Mutex::new(Box::new(|_| {
+                (
+                    Vec::new(),
+                    Ok(CommandOutcome {
+                        exit_code: Some(0),
+                        ..CommandOutcome::default()
+                    }),
+                )
+            })),
+            tools_missing: AtomicBool::new(false),
+            hold_installs: AtomicBool::new(false),
+        }
+    }
+}
+
+impl FakeCommands {
+    pub fn respond(&self, responder: impl FnMut(&CommandSpec) -> FakeAnswer + Send + 'static) {
+        *lock(&self.responder) = Box::new(responder);
+    }
+
+    pub fn set_tools_missing(&self, missing: bool) {
+        self.tools_missing.store(missing, Ordering::SeqCst);
+    }
+
+    pub fn hold_installs(&self, hold: bool) {
+        self.hold_installs.store(hold, Ordering::SeqCst);
+    }
+
+    /// Every command run so far, oldest first.
+    pub fn runs(&self) -> Vec<CommandSpec> {
+        lock(&self.runs).clone()
+    }
+
+    /// The install commands run so far.
+    pub fn installs(&self) -> Vec<CommandSpec> {
+        self.runs()
+            .into_iter()
+            .filter(|spec| spec.executable.to_string_lossy().ends_with("-installer"))
+            .collect()
+    }
+}
+
+impl CommandPort for FakeCommands {
+    fn run(
+        &self,
+        spec: &CommandSpec,
+        on_line: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+        _: &CorrelationId,
+    ) -> Result<CommandOutcome, CortexError> {
+        lock(&self.runs).push(spec.clone());
+        let install = spec.executable.to_string_lossy().ends_with("-installer");
+        while install && self.hold_installs.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(CommandOutcome {
+                    cancelled: true,
+                    ..CommandOutcome::default()
+                });
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (lines, outcome) = (lock(&self.responder))(spec);
+        for line in &lines {
+            on_line(line);
+        }
+        outcome
+    }
+
+    fn install_command(
+        &self,
+        method: &InstallMethod,
+        timeout: Duration,
+        correlation_id: &CorrelationId,
+    ) -> Result<CommandSpec, CortexError> {
+        if self.tools_missing.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "setup.tool_missing",
+                ErrorCategory::Integration,
+                format!("The tool for {} was not found", method.kind()),
+                correlation_id,
+            )
+            .with_remediation("Install the tool, or the CLI by hand."));
+        }
+        Ok(CommandSpec {
+            executable: PathBuf::from(format!("{}-installer", method.kind())),
+            args: vec![method.source()],
+            environment: Vec::new(),
+            timeout,
+        })
+    }
+}
+
+/// The setup record in memory.
+#[derive(Default)]
+pub struct InMemorySetupRecord(Mutex<Option<Timestamp>>);
+
+impl SetupRecordRepository for InMemorySetupRecord {
+    fn finished_at(&self, _: &CorrelationId) -> Result<Option<Timestamp>, CortexError> {
+        Ok(*lock(&self.0))
+    }
+
+    fn finish(&self, at: Timestamp, _: &CorrelationId) -> Result<(), CortexError> {
+        lock(&self.0).get_or_insert(at);
+        Ok(())
+    }
+}
+
+/// A locator with a fixed search path and fixed known folders, so adapter
+/// tests never depend on the machine's `PATH` or profile (ADR 0015).
+#[derive(Debug, Clone, Default)]
+pub struct FixedLocator {
+    pub dirs: Vec<PathBuf>,
+    pub folders: Vec<(KnownFolder, PathBuf)>,
+}
+
+impl FixedLocator {
+    pub fn searching(dirs: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
+        Self {
+            dirs: dirs.into_iter().map(Into::into).collect(),
+            folders: Vec::new(),
+        }
+    }
+
+    pub fn with_folder(mut self, folder: KnownFolder, path: impl Into<PathBuf>) -> Self {
+        self.folders.push((folder, path.into()));
+        self
+    }
+}
+
+impl ExecutableLocator for FixedLocator {
+    fn search_path(&self) -> Vec<PathBuf> {
+        self.dirs.clone()
+    }
+
+    fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf> {
+        self.folders
+            .iter()
+            .find(|(known, _)| *known == folder)
+            .map(|(_, path)| path.clone())
     }
 }
 

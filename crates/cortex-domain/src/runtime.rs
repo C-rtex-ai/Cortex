@@ -100,6 +100,7 @@ use crate::agent::{AgentConfig, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
 use crate::process::{EnvVar, OutputStream, ProcessExit};
+use crate::setup::RuntimeSetup;
 use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
 
@@ -194,6 +195,8 @@ pub struct ModelSupport {
 pub struct HealthReport {
     /// What the check found, for people (e.g. where the executable is).
     pub detail: String,
+    /// The executable a start would launch, when the runtime has one.
+    pub executable: Option<PathBuf>,
 }
 
 /// One kind of agent runtime, implemented by an adapter and registered in the
@@ -223,6 +226,12 @@ pub trait AgentRuntime: Send + Sync {
     /// remediation (`runtime.not_installed`, for one) when it cannot. Launches
     /// no process and returns in bounded time; the Core still bounds it.
     fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>;
+
+    /// How the runtime's CLI is installed and checked (ADR 0015); `None`
+    /// for a runtime Cortex cannot set up.
+    fn setup(&self) -> Option<RuntimeSetup> {
+        None
+    }
 
     /// Opens a Runtime Session: validates the Agent's config for this runtime,
     /// launches what the strategy needs through the Process Manager and

@@ -349,6 +349,15 @@ describe("verify", () => {
 });
 
 describe("installer access", () => {
+  const SHA = "0123456789abcdef".repeat(4);
+  const installer: Json = {
+    version: "0.2.0",
+    file_name: "Cortex_0.2.0_x64-setup.exe",
+    size_bytes: 88_342_123,
+    sha256: SHA,
+    published_at: "2026-10-16T12:00:00.123456+00:00",
+  };
+  const OBJECT = "windows/x64/0.2.0/Cortex_0.2.0_x64-setup.exe";
   const eligible: Json = {
     ok: true,
     capacity: 15,
@@ -356,25 +365,90 @@ describe("installer access", () => {
     participant: { name: "Ana", email: "ana@example.com", slot_no: 4, verified_at: "2026-10-14T22:00:00Z" },
     installer_available: true,
     installer_bucket: "beta-installers",
-    installer_object: "Cortex_0.1.0_x64-setup.exe",
+    installer_object: OBJECT,
+    installer,
+  };
+  const unpublished: Json = { ...eligible, installer_available: false, installer_object: null, installer: null };
+  const token = { token: "t".repeat(43) };
+  const leaks = (body: Json) => {
+    const raw = JSON.stringify(body);
+    return ["installer_bucket", "installer_object", "beta-installers", "windows/x64/"].filter((s) => raw.includes(s));
   };
 
-  it("access never exposes storage details", async () => {
-    const t = setup({ beta_access: eligible });
-    const res = await read(await t.handle(post("access", { token: "t".repeat(43) })));
+  it("access forwards the installer metadata through the allow-list and never exposes storage details", async () => {
+    const t = setup({ beta_access: { ...eligible, installer: { ...installer, object: OBJECT, bucket: "beta-installers", extra: 1 } } });
+    const res = await read(await t.handle(post("access", token)));
     assert.equal(res.status, 200);
-    assert.equal(res.body.installer_bucket, undefined);
-    assert.equal(res.body.installer_object, undefined);
-    assert.equal(res.body.installer_available, true);
+    assert.deepEqual(res.body, {
+      ok: true,
+      capacity: 15,
+      access_expires_at: "2026-11-13T22:00:00Z",
+      participant: eligible.participant,
+      installer_available: true,
+      installer,
+    });
+    assert.deepEqual(Object.keys(res.body.installer as Json).sort(), ["file_name", "published_at", "sha256", "size_bytes", "version"]);
+    assert.deepEqual(leaks(res.body), []);
+    assert.equal(t.signed.length, 0);
   });
 
-  it("download signs a short-lived URL only for an eligible token", async () => {
+  it("access answers installer null while nothing is published", async () => {
+    const t = setup({ beta_access: unpublished });
+    const res = await read(await t.handle(post("access", token)));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.installer, null);
+    assert.equal(res.body.installer_available, false);
+    assert.deepEqual(leaks(res.body), []);
+
+    const absent = setup({ beta_access: { ...unpublished, installer: undefined } });
+    const res2 = await read(await absent.handle(post("access", token)));
+    assert.equal(res2.body.installer, null);
+  });
+
+  it("drops installer metadata of unexpected types or form, and then offers no download", async () => {
+    const bad: Json[] = [
+      { ...installer, size_bytes: "88342123" },
+      { ...installer, size_bytes: 1.5 },
+      { ...installer, size_bytes: 0 },
+      { ...installer, size_bytes: 209_715_201 },
+      { ...installer, version: 2 },
+      { ...installer, version: "v0.2.0" },
+      { ...installer, sha256: SHA.toUpperCase() },
+      { ...installer, sha256: ["x"] },
+      { ...installer, file_name: "windows/x64/0.2.0/Cortex_0.2.0_x64-setup.exe" },
+      { ...installer, file_name: "<script>.exe" },
+      { ...installer, published_at: "yesterday" },
+      { ...installer, published_at: undefined },
+      "0.2.0",
+      [installer],
+    ];
+    for (const value of bad) {
+      const t = setup({ beta_access: { ...eligible, installer: value } });
+      const res = await read(await t.handle(post("access", token)));
+      assert.equal(res.status, 200, JSON.stringify(value));
+      assert.equal(res.body.installer, null, JSON.stringify(value));
+      assert.equal(res.body.installer_available, false, JSON.stringify(value));
+      assert.deepEqual(leaks(res.body), []);
+      assert.equal(t.logs.at(-1)?.event, "beta_installer_metadata_missing");
+
+      const dl = await read(await t.handle(post("download", token)));
+      assert.equal(dl.status, 503, JSON.stringify(value));
+      assert.equal(dl.body.error, "installer_not_available");
+      assert.equal(t.signed.length, 0);
+    }
+  });
+
+  it("download signs a short-lived URL only for an eligible token and returns the same metadata", async () => {
     const t = setup({ beta_access: eligible });
-    const res = await read(await t.handle(post("download", { token: "t".repeat(43) })));
+    const res = await read(await t.handle(post("download", token)));
     assert.equal(res.status, 200);
     assert.equal(res.body.expires_in, 120);
     assert.match(String(res.body.url), /^https:\/\//);
-    assert.deepEqual(t.signed, ["beta-installers/Cortex_0.1.0_x64-setup.exe/120"]);
+    assert.deepEqual(res.body.installer, installer);
+    assert.deepEqual(Object.keys(res.body).sort(), ["expires_in", "installer", "ok", "url"]);
+    assert.deepEqual(t.signed, [`beta-installers/${OBJECT}/120`]);
+    // The signed URL itself names the object (it is the file being downloaded); no other field does.
+    assert.deepEqual(leaks({ ...res.body, url: null }), []);
   });
 
   it("an unverified, expired or forged token gets nothing", async () => {
@@ -383,19 +457,44 @@ describe("installer access", () => {
     assert.equal(res.status, 401);
     assert.deepEqual(res.body, { ok: false, error: "unauthorized" });
     assert.equal(t.signed.length, 0);
+    const access = await read(await t.handle(post("access", { token: "forged" })));
+    assert.deepEqual(access.body, { ok: false, error: "unauthorized" });
     const missing = await read(await t.handle(post("download", {})));
     assert.equal(missing.status, 400);
   });
 
-  it("reports a missing installer instead of inventing a link", async () => {
-    const none = setup({ beta_access: { ...eligible, installer_available: false, installer_object: null } });
-    const res = await read(await none.handle(post("download", { token: "t".repeat(43) })));
+  it("download reports installer_not_available while nothing is published, instead of inventing a link", async () => {
+    const none = setup({ beta_access: unpublished });
+    const res = await read(await none.handle(post("download", token)));
     assert.equal(res.status, 503);
-    assert.equal(res.body.error, "installer_not_available");
+    assert.deepEqual(res.body, { ok: false, error: "installer_not_available" });
     assert.equal(none.signed.length, 0);
-    const unsigned = setup({ beta_access: eligible }, { signer: async () => null });
-    const res2 = await read(await unsigned.handle(post("download", { token: "t".repeat(43) })));
+
+    // An object recorded without its metadata (set by hand) is not offered either.
+    const bare = setup({ beta_access: { ...eligible, installer: null } });
+    const res2 = await read(await bare.handle(post("download", token)));
     assert.equal(res2.status, 503);
+    assert.equal(bare.signed.length, 0);
+
+    const unsigned = setup({ beta_access: eligible }, { signer: async () => null });
+    const res3 = await read(await unsigned.handle(post("download", token)));
+    assert.equal(res3.status, 503);
+    assert.deepEqual(res3.body, { ok: false, error: "installer_not_available" });
+  });
+
+  it("never puts the bucket or object path in any answer", async () => {
+    const answers: [string, Json][] = [
+      ["access", eligible],
+      ["access", unpublished],
+      ["download", eligible],
+      ["download", unpublished],
+    ];
+    for (const [action, answer] of answers) {
+      const t = setup({ beta_access: answer });
+      const res = await read(await t.handle(post(action, token)));
+      const body = action === "download" && res.status === 200 ? { ...res.body, url: null } : res.body;
+      assert.deepEqual(leaks(body), [], `${action} ${res.status}`);
+    }
   });
 });
 

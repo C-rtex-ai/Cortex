@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -10,8 +9,8 @@ use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::runtime::ProcessStrategy;
 use cortex_domain::terminal::TerminalSize;
-use cortex_domain::testing::SequentialIds;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
+use cortex_domain::testing::{FixedLocator, SequentialIds};
 
 use super::*;
 
@@ -360,13 +359,95 @@ fn the_executable_is_the_first_claude_exe_in_path() {
     let second = tempfile::tempdir().unwrap();
     fs::write(second.path().join("claude.exe"), b"").unwrap();
     fs::write(second.path().join("claude.cmd"), b"").unwrap();
-    let path: OsString = env::join_paths([first.path(), second.path()]).unwrap();
 
-    assert_eq!(find_in_path(&path), Some(second.path().join("claude.exe")));
     assert_eq!(
-        find_in_path(&env::join_paths([first.path()]).unwrap()),
-        None
+        locate(&FixedLocator::searching([first.path(), second.path()])),
+        Some(second.path().join("claude.exe"))
     );
+    assert_eq!(locate(&FixedLocator::searching([first.path()])), None);
+}
+
+#[test]
+fn outside_path_the_native_and_winget_install_folders_are_found() {
+    let profile = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let links = local.path().join("Microsoft").join("WinGet").join("Links");
+    fs::create_dir_all(&links).unwrap();
+    fs::write(links.join("claude.exe"), b"").unwrap();
+    let locator = FixedLocator::default()
+        .with_folder(KnownFolder::UserProfile, profile.path())
+        .with_folder(KnownFolder::LocalAppData, local.path());
+    assert_eq!(locate(&locator), Some(links.join("claude.exe")));
+
+    // The native installer's folder, which it never adds to PATH, comes first.
+    let native = profile.path().join(".local").join("bin");
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("claude.exe"), b"").unwrap();
+    assert_eq!(locate(&locator), Some(native.join("claude.exe")));
+
+    // A claude.exe in PATH still wins over both.
+    let in_path = tempfile::tempdir().unwrap();
+    fs::write(in_path.path().join("claude.exe"), b"").unwrap();
+    let mut first = locator.clone();
+    first.dirs.push(in_path.path().to_path_buf());
+    assert_eq!(locate(&first), Some(in_path.path().join("claude.exe")));
+}
+
+#[test]
+fn health_names_the_executable_the_locator_finds() {
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("claude.exe"), b"").unwrap();
+    let runtime = ClaudeCodeRuntime::new(fixture.processes.clone(), None)
+        .with_locator(Arc::new(FixedLocator::searching([dir.path()])));
+
+    let report = runtime.health(&cid()).unwrap();
+    assert_eq!(report.executable, Some(dir.path().join("claude.exe")));
+
+    let missing = ClaudeCodeRuntime::new(fixture.processes.clone(), None)
+        .with_locator(Arc::new(FixedLocator::default()));
+    let error = missing.health(&cid()).unwrap_err();
+    assert_eq!(error.code(), "runtime.not_installed");
+    assert!(error.message().contains("usual install folders"));
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn setup_is_the_winget_package_and_auth_status_reads_only_logged_in() {
+    let fixture = Fixture::new();
+    let runtime = ClaudeCodeRuntime::new(fixture.processes.clone(), None);
+    let setup = runtime.setup().unwrap();
+    assert_eq!(
+        setup.install,
+        InstallMethod::Winget {
+            package_id: "Anthropic.ClaudeCode"
+        }
+    );
+    assert_eq!(setup.version_args, ["--version"]);
+    assert_eq!(setup.probe_environment, [("DISABLE_AUTOUPDATER", "1")]);
+    assert_eq!(setup.sign_in.args, ["auth", "status", "--json"]);
+    assert_eq!(setup.sign_in_command, "claude auth login");
+    assert!(setup.sign_in_required);
+
+    let answer = |exit_code: Option<i32>, stdout: &str| {
+        (setup.sign_in.read)(&CommandOutcome {
+            exit_code,
+            stdout: stdout.to_owned(),
+            ..CommandOutcome::default()
+        })
+    };
+    let signed_in =
+        r#"{"loggedIn":true,"authMethod":"claude.ai","email":"someone@example.invalid"}"#;
+    assert_eq!(answer(Some(0), signed_in), SignIn::SignedIn);
+    assert_eq!(
+        answer(Some(1), r#"{"loggedIn":false,"authMethod":"none"}"#),
+        SignIn::SignedOut
+    );
+    assert_eq!(answer(Some(1), "not json"), SignIn::SignedOut);
+    assert_eq!(answer(Some(0), r#"{"loggedIn":false}"#), SignIn::SignedOut);
+    assert_eq!(answer(Some(0), ""), SignIn::SignedIn);
+    assert_eq!(answer(Some(2), signed_in), SignIn::Unknown);
+    assert_eq!(answer(None, ""), SignIn::Unknown);
 }
 
 #[test]

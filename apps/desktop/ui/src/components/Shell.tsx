@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
 import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
+import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
@@ -12,6 +13,7 @@ import { Button } from "./Button";
 import { Header } from "./Header";
 import { McpView } from "./McpView";
 import { ProcessTable } from "./ProcessTable";
+import { RuntimesView } from "./RuntimesView";
 import { SearchBar } from "./SearchBar";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
@@ -30,7 +32,11 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const mcp = useMcp();
   const tasks = useTasks();
   const skills = useSkills();
+  const runtimeSetup = useRuntimeSetup();
   const [screen, setScreen] = useState<Screen>("agents");
+  // The first-run setup of the agent CLIs, until it is skipped or continued from.
+  const [firstRun, setFirstRun] = useState(false);
+  const startup = useRef(true);
   const [query, setQuery] = useState("");
   // Open by default; the tab and the visibility outlive the screen change.
   const [panelOpen, setPanelOpen] = useState(true);
@@ -45,6 +51,21 @@ export function Shell({ core }: { core: CoreStatusDto }) {
     setQuery("");
   };
   const togglePanel = () => setPanelOpen((open) => !open);
+
+  // The first answer about the CLIs decides whether the app opens on their setup; without one it opens on the Agents.
+  useEffect(() => {
+    if (!startup.current || !runtimeSetup.started) return;
+    startup.current = false;
+    if (runtimeSetup.setup?.first_run) {
+      setFirstRun(true);
+      setScreen((current) => (current === "agents" ? "runtimes" : current));
+    }
+  }, [runtimeSetup.started, runtimeSetup.setup]);
+
+  const endFirstRun = () => {
+    setFirstRun(false);
+    navigate("agents");
+  };
 
   return (
     <div className={styles.shell}>
@@ -123,6 +144,25 @@ export function Shell({ core }: { core: CoreStatusDto }) {
               placeholder="Search processes by PID, command or owner"
             />
             <ProcessTable query={query} />
+          </>
+        ) : screen === "runtimes" ? (
+          <>
+            <Header
+              title="Runtimes"
+              count={count(runtimeSetup.setup ? runtimeSetup.setup.runtimes.length : null, "CLI", "CLIs")}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button
+                onClick={() => void runtimeSetup.check()}
+                disabled={runtimeSetup.installing || runtimeSetup.checking || runtimeSetup.pending !== null}
+                title={runtimeSetup.installing ? "Waiting for the install to end" : undefined}
+              >
+                Check again
+              </Button>
+            </Header>
+            <RuntimesView firstRun={firstRun} onFirstRunDone={endFirstRun} />
           </>
         ) : screen === "skills" ? (
           <>

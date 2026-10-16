@@ -116,6 +116,15 @@ describe("tauriClient", () => {
     ],
     ["list_mcp_clients", undefined, () => tauriClient.listMcpClients()],
     ["revoke_mcp_client", { clientId: "c1" }, () => tauriClient.revokeMcpClient("c1")],
+    ["runtime_setup", undefined, () => tauriClient.runtimeSetup()],
+    ["check_runtime_setup", undefined, () => tauriClient.checkRuntimeSetup()],
+    [
+      "install_runtimes",
+      { runtimeIds: ["claude-code", "opencode"] },
+      () => tauriClient.installRuntimes(["claude-code", "opencode"]),
+    ],
+    ["cancel_runtime_install", undefined, () => tauriClient.cancelRuntimeInstall()],
+    ["finish_runtime_setup", undefined, () => tauriClient.finishRuntimeSetup()],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);
     await call();

@@ -14,3 +14,16 @@ npm run preview  # serves dist/
 - Content rule: every claim about the product must be provable in the repository and labelled Available, Known limit or Planned. Update `index.html` and the screenshots when the product state changes.
 - The "A real run" section is backed by `evidence/`: `run-2026-10-13.json` (the objective request, attempt times, dispatcher log lines and results) and `example-project/` (the small service the agents analysed). Update both if the run is recorded again.
 - Screenshots live in `public/shots/` (not `src/assets/`), so the "open at full size" links keep working after the build. They are captures of the real desktop app running an example project: run `cortex-desktop` with an isolated `CORTEX_DATA_DIR` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`, then capture over CDP (`Page.captureScreenshot`, 1280×800, device scale 1 and 2, WebP). Keep user names, account plans and usage warnings out of the frame. The figure markers in `index.html` are percentages of the 1280×800 image; move them if the screenshot changes.
+
+## Beta registration and download
+
+- The `#beta` section (`src/beta.js`, tests in `src/beta.test.js`) talks only to the Supabase Edge Function `beta` (`supabase/functions/beta`, `npm run test:functions`), which calls the `public.beta_*` SQL functions (`supabase/migrations`, SQL tests in `supabase/tests`, run as one statement on the project). Only a verified tester holds an access token; `POST /download` answers a 120 s signed URL of the private bucket `beta-installers`. The page never sees the bucket, the object path or any key.
+- `POST /access` also answers the published installer's version, file name, size and SHA-256, which the download panel shows. Decisions: [ADR 0015](../../docs/adr/0015-instalador-beta-e-configuracao-de-agentes.md).
+
+### Publishing a beta installer
+
+1. Build it: `npm run installer` in `apps/desktop/ui` (or take the artifact of the "Windows installer" workflow) and check it as `docs/release.md` says.
+2. `npm run installer:metadata -- ../../target/release/bundle/nsis/Cortex_<version>_x64-setup.exe` prints the file's size, SHA-256, the `object` path and the `sql` to run (tests: `npm run test:scripts`).
+3. In the Supabase dashboard (project CortexBETA), Storage → `beta-installers`: upload the file at exactly that `object` path (`windows/x64/<version>/Cortex_<version>_x64-setup.exe`).
+4. Run the printed `select public.beta_publish_installer(...)` in the SQL editor. It refuses an object that is not in the bucket and takes the size from storage; the page then offers that file to verified testers, with no page deploy. `select public.beta_unpublish_installer('cortex-beta')` withdraws it (the file stays in the bucket).
+5. Add the release's size and SHA-256 to `docs/releases.md`.

@@ -10,8 +10,9 @@ use cortex_application::{
     Agent, AgentFailure, AgentSkills, Attempt, AttemptOutcome, Cause, ConnectedClient, CortexError,
     EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
     ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
-    RuntimeView, SkillConflict, SkillId, SkillScope, SkillSource, SkillState, SkillView,
-    SkillsView, TaskResult, TaskView, TerminalInfo, TerminalSlice, Waiting,
+    RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
+    SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
+    TerminalSlice, Waiting,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -745,6 +746,103 @@ impl From<&AgentSkills> for AgentSkillsDto {
                 .iter()
                 .map(EffectiveSkillDto::from)
                 .collect(),
+        }
+    }
+}
+
+/// What `runtime_setup` answers (ADR 0015): the Runtimes screen.
+#[derive(Debug, Serialize)]
+pub struct RuntimeSetupDto {
+    pub first_run: bool,
+    pub installing: bool,
+    pub runtimes: Vec<RuntimeSetupItemDto>,
+}
+
+impl From<&RuntimeSetupView> for RuntimeSetupDto {
+    fn from(view: &RuntimeSetupView) -> Self {
+        Self {
+            first_run: view.first_run,
+            installing: view.installing,
+            runtimes: view
+                .runtimes
+                .iter()
+                .map(RuntimeSetupItemDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RuntimeSetupItemDto {
+    pub runtime_id: String,
+    pub display_name: String,
+    /// `checking`, `not_installed`, `installed`, `sign_in_required`,
+    /// `limited`, `ready` or `unavailable`.
+    pub status: &'static str,
+    pub checking: bool,
+    pub checked_at: Option<String>,
+    pub executable: Option<String>,
+    pub version: Option<String>,
+    pub message: Option<String>,
+    pub remediation: Option<String>,
+    pub install: Option<InstallOfferDto>,
+    pub can_install: bool,
+    pub sign_in_command: Option<&'static str>,
+    pub sign_in_required: bool,
+    pub task: Option<InstallTaskDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallOfferDto {
+    /// `winget`, `npm` or `vendor_installer`.
+    pub method: &'static str,
+    pub source: String,
+    pub manual_command: &'static str,
+    pub docs_url: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallTaskDto {
+    /// `queued`, `checking`, `installing`, `verifying`, `installed`,
+    /// `already_installed`, `failed` or `cancelled`.
+    pub state: &'static str,
+    pub message: Option<String>,
+    pub remediation: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+}
+
+impl From<&RuntimeSetupItem> for RuntimeSetupItemDto {
+    fn from(item: &RuntimeSetupItem) -> Self {
+        Self {
+            runtime_id: item.runtime_id.clone(),
+            display_name: item.display_name.clone(),
+            status: item.status.as_str(),
+            checking: item.checking,
+            checked_at: item.checked_at.map(|at| at.to_rfc3339()),
+            executable: item
+                .executable
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            version: item.version.clone(),
+            message: item.message.clone(),
+            remediation: item.remediation.clone(),
+            install: item.install.as_ref().map(|offer| InstallOfferDto {
+                method: offer.method,
+                source: offer.source.clone(),
+                manual_command: offer.manual_command,
+                docs_url: offer.docs_url,
+            }),
+            can_install: item.can_install,
+            sign_in_command: item.sign_in_command,
+            sign_in_required: item.sign_in_required,
+            task: item.task.as_ref().map(|task| InstallTaskDto {
+                state: task.state.as_str(),
+                message: task.message.clone(),
+                remediation: task.remediation.clone(),
+                started_at: task.started_at.to_rfc3339(),
+                ended_at: task.ended_at.map(|at| at.to_rfc3339()),
+            }),
         }
     }
 }
