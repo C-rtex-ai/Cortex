@@ -24,6 +24,6 @@ npm run preview  # serves dist/
 
 1. Build it: `npm run installer` in `apps/desktop/ui` (or take the artifact of the "Windows installer" workflow) and check it as `docs/release.md` says.
 2. `npm run installer:metadata -- ../../target/release/bundle/nsis/Cortex_<version>_x64-setup.exe` prints the file's size, SHA-256, the `object` path and the `sql` to run (tests: `npm run test:scripts`).
-3. In the Supabase dashboard (project CortexBETA), Storage → `beta-installers`: upload the file at exactly that `object` path (`windows/x64/<version>/Cortex_<version>_x64-setup.exe`).
+3. In the Supabase dashboard (project CortexBETA), Storage → `beta-installers`: upload the file at that `object` path (`windows/x64/<version>/Cortex_<version>_x64-setup.exe`). A file uploaded to the bucket root also works, under its own name; then pass just `Cortex_<version>_x64-setup.exe` as the object in the next step (0.2.0 was published that way).
 4. Run the printed `select public.beta_publish_installer(...)` in the SQL editor. It refuses an object that is not in the bucket and takes the size from storage; the page then offers that file to verified testers, with no page deploy. `select public.beta_unpublish_installer('cortex-beta')` withdraws it (the file stays in the bucket).
 5. Add the release's size and SHA-256 to `docs/releases.md`.
