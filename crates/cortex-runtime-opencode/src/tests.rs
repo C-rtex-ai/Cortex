@@ -1287,7 +1287,10 @@ fn the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends() {
     assert_eq!(
         fixture.sink.turns(),
         [
-            failed(TurnFailureKind::Interrupted, "The turn was interrupted"),
+            failed(
+                TurnFailureKind::Interrupted,
+                "OpenCode cancelled the turn itself"
+            ),
             failed(
                 TurnFailureKind::RuntimeError,
                 "OpenCode stopped the turn: max_tokens"
@@ -1530,6 +1533,51 @@ fn a_permission_request_is_rejected_at_once_and_the_user_is_told() {
         fixture.sink.turns().as_slice(),
         [TurnOutcome::Completed { .. }]
     ));
+}
+
+#[test]
+fn opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it() {
+    // What OpenCode 2.0.31 did: an edit asked over ACP, the rejection, then
+    // `cancelled` with no interrupt from Cortex.
+    let fixture = v2_fixture();
+    let live = fixture.live(&[]);
+    live.reply(result(
+        1,
+        json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "2.0.31"}}),
+    ));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+    live.session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap();
+    live.session.send("make a file", &cid()).unwrap();
+
+    live.text("I'll create the file as requested.\n");
+    live.reply(permission_request(json!(0), all_options()));
+    live.reply(result(
+        live.prompt_id(),
+        json!({"stopReason": "cancelled", "usage": {}}),
+    ));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+    );
+    assert_eq!(
+        fixture.sink.stdout(),
+        [
+            "I'll create the file as requested.",
+            "Denied edit: C:\\project\\hello.txt"
+        ]
+    );
+    assert_eq!(
+        fixture.sink.turns(),
+        [TurnOutcome::Failed {
+            cause: TurnFailure {
+                kind: TurnFailureKind::Interrupted,
+                message: "OpenCode cancelled the turn itself".to_owned(),
+            },
+        }]
+    );
 }
 
 #[test]

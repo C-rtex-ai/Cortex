@@ -42,8 +42,9 @@
 //! `acp` refuses `--cwd` (the process already runs in the Project root, and
 //! `session/new` names it), and it ignores `OPENCODE_PERMISSION`, so the same
 //! rules go into `OPENCODE_CONFIG_CONTENT` under `permission`, which it reads
-//! as edits, commands and web fetches that ask. A config that cannot carry
-//! them stops the start. Which of the two a launch is prepared for comes from
+//! as edits, commands and web fetches that ask: an edit was then asked over
+//! ACP, rejected, and nothing was written. A config that cannot carry them
+//! stops the start. After a rejection it ends the turn itself as `cancelled`. Which of the two a launch is prepared for comes from
 //! where the executable is (OpenCode 2 is recognised in its npm layout only),
 //! and a handshake that reports the other one is refused: its permission
 //! rules would not have been read.
@@ -752,7 +753,11 @@ fn agent_text(params: &Value) -> Incoming {
 
 /// How the response to a prompt ends its turn, and the line to show for a
 /// failure the CLI reported. `text` is everything the agent said in the turn.
-fn turn_outcome(text: String, response: Result<Value, RpcError>) -> (Option<String>, TurnOutcome) {
+fn turn_outcome(
+    text: String,
+    response: Result<Value, RpcError>,
+    interrupted: bool,
+) -> (Option<String>, TurnOutcome) {
     let failed = |kind, message: String| TurnOutcome::Failed {
         cause: TurnFailure { kind, message },
     };
@@ -764,11 +769,19 @@ fn turn_outcome(text: String, response: Result<Value, RpcError>) -> (Option<Stri
                     result: (!text.is_empty()).then_some(text),
                 },
             ),
+            // OpenCode 2 also cancels the turn itself once a permission
+            // request is rejected. Like an interrupt, that needs the user
+            // (not a retry), so it is reported as one, saying who ended it.
             Some("cancelled") => (
                 None,
                 failed(
                     TurnFailureKind::Interrupted,
-                    "The turn was interrupted".to_owned(),
+                    if interrupted {
+                        "The turn was interrupted"
+                    } else {
+                        "OpenCode cancelled the turn itself"
+                    }
+                    .to_owned(),
                 ),
             ),
             reason => (
@@ -1157,7 +1170,7 @@ impl Protocol {
         if !turn.line.is_empty() {
             self.output(OutputStream::Stdout, turn.line);
         }
-        let (failure, outcome) = turn_outcome(turn.text, outcome);
+        let (failure, outcome) = turn_outcome(turn.text, outcome, turn.interrupted);
         if let Some(line) = failure {
             self.output(OutputStream::Stdout, line);
         }
