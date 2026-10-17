@@ -7,6 +7,8 @@ export interface AgentActions {
   canSend: boolean;
   /** The Core edits an Agent only while it has no live session. */
   canEdit: boolean;
+  /** The Core removes an Agent only while it has no live session. */
+  canRemove: boolean;
 }
 
 /**
@@ -22,5 +24,6 @@ export function agentActions(state: AgentState): AgentActions {
       state === "READY" || state === "BUSY" || state === "STOPPED" || state === "FAILED" || state === "CRASHED",
     canSend: state === "READY",
     canEdit: state === "CREATED" || state === "STOPPED" || state === "FAILED" || state === "CRASHED",
+    canRemove: state === "CREATED" || state === "STOPPED" || state === "FAILED" || state === "CRASHED",
   };
 }

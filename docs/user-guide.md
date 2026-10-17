@@ -48,7 +48,7 @@ Click New agent (header, or the empty state). The button is disabled until the a
 
 Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
 
-Codex and OpenCode agents exist in Cortex but are created only through the MCP `create_agent` tool (section 7); they then appear in the grid like any other. A project cannot be renamed or removed from the window, and an agent cannot be removed or renamed.
+Codex and OpenCode agents exist in Cortex but are created only through the MCP `create_agent` tool (section 7); they then appear in the grid like any other. A project cannot be renamed or removed from the window, and an agent cannot be renamed. An agent is removed from the Stats side of its card with Remove, then Confirm remove; the button is available only when the agent is created, stopped, failed or crashed, so stop a running agent first. Removal deletes the agent for good.
 
 ### 4.2 Agent states and actions
 
@@ -204,7 +204,7 @@ These elements are drawn so the layout is complete. They are greyed, show the to
 
 ## 10. Not implemented
 
-Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, a runtime selector in the Add agent dialog, removing agents or projects from the window, editing an agent's model, and a Pause action.
+Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, a runtime selector in the Add agent dialog, removing projects from the window, editing an agent's model, and a Pause action.
 
 ## 11. Limitations
 

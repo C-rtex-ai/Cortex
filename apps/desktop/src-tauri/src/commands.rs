@@ -213,6 +213,15 @@ pub async fn restart_agent(
     agent_call(&state, agent_id, CortexApi::restart_agent).await
 }
 
+/// Removes an Agent for good. The Core refuses it with `agent.state_conflict`
+/// while the Agent may have a live Session; on success the UI learns of it from
+/// the `agent.removed` event.
+#[tauri::command]
+pub async fn remove_agent(state: State<'_, CoreState>, agent_id: String) -> Result<(), ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    state.call(move |api| api.remove_agent(&agent_id)).await
+}
+
 /// The runtime processes Cortex has alive, oldest first.
 #[tauri::command]
 pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDto>, ErrorDto> {
@@ -885,6 +894,24 @@ mod tests {
         assert_eq!(failed.state, "FAILED");
         let unknown = block_on(restart_agent(harness.state(), "missing".to_owned()));
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
+    }
+
+    /// A start that could not launch leaves the Agent `FAILED`, which the Core
+    /// lets go: after `remove_agent` its id is gone, and removing it again is
+    /// `agent.not_found`, not a second success.
+    #[test]
+    fn remove_agent_drops_a_failed_agent_for_good() {
+        let harness = without_claude_code();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        block_on(start_agent(harness.state(), agent.agent_id.clone())).unwrap_err();
+
+        block_on(remove_agent(harness.state(), agent.agent_id.clone())).unwrap();
+
+        let gone = block_on(get_agent(harness.state(), agent.agent_id.clone()));
+        assert_eq!(gone.unwrap_err().code, "agent.not_found");
+        let again = block_on(remove_agent(harness.state(), agent.agent_id));
+        assert_eq!(again.unwrap_err().code, "agent.not_found");
     }
 
     fn new_task(key: &str) -> NewTask {

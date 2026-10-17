@@ -147,6 +147,34 @@
   border-top: 1px solid var(--border);
 }
 
+.removeRow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.confirmText {
+  margin-right: auto;
+  color: var(--failure);
+}
+
+.danger {
+  color: var(--failure);
+  border-color: color-mix(in srgb, var(--failure) 45%, var(--border));
+}
+
+.danger:hover:not(:disabled) {
+  color: var(--failure);
+}
+
+.danger:disabled {
+  color: var(--text-disabled);
+  border-color: var(--border);
+}
+
 .row {
   display: grid;
   grid-template-columns: 110px 1fr;

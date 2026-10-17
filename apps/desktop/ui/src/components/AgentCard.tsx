@@ -6,7 +6,7 @@ import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { agentActions } from "../agentActions";
-import { AgentControls } from "./AgentControls";
+import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
 import { EditAgentDialog } from "./EditAgentDialog";
 import { ErrorNotice } from "./ErrorNotice";
@@ -46,7 +46,8 @@ interface AgentCardProps {
 export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
   const [editing, setEditing] = useState(false);
-  const { state, dismissCommandError } = useAgents();
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const { state, dismissCommandError, removeAgent } = useAgents();
   const { processes } = useProcesses();
   const failure = agent.last_failure;
   // A command started on the back does not select the card, so its error is shown there too.
@@ -56,7 +57,11 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
   // The design's task line: no Task exists yet, so it carries what the Core does know.
   const taskLine = `${agent.state} · ${runtime} · ${projectName} · ${agent.interaction}`;
-  const { canEdit } = agentActions(agent.state);
+  const { canEdit, canRemove } = agentActions(agent.state);
+  const pending = state.pending[agent.agent_id] ?? [];
+  const removing = pending.includes("remove");
+  // Confirm needs the Core's state to allow the removal and no other command of this Agent in flight.
+  const removeBlocked = canRemove ? (pending.length > 0 ? BUSY_REASON : undefined) : "Stop the agent to remove it.";
 
   const stopSelection = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const flip = (event: { stopPropagation: () => void }) => {
@@ -166,6 +171,36 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
             </Button>
             {/* In the React tree, not in the DOM: the dialog's clicks stop here too. */}
             {editing ? <EditAgentDialog agent={agent} onClose={() => setEditing(false)} /> : null}
+          </div>
+          {/* Removal is final, so the first click only asks; the Core refuses it while a Session may be live. */}
+          <div className={styles.removeRow} onClick={stopSelection}>
+            {confirmingRemove ? (
+              <>
+                <span className={styles.confirmText}>Remove agent?</span>
+                <Button size="sm" disabled={removing} onClick={() => setConfirmingRemove(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  className={styles.danger}
+                  disabled={removeBlocked !== undefined}
+                  title={removeBlocked}
+                  onClick={() => void removeAgent(agent.agent_id)}
+                >
+                  {removing ? "Removing…" : "Confirm remove"}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                className={styles.danger}
+                disabled={!canRemove}
+                title={canRemove ? undefined : "Stop the agent to remove it."}
+                onClick={() => setConfirmingRemove(true)}
+              >
+                Remove
+              </Button>
+            )}
           </div>
         </div>
       </div>

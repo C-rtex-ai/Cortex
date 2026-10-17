@@ -56,6 +56,7 @@ fn main() -> ExitCode {
                 commands::start_agent,
                 commands::stop_agent,
                 commands::restart_agent,
+                commands::remove_agent,
                 commands::list_processes,
                 commands::list_objectives,
                 commands::create_objective,

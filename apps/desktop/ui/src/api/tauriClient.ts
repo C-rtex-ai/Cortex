@@ -28,6 +28,7 @@ export const tauriClient: CortexClient = {
   startAgent: (agentId) => call("start_agent", { agentId }),
   stopAgent: (agentId) => call("stop_agent", { agentId }),
   restartAgent: (agentId) => call("restart_agent", { agentId }),
+  removeAgent: (agentId) => call("remove_agent", { agentId }),
   listProcesses: () => call("list_processes"),
   listObjectives: () => call("list_objectives"),
   createObjective: (request) => call("create_objective", { request }),

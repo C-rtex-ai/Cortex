@@ -502,6 +502,21 @@ export class FakeCore implements CortexClient {
     return this.snapshot(agentId);
   }
 
+  /** Like the Core: refused while the Agent may have a live session; the Agent is gone afterwards and the Core announces it. */
+  async removeAgent(agentId: string) {
+    this.record("removeAgent", agentId);
+    const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
+    const current = this.agents[index];
+    if (!current) throw errorDto("agent.not_found", `No agent ${agentId}`);
+    if (["STARTING", "READY", "BUSY", "STOPPING"].includes(current.state)) {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state}`, {
+        remediation: "Stop the agent first.",
+      });
+    }
+    this.agents.splice(index, 1);
+    this.emit("agent.removed", { agent_id: agentId });
+  }
+
   /** Like the Core's restart: stops the Agent if it runs, then starts it again. */
   async restartAgent(agentId: string) {
     this.record("restartAgent", agentId);

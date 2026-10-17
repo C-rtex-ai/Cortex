@@ -43,6 +43,8 @@ export interface CortexClient {
   startAgent(agentId: string): Promise<AgentDto>;
   stopAgent(agentId: string): Promise<AgentDto>;
   restartAgent(agentId: string): Promise<AgentDto>;
+  /** `agent.state_conflict` while the Agent may have a live session; `agent.not_found` once it is gone. */
+  removeAgent(agentId: string): Promise<void>;
   listProcesses(): Promise<ProcessDto[]>;
   /** Every Objective with its Tasks, oldest first. */
   listObjectives(): Promise<ObjectiveDto[]>;

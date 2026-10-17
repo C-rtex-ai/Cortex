@@ -28,6 +28,8 @@ interface AgentsApi {
   startAgent(agentId: string): Promise<void>;
   stopAgent(agentId: string): Promise<void>;
   restartAgent(agentId: string): Promise<void>;
+  /** Drops the Agent's card once the Core has removed it; a refusal stays on the card as its command error. */
+  removeAgent(agentId: string): Promise<void>;
   /** Resolves `true` once the Core accepted the instruction. */
   sendInstruction(agentId: string, input: string): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
@@ -171,6 +173,11 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       },
       restartAgent: async (agentId) => {
         await runCommand(agentId, "restart", () => client.restartAgent(agentId), (agent) => agent);
+      },
+      removeAgent: async (agentId) => {
+        // The `agent.removed` event normally drops the card first; this also covers an event that never arrives.
+        const removed = await runCommand(agentId, "remove", () => client.removeAgent(agentId), () => undefined);
+        if (removed) dispatch({ type: "agentRemoved", agentId });
       },
       sendInstruction: (agentId, input) =>
         runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),
