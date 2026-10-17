@@ -99,7 +99,11 @@ Ver o "Registro" em `Planning/TODO.md` e a resposta final da sessão: testes de 
     - `providers list` não existe. O login é lido como descrito acima.
     - Comandos como `auth list` e `debug config` usam um servidor de fundo compartilhado (`opencode service`), que sobe sozinho, continua rodando depois do comando e fica com o ambiente do comando que o subiu, não com o de quem o chama depois. O `acp` não usa esse servidor.
   - **Gate de versão:** o adapter prepara o lançamento pelo local do executável. O layout npm do OpenCode 2 é lançado como OpenCode 2; qualquer outro, como OpenCode 1. Um handshake que informa a outra versão principal é recusado, porque as regras de permissão não teriam sido lidas. Um OpenCode 2 fora do layout npm cai no `--cwd` e falha ao iniciar.
-  - **Não conferido no OpenCode 2:** o pedido `session/request_permission` com as regras ativas e a resposta de recusa do adapter. Também não apareceram fragmentos `agent_message_chunk`, porque o turno foi cancelado ainda no raciocínio do modelo. O formato desses dois é o do ACP que o OpenCode 1 usa.
+  - **Permissão conferida no OpenCode 2 (2026-10-17):** um turno com `opencode/big-pickle`, numa pasta descartável e vazia, recebeu só `OPENCODE_CONFIG_CONTENT={"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}`, como o adapter manda, e o pedido de criar `probe.txt`.
+    - O OpenCode 2 pediu `session/request_permission` (`kind: edit`, ferramenta `write`) antes de escrever.
+    - A opção de recusa (`optionId: reject`), escolhida pela mesma regra do adapter, foi aceita, e a chamada da ferramenta terminou `failed`.
+    - A pasta ficou vazia, e a resposta chegou em `agent_message_chunk`.
+    - Depois da recusa, o próprio OpenCode 2 encerrou o turno com `stopReason: cancelled`, sem interrupção do Cortex. O adapter informa isso como `interrupted`, com a mensagem "OpenCode cancelled the turn itself": uma recusa precisa do usuário, como uma interrupção, e não de nova tentativa. A orquestração trata `interrupted` como `UserActionRequired`.
 - O Claude Code instalado pelo winget não se atualiza sozinho (`winget upgrade Anthropic.ClaudeCode`).
 - O instalador do Codex é um script do fornecedor baixado na hora: a autenticidade vem do TLS de `chatgpt.com`/`releases.openai.com` e do SHA-256 que o próprio script confere. O Cortex não verifica uma assinatura do script.
 - Agentes iniciados enxergam o `PATH` do processo do Cortex, não o atualizado. Só a busca do executável usa o `PATH` atual.
