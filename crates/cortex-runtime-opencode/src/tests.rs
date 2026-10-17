@@ -349,6 +349,34 @@ fn all_options() -> Value {
 
 // ---- Launch and executable ----
 
+/// OpenCode 2 (`@opencode/cli`) has no `--cwd` flag: it is launched as `acp`
+/// alone, and the project folder comes from the process's working directory.
+#[test]
+fn opencode_2_is_launched_as_acp_alone_in_the_project() {
+    let fixture = Fixture::new();
+    let v2 = fixture
+        .dir
+        .path()
+        .join("node_modules")
+        .join("@opencode")
+        .join("cli")
+        .join("bin")
+        .join(EXECUTABLE);
+    fs::create_dir_all(v2.parent().unwrap()).unwrap();
+    fs::write(&v2, b"").unwrap();
+    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), Some(v2.clone()));
+
+    runtime
+        .start(fixture.request(&[]), fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].spec.executable, v2);
+    assert_eq!(launched[0].spec.args, ["acp"]);
+    assert_eq!(launched[0].spec.working_dir, fixture.dir.path());
+}
+
 #[test]
 fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first() {
     let fixture = Fixture::new();

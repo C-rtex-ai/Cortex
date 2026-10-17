@@ -250,10 +250,15 @@ impl AgentRuntime for OpenCodeRuntime {
             Arc::clone(&self.cli_version),
             correlation_id.clone(),
         ));
+        // OpenCode 2's `acp` has no `--cwd`: its process runs in the project folder and its session takes the cwd.
+        let mut args = vec!["acp".to_owned()];
+        if !is_opencode_2(&executable) {
+            args.extend(["--cwd".to_owned(), cwd]);
+        }
         let process: Arc<dyn ProcessHandle> = Arc::from(self.processes.spawn(
             ProcessSpec {
                 executable,
-                args: vec!["acp".to_owned(), "--cwd".to_owned(), cwd],
+                args,
                 working_dir: request.working_dir,
                 environment: with_skill_instructions(
                     with_permission_policy(request.environment),
@@ -462,6 +467,15 @@ fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf> {
                 .flat_map(|dir| npm_native_candidates(dir))
                 .find(|candidate| candidate.is_file())
         })
+}
+
+/// Whether `executable` is OpenCode 2: the native binary of an npm install of
+/// `@opencode/cli`, which the locator finds under npm's `node_modules`.
+fn is_opencode_2(executable: &Path) -> bool {
+    executable
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains("/@opencode/cli/")
 }
 
 /// The native binaries an npm global install keeps beside `npm_dir`, in the
