@@ -42,13 +42,13 @@ Click New agent (header, or the empty state). The button is disabled until the a
 | Name | Required. 1 to 64 characters, no control characters. |
 | Project | Shown only if a project exists; lists `name — folder` and "New project…". Defaults to the first project. |
 | Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
-| Runtime | Read-only: Claude Code. The window has no runtime selector. |
+| Runtime | Select one of the runtimes the Core lists (Claude Code, Codex, OpenCode). A runtime marked "(unavailable)" can be chosen, but its agent will not start until the runtime is installed. Terminal is offered only for a runtime that has an interactive terminal. |
 | Interaction | Structured (default) or Terminal. See 4.3. |
-| Model | Optional. Passed to Claude Code as `--model` (a name or alias such as `sonnet`). Empty uses the CLI default. |
+| Model | Optional. Passed to the chosen runtime as its model: Claude Code and Codex take a name (for Claude Code, an alias such as `sonnet`); OpenCode takes `provider/model`. Empty uses the runtime's default. |
 
 Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
 
-Codex and OpenCode agents exist in Cortex but are created only through the MCP `create_agent` tool (section 7); they then appear in the grid like any other. A project cannot be renamed or removed from the window, and an agent cannot be renamed. An agent is removed from the Stats side of its card with Remove, then Confirm remove; the button is available only when the agent is created, stopped, failed or crashed, so stop a running agent first. Removal deletes the agent for good.
+Codex and OpenCode agents are created from the same dialog, or through the MCP `create_agent` tool (section 7); they then appear in the grid like any other. A project cannot be renamed or removed from the window, and an agent cannot be renamed. An agent is removed from the Stats side of its card with Remove, then Confirm remove; the button is available only when the agent is created, stopped, failed or crashed, so stop a running agent first. Removal deletes the agent for good.
 
 ### 4.2 Agent states and actions
 
@@ -204,7 +204,7 @@ These elements are drawn so the layout is complete. They are greyed, show the to
 
 ## 10. Not implemented
 
-Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, a runtime selector in the Add agent dialog, removing projects from the window, editing an agent's model, and a Pause action.
+Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
 
 ## 11. Limitations
 

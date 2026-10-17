@@ -11,7 +11,7 @@ import {
 
 import { toErrorDto } from "../api/errors";
 import type { ErrorDto, InteractionMode } from "../api/types";
-import { DEFAULT_RUNTIME_ID, runtimeLabel, runtimeModelHint } from "../runtimes";
+import { DEFAULT_RUNTIME_ID, runtimeHasTerminal, runtimeModelHint } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
@@ -21,7 +21,7 @@ const NEW_PROJECT_VALUE = "";
 /** What each interaction mode gives the operator (ADR 0006). */
 export const INTERACTION_HINTS: Record<InteractionMode, string> = {
   structured: "A console in the right panel: send instructions and read the structured output.",
-  terminal: "The real Claude Code terminal in the agent's card, with its own input. No console or Send.",
+  terminal: "The runtime's own terminal in the agent's card, with its own input. No console or Send.",
 };
 const FOCUSABLE = "button, input, select, textarea";
 
@@ -114,8 +114,14 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState<string | null>(projects[0]?.project_id ?? null);
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
+  const [runtimeId, setRuntimeId] = useState(DEFAULT_RUNTIME_ID);
   const [interaction, setInteraction] = useState<InteractionMode>("structured");
   const [model, setModel] = useState("");
+  // The runtime the Core lists for the choice; the default when it is not listed (the Core then refuses it).
+  const runtimes = state.runtimes;
+  const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
+  const chosenRuntimeId = runtime?.runtime_id ?? DEFAULT_RUNTIME_ID;
+  const terminalAvailable = runtimeHasTerminal(runtime);
   const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
   const [error, setError] = useState<ErrorDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -156,7 +162,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
       await createAgent({
         display_name: name.trim(),
         project_id: targetId,
-        runtime_id: DEFAULT_RUNTIME_ID,
+        runtime_id: chosenRuntimeId,
         config: model.trim() === "" ? {} : { model: model.trim() },
         interaction,
       });
@@ -164,6 +170,14 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
     } catch (reason) {
       setError(toErrorDto(reason));
       setSubmitting(false);
+    }
+  };
+
+  /** A runtime without an interactive terminal cannot keep the terminal mode, so the choice falls back to structured. */
+  const chooseRuntime = (id: string) => {
+    setRuntimeId(id);
+    if (interaction === "terminal" && !runtimeHasTerminal(runtimes.find((candidate) => candidate.runtime_id === id))) {
+      setInteraction("structured");
     }
   };
 
@@ -254,15 +268,27 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           </>
         ) : null}
 
-        <Field label="Runtime">
+        <Field
+          label="Runtime"
+          hint={runtime?.health === "unavailable" ? "Not available now: the agent is created, but starting it fails with the reason on its card." : undefined}
+        >
           {(control) => (
-            <input
+            <select
               {...control}
-              className={`${styles.input} ${styles.readonly}`}
-              type="text"
-              readOnly
-              value={runtimeLabel(DEFAULT_RUNTIME_ID, state.runtimes)}
-            />
+              className={styles.input}
+              value={chosenRuntimeId}
+              onChange={(event) => chooseRuntime(event.target.value)}
+            >
+              {runtimes.length > 0 ? (
+                runtimes.map((candidate) => (
+                  <option key={candidate.runtime_id} value={candidate.runtime_id}>
+                    {candidate.health === "unavailable" ? `${candidate.display_name} (unavailable)` : candidate.display_name}
+                  </option>
+                ))
+              ) : (
+                <option value={DEFAULT_RUNTIME_ID}>{DEFAULT_RUNTIME_ID}</option>
+              )}
+            </select>
           )}
         </Field>
 
@@ -275,12 +301,14 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
               onChange={(event) => setInteraction(event.target.value as InteractionMode)}
             >
               <option value="structured">Structured</option>
-              <option value="terminal">Terminal</option>
+              <option value="terminal" disabled={!terminalAvailable}>
+                Terminal
+              </option>
             </select>
           )}
         </Field>
 
-        <Field label="Model" hint={runtimeModelHint(DEFAULT_RUNTIME_ID, state.runtimes)}>
+        <Field label="Model" hint={runtimeModelHint(chosenRuntimeId, runtimes)}>
           {(control) => (
             <input
               {...control}
