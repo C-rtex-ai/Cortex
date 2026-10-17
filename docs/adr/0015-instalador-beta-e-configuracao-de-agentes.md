@@ -29,7 +29,7 @@
 - **Descoberta sem reiniciar.** `SystemLocator` usa o `PATH` do processo e, em seguida, o `Path` da máquina e o do usuário lidos do registro a cada busca, com `%VAR%` expandido e duplicatas removidas. Um CLI cujo instalador acrescentou a pasta ao `PATH` depois que o Cortex abriu é encontrado sem reiniciar. Depois do `PATH`, cada adapter procura nas pastas de instalação conhecidas:
   - Claude Code: `%USERPROFILE%\.local\bin`, porque o instalador nativo não altera o `PATH`, e `WinGet\Links`;
   - Codex: `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` e `WinGet\Links`;
-  - OpenCode: `%APPDATA%\npm\node_modules\opencode-ai\bin`.
+  - OpenCode: `%APPDATA%\npm\node_modules\opencode-ai\bin` e, sem ele, `%APPDATA%\npm\node_modules\@opencode\cli\bin` (OpenCode 2).
 
   O Cortex nunca escreve no `PATH`.
 - **Estado de cada CLI** (`SetupStatus`):
@@ -41,7 +41,7 @@
   - `unavailable`: achou, mas não responde, ou o caminho configurado não existe;
   - `checking`.
 
-  Achar o executável não basta para `ready`. O login é lido por exit code ou campo fixo: `claude auth status --json` (`loggedIn`), `codex login status` (0, ou 1 com `Not logged in`) e `opencode providers list` (`N credentials`). Nenhuma saída é guardada ou registrada em log.
+  Achar o executável não basta para `ready`. O login é lido por exit code ou campo fixo: `claude auth status --json` (`loggedIn`), `codex login status` (0, ou 1 com `Not logged in`) e `opencode providers list` (`N credentials`). O OpenCode 2 não tem `providers`: nele é `opencode auth list --standalone --format json`, que também lista servidores MCP (id `mcp_…`) e ferramentas como busca na web, indistinguíveis de um provedor. Só uma lista sem nada além de MCP é lida (`limited`); o resto fica `installed`. Sem `--standalone`, a consulta sobe o servidor de fundo do OpenCode 2, que continua rodando depois dela. Nenhuma saída é guardada ou registrada em log.
 - **Job de instalação.** Roda um por vez, em sequência, numa thread própria. Para cada CLI:
   1. Verifica de novo.
   2. Se o CLI responde, é mantido (`already_installed`): nunca reinstala, atualiza ou rebaixa.
@@ -91,7 +91,15 @@ Ver o "Registro" em `Planning/TODO.md` e a resposta final da sessão: testes de 
 
 - Sem certificado: SmartScreen avisa, e o usuário precisa conferir o SHA-256.
 - O OpenCode precisa de Node.js. Sem ele, a instalação é manual.
-- O OpenCode 2 (`@opencode/cli`) não é suportado: ele sucede o OpenCode 1 e toma o mesmo comando `opencode`, mas o adapter fala o ACP do OpenCode 1. Uma instalação npm dele é reconhecida e recusada com `runtime.unsupported_version`, e a tela Runtimes não instala o OpenCode 1 por cima. O caso apareceu na máquina do usuário durante a sessão: o OpenCode 2 foi instalado fora dela, às 13:13.
+- O OpenCode 2 (`@opencode/cli`) sucede o OpenCode 1 e toma o mesmo comando `opencode`. Ele apareceu na máquina do usuário durante a sessão, instalado fora dela às 13:13, e primeiro foi recusado com `runtime.unsupported_version`. Agora é suportado, conferido contra o 2.0.31, mas só no layout do npm (`node_modules\@opencode\cli\bin`). O Cortex continua instalando apenas o OpenCode 1 (`opencode-ai`), e só quando não acha nenhum dos dois.
+  - **Igual ao OpenCode 1:** `initialize` (ACP 1, `agentInfo.version`), `session/new`, `session/set_config_option` (modelo desconhecido → `-32602`), `session/prompt`, `session/cancel` (`stopReason: cancelled` em milissegundos) e a saída com código 0 ao fechar o stdin.
+  - **Diferente:**
+    - `opencode acp` recusa `--cwd` e sai com código 1. O processo já roda na raiz do Project, e o `session/new` informa o `cwd`.
+    - `OPENCODE_PERMISSION` é ignorado: na conferência, um turno criou um arquivo sem pedir permissão. As mesmas regras vão em `OPENCODE_CONFIG_CONTENT`, na chave `permission`, e o OpenCode 2 as converte em regras `ask` de edit, shell e webfetch, que ficam depois das regras padrão do agente Build (`opencode debug agents`). Um `OPENCODE_CONFIG_CONTENT` que não é objeto JSON não carrega as regras, e então o adapter não inicia o processo.
+    - `providers list` não existe. O login é lido como descrito acima.
+    - Comandos como `auth list` e `debug config` usam um servidor de fundo compartilhado (`opencode service`), que sobe sozinho, continua rodando depois do comando e fica com o ambiente do comando que o subiu, não com o de quem o chama depois. O `acp` não usa esse servidor.
+  - **Gate de versão:** o adapter prepara o lançamento pelo local do executável. O layout npm do OpenCode 2 é lançado como OpenCode 2; qualquer outro, como OpenCode 1. Um handshake que informa a outra versão principal é recusado, porque as regras de permissão não teriam sido lidas. Um OpenCode 2 fora do layout npm cai no `--cwd` e falha ao iniciar.
+  - **Não conferido no OpenCode 2:** o pedido `session/request_permission` com as regras ativas e a resposta de recusa do adapter. Também não apareceram fragmentos `agent_message_chunk`, porque o turno foi cancelado ainda no raciocínio do modelo. O formato desses dois é o do ACP que o OpenCode 1 usa.
 - O Claude Code instalado pelo winget não se atualiza sozinho (`winget upgrade Anthropic.ClaudeCode`).
 - O instalador do Codex é um script do fornecedor baixado na hora: a autenticidade vem do TLS de `chatgpt.com`/`releases.openai.com` e do SHA-256 que o próprio script confere. O Cortex não verifica uma assinatura do script.
 - Agentes iniciados enxergam o `PATH` do processo do Cortex, não o atualizado. Só a busca do executável usa o `PATH` atual.
