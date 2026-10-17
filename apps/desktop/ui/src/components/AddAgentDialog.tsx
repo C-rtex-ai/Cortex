@@ -102,7 +102,7 @@ export function trapFocus(event: KeyboardEvent<HTMLFormElement>) {
 }
 
 export function AddAgentDialog({ onClose }: { onClose: () => void }) {
-  const { state, createProject, createAgent } = useAgents();
+  const { state, createProject, createAgent, listRuntimeModels } = useAgents();
   const { projects } = state;
   const titleId = useId();
   const nameInput = useRef<HTMLInputElement>(null);
@@ -122,11 +122,41 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
   const chosenRuntimeId = runtime?.runtime_id ?? DEFAULT_RUNTIME_ID;
   const terminalAvailable = runtimeHasTerminal(runtime);
+  /** The names the runtime offers, tagged with the runtime they were listed for, so a stale answer is never shown. */
+  const [modelList, setModelList] = useState<{ runtimeId: string; names: string[]; error?: ErrorDto }>({
+    runtimeId: "",
+    names: [],
+  });
+  const modelsReady = modelList.runtimeId === chosenRuntimeId;
+  const names = modelsReady ? modelList.names : [];
+  const modelHint = !modelsReady
+    ? "Loading the models of this runtime…"
+    : modelList.error
+      ? modelList.error.message
+      : names.length > 0
+        ? runtimeModelHint(chosenRuntimeId, runtimes)
+        : "This runtime offers no model list here: its default is used.";
   const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
   const [error, setError] = useState<ErrorDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useModalFocus(nameInput, submitting, onClose);
+
+  useEffect(() => {
+    let current = true;
+    listRuntimeModels(chosenRuntimeId).then(
+      (found) => {
+        if (current) setModelList({ runtimeId: chosenRuntimeId, names: found });
+      },
+      (reason) => {
+        if (current) setModelList({ runtimeId: chosenRuntimeId, names: [], error: toErrorDto(reason) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  // Asked again when the Core's runtime list arrives: a dialog opened before it would otherwise keep the first answer.
+  }, [chosenRuntimeId, listRuntimeModels, runtimes]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -176,6 +206,8 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   /** A runtime without an interactive terminal cannot keep the terminal mode, so the choice falls back to structured. */
   const chooseRuntime = (id: string) => {
     setRuntimeId(id);
+    // A model is the runtime's own: the one chosen for another runtime does not carry over.
+    setModel("");
     if (interaction === "terminal" && !runtimeHasTerminal(runtimes.find((candidate) => candidate.runtime_id === id))) {
       setInteraction("structured");
     }
@@ -308,18 +340,22 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           )}
         </Field>
 
-        <Field label="Model" hint={runtimeModelHint(chosenRuntimeId, runtimes)}>
+        <Field label="Model" hint={modelHint}>
           {(control) => (
-            <input
+            <select
               {...control}
-              className={`${styles.input} ${styles.mono}`}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="default"
+              className={styles.input}
               value={model}
+              disabled={!modelsReady}
               onChange={(event) => setModel(event.target.value)}
-            />
+            >
+              <option value="">Default</option>
+              {names.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
           )}
         </Field>
 

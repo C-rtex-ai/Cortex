@@ -26,7 +26,7 @@ use std::time::Duration;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, RuntimeId};
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
-use cortex_domain::runtime::AgentRuntime;
+use cortex_domain::runtime::{AgentRuntime, ModelOptions};
 use cortex_domain::setup::{
     CommandOutcome, CommandPort, CommandSpec, RuntimeSetup, SignIn, parse_version,
 };
@@ -980,6 +980,60 @@ fn item(runtime: &dyn AgentRuntime, entry: Option<&Entry>, job_running: bool) ->
         sign_in_required: required,
         task: entry.and_then(|entry| entry.task.clone()),
     }
+}
+
+impl RuntimeSetupBoard {
+    /// The model names the New agent dialog offers for a runtime: none, the
+    /// names its adapter declares, or the names its CLI lists, read now with
+    /// the probes' timeout. A CLI that cannot be found fails with its health's
+    /// reason; one that does not answer or exits with an error fails with
+    /// `runtime.models_unavailable`, never with an empty list.
+    pub(crate) fn list_models(
+        &self,
+        runtime: &dyn AgentRuntime,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<String>, CortexError> {
+        let listing = match runtime.models().options {
+            ModelOptions::None => return Ok(Vec::new()),
+            ModelOptions::Fixed(names) => {
+                return Ok(names.iter().map(|name| (*name).to_owned()).collect());
+            }
+            ModelOptions::Listed(listing) => listing,
+        };
+        let report = runtime.health(correlation_id)?;
+        let Some(executable) = report.executable else {
+            return Err(models_unavailable(runtime, "its executable is not known", correlation_id));
+        };
+        let mut spec = CommandSpec::new(&executable, listing.args, PROBE_TIMEOUT);
+        if let Some(setup) = runtime.setup() {
+            spec.environment = setup
+                .probe_environment
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+        }
+        let not_cancelled = AtomicBool::new(false);
+        let outcome = self
+            .commands
+            .run(&spec, &mut |_| {}, &not_cancelled, correlation_id)?;
+        if outcome.timed_out {
+            return Err(models_unavailable(runtime, "its command did not answer in time", correlation_id));
+        }
+        if !outcome.succeeded() {
+            return Err(models_unavailable(runtime, "its command failed", correlation_id));
+        }
+        Ok((listing.read)(&outcome))
+    }
+}
+
+fn models_unavailable(runtime: &dyn AgentRuntime, reason: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.models_unavailable",
+        ErrorCategory::Integration,
+        format!("Could not list the models of {}: {reason}", runtime.identity().display_name),
+        correlation_id,
+    )
+    .with_remediation("Check that the runtime's CLI answers its version command, then open the dialog again.")
 }
 
 fn probe_problem(executable: &std::path::Path, args: &[&str], outcome: &CommandOutcome) -> String {

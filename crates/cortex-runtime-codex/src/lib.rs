@@ -68,7 +68,7 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
     RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
     turn_in_progress,
@@ -245,6 +245,8 @@ impl AgentRuntime for CodexRuntime {
                 "A model name Codex accepts for your account; leave it out for Codex's default"
                     .to_owned(),
             ),
+            // Codex's CLI has no command that lists its models, so only the default is offered.
+            options: ModelOptions::None,
         }
     }
 

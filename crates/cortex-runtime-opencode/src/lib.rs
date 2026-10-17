@@ -57,7 +57,8 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
+    RuntimeCapabilities,
     RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
     TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
 };
@@ -208,6 +209,10 @@ impl AgentRuntime for OpenCodeRuntime {
                 "provider/model, as listed by `opencode models`, e.g. opencode/big-pickle"
                     .to_owned(),
             ),
+            options: ModelOptions::Listed(ModelListing {
+                args: &["models"],
+                read: read_models,
+            }),
         }
     }
 
@@ -444,6 +449,24 @@ fn find_v2(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
 /// `opencode providers list` exits 0 either way and ends with `N credentials`
 /// (with colour codes even in a pipe): one or more is a provider signed in,
 /// none is OpenCode's free models only. Provider names are not read.
+/// The names `opencode models` prints, one `provider/model` per line. Any other
+/// line, such as a banner or a warning, is not a name.
+fn read_models(outcome: &CommandOutcome) -> Vec<String> {
+    strip_ansi(&outcome.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| is_model_name(line))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_model_name(line: &str) -> bool {
+    let Some((provider, model)) = line.split_once('/') else {
+        return false;
+    };
+    !provider.is_empty() && !model.is_empty() && !line.contains(char::is_whitespace)
+}
+
 fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
     if outcome.exit_code != Some(0) {
         return SignIn::Unknown;

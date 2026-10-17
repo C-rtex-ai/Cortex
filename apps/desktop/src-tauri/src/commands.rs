@@ -222,6 +222,19 @@ pub async fn remove_agent(state: State<'_, CoreState>, agent_id: String) -> Resu
     state.call(move |api| api.remove_agent(&agent_id)).await
 }
 
+/// The model names a runtime offers in the New agent dialog. Read from the
+/// runtime's own CLI when it lists them; `runtime.models_unavailable` when that
+/// CLI cannot answer.
+#[tauri::command]
+pub async fn list_runtime_models(
+    state: State<'_, CoreState>,
+    runtime_id: String,
+) -> Result<Vec<String>, ErrorDto> {
+    state
+        .call(move |api| api.list_runtime_models(&runtime_id))
+        .await
+}
+
 /// The runtime processes Cortex has alive, oldest first.
 #[tauri::command]
 pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDto>, ErrorDto> {

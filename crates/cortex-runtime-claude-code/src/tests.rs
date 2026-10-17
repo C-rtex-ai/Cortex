@@ -1001,13 +1001,16 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
         }
     );
     assert_eq!(fixture.runtime.contract_version(), RUNTIME_CONTRACT_VERSION);
+    let models = fixture.runtime.models();
+    assert!(models.selectable);
     assert_eq!(
-        fixture.runtime.models(),
-        ModelSupport {
-            selectable: true,
-            hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
-        }
+        models.hint.as_deref(),
+        Some("Model name or alias passed to Claude Code, e.g. sonnet")
     );
+    let ModelOptions::Fixed(names) = models.options else {
+        panic!("Claude Code declares its model aliases");
+    };
+    assert_eq!(names, &["sonnet", "opus", "haiku"]);
 }
 
 #[test]

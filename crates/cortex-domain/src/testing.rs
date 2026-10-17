@@ -23,7 +23,7 @@ use crate::process::{
 };
 use crate::project::Project;
 use crate::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
     RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
     capability_missing, turn_in_progress, unsupported_in_terminal_mode,
@@ -664,11 +664,18 @@ pub struct FakeRuntime {
     skills: Mutex<Vec<Vec<SkillRef>>>,
     peak_running: AtomicUsize,
     setup: Mutex<Option<RuntimeSetup>>,
+    model_options: ModelOptions,
 }
 
 impl FakeRuntime {
     pub fn new(runtime_id: &str) -> Self {
         Self::declaring(runtime_id, RuntimeCapabilities::default())
+    }
+
+    /// The model names this fake offers (none by default).
+    pub fn with_models(mut self, options: ModelOptions) -> Self {
+        self.model_options = options;
+        self
     }
 
     /// A fake that declares exactly `capabilities`.
@@ -688,6 +695,7 @@ impl FakeRuntime {
             skills: Mutex::default(),
             peak_running: AtomicUsize::new(0),
             setup: Mutex::new(None),
+            model_options: ModelOptions::None,
         }
     }
 
@@ -833,6 +841,7 @@ impl AgentRuntime for FakeRuntime {
         ModelSupport {
             selectable: true,
             hint: Some("Any model name".to_owned()),
+            options: self.model_options,
         }
     }
 

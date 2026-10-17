@@ -45,6 +45,8 @@ export interface CortexClient {
   restartAgent(agentId: string): Promise<AgentDto>;
   /** `agent.state_conflict` while the Agent may have a live session; `agent.not_found` once it is gone. */
   removeAgent(agentId: string): Promise<void>;
+  /** The model names the New agent dialog offers for a runtime: none when the runtime declares no list; `runtime.models_unavailable` when its CLI cannot list them. */
+  listRuntimeModels(runtimeId: string): Promise<string[]>;
   listProcesses(): Promise<ProcessDto[]>;
   /** Every Objective with its Tasks, oldest first. */
   listObjectives(): Promise<ObjectiveDto[]>;

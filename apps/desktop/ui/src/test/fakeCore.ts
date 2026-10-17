@@ -502,6 +502,18 @@ export class FakeCore implements CortexClient {
     return this.snapshot(agentId);
   }
 
+  /** The model names each runtime's list offers: what the Core returns, keyed by runtime id. */
+  modelLists: Record<string, string[]> = { "claude-code": ["sonnet", "opus", "haiku"] };
+
+  /** Like the Core: none for a runtime with no list, and the names of the list otherwise. */
+  async listRuntimeModels(runtimeId: string) {
+    this.record("listRuntimeModels", runtimeId);
+    if (!this.runtimes.some((candidate) => candidate.runtime_id === runtimeId)) {
+      throw errorDto("agent.runtime_not_registered", `Runtime "${runtimeId}" is not registered`);
+    }
+    return [...(this.modelLists[runtimeId] ?? [])];
+  }
+
   /** Like the Core: refused while the Agent may have a live session; the Agent is gone afterwards and the Core announces it. */
   async removeAgent(agentId: string) {
     this.record("removeAgent", agentId);

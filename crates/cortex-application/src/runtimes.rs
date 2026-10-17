@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use cortex_domain::error::CortexError;
 use cortex_domain::event::{Event, event_types};
-use cortex_domain::ids::{CorrelationId, EventId};
+use cortex_domain::ids::{CorrelationId, EventId, RuntimeId};
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{ClockPort, EventBusPort, IdPort, LogLevel, LogPort, LogRecord};
 use cortex_domain::runtime::{AgentRuntime, HealthReport};
@@ -26,6 +26,7 @@ use cortex_domain::time::Timestamp;
 use serde_json::json;
 
 use crate::CortexApi;
+use crate::agent::runtime_not_registered;
 use crate::context::CallContext;
 
 const MODULE: &str = "application.runtimes";
@@ -353,6 +354,19 @@ impl CortexApi {
         })
     }
 
+    /// The model names the New agent dialog offers for a runtime. The runtime
+    /// must be registered; how its names are found is `list_models`'s.
+    pub fn list_runtime_models(&self, runtime_id: &str) -> Result<Vec<String>, CortexError> {
+        self.run_use_case_as(&CallContext::DESKTOP, Action::ListRuntimes, |correlation_id| {
+            let runtime_id = RuntimeId::parse(runtime_id, correlation_id)?;
+            let runtime = self
+                .runtimes
+                .runtime(&runtime_id)
+                .ok_or_else(|| runtime_not_registered(&runtime_id, correlation_id))?;
+            self.runtime_setup.list_models(runtime.as_ref(), correlation_id)
+        })
+    }
+
     /// Checks every registered runtime again, in the background; returns at
     /// once. The composition root calls it when the Core is `READY`.
     pub fn refresh_runtime_health(&self) {
@@ -371,6 +385,9 @@ mod tests {
     use std::time::Instant;
 
     use cortex_domain::lifecycle::CorePhase;
+    use cortex_domain::runtime::{ModelListing, ModelOptions};
+    use cortex_domain::setup::CommandOutcome;
+    use cortex_domain::testing::{FakeRuntime, FakeRuntimeRegistry};
 
     use super::*;
     use crate::fixture::{Fixture, PER_TURN_RUNTIME, RUNTIME, TERMINAL_RUNTIME, TURN_RUNTIME};
@@ -403,6 +420,52 @@ mod tests {
             .filter(|event| event.event_type == event_types::RUNTIME_HEALTH_CHANGED)
             .map(|event| event.payload)
             .collect()
+    }
+
+    /// Reads a CLI's output as one name per line, the way a runtime's own list prints them.
+    fn read_names(outcome: &CommandOutcome) -> Vec<String> {
+        outcome.stdout.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn offers_the_names_a_runtime_declares_or_its_cli_lists_and_fails_loudly_otherwise() {
+        let registry = FakeRuntimeRegistry::with(["none"])
+            .with_runtime(FakeRuntime::new("fixed").with_models(ModelOptions::Fixed(&["alpha", "beta"])))
+            .with_runtime(FakeRuntime::new("listed").with_models(ModelOptions::Listed(ModelListing {
+                args: &["models"],
+                read: read_names,
+            })));
+        let fixture = Fixture::with_runtimes(registry);
+        fixture.commands.respond(|_| {
+            (
+                Vec::new(),
+                Ok(CommandOutcome {
+                    exit_code: Some(0),
+                    stdout: "one/a\ntwo/b\n".to_owned(),
+                    ..CommandOutcome::default()
+                }),
+            )
+        });
+
+        assert!(fixture.api.list_runtime_models("none").unwrap().is_empty());
+        assert_eq!(fixture.api.list_runtime_models("fixed").unwrap(), ["alpha", "beta"]);
+        assert_eq!(fixture.api.list_runtime_models("listed").unwrap(), ["one/a", "two/b"]);
+
+        // A CLI that exits with an error, or does not answer, is an error, never an empty list.
+        fixture.commands.respond(|_| {
+            (Vec::new(), Ok(CommandOutcome { exit_code: Some(1), ..CommandOutcome::default() }))
+        });
+        let failed = fixture.api.list_runtime_models("listed").unwrap_err();
+        assert_eq!(failed.code(), "runtime.models_unavailable");
+        fixture.commands.respond(|_| {
+            (Vec::new(), Ok(CommandOutcome { timed_out: true, ..CommandOutcome::default() }))
+        });
+        let silent = fixture.api.list_runtime_models("listed").unwrap_err();
+        assert_eq!(silent.code(), "runtime.models_unavailable");
+        assert_eq!(
+            fixture.api.list_runtime_models("missing").unwrap_err().code(),
+            "agent.runtime_not_registered"
+        );
     }
 
     #[test]

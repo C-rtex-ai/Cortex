@@ -1835,3 +1835,19 @@ fn a_truncated_permission_request_is_still_answered_with_a_refusal() {
     ));
     assert!(matches!(parse("not json at all"), Incoming::Unparsed));
 }
+
+/// The output of `opencode models` as the CLI prints it, with a warning line
+/// that is not a model name.
+#[test]
+fn the_model_list_keeps_only_the_provider_model_names() {
+    let outcome = CommandOutcome {
+        exit_code: Some(0),
+        stdout: "opencode/beam-free\nopencode/big-pickle\n\nWarning: update check failed\nopencode/space-bunny-free\n".to_owned(),
+        ..CommandOutcome::default()
+    };
+
+    assert_eq!(
+        read_models(&outcome),
+        ["opencode/beam-free", "opencode/big-pickle", "opencode/space-bunny-free"]
+    );
+}

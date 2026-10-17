@@ -408,6 +408,8 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert_eq!(identity.cli_version, None);
     assert!(fixture.runtime.models().selectable);
     assert!(fixture.runtime.models().hint.is_some());
+    // Codex's CLI cannot list its models, so the dialog offers only the default.
+    assert!(matches!(fixture.runtime.models().options, cortex_domain::runtime::ModelOptions::None));
 }
 
 #[test]

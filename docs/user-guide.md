@@ -44,7 +44,7 @@ Click New agent (header, or the empty state). The button is disabled until the a
 | Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
 | Runtime | Select one of the runtimes the Core lists (Claude Code, Codex, OpenCode). A runtime marked "(unavailable)" can be chosen, but its agent will not start until the runtime is installed. Terminal is offered only for a runtime that has an interactive terminal. |
 | Interaction | Structured (default) or Terminal. See 4.3. |
-| Model | Optional. Passed to the chosen runtime as its model: Claude Code and Codex take a name (for Claude Code, an alias such as `sonnet`); OpenCode takes `provider/model`. Empty uses the runtime's default. |
+| Model | Choose from the models the runtime offers. Default leaves the choice to the runtime. Claude Code offers `sonnet`, `opus` and `haiku`; OpenCode offers the `provider/model` names that `opencode models` lists for OpenCode 1 (OpenCode 2 is not supported, and the dialog says why); Codex offers only Default, because its CLI cannot list its models. |
 
 Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
 

@@ -55,7 +55,8 @@ use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
+    RuntimeCapabilities,
     RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
     RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
 };
@@ -206,6 +207,8 @@ impl AgentRuntime for ClaudeCodeRuntime {
         ModelSupport {
             selectable: true,
             hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
+            // `--model` takes these aliases (the CLI help: "an alias for the latest model").
+            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku"]),
         }
     }
 

@@ -100,7 +100,7 @@ use crate::agent::{AgentConfig, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
 use crate::process::{EnvVar, OutputStream, ProcessExit};
-use crate::setup::RuntimeSetup;
+use crate::setup::{CommandOutcome, RuntimeSetup};
 use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
 
@@ -180,14 +180,39 @@ impl RuntimeCapabilities {
     }
 }
 
-/// What a runtime declares about models. The catalog of models is not part of
-/// this version (S18/S22).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a runtime declares about models. A list of names is offered only when
+/// the runtime declares one (see [`ModelOptions`]); the Core does not keep a
+/// catalog of its own (S18/S22).
+#[derive(Debug, Clone, Default)]
 pub struct ModelSupport {
     /// The Agent config's `model` entry chooses the model.
     pub selectable: bool,
     /// What a model value looks like, for the person choosing one.
     pub hint: Option<String>,
+    /// Where the names offered to the person come from.
+    pub options: ModelOptions,
+}
+
+/// The model names a runtime offers in the New agent dialog: none, names its
+/// adapter declares, or names its own CLI lists.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum ModelOptions {
+    /// No list: the person keeps the runtime's default.
+    #[default]
+    None,
+    /// Names the adapter declares.
+    Fixed(&'static [&'static str]),
+    /// Names the runtime's CLI lists.
+    Listed(ModelListing),
+}
+
+/// How a runtime's CLI lists its models: `args` runs it and `read` takes its
+/// outcome to the names. A failed or timed-out run is an error, not an empty
+/// list.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelListing {
+    pub args: &'static [&'static str],
+    pub read: fn(&CommandOutcome) -> Vec<String>,
 }
 
 /// A runtime that can start now, and what was checked.
