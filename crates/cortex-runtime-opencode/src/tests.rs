@@ -671,8 +671,10 @@ fn outside_path_the_npm_global_folder_is_found() {
     assert_eq!(locate(None, &locator), Ok(native.join("opencode.exe")));
 }
 
+/// OpenCode 2 (`@opencode/cli`) takes over the `opencode` command: its npm
+/// install is found the way OpenCode 1's is, in PATH and in npm's global folder.
 #[test]
-fn opencode_2_from_npm_is_reported_as_unsupported_never_as_missing() {
+fn an_npm_install_of_opencode_2_is_found_like_opencode_1() {
     let npm = tempfile::tempdir().unwrap();
     fs::write(npm.path().join("opencode.cmd"), b"").unwrap();
     let v2 = npm
@@ -683,21 +685,11 @@ fn opencode_2_from_npm_is_reported_as_unsupported_never_as_missing() {
         .join("bin");
     fs::create_dir_all(&v2).unwrap();
     fs::write(v2.join("opencode.exe"), b"").unwrap();
-    let fixture = Fixture::new();
-    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), None)
-        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
-
-    let error = runtime.health(&cid()).unwrap_err();
-    assert_eq!(error.code(), "runtime.unsupported_version");
-    assert!(error.message().contains("OpenCode 2"));
-    assert!(
-        error
-            .remediation()
-            .unwrap()
-            .contains("`runtimes.opencode.executable`")
+    assert_eq!(
+        find_in_path(&dirs([npm.path()])),
+        Some(v2.join("opencode.exe"))
     );
 
-    // The same through npm's global folder when it is not in PATH.
     let roaming = tempfile::tempdir().unwrap();
     let global = roaming
         .path()
@@ -709,24 +701,7 @@ fn opencode_2_from_npm_is_reported_as_unsupported_never_as_missing() {
     fs::create_dir_all(&global).unwrap();
     fs::write(global.join("opencode.exe"), b"").unwrap();
     let folder = FixedLocator::default().with_folder(KnownFolder::RoamingAppData, roaming.path());
-    assert_eq!(find_v2(&folder), Some(global.join("opencode.exe")));
-
-    // An OpenCode 1 found first wins, and a configured path is never second-guessed.
-    let v1 = npm
-        .path()
-        .join("node_modules")
-        .join("opencode-ai")
-        .join("bin");
-    fs::create_dir_all(&v1).unwrap();
-    fs::write(v1.join("opencode.exe"), b"").unwrap();
-    assert_eq!(
-        runtime.health(&cid()).unwrap().executable,
-        Some(v1.join("opencode.exe"))
-    );
-    let configured = OpenCodeRuntime::new(fixture.processes.clone(), Some(v2.join("opencode.exe")))
-        .with_locator(Arc::new(FixedLocator::searching([npm.path()])));
-    assert!(configured.health(&cid()).is_ok());
-    assert!(fixture.processes.launched().is_empty());
+    assert_eq!(locate(None, &folder), Ok(global.join("opencode.exe")));
 }
 
 #[test]

@@ -44,7 +44,7 @@ Click New agent (header, or the empty state). The button is disabled until the a
 | Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
 | Runtime | Select one of the runtimes the Core lists (Claude Code, Codex, OpenCode). A runtime marked "(unavailable)" can be chosen, but its agent will not start until the runtime is installed. Terminal is offered only for a runtime that has an interactive terminal. |
 | Interaction | Structured (default) or Terminal. See 4.3. |
-| Model | Choose from the models the runtime offers. Default leaves the choice to the runtime. Claude Code offers `sonnet`, `opus` and `haiku`; OpenCode offers the `provider/model` names that `opencode models` lists for OpenCode 1 (OpenCode 2 is not supported, and the dialog says why); Codex offers only Default, because its CLI cannot list its models. |
+| Model | Choose from the models the runtime offers. Default leaves the choice to the runtime. Claude Code offers `sonnet`, `opus` and `haiku`; OpenCode offers the `provider/model` names that `opencode models` lists; Codex offers only Default, because its CLI cannot list its models. |
 
 Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
 
@@ -139,7 +139,7 @@ One row per agent CLI (Claude Code, Codex, OpenCode) with what Cortex found: sta
 | Free models only | OpenCode with no provider signed in; `opencode auth login` adds one. |
 | Installed — sign-in not verified | Found, but its sign-in state could not be read. |
 | Not installed | Not found. |
-| Unavailable | Found but not usable: it does not answer, `config.json` points at a missing file, it is installed only through npm (a `.cmd` launcher Cortex does not run), or it is an unsupported version (OpenCode 2). The message says which and what to do. |
+| Unavailable | Found but not usable: it does not answer, `config.json` points at a missing file, or it is installed only through npm (a `.cmd` launcher Cortex does not run). The message says which and what to do. |
 
 Each CLI that is not installed has a checkbox, checked by default. **Install selected** runs, one at a time, each checked CLI's official installer for your Windows user: winget for Claude Code, OpenAI's installer script for Codex, npm for OpenCode (which needs Node.js). While it runs each row shows its progress; **Cancel** stops the current installer and skips the rest. Afterwards each row says Installed, Already installed — kept, Failed (with the reason, what to do and the command to run by hand, all copyable) or Cancelled; a failed row can be installed again. Cortex never reinstalls, replaces or downgrades a CLI that is already there, never installs over a path set in `config.json`, and never asks for administrator rights. Installing a CLI gives no account, subscription or credits. Details: [installation](installation.md#first-start-agent-cli-setup).
 

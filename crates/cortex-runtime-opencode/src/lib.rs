@@ -74,12 +74,13 @@ pub const RUNTIME_ID: &str = "opencode";
 const EXECUTABLE: &str = "opencode.exe";
 /// What an npm global install puts in `PATH`.
 const NPM_SHIM: &str = "opencode.cmd";
-/// Where that install keeps the native binary, relative to the shim.
-const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
-/// Where OpenCode 2 (npm package `@opencode/cli`) keeps it. It takes over the
-/// same `opencode` command and replaces OpenCode 1, whose ACP this adapter was
-/// verified against; it is reported, never run and never installed over.
-const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
+/// Where an npm global install keeps the native binary, relative to its shim:
+/// OpenCode 1 (`opencode-ai`) first, then OpenCode 2 (`@opencode/cli`), which
+/// takes over the same `opencode` command.
+const NPM_NATIVE_LAYOUTS: &[&[&str]] = &[
+    &["node_modules", "opencode-ai", "bin"],
+    &["node_modules", "@opencode", "cli", "bin"],
+];
 /// The npm package Cortex installs (ADR 0015): `npm install -g opencode-ai`,
 /// the method OpenCode's docs list, which this adapter was verified against.
 const NPM_PACKAGE: &str = "opencode-ai";
@@ -138,23 +139,6 @@ impl OpenCodeRuntime {
     }
 
     fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
-        if self.executable.is_none()
-            && let Some(v2) = find_v2(self.locator.as_ref())
-        {
-            return Err(CortexError::new(
-                "runtime.unsupported_version",
-                ErrorCategory::Integration,
-                format!(
-                    "OpenCode 2 (npm package @opencode/cli) is installed at {}; Cortex supports OpenCode 1 (npm package opencode-ai)",
-                    v2.display()
-                ),
-                correlation_id,
-            )
-            .with_remediation(format!(
-                "Keep OpenCode 2 and use Claude Code or Codex agents, or set `runtimes.{RUNTIME_ID}.executable` \
-                 in Cortex's config.json to an OpenCode 1 {EXECUTABLE}."
-            )));
-        }
         locate(self.executable.as_deref(), self.locator.as_ref()).map_err(|message| {
             CortexError::new(
                 "runtime.not_installed",
@@ -415,35 +399,11 @@ fn locate(configured: Option<&Path>, locator: &dyn ExecutableLocator) -> Result<
         .or_else(|| {
             // npm's default global prefix, when its folder is not in PATH.
             in_known_folder(locator, KnownFolder::RoamingAppData, &["npm"])
-                .map(|npm| NPM_NATIVE.iter().fold(npm, |dir, part| dir.join(part)))
-                .map(|dir| dir.join(EXECUTABLE))
-                .filter(|candidate| candidate.is_file())
+                .and_then(|npm| npm_native_candidates(&npm).find(|candidate| candidate.is_file()))
         })
         .ok_or_else(|| {
             format!("OpenCode ({EXECUTABLE}) was not found in PATH or in npm's global folder")
         })
-}
-
-/// The native binary of an npm install of OpenCode 2, beside an `opencode.cmd`
-/// shim in the search path or in npm's default global folder, when no
-/// OpenCode 1 is found first.
-fn find_v2(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
-    let dirs = locator.search_path();
-    if find_in_path(&dirs).is_some() {
-        return None;
-    }
-    let npm = in_known_folder(locator, KnownFolder::RoamingAppData, &["npm"]);
-    dirs.iter()
-        .filter(|dir| dir.join(NPM_SHIM).is_file())
-        .cloned()
-        .chain(npm)
-        .map(|dir| {
-            NPM_V2_NATIVE
-                .iter()
-                .fold(dir, |dir, part| dir.join(part))
-                .join(EXECUTABLE)
-        })
-        .find(|candidate| candidate.is_file())
 }
 
 /// `opencode providers list` exits 0 either way and ends with `N credentials`
@@ -499,14 +459,20 @@ fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf> {
         .or_else(|| {
             dirs.iter()
                 .filter(|dir| dir.join(NPM_SHIM).is_file())
-                .map(|dir| {
-                    NPM_NATIVE
-                        .iter()
-                        .fold(dir.clone(), |dir, part| dir.join(part))
-                })
-                .map(|dir| dir.join(EXECUTABLE))
+                .flat_map(|dir| npm_native_candidates(dir))
                 .find(|candidate| candidate.is_file())
         })
+}
+
+/// The native binaries an npm global install keeps beside `npm_dir`, in the
+/// order of [`NPM_NATIVE_LAYOUTS`].
+fn npm_native_candidates(npm_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    NPM_NATIVE_LAYOUTS.iter().map(move |layout| {
+        layout
+            .iter()
+            .fold(npm_dir.to_path_buf(), |dir, part| dir.join(part))
+            .join(EXECUTABLE)
+    })
 }
 
 fn json_line(value: &Value) -> Vec<u8> {
