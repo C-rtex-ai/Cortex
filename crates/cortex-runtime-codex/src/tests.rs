@@ -874,6 +874,262 @@ fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not
     );
 }
 
+fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    })
+}
+
+fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    })
+}
+
+fn execute(command: &str) -> ToolKind {
+    ToolKind::Execute {
+        command: Some(command.to_owned()),
+    }
+}
+
+fn plan_updated(steps: &[PlanStepStatus]) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::PlanUpdated {
+        steps: steps.to_vec(),
+    })
+}
+
+/// A command item as `codex exec --json` prints it.
+fn command_item(id: &str, command: &str, status: &str, exit_code: Option<i32>) -> Value {
+    json!({
+        "id": id, "type": "command_execution", "command": command,
+        "aggregated_output": "", "exit_code": exit_code, "status": status,
+    })
+}
+
+fn item_event(event: &str, item: Value) -> Value {
+    json!({"type": event, "item": item})
+}
+
+#[test]
+fn a_command_is_started_once_and_ended_with_its_exit_code_among_the_output() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let test = r#"powershell.exe -Command "cargo test""#;
+    let running = command_item("item_1", test, "in_progress", None);
+
+    turn.say(&json!({"type": "thread.started", "thread_id": THREAD}));
+    turn.say(&json!({"type": "turn.started"}));
+    turn.say(&item_event("item.started", running.clone()));
+    turn.say(&item_event("item.updated", running));
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_1", test, "completed", Some(101)),
+    ));
+    turn.say(&agent_message("two tests failed"));
+    turn.say(&item_event(
+        "item.started",
+        command_item("item_2", "dir", "in_progress", None),
+    ));
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_2", "dir", "completed", Some(0)),
+    ));
+    turn.say(&json!({"type": "turn.completed", "usage": {}}));
+    turn.end(ProcessState::Exited, 0);
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            tool_started("item_1", execute(test)),
+            tool_finished("item_1", false),
+            out("two tests failed"),
+            tool_started("item_2", execute("dir")),
+            tool_finished("item_2", true),
+            RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+                result: Some("two tests failed".to_owned())
+            }),
+        ]
+    );
+}
+
+#[test]
+fn a_call_seen_only_when_it_completed_is_started_and_ended_together() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_1", "ls", "completed", Some(0)),
+    ));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            tool_started("item_1", execute("ls")),
+            tool_finished("item_1", true),
+        ]
+    );
+}
+
+#[test]
+fn a_command_ends_well_only_when_completed_with_exit_code_zero() {
+    let outcome = |status: &str, exit_code: Option<i32>| {
+        let line = item_event("item.completed", command_item("c", "x", status, exit_code));
+        match translate(&line.to_string()) {
+            Translated::Tool { finished, .. } => finished,
+            other => panic!("a tool call: {other:?}"),
+        }
+    };
+    assert_eq!(outcome("completed", Some(0)), Some(true));
+    assert_eq!(outcome("completed", Some(1)), Some(false));
+    assert_eq!(outcome("failed", Some(1)), Some(false));
+    assert_eq!(outcome("failed", None), Some(false));
+    assert_eq!(outcome("declined", None), Some(false));
+    // What Codex did not say is not guessed.
+    assert_eq!(outcome("completed", None), None);
+    assert_eq!(outcome("in_progress", None), None);
+    let no_status = item_event(
+        "item.completed",
+        json!({"id": "c", "type": "command_execution", "exit_code": 0}),
+    );
+    assert_eq!(
+        translate(&no_status.to_string()),
+        Translated::Tool {
+            call_id: "c".to_owned(),
+            tool: ToolKind::Execute { command: None },
+            finished: None,
+        }
+    );
+}
+
+#[test]
+fn file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let mcp = |status: &str| {
+        json!({"id": "item_2", "type": "mcp_tool_call", "server": "docs",
+            "tool": "search", "arguments": {}, "status": status})
+    };
+    let change = |id: &str, status: &str| {
+        json!({"id": id, "type": "file_change", "status": status,
+            "changes": [{"path": "src/lib.rs", "kind": "update"}]})
+    };
+
+    turn.say(&item_event(
+        "item.completed",
+        json!({"id": "item_1", "type": "web_search", "query": "serde json"}),
+    ));
+    turn.say(&item_event("item.started", mcp("in_progress")));
+    turn.say(&item_event("item.completed", mcp("failed")));
+    turn.say(&item_event("item.completed", change("item_3", "completed")));
+    turn.say(&item_event("item.completed", change("item_4", "failed")));
+    turn.say(&item_event("item.started", change("item_5", "in_progress")));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            // A search says nothing about how it ended.
+            tool_started("item_1", ToolKind::Fetch),
+            tool_started("item_2", ToolKind::Other),
+            tool_finished("item_2", false),
+            tool_started("item_3", ToolKind::Edit),
+            tool_finished("item_3", true),
+            tool_started("item_4", ToolKind::Edit),
+            tool_finished("item_4", false),
+            tool_started("item_5", ToolKind::Edit),
+        ]
+    );
+}
+
+#[test]
+fn a_todo_list_is_the_plan_each_time_it_is_written() {
+    use PlanStepStatus::{Completed, Pending};
+
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let list = |completed: &[bool]| {
+        let steps: Vec<Value> = completed
+            .iter()
+            .map(|done| json!({"text": "Step", "completed": done}))
+            .collect();
+        json!({"id": "item_9", "type": "todo_list", "items": steps})
+    };
+
+    turn.say(&item_event("item.started", list(&[false, false])));
+    turn.say(&item_event("item.updated", list(&[true, false])));
+    turn.say(&item_event("item.completed", list(&[true, true])));
+    turn.say(&item_event("item.completed", list(&[])));
+    // A step is done only when Codex says `completed: true`.
+    turn.say(&item_event(
+        "item.updated",
+        json!({"id": "item_9", "type": "todo_list", "items": [
+            {"text": "Step"}, {"text": "Step", "completed": "yes"}, {"text": "Step", "completed": true}
+        ]}),
+    ));
+    // Not a list: nothing.
+    turn.say(&item_event(
+        "item.updated",
+        json!({"id": "item_9", "type": "todo_list", "items": "none"}),
+    ));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            plan_updated(&[Pending, Pending]),
+            plan_updated(&[Completed, Pending]),
+            plan_updated(&[Completed, Completed]),
+            plan_updated(&[]),
+            plan_updated(&[Pending, Pending, Completed]),
+        ]
+    );
+}
+
+#[test]
+fn what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity() {
+    for line in [
+        r#"{"type":"item.started","item":{"id":"item_1","type":"reasoning","text":"thinking"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_1","type":"agent_message","text":"partial"}}"#,
+        r#"{"type":"item.updated","item":{"id":"item_1","type":"error","message":"careful"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","status":"in_progress"}}"#,
+        // No id: the call could not be matched with its end.
+        r#"{"type":"item.started","item":{"type":"command_execution","command":"dir"}}"#,
+        r#"{"type":"item.started","item":{"id":4,"type":"file_change"}}"#,
+        r#"{"type":"item.started","item":"command_execution"}"#,
+        r#"{"type":"item.started"}"#,
+        r#"{"type":"turn.started","item":{"id":"item_1","type":"command_execution"}}"#,
+    ] {
+        assert_eq!(translate(line), Translated::Nothing, "{line}");
+    }
+}
+
+#[test]
+fn only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded() {
+    let mut run = Run::new(1, RunKind::Turn, &cid());
+    for number in 0..MAX_TRACKED_CALLS {
+        let started = run.tool_activity(format!("item_{number}"), ToolKind::Read, None);
+        assert_eq!(started.len(), 1);
+    }
+    // Past the bound a new call is not reported, but a known one still ends.
+    assert!(
+        run.tool_activity("late".to_owned(), ToolKind::Read, Some(true))
+            .is_empty()
+    );
+    assert_eq!(
+        run.tool_activity("item_0".to_owned(), ToolKind::Read, Some(true)),
+        [RuntimeActivity::ToolFinished {
+            call_id: "item_0".to_owned(),
+            succeeded: true
+        }]
+    );
+    assert_eq!(run.started_calls.len(), MAX_TRACKED_CALLS);
+}
+
 #[test]
 fn a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message() {
     let fixture = Fixture::new();
@@ -1246,7 +1502,7 @@ fn translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read() {
     for line in [
         r#"{"type":"turn.started"}"#,
         r#"{"type":"item.started","item":{"type":"command_execution"}}"#,
-        r#"{"type":"item.completed","item":{"type":"todo_list","items":[]}}"#,
+        r#"{"type":"item.completed","item":{"type":"todo_list"}}"#,
         r#"{"type":"item.completed","item":{"type":"agent_message"}}"#,
         r#"{"type":"thread.started"}"#,
         r#"{"unexpected":true}"#,

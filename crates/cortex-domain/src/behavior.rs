@@ -21,6 +21,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::ids::{AgentId, ProjectId, RuntimeId};
+use crate::routing::{
+    FallbackChains, RoutingMode, RoutingPolicy, RoutingRule, RuleEffect, sort_rules,
+};
 use crate::skill::is_slug;
 use crate::task::{AttemptOutcome, MAX_RETRIES, RetryOn, RetryPolicy, TaskType};
 
@@ -34,6 +37,8 @@ const BACKOFF_RANGE_MS: (u64, u64) = (100, 3_600_000);
 /// `release_after_secs`, besides `0` (never release).
 const IDLE_RANGE_SECS: (u64, u64) = (60, 604_800);
 const MAX_REVIEWERS: u32 = 3;
+/// Routing rules one behavior may define.
+const MAX_ROUTING_RULES: usize = 64;
 const MAX_ID_CHARS: usize = 128;
 /// How many requested permissions an ignored `permissions` field records.
 const MAX_RECORDED_PERMISSIONS: usize = 16;
@@ -176,6 +181,12 @@ pub struct BehaviorDefinition {
     idle: Option<IdleRelease>,
     /// The runtime the dispatch rule prefers for each kind of Task.
     routing: BTreeMap<TaskType, RuntimeId>,
+    /// How the Router chooses (TODO 12.3).
+    routing_mode: Option<RoutingMode>,
+    /// The `allow`/`deny`/`prefer` rules, in evaluation order.
+    routing_rules: Option<Vec<RoutingRule>>,
+    /// Fallback runtimes after a failed attempt, without cycles (TODO 12.4).
+    routing_fallbacks: Option<FallbackChains>,
 }
 
 impl BehaviorDefinition {
@@ -205,6 +216,18 @@ impl BehaviorDefinition {
 
     pub fn routing(&self) -> &BTreeMap<TaskType, RuntimeId> {
         &self.routing
+    }
+
+    pub fn routing_mode(&self) -> Option<RoutingMode> {
+        self.routing_mode
+    }
+
+    pub fn routing_rules(&self) -> Option<&[RoutingRule]> {
+        self.routing_rules.as_deref()
+    }
+
+    pub fn routing_fallbacks(&self) -> Option<&FallbackChains> {
+        self.routing_fallbacks.as_ref()
     }
 }
 
@@ -240,6 +263,11 @@ pub struct EffectiveBehaviors {
     pub reviewers: Sourced<u32>,
     pub idle_release: Sourced<IdleRelease>,
     pub routing: BTreeMap<TaskType, Sourced<RuntimeId>>,
+    pub routing_mode: Sourced<RoutingMode>,
+    /// The rules of the most specific level that sets them; a level's list
+    /// replaces the levels below, like any other field.
+    pub routing_rules: Sourced<Vec<RoutingRule>>,
+    pub routing_fallbacks: Sourced<FallbackChains>,
     pub conflicts: Vec<BehaviorConflict>,
 }
 
@@ -271,6 +299,16 @@ impl EffectiveBehaviors {
 
     pub fn preferred_runtime(&self, task_type: TaskType) -> Option<&RuntimeId> {
         self.routing.get(&task_type).map(|sourced| &sourced.value)
+    }
+
+    /// What routes a Task of `task_type` (TODO S12).
+    pub fn routing_policy(&self, task_type: TaskType) -> RoutingPolicy {
+        RoutingPolicy {
+            mode: self.routing_mode.value,
+            rules: self.routing_rules.value.clone(),
+            fallbacks: self.routing_fallbacks.value.clone(),
+            preferred_runtime: self.preferred_runtime(task_type).cloned(),
+        }
     }
 }
 
@@ -437,6 +475,27 @@ impl BehaviorCatalog {
                 |b| b.idle,
             ),
             routing,
+            routing_mode: pick(
+                "routing.mode",
+                &applicable,
+                &mut conflicts,
+                RoutingMode::default(),
+                |b| b.routing_mode,
+            ),
+            routing_rules: pick(
+                "routing.rules",
+                &applicable,
+                &mut conflicts,
+                Vec::new(),
+                |b| b.routing_rules.clone(),
+            ),
+            routing_fallbacks: pick(
+                "routing.fallbacks",
+                &applicable,
+                &mut conflicts,
+                FallbackChains::default(),
+                |b| b.routing_fallbacks.clone(),
+            ),
             conflicts,
         }
     }
@@ -580,7 +639,37 @@ struct IdleEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoutingEntry {
-    prefer_runtime: BTreeMap<String, String>,
+    #[serde(default)]
+    prefer_runtime: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    rules: Option<Vec<RuleEntry>>,
+    #[serde(default)]
+    fallbacks: Option<BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleEntry {
+    id: String,
+    effect: String,
+    #[serde(default)]
+    priority: Option<u32>,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    task_types: Option<Vec<String>>,
+}
+
+/// What a behavior's `routing` sets.
+struct RoutingParts {
+    prefer_runtime: BTreeMap<TaskType, RuntimeId>,
+    mode: Option<RoutingMode>,
+    rules: Option<Vec<RoutingRule>>,
+    fallbacks: Option<FallbackChains>,
 }
 
 pub(crate) fn enabled_by_default() -> bool {
@@ -613,7 +702,12 @@ fn parse_behavior(fields: Value) -> Result<BehaviorDefinition, String> {
         })
         .transpose()?;
     let routing = match entry.routing {
-        None => BTreeMap::new(),
+        None => RoutingParts {
+            prefer_runtime: BTreeMap::new(),
+            mode: None,
+            rules: None,
+            fallbacks: None,
+        },
         Some(_) if matches!(scope, Scope::Agent(_)) => {
             return Err(
                 "`routing` chooses an Agent for a Task, so it cannot be scoped to an Agent; \
@@ -630,7 +724,10 @@ fn parse_behavior(fields: Value) -> Result<BehaviorDefinition, String> {
         retry,
         review,
         idle,
-        routing,
+        routing: routing.prefer_runtime,
+        routing_mode: routing.mode,
+        routing_rules: routing.rules,
+        routing_fallbacks: routing.fallbacks,
     })
 }
 
@@ -736,20 +833,133 @@ fn parse_review(review: ReviewEntry) -> Result<ReviewRule, String> {
     })
 }
 
-fn parse_routing(routing: RoutingEntry) -> Result<BTreeMap<TaskType, RuntimeId>, String> {
-    if routing.prefer_runtime.is_empty() {
-        return Err("`routing.prefer_runtime` must name at least one task type".to_owned());
+fn parse_routing(routing: RoutingEntry) -> Result<RoutingParts, String> {
+    if routing.prefer_runtime.is_none()
+        && routing.mode.is_none()
+        && routing.rules.is_none()
+        && routing.fallbacks.is_none()
+    {
+        return Err(
+            "`routing` must set `prefer_runtime`, `mode`, `rules` or `fallbacks`".to_owned(),
+        );
     }
-    routing
-        .prefer_runtime
-        .into_iter()
-        .map(|(task_type, runtime)| {
-            let task_type = parse_task_type(&task_type, "routing.prefer_runtime")?;
-            let runtime_id = RuntimeId::try_from(runtime)
-                .map_err(|problem| format!("`routing.prefer_runtime` {problem}"))?;
-            Ok((task_type, runtime_id))
+    let prefer_runtime = match routing.prefer_runtime {
+        None => BTreeMap::new(),
+        Some(prefer) if prefer.is_empty() => {
+            return Err("`routing.prefer_runtime` must name at least one task type".to_owned());
+        }
+        Some(prefer) => prefer
+            .into_iter()
+            .map(|(task_type, runtime)| {
+                let task_type = parse_task_type(&task_type, "routing.prefer_runtime")?;
+                let runtime_id = parse_runtime(runtime, "routing.prefer_runtime")?;
+                Ok((task_type, runtime_id))
+            })
+            .collect::<Result<_, String>>()?,
+    };
+    let mode = routing
+        .mode
+        .map(|mode| {
+            RoutingMode::parse(&mode).ok_or_else(|| {
+                format!(
+                    "`routing.mode` is \"{mode}\"; the modes are {}",
+                    RoutingMode::ALL.map(RoutingMode::as_str).join(", ")
+                )
+            })
         })
-        .collect()
+        .transpose()?;
+    let rules = routing.rules.map(parse_rules).transpose()?;
+    let fallbacks = routing
+        .fallbacks
+        .map(|chains| {
+            let chains = chains
+                .into_iter()
+                .map(|(from, to)| {
+                    let field = format!("routing.fallbacks.{from}");
+                    let from = parse_runtime(from, "routing.fallbacks")?;
+                    let to = to
+                        .into_iter()
+                        .map(|runtime| parse_runtime(runtime, &field))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    Ok((from, to))
+                })
+                .collect::<Result<BTreeMap<_, _>, String>>()?;
+            FallbackChains::new(chains)
+        })
+        .transpose()?;
+    Ok(RoutingParts {
+        prefer_runtime,
+        mode,
+        rules,
+        fallbacks,
+    })
+}
+
+/// The rules of one behavior, validated and in evaluation order.
+fn parse_rules(entries: Vec<RuleEntry>) -> Result<Vec<RoutingRule>, String> {
+    if entries.len() > MAX_ROUTING_RULES {
+        return Err(format!(
+            "`routing.rules` has more than {MAX_ROUTING_RULES} rules"
+        ));
+    }
+    let mut rules: Vec<RoutingRule> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = parse_name(&entry.id).map_err(|problem| format!("`routing.rules` {problem}"))?;
+        if rules.iter().any(|rule| rule.id == id) {
+            return Err(format!("`routing.rules` has the id \"{id}\" twice"));
+        }
+        let effect = RuleEffect::parse(&entry.effect).ok_or_else(|| {
+            format!(
+                "`routing.rules` rule \"{id}\" has the effect \"{}\"; the effects are {}",
+                entry.effect,
+                RuleEffect::ALL.map(RuleEffect::as_str).join(", ")
+            )
+        })?;
+        let priority = entry.priority.unwrap_or(0);
+        if priority > RoutingRule::MAX_PRIORITY {
+            return Err(format!(
+                "`routing.rules` rule \"{id}\" must have a priority of 0 to {}",
+                RoutingRule::MAX_PRIORITY
+            ));
+        }
+        let runtime = entry
+            .runtime
+            .map(|runtime| parse_runtime(runtime, "routing.rules.runtime"))
+            .transpose()?;
+        let agent = entry
+            .agent
+            .map(|agent| parse_id(&agent, "routing.rules.agent").map(AgentId::from_string))
+            .transpose()?;
+        let mut task_types = Vec::new();
+        for name in entry.task_types.unwrap_or_default() {
+            let task_type = parse_task_type(&name, "routing.rules.task_types")?;
+            if task_types.contains(&task_type) {
+                return Err(format!(
+                    "`routing.rules` rule \"{id}\" names the task type \"{name}\" twice"
+                ));
+            }
+            task_types.push(task_type);
+        }
+        if effect == RuleEffect::Prefer && runtime.is_none() && agent.is_none() {
+            return Err(format!(
+                "`routing.rules` rule \"{id}\" prefers nothing: name a `runtime` or an `agent`"
+            ));
+        }
+        rules.push(RoutingRule {
+            id,
+            effect,
+            priority,
+            runtime,
+            agent,
+            task_types,
+        });
+    }
+    sort_rules(&mut rules);
+    Ok(rules)
+}
+
+fn parse_runtime(raw: String, field: &str) -> Result<RuntimeId, String> {
+    RuntimeId::try_from(raw).map_err(|problem| format!("`{field}` {problem}"))
 }
 
 pub(crate) fn parse_task_type(name: &str, field: &str) -> Result<TaskType, String> {
@@ -1236,6 +1446,141 @@ mod tests {
         assert_eq!(effective.reviewers.value, 2);
         const { assert!(!EffectiveBehaviors::REVIEW_ENFORCED) };
         assert_eq!(catalog.requiring_review(), ["routes"]);
+    }
+
+    #[test]
+    fn routing_mode_rules_and_fallbacks_resolve_into_the_policy_of_a_task() {
+        let catalog = catalog(json!([
+            { "name": "global-routing", "scope": "global",
+              "routing": {
+                "mode": "policy",
+                "rules": [
+                  { "id": "codex-tests", "effect": "prefer", "runtime": "codex",
+                    "task_types": ["test"], "priority": 5 },
+                  { "id": "no-opencode", "effect": "deny", "runtime": "opencode" },
+                  { "id": "claude-first", "effect": "prefer", "runtime": "claude-code",
+                    "priority": 5 }
+                ],
+                "fallbacks": { "claude-code": ["codex", "opencode"] }
+              } },
+            { "name": "project-mode", "scope": { "project": "p1" },
+              "routing": { "mode": "auto", "prefer_runtime": { "test": "codex" } } }
+        ]));
+        assert!(catalog.invalid().is_empty(), "{:?}", catalog.invalid());
+
+        let global = catalog.resolve(None, None).routing_policy(TaskType::Test);
+        assert_eq!(global.mode, RoutingMode::Policy);
+        let ids: Vec<&str> = global.rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["claude-first", "codex-tests", "no-opencode"],
+            "priority first, then id"
+        );
+        assert_eq!(
+            global
+                .fallbacks
+                .of(&RuntimeId::try_from("claude-code".to_owned()).unwrap())
+                .len(),
+            2
+        );
+        assert_eq!(global.preferred_runtime, None);
+
+        let effective = catalog.resolve(Some(&project()), None);
+        let project_policy = effective.routing_policy(TaskType::Test);
+        assert_eq!(
+            project_policy.mode,
+            RoutingMode::Auto,
+            "the project level wins"
+        );
+        assert_eq!(effective.routing_mode.level, Level::Project);
+        assert_eq!(
+            project_policy.rules.len(),
+            3,
+            "the rules come from the global level"
+        );
+        assert_eq!(
+            effective.routing_rules.behavior.as_deref(),
+            Some("global-routing")
+        );
+        assert_eq!(project_policy.preferred_runtime.unwrap().as_str(), "codex");
+        assert_eq!(
+            BehaviorCatalog::default()
+                .resolve(None, None)
+                .routing_mode
+                .value,
+            RoutingMode::Auto
+        );
+    }
+
+    #[test]
+    fn invalid_routing_is_reported_and_applies_nothing() {
+        for (routing, expected) in [
+            (json!({}), "must set"),
+            (
+                json!({ "mode": "random" }),
+                "the modes are manual, policy, auto",
+            ),
+            (json!({ "prefer_runtime": {} }), "at least one task type"),
+            (
+                json!({ "fallbacks": { "codex": ["claude-code"], "claude-code": ["codex"] } }),
+                "cycle",
+            ),
+            (json!({ "fallbacks": { "codex": ["codex"] } }), "itself"),
+            (
+                json!({ "rules": [{ "id": "r", "effect": "maybe", "runtime": "codex" }] }),
+                "the effects are allow, deny, prefer",
+            ),
+            (
+                json!({ "rules": [
+                    { "id": "r", "effect": "deny", "runtime": "codex" },
+                    { "id": "r", "effect": "allow", "runtime": "codex" }] }),
+                "twice",
+            ),
+            (
+                json!({ "rules": [{ "id": "r", "effect": "prefer" }] }),
+                "prefers nothing",
+            ),
+            (
+                json!({ "rules": [{ "id": "r", "effect": "deny", "priority": 1001 }] }),
+                "priority of 0 to 1000",
+            ),
+            (
+                json!({ "rules": [{ "id": "r", "effect": "deny", "when": "always" }] }),
+                "unknown field `when`",
+            ),
+        ] {
+            let catalog = catalog(json!([
+                { "name": "routing", "scope": "global", "routing": routing }
+            ]));
+            assert!(catalog.behaviors().is_empty(), "{expected}");
+            assert!(
+                catalog.invalid()[0].problem.contains(expected),
+                "{expected}: {}",
+                catalog.invalid()[0].problem
+            );
+        }
+    }
+
+    #[test]
+    fn two_behaviors_of_one_level_with_different_routing_modes_conflict() {
+        let catalog = catalog(json!([
+            { "name": "a", "scope": "global", "routing": { "mode": "policy" } },
+            { "name": "b", "scope": "global", "routing": { "mode": "manual" } }
+        ]));
+
+        let effective = catalog.resolve(None, None);
+
+        assert_eq!(
+            effective.routing_mode.value,
+            RoutingMode::Auto,
+            "neither applies"
+        );
+        assert!(
+            effective
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.field == "routing.mode")
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::ids::{
     TaskId,
 };
 use crate::ports::IdPort;
+use crate::routing::RoutingDecision;
 use crate::time::Timestamp;
 
 /// The most Tasks one Objective may have.
@@ -313,6 +314,11 @@ pub struct Attempt {
     outcome: Option<AttemptOutcome>,
     cause: Option<Cause>,
     failure_class: Option<FailureClass>,
+    /// The Router's decision that started it (TODO 12.5); its `decision_id`
+    /// is the attempt's `routing_decision_ref`. Absent from attempts recorded
+    /// before the Router existed (additive, `schema_version` unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<RoutingDecision>,
 }
 
 impl Attempt {
@@ -360,6 +366,10 @@ impl Attempt {
         self.failure_class
     }
 
+    pub fn routing(&self) -> Option<&RoutingDecision> {
+        self.routing.as_ref()
+    }
+
     pub fn is_running(&self) -> bool {
         self.outcome.is_none()
     }
@@ -382,6 +392,8 @@ pub struct AttemptStart {
     pub runtime_id: RuntimeId,
     pub session_id: SessionId,
     pub process_refs: Vec<ProcessId>,
+    /// The decision that chose `agent_id`.
+    pub routing: Option<RoutingDecision>,
 }
 
 /// How an attempt ended. `result` is given for `COMPLETED` only;
@@ -616,6 +628,7 @@ impl Task {
             outcome: None,
             cause: None,
             failure_class: None,
+            routing: start.routing,
         });
         self.started_at.get_or_insert(now);
         self.updated_at = now;
@@ -1253,6 +1266,7 @@ mod tests {
                 runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
                 session_id: SessionId::from_string("session-1"),
                 process_refs: vec![ProcessId::from_string("process-1")],
+                routing: Some(crate::routing::tests::sample_decision()),
             },
             now,
         );
@@ -1371,6 +1385,7 @@ mod tests {
                     runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
                     session_id: SessionId::from_string("session-1"),
                     process_refs: Vec::new(),
+                    routing: None,
                 },
                 now,
             );

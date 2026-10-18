@@ -70,6 +70,10 @@ pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::routing::{
+    Exclusion as RoutingExclusion, FallbackChains, RouteChoice, RoutingDecision, RoutingMode,
+    RoutingRule,
+};
 pub use cortex_domain::secret::Secret;
 pub use cortex_domain::skill::{
     ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
@@ -81,6 +85,7 @@ pub use cortex_domain::task::{
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
+pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use hooks::{HookOutcome, HookRun, HooksView};
@@ -249,6 +254,7 @@ impl CortexApi {
             config: deps.orchestration,
             signal: Arc::new(Signal::new()),
             behaviors: Arc::clone(&behaviors),
+            health: Arc::clone(&runtime_health),
         });
         let task_facts = deps
             .events

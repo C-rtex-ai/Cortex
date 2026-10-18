@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
 import { useTasks } from "../state/TasksProvider";
-import { agentName, excerpt, isOpenTask, lastAttempt, taskDetail } from "../taskView";
+import { agentName, excerpt, isOpenTask, lastAttempt, routedAttempts, taskDetail } from "../taskView";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
+import { RoutingDecision } from "./RoutingDecision";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
 
@@ -65,41 +66,54 @@ export function TaskTable() {
           const detail = taskDetail(task);
           const attempts = attemptsLabel(task, state.agents, state.loaded);
           return (
-            <div key={task.task_id} role="row" className={`${styles.row} ${styles.data}`}>
-              <span role="cell" className={styles.name} title={objective.title}>
-                {objective.title}
-              </span>
-              <span role="cell" className={`${styles.name} ${styles.task}`} title={task.title}>
-                {task.title}
-              </span>
-              <span role="cell">
-                <TaskStatus status={task.status} />
-              </span>
-              <span role="cell" className={styles.name} title={attempts}>
-                {attempts}
-              </span>
-              <span
-                role="cell"
-                className={`${styles.name} ${task.status === "FAILED" ? styles.cause : ""}`}
-                title={detail ? (detail.code ? `${detail.text} (${detail.code})` : detail.text) : undefined}
-              >
-                {detail ? excerpt(detail.text) : ""}
-                {detail?.truncated ? " (truncated)" : ""}
-              </span>
-              <span role="cell" className={styles.actions}>
-                {isOpenTask(task) ? (
-                  <Button
-                    size="sm"
-                    aria-label={`Cancel task ${task.title}`}
-                    disabled={cancelling.has(task.task_id)}
-                    title={cancelling.has(task.task_id) ? "Cancelling…" : undefined}
-                    onClick={() => void cancel(task)}
-                  >
-                    Cancel
-                  </Button>
-                ) : null}
-              </span>
-            </div>
+            <Fragment key={task.task_id}>
+              <div role="row" className={`${styles.row} ${styles.data}`}>
+                <span role="cell" className={styles.name} title={objective.title}>
+                  {objective.title}
+                </span>
+                <span role="cell" className={`${styles.name} ${styles.task}`} title={task.title}>
+                  {task.title}
+                </span>
+                <span role="cell">
+                  <TaskStatus status={task.status} />
+                </span>
+                <span role="cell" className={styles.name} title={attempts}>
+                  {attempts}
+                </span>
+                <span
+                  role="cell"
+                  className={`${styles.name} ${task.status === "FAILED" ? styles.cause : ""}`}
+                  title={detail ? (detail.code ? `${detail.text} (${detail.code})` : detail.text) : undefined}
+                >
+                  {detail ? excerpt(detail.text) : ""}
+                  {detail?.truncated ? " (truncated)" : ""}
+                </span>
+                <span role="cell" className={styles.actions}>
+                  {isOpenTask(task) ? (
+                    <Button
+                      size="sm"
+                      aria-label={`Cancel task ${task.title}`}
+                      disabled={cancelling.has(task.task_id)}
+                      title={cancelling.has(task.task_id) ? "Cancelling…" : undefined}
+                      onClick={() => void cancel(task)}
+                    >
+                      Cancel
+                    </Button>
+                  ) : null}
+                </span>
+              </div>
+              {routedAttempts(task).map(({ attempt, routing }) => (
+                <div key={attempt.execution_id} role="row" className={styles.routing}>
+                  <div role="cell">
+                    <RoutingDecision
+                      attempt={attempt}
+                      routing={routing}
+                      context={{ agents: state.agents, runtimes: state.runtimes }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </Fragment>
           );
         })}
       </div>

@@ -555,3 +555,139 @@ describe("BUSY Agent", () => {
     await waitFor(() => expect(panel.getByRole("textbox", { name: "Instruction for alpha" })).toBeEnabled());
   });
 });
+
+describe("Tasks screen: routing decisions", () => {
+  const GONE = "0192a000-0000-7000-8000-00000000dead";
+
+  function routed() {
+    const alpha = makeAgent({ display_name: "alpha", state: "BUSY" });
+    const beta = makeAgent({ display_name: "beta", state: "READY" });
+    const core = new FakeCore({ agents: [alpha, beta] });
+    core.objectives = [
+      makeObjective([
+        {
+          title: "Route me",
+          status: "RUNNING",
+          attempts: [
+            makeAttempt(alpha.agent_id, {
+              attempt_number: 1,
+              routing: {
+                decision_id: "decision-1",
+                mode: "auto",
+                decided_at: "2026-10-04T12:00:00Z",
+                considered: [
+                  { agent_id: alpha.agent_id, runtime_id: "claude-code" },
+                  { agent_id: beta.agent_id, runtime_id: "codex" },
+                ],
+                excluded: [
+                  {
+                    agent_id: GONE,
+                    runtime_id: "opencode",
+                    code: "route.missing_capability",
+                    message: "The runtime has no interactive terminal",
+                    rule: "needs-terminal",
+                  },
+                ],
+                selected: { agent_id: alpha.agent_id, runtime_id: "claude-code" },
+                fallbacks: [{ agent_id: beta.agent_id, runtime_id: "codex" }],
+                rule_applied: "prefer-idle",
+                reasons: ["Least loaded agent that can take the task"],
+              },
+            }),
+          ],
+        },
+        {
+          title: "Old attempt",
+          status: "COMPLETED",
+          attempts: [makeAttempt(alpha.agent_id, { outcome: "COMPLETED" })],
+        },
+        {
+          title: "Nobody fits",
+          status: "READY",
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+        },
+      ]),
+    ];
+    return { core, alpha, beta };
+  }
+
+  const routingRows = () =>
+    within(screen.getByRole("table", { name: "Tasks" }))
+      .getAllByRole("row")
+      .filter((candidate) => within(candidate).queryByText(/^Attempt \d+$/) !== null);
+
+  it("shows the mode, the selected Agent and runtime and the rule applied, only for an attempt that has a decision", async () => {
+    const { core } = routed();
+    await openTasks(core);
+
+    const rows = routingRows();
+    expect(rows).toHaveLength(1);
+    const decision = within(rows[0]);
+    expect(decision.getByText("Attempt 1")).toBeInTheDocument();
+    expect(decision.getByText("auto")).toBeInTheDocument();
+    expect(decision.getByText("alpha")).toBeInTheDocument();
+    expect(decision.getByText("Claude Code")).toBeInTheDocument();
+    expect(decision.getByText("rule prefer-idle")).toBeInTheDocument();
+    // The attempt without a decision keeps its row as it was.
+    expect(within(row("Old attempt")).getByText("1 · COMPLETED · alpha")).toBeInTheDocument();
+  });
+
+  it("keeps the fallbacks, the exclusions and the reasons behind a disclosure", async () => {
+    const { core } = routed();
+    const { user } = await openTasks(core);
+    const decision = within(routingRows()[0]);
+    const excluded = decision.getByText(/The runtime has no interactive terminal/);
+    expect(excluded).not.toBeVisible();
+
+    await user.click(decision.getByText("auto"));
+
+    expect(excluded).toBeVisible();
+    // An Agent the Core no longer lists is named by its id.
+    expect(decision.getByText(GONE)).toBeVisible();
+    expect(decision.getByText("route.missing_capability, rule needs-terminal")).toBeVisible();
+    expect(decision.getByText("beta · codex")).toBeVisible();
+    expect(decision.getByText("Least loaded agent that can take the task")).toBeVisible();
+  });
+
+  it("says when the Router selected nobody, and still shows a Task that waits because nothing is routable", async () => {
+    const { core, alpha } = routed();
+    core.objectives = [
+      makeObjective([
+        {
+          title: "Nobody fits",
+          status: "READY",
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+          attempts: [
+            makeAttempt(alpha.agent_id, {
+              routing: {
+                decision_id: "decision-2",
+                mode: "policy",
+                decided_at: "2026-10-04T12:00:00Z",
+                considered: [],
+                excluded: [],
+                selected: null,
+                fallbacks: [],
+                rule_applied: null,
+                reasons: [],
+              },
+            }),
+          ],
+        },
+      ]),
+    ];
+    const { user } = await openTasks(core);
+
+    const waiting = within(row("Nobody fits"));
+    expect(waiting.getByText("No agent can take it: none has the git capability")).toHaveAttribute(
+      "title",
+      expect.stringContaining("waiting.not_routable"),
+    );
+    const decision = within(routingRows()[0]);
+    expect(decision.getByText("policy")).toBeInTheDocument();
+    expect(decision.getByText("No agent selected")).toBeInTheDocument();
+    expect(decision.queryByText(/^rule /)).toBeNull();
+
+    await user.click(decision.getByText("policy"));
+    expect(decision.getAllByText("None")).toHaveLength(3);
+  });
+});

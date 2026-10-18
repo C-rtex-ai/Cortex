@@ -103,6 +103,7 @@ use crate::process::{EnvVar, OutputStream, ProcessExit};
 use crate::setup::{CommandOutcome, RuntimeSetup};
 use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
+use crate::work::RuntimeActivity;
 
 /// The version of the `AgentRuntime` contract this Core implements.
 pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
@@ -437,6 +438,9 @@ pub enum RuntimeEvent {
     /// Raw bytes of the console of a terminal session, in order; their
     /// boundaries mean nothing.
     Terminal(Vec<u8>),
+    /// What the runtime is doing in the running turn (ADR 0018), normalized
+    /// by the adapter; a runtime that reports none leaves the phase unknown.
+    Activity(RuntimeActivity),
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
     /// The session ended; nothing follows. How its process ended, `None` when

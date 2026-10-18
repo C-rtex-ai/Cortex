@@ -81,6 +81,11 @@ pub mod event_types {
     pub const AGENT_FAILED: &str = "agent.failed";
     pub const AGENT_CRASHED: &str = "agent.crashed";
     pub const AGENT_REMOVED: &str = "agent.removed";
+    /// The work phase of the Agent's current turn changed (ADR 0018); the
+    /// payload carries `from`, `to`, the `reason` and the whole snapshot.
+    pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
+    /// The progress of the runtime's own plan changed (ADR 0018).
+    pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
     /// One per transition of the Task Lifecycle (TODO 8.2), named after the
     /// state the Task entered; `task.created` comes with the Objective.
     pub const TASK_CREATED: &str = "task.created";
@@ -89,6 +94,9 @@ pub mod event_types {
     pub const TASK_COMPLETED: &str = "task.completed";
     pub const TASK_FAILED: &str = "task.failed";
     pub const TASK_CANCELLED: &str = "task.cancelled";
+    /// The Router chose who runs an attempt of a Task (TODO 12.5), published
+    /// just before the `task.started` of that attempt.
+    pub const ROUTING_DECISION: &str = "routing.decision";
     pub const SESSION_OPENED: &str = "session.opened";
     pub const SESSION_CLOSED: &str = "session.closed";
     pub const SESSION_LOST: &str = "session.lost";

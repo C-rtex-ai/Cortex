@@ -7,8 +7,8 @@ use std::error::Error;
 use std::fmt;
 
 use cortex_application::{
-    Agent, AgentFailure, AgentSkills, Attempt, AttemptOutcome, Cause, ConnectedClient, CortexError,
-    EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
+    Agent, AgentFailure, AgentSkills, AgentWork, Attempt, AttemptOutcome, Cause, ConnectedClient,
+    CortexError, EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
     ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
     RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
     SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
@@ -16,8 +16,9 @@ use cortex_application::{
 };
 use cortex_application::{
     AgentBehaviors, BehaviorConflict, BehaviorDefinition, BehaviorsView, EffectiveBehaviors,
-    HookAction, HookDefinition, HookOutcome, HookRun, HooksView, IdleRelease, IgnoredPermissions,
-    InvalidEntry, PolicyScope, RetryOn, Sourced, TaskType,
+    FallbackChains, HookAction, HookDefinition, HookOutcome, HookRun, HooksView, IdleRelease,
+    IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
+    RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -280,10 +281,55 @@ pub struct AgentDto {
     pub created_at: String,
     pub updated_at: String,
     pub last_failure: Option<AgentFailureDto>,
+    /// What the runtime reported in the Agent's latest turn (ADR 0018).
+    pub work: AgentWorkDto,
 }
 
-impl From<&Agent> for AgentDto {
-    fn from(agent: &Agent) -> Self {
+/// An Agent's work phase and progress (ADR 0018), the same fields the
+/// `agent.phase_changed`/`agent.progress_changed` payloads carry, so the
+/// window applies a snapshot from either and keeps the greatest `revision`.
+#[derive(Debug, Serialize)]
+pub struct AgentWorkDto {
+    pub revision: u64,
+    /// `idle`, `running`, `completed`, `interrupted` or `failed`.
+    pub turn: &'static str,
+    /// A stable phase id (`running_tests`, ...); `None` without a phase.
+    pub phase: Option<&'static str>,
+    /// Steps of the runtime's own plan; `None` when it wrote none.
+    pub progress: Option<StepProgressDto>,
+    pub session_id: Option<String>,
+    pub execution_id: Option<String>,
+    pub task_id: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StepProgressDto {
+    pub completed: u32,
+    pub total: u32,
+}
+
+impl From<&AgentWork> for AgentWorkDto {
+    fn from(work: &AgentWork) -> Self {
+        let snapshot = &work.snapshot;
+        Self {
+            revision: snapshot.revision,
+            turn: snapshot.turn.as_str(),
+            phase: snapshot.phase.map(|phase| phase.as_str()),
+            progress: snapshot.progress.map(|progress| StepProgressDto {
+                completed: progress.completed,
+                total: progress.total,
+            }),
+            session_id: work.session_id.as_ref().map(ToString::to_string),
+            execution_id: work.execution_id.as_ref().map(ToString::to_string),
+            task_id: work.task_id.as_ref().map(ToString::to_string),
+            updated_at: snapshot.updated_at.map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+impl AgentDto {
+    pub fn new(agent: &Agent, work: &AgentWork) -> Self {
         Self {
             agent_id: agent.agent_id().to_string(),
             display_name: agent.display_name().to_string(),
@@ -303,6 +349,7 @@ impl From<&Agent> for AgentDto {
             created_at: agent.created_at().to_rfc3339(),
             updated_at: agent.updated_at().to_rfc3339(),
             last_failure: agent.last_failure().map(AgentFailureDto::from),
+            work: AgentWorkDto::from(work),
         }
     }
 }
@@ -338,6 +385,75 @@ pub struct AttemptDto {
     pub outcome: Option<&'static str>,
     pub cause: Option<CauseDto>,
     pub failure_class: Option<&'static str>,
+    /// The Router's decision that started it (TODO 12.5); `None` for an
+    /// attempt recorded before the Router.
+    pub routing: Option<RoutingDecisionDto>,
+}
+
+/// A recorded Router decision (Plan §22.5), as the Tasks screen shows it.
+#[derive(Debug, Serialize)]
+pub struct RoutingDecisionDto {
+    pub decision_id: String,
+    /// `manual`, `policy` or `auto`.
+    pub mode: &'static str,
+    pub decided_at: String,
+    pub considered: Vec<RouteChoiceDto>,
+    pub excluded: Vec<RoutingExclusionDto>,
+    pub selected: Option<RouteChoiceDto>,
+    pub fallbacks: Vec<RouteChoiceDto>,
+    pub rule_applied: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RouteChoiceDto {
+    pub agent_id: String,
+    pub runtime_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoutingExclusionDto {
+    pub agent_id: String,
+    pub runtime_id: String,
+    pub code: &'static str,
+    pub message: String,
+    pub rule: Option<String>,
+}
+
+impl From<&RouteChoice> for RouteChoiceDto {
+    fn from(choice: &RouteChoice) -> Self {
+        Self {
+            agent_id: choice.agent_id.to_string(),
+            runtime_id: choice.runtime_id.to_string(),
+        }
+    }
+}
+
+impl From<&RoutingDecision> for RoutingDecisionDto {
+    fn from(decision: &RoutingDecision) -> Self {
+        let route = &decision.route;
+        Self {
+            decision_id: decision.decision_id.to_string(),
+            mode: route.mode.as_str(),
+            decided_at: decision.decided_at.to_rfc3339(),
+            considered: route.considered.iter().map(RouteChoiceDto::from).collect(),
+            excluded: route
+                .excluded
+                .iter()
+                .map(|exclusion: &RoutingExclusion| RoutingExclusionDto {
+                    agent_id: exclusion.agent_id.to_string(),
+                    runtime_id: exclusion.runtime_id.to_string(),
+                    code: exclusion.code.as_str(),
+                    message: exclusion.message.clone(),
+                    rule: exclusion.rule.clone(),
+                })
+                .collect(),
+            selected: route.selected.as_ref().map(RouteChoiceDto::from),
+            fallbacks: route.fallbacks.iter().map(RouteChoiceDto::from).collect(),
+            rule_applied: route.rule_applied.clone(),
+            reasons: route.reasons.clone(),
+        }
+    }
 }
 
 impl From<&Attempt> for AttemptDto {
@@ -362,6 +478,7 @@ impl From<&Attempt> for AttemptDto {
                 FailureClass::Fatal => "fatal",
                 FailureClass::UserActionRequired => "user_action_required",
             }),
+            routing: attempt.routing().map(RoutingDecisionDto::from),
         }
     }
 }
@@ -1119,6 +1236,58 @@ fn idle_text(idle: IdleRelease) -> String {
     }
 }
 
+/// `deny opencode for review (keep-off, priority 5); ...`, in evaluation
+/// order; `none` without rules.
+fn rules_text(rules: &[RoutingRule]) -> String {
+    if rules.is_empty() {
+        return "none".to_owned();
+    }
+    rules
+        .iter()
+        .map(|rule| {
+            let mut target = Vec::new();
+            if let Some(runtime) = &rule.runtime {
+                target.push(format!("runtime {runtime}"));
+            }
+            if let Some(agent) = &rule.agent {
+                target.push(format!("agent {agent}"));
+            }
+            if target.is_empty() {
+                target.push("every agent".to_owned());
+            }
+            let types = if rule.task_types.is_empty() {
+                String::new()
+            } else {
+                format!(" for {}", task_types_text(&rule.task_types))
+            };
+            format!(
+                "{} {}{types} ({}, priority {})",
+                rule.effect.as_str(),
+                target.join(" and "),
+                rule.id,
+                rule.priority
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// `claude-code → codex, opencode; ...`; `none` without fallbacks.
+fn fallbacks_text(fallbacks: &FallbackChains) -> String {
+    if fallbacks.is_empty() {
+        return "none".to_owned();
+    }
+    fallbacks
+        .chains()
+        .iter()
+        .map(|(from, to)| {
+            let to: Vec<&str> = to.iter().map(|runtime| runtime.as_str()).collect();
+            format!("{from} → {}", to.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn task_types_text(types: &[TaskType]) -> String {
     types
         .iter()
@@ -1175,6 +1344,15 @@ impl From<&BehaviorDefinition> for BehaviorDto {
                 format!("routing.prefer_runtime.{}", task_type.as_str()),
                 runtime_id.as_str(),
             ));
+        }
+        if let Some(mode) = behavior.routing_mode() {
+            settings.push(setting("routing.mode", mode.as_str()));
+        }
+        if let Some(rules) = behavior.routing_rules() {
+            settings.push(setting("routing.rules", rules_text(rules)));
+        }
+        if let Some(fallbacks) = behavior.routing_fallbacks() {
+            settings.push(setting("routing.fallbacks", fallbacks_text(fallbacks)));
         }
         Self {
             name: behavior.name().to_owned(),
@@ -1308,6 +1486,21 @@ impl From<&AgentBehaviors> for AgentBehaviorsDto {
                 runtime.value.as_str().to_owned(),
             ));
         }
+        settings.push(effective(
+            "routing.mode",
+            &decided.routing_mode,
+            decided.routing_mode.value.as_str().to_owned(),
+        ));
+        settings.push(effective(
+            "routing.rules",
+            &decided.routing_rules,
+            rules_text(&decided.routing_rules.value),
+        ));
+        settings.push(effective(
+            "routing.fallbacks",
+            &decided.routing_fallbacks,
+            fallbacks_text(&decided.routing_fallbacks.value),
+        ));
         Self {
             agent_id: agent.agent_id.as_str().to_owned(),
             review_enforced: EffectiveBehaviors::REVIEW_ENFORCED,

@@ -36,6 +36,7 @@ use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
+use crate::work::RuntimeActivity;
 
 pub mod runtime_contract;
 
@@ -1079,6 +1080,11 @@ impl FakeRuntimeSession {
             stream,
             text: text.to_owned(),
         });
+    }
+
+    /// Reports what the runtime is doing (ADR 0018), as an adapter would.
+    pub fn emit_activity(&self, activity: RuntimeActivity) {
+        self.report(RuntimeEvent::Activity(activity));
     }
 
     /// Ends the held turn as completed, with `result`. Does nothing when no

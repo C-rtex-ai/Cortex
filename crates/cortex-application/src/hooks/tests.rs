@@ -627,6 +627,7 @@ fn the_facts_of_a_task_event_come_from_the_attempt_it_names() {
         runtime_id: RuntimeId::try_from(runtime.to_owned()).unwrap(),
         session_id: SessionId::from_string("session"),
         process_refs: Vec::new(),
+        routing: None,
     };
     let orchestrator = &fixture.api.orchestrator;
     orchestrator

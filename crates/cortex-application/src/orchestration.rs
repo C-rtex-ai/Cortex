@@ -23,13 +23,16 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
-use cortex_domain::ids::{AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, TaskId};
+use cortex_domain::ids::{
+    AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
+};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::orchestrator::{
     Assignment, Candidate, Orchestrator, plan_dispatch, running_tasks, wait_reason,
 };
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
+use cortex_domain::routing::RoutingDecision;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
@@ -40,6 +43,7 @@ use cortex_domain::time::Timestamp;
 use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
+use crate::runtimes::{HealthState, RuntimeHealthBoard};
 
 const MODULE: &str = "application.orchestration";
 /// How long the dispatcher waits before another round after one that could
@@ -419,7 +423,9 @@ impl CortexApi {
                 &self.agents.list(correlation_id)?,
                 &self.sessions,
                 self.runtimes.as_ref(),
+                &self.runtime_health,
             ),
+            behaviors: Arc::clone(&self.behaviors),
             max_parallel: self.orchestration.max_parallel_tasks,
             now: self.clock.now(),
         })
@@ -429,6 +435,8 @@ impl CortexApi {
 /// What the views need besides the Objectives.
 struct DispatchFacts {
     candidates: Vec<Candidate>,
+    /// For the routing policy of each Task, as the dispatcher reads it.
+    behaviors: Arc<BehaviorCatalog>,
     max_parallel: usize,
     now: Timestamp,
 }
@@ -446,6 +454,7 @@ impl DispatchFacts {
                         objective,
                         task,
                         &self.candidates,
+                        &routing_policy(&self.behaviors, task),
                         running,
                         self.max_parallel,
                         self.now,
@@ -474,27 +483,51 @@ fn task_view(
         .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
 }
 
-/// What the dispatch rule knows about every Agent, in creation order.
+/// What the Router knows about every Agent, in creation order: its runtime's
+/// declarations and last known health come from the runtime registry and the
+/// health board, never from a check made here.
 fn candidates(
     agents: &[Agent],
     sessions: &SessionRegistry,
     runtimes: &dyn RuntimeRegistryPort,
+    health: &RuntimeHealthBoard,
 ) -> Vec<Candidate> {
     agents
         .iter()
-        .map(|agent| Candidate {
-            agent_id: agent.agent_id().clone(),
-            project_id: agent.project_id().clone(),
-            runtime_id: agent.runtime_id().clone(),
-            state: agent.state(),
-            structured: agent.interaction() == InteractionMode::Structured,
-            capabilities: runtimes
-                .runtime(agent.runtime_id())
-                .map(|runtime| runtime.capabilities().declared())
-                .unwrap_or_default(),
-            idle: sessions.is_idle(agent.agent_id()),
+        .map(|agent| {
+            let runtime = runtimes.runtime(agent.runtime_id());
+            let known = health.health(agent.runtime_id().as_str());
+            Candidate {
+                agent_id: agent.agent_id().clone(),
+                project_id: agent.project_id().clone(),
+                runtime_id: agent.runtime_id().clone(),
+                state: agent.state(),
+                structured: agent.interaction() == InteractionMode::Structured,
+                capabilities: runtime
+                    .as_ref()
+                    .map(|runtime| runtime.capabilities().declared())
+                    .unwrap_or_default(),
+                idle: sessions.is_idle(agent.agent_id()),
+                runtime_registered: runtime.is_some(),
+                runtime_unavailable: (known.state == HealthState::Unavailable).then(|| {
+                    known
+                        .code
+                        .clone()
+                        .unwrap_or_else(|| "health check failed".to_owned())
+                }),
+            }
         })
         .collect()
+}
+
+/// The routing policy of `task`: the behaviors of its project (TODO S12).
+fn routing_policy(
+    behaviors: &BehaviorCatalog,
+    task: &Task,
+) -> cortex_domain::routing::RoutingPolicy {
+    behaviors
+        .resolve(Some(task.project_id()), None)
+        .routing_policy(task.task_type())
 }
 
 /// `BUSY → READY` for the attempt, once its Session has no turn of it
@@ -603,8 +636,10 @@ pub(crate) struct Orchestration {
     pub(crate) log: Arc<dyn LogPort>,
     pub(crate) config: OrchestrationConfig,
     pub(crate) signal: Arc<Signal>,
-    /// For the runtime the routing behavior prefers (TODO 11.3).
+    /// For the routing policy of each Task (TODO 11.3, S12).
     pub(crate) behaviors: Arc<BehaviorCatalog>,
+    /// The last known health of each runtime, a hard filter of the Router.
+    pub(crate) health: Arc<RuntimeHealthBoard>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -765,19 +800,18 @@ impl Orchestration {
         };
         let mut trouble = !self.sweep(&objectives, &agents, &correlation_id);
         let now = self.clock.now();
-        let candidates = candidates(&agents, &self.sessions, self.runtimes.as_ref());
-        let preferred = |task: &Task| {
-            self.behaviors
-                .resolve(Some(task.project_id()), None)
-                .preferred_runtime(task.task_type())
-                .cloned()
-        };
+        let candidates = candidates(
+            &agents,
+            &self.sessions,
+            self.runtimes.as_ref(),
+            &self.health,
+        );
         for assignment in plan_dispatch(
             &objectives,
             &candidates,
             self.config.max_parallel_tasks,
             now,
-            preferred,
+            |task| routing_policy(&self.behaviors, task),
         ) {
             trouble |= !self.dispatch(&assignment, &correlation_id);
         }
@@ -895,8 +929,20 @@ impl Orchestration {
     /// send ends the attempt `FAILED` and the retry policy decides. `false`
     /// when something could not be recorded.
     fn dispatch(&self, assignment: &Assignment, correlation_id: &CorrelationId) -> bool {
-        let Assignment { task_id, agent_id } = assignment;
+        let Assignment {
+            task_id,
+            agent_id,
+            route,
+        } = assignment;
         let execution_id = ExecutionId::generate(self.ids.as_ref());
+        // Recorded with the attempt it starts, and published with it.
+        let routing = RoutingDecision {
+            decision_id: RoutingDecisionId::generate(self.ids.as_ref()),
+            task_id: task_id.clone(),
+            decided_at: self.clock.now(),
+            correlation_id: correlation_id.clone(),
+            route: route.clone(),
+        };
         let mut bound = None;
         let claimed = self.agents.request_busy(
             agent_id,
@@ -907,6 +953,7 @@ impl Orchestration {
                 bound = Some(self.sessions.bind_execution(
                     agent.agent_id(),
                     &execution_id,
+                    task_id,
                     correlation_id,
                 )?);
                 Ok(())
@@ -932,6 +979,7 @@ impl Orchestration {
                 runtime_id: agent.runtime_id().clone(),
                 session_id: ticket.session_id.clone(),
                 process_refs: ticket.runtime.process_id().into_iter().collect(),
+                routing: Some(routing),
             },
             correlation_id,
         );

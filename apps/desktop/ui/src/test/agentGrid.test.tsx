@@ -83,13 +83,15 @@ describe("Agents grid", () => {
     expect(card("gamma")).toBeInTheDocument();
   });
 
-  it("keeps what has no source yet visible and inert on the card front, with no sample data", async () => {
+  it("keeps what the Core has not reported visible and inert on the card front, with no sample data", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     await renderApp(core);
 
     const alpha = within(card("alpha"));
     const step = alpha.getByText("step —");
-    expect(step).toHaveAttribute("title", "Not available yet");
+    // No plan reported: the track is empty and says why, instead of a made-up number.
+    expect(step).toHaveAttribute("title", "The runtime reported no plan for this turn");
+    expect(alpha.queryByRole("progressbar")).toBeNull();
     expect(alpha.getByRole("button", { name: "Stats" })).toBeEnabled();
     expect(screen.getByTestId("overall-progress")).toBeInTheDocument();
     // The prompt of the mini-terminal is the design's, but no line is made up.

@@ -103,16 +103,36 @@
   padding: 10px 12px;
 }
 
-/* Overall progress of the Agent's task: there is no task yet, so the bar stays empty. */
+/* The phase the Core classified from what the runtime reported; the text says it, the tone only reinforces. */
+.phase {
+  flex: none;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.phaseHealthy {
+  color: var(--healthy);
+}
+
+.phaseFailure {
+  color: var(--failure);
+}
+
+/* Steps of the runtime's own plan; an unknown plan leaves the bar empty. */
 .track {
   flex: 1;
+  min-width: 0;
   height: 3px;
   background: var(--border);
 }
 
 .fill {
   display: block;
-  width: 0;
   height: 3px;
   background: var(--primary-hover);
 }

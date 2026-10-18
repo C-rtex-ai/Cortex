@@ -1,4 +1,4 @@
-import type { AgentDto, AttemptDto, TaskDto } from "./api/types";
+import type { AgentDto, AttemptDto, RoutingDecisionDto, TaskDto } from "./api/types";
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
 export function isOpenTask(task: TaskDto): boolean {
@@ -20,6 +20,21 @@ export function lastAttempt(task: TaskDto): AttemptDto | null {
 export function agentName(agentId: string, agents: AgentDto[], loaded: boolean): string {
   const name = agents.find((agent) => agent.agent_id === agentId)?.display_name;
   return name ?? (loaded ? "removed agent" : "—");
+}
+
+/**
+ * The name of an Agent a routing decision mentions: the Core's name for it when still listed, else its id (the
+ * decision keeps naming an Agent that was removed meanwhile).
+ */
+export function routedAgentLabel(agentId: string, agents: AgentDto[]): string {
+  return agents.some((agent) => agent.agent_id === agentId) ? agentName(agentId, agents, true) : agentId;
+}
+
+/** The attempts of a Task that carry a routing decision, in the order they were made. */
+export function routedAttempts(task: TaskDto): { attempt: AttemptDto; routing: RoutingDecisionDto }[] {
+  return task.attempts
+    .flatMap((attempt) => (attempt.routing ? [{ attempt, routing: attempt.routing }] : []))
+    .sort((a, b) => a.attempt.attempt_number - b.attempt.attempt_number);
 }
 
 /** What is worth reading about a Task now: why it waits, what it reported, or why it ended without a result. */

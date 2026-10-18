@@ -6,6 +6,7 @@ import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { agentActions } from "../agentActions";
+import { workView, type PhaseTone } from "../workPhase";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
 import { EditAgentDialog } from "./EditAgentDialog";
@@ -36,6 +37,12 @@ function Row({ label, value, title }: { label: string; value: ReactNode; title?:
   );
 }
 
+const PHASE_TONE_CLASS: Record<PhaseTone, string> = {
+  neutral: "",
+  healthy: styles.phaseHealthy,
+  failure: styles.phaseFailure,
+};
+
 interface AgentCardProps {
   agent: AgentDto;
   project: ProjectDto | undefined;
@@ -58,6 +65,7 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   // The design's task line: no Task exists yet, so it carries what the Core does know.
   const taskLine = `${agent.state} · ${runtime} · ${projectName} · ${agent.interaction}`;
   const { canEdit, canRemove } = agentActions(agent.state);
+  const { phase, progress } = workView(agent, state.work[agent.agent_id]);
   const pending = state.pending[agent.agent_id] ?? [];
   const removing = pending.includes("remove");
   // Confirm needs the Core's state to allow the removal and no other command of this Agent in flight.
@@ -111,12 +119,27 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
             </div>
           ) : null}
           {agent.interaction === "terminal" ? <TerminalView agent={agent} /> : <MiniTerminal agent={agent} />}
-          <div className={styles.progress}>
-            <span className={styles.track} aria-hidden="true">
-              <span className={styles.fill} />
+          <div className={styles.progress} role="group" aria-label={phase.speech}>
+            <span className={`${styles.phase} ${PHASE_TONE_CLASS[phase.tone]}`} title={phase.title}>
+              {phase.label}
             </span>
-            <span className={styles.step} title={NOT_AVAILABLE}>
-              step —
+            {progress.known ? (
+              <span
+                className={styles.track}
+                role="progressbar"
+                aria-label="Plan progress"
+                aria-valuemin={0}
+                aria-valuemax={progress.known.total}
+                aria-valuenow={progress.known.completed}
+                title={progress.title}
+              >
+                <span className={styles.fill} style={{ width: `${progress.known.fraction * 100}%` }} />
+              </span>
+            ) : (
+              <span className={styles.track} aria-hidden="true" />
+            )}
+            <span className={styles.step} title={progress.title}>
+              {progress.text}
             </span>
           </div>
         </div>
@@ -140,6 +163,8 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
           </div>
           <div className={styles.stats}>
             <Row label="state" value={agent.state} />
+            <Row label="phase" value={phase.label} title={phase.title} />
+            <Row label="progress" value={progress.text} title={progress.title} />
             <Row label="pid" value={pid === undefined ? "—" : String(pid)} />
             <Row label="runtime" value={runtime} />
             <Row label="interaction" value={agent.interaction} />

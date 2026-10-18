@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::agent::InteractionMode;
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::event::{Event, Outbox, event_types};
-use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, RuntimeId, SessionId};
+use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, RuntimeId, SessionId, TaskId};
 use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
@@ -19,6 +19,7 @@ use crate::resource::{ProcessReservation, ProcessSlots};
 use crate::runtime::{RuntimeSession, TurnOutcome, turn_in_progress};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 use crate::time::Timestamp;
+use crate::work::{AgentWork, RuntimeActivity, WorkChange, WorkTracker};
 
 const SOURCE: &str = "SessionRegistry";
 /// The most characters of a turn's result or failure message an event
@@ -135,6 +136,27 @@ struct Registry {
     /// outlive their session, so a reader still gets the tail; a new session
     /// replaces them.
     terminals: HashMap<AgentId, TerminalStream>,
+    /// The work phase and progress of each Agent (ADR 0018). Like `outputs`
+    /// they outlive the session, so the revision keeps growing across
+    /// sessions; the session's end clears what they say.
+    work: HashMap<AgentId, WorkState>,
+}
+
+/// An Agent's work tracker and the turn it describes.
+#[derive(Default)]
+struct WorkState {
+    tracker: WorkTracker,
+    turn: Option<TurnRef>,
+}
+
+/// The ids of the turn a work snapshot is about, taken when it started.
+#[derive(Clone)]
+struct TurnRef {
+    session_id: SessionId,
+    runtime_id: RuntimeId,
+    execution_id: Option<ExecutionId>,
+    task_id: Option<TaskId>,
+    correlation_id: CorrelationId,
 }
 
 struct TerminalStream {
@@ -163,6 +185,11 @@ struct Entry {
     /// while set, only that attempt starts turns, so every turn that ends
     /// belongs to it.
     execution: Option<ExecutionId>,
+    /// The Task of the bound attempt.
+    task_id: Option<TaskId>,
+    /// The correlation of the latest turn the Core started, which the work
+    /// events of that turn carry.
+    turn_correlation: Option<CorrelationId>,
     /// The last sign of use, on the Core's clock (TODO 11.5): the session
     /// opened or became `ACTIVE`, an input or a turn started or ended, the
     /// process printed, or the user typed into its terminal.
@@ -198,6 +225,7 @@ impl SessionRegistry {
                 sessions: HashMap::new(),
                 outputs: HashMap::new(),
                 terminals: HashMap::new(),
+                work: HashMap::new(),
             }),
             removed: Condvar::new(),
             terminal_changed: Condvar::new(),
@@ -260,6 +288,8 @@ impl SessionRegistry {
                 exit_while_opening: None,
                 turns_in_flight: 0,
                 execution: None,
+                task_id: None,
+                turn_correlation: None,
                 last_activity: self.clock.now(),
                 releasing: false,
                 _reservation: reservation,
@@ -430,6 +460,7 @@ impl SessionRegistry {
             let payload = session_payload(agent_id, entry, runtime.as_ref(), Some(reason));
             entry.move_to(SessionState::Lost);
             self.enqueue(event_types::SESSION_LOST, correlation_id, payload);
+            self.end_work(&mut registry, agent_id, correlation_id);
         }
         self.flush();
         true
@@ -477,6 +508,7 @@ impl SessionRegistry {
                     self.enqueue(event_types::SESSION_CLOSED, correlation_id, payload);
                 }
             }
+            self.end_work(&mut registry, agent_id, correlation_id);
             registry.sessions.remove(agent_id);
             self.removed.notify_all();
             self.terminal_changed.notify_all();
@@ -536,7 +568,20 @@ impl SessionRegistry {
         for_execution: Option<&ExecutionId>,
         correlation_id: &CorrelationId,
     ) -> Result<TurnTicket, CortexError> {
-        let mut registry = self.lock();
+        let ticket = self.count_turn(agent_id, for_execution, correlation_id)?;
+        self.flush();
+        Ok(ticket)
+    }
+
+    fn count_turn(
+        &self,
+        agent_id: &AgentId,
+        for_execution: Option<&ExecutionId>,
+        correlation_id: &CorrelationId,
+    ) -> Result<TurnTicket, CortexError> {
+        let now = self.clock.now();
+        let mut guard = self.lock();
+        let registry = &mut *guard;
         let entry = registry
             .sessions
             .get_mut(agent_id)
@@ -559,19 +604,39 @@ impl SessionRegistry {
             .with_remediation("Wait until its task ends, or cancel the task."));
         }
         entry.turns_in_flight += 1;
-        entry.last_activity = self.clock.now();
-        Ok(TurnTicket {
+        entry.last_activity = now;
+        entry.turn_correlation = Some(correlation_id.clone());
+        let ticket = TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
-        })
+        };
+        let turn = TurnRef::of(entry, correlation_id);
+        let state = registry.work.entry(agent_id.clone()).or_default();
+        if let Some(change) = state.tracker.turn_started(now) {
+            state.turn = Some(turn);
+            self.enqueue_work(agent_id, state, &change);
+        }
+        Ok(ticket)
     }
 
     /// Gives back a turn [`Self::begin_turn`] counted and `send` did not start.
     pub fn abandon_turn(&self, agent_id: &AgentId, session_id: &SessionId) {
-        let mut registry = self.lock();
-        if let Some(entry) = current_mut(&mut registry, agent_id, session_id) {
+        let now = self.clock.now();
+        {
+            let mut guard = self.lock();
+            let registry = &mut *guard;
+            let Some(entry) = current_mut(registry, agent_id, session_id) else {
+                return;
+            };
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
+            if entry.turns_in_flight == 0
+                && let Some(state) = registry.work.get_mut(agent_id)
+                && let Some(change) = state.tracker.turn_not_started(now)
+            {
+                self.enqueue_work(agent_id, state, &change);
+            }
         }
+        self.flush();
     }
 
     /// Binds the attempt `execution_id` to the Agent's `ACTIVE` structured
@@ -583,6 +648,7 @@ impl SessionRegistry {
         &self,
         agent_id: &AgentId,
         execution_id: &ExecutionId,
+        task_id: &TaskId,
         correlation_id: &CorrelationId,
     ) -> Result<TurnTicket, CortexError> {
         let mut registry = self.lock();
@@ -604,6 +670,7 @@ impl SessionRegistry {
             return Err(turn_in_progress(correlation_id));
         }
         entry.execution = Some(execution_id.clone());
+        entry.task_id = Some(task_id.clone());
         Ok(TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -730,6 +797,36 @@ impl SessionRegistry {
         }
     }
 
+    /// Applies what the runtime reported in a turn of the Agent's current,
+    /// `ACTIVE` session (ADR 0018) and publishes the phase or progress it
+    /// changed. A fact of another session, of a session that is not
+    /// `ACTIVE`, or outside a running turn changes nothing.
+    pub fn record_activity(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        activity: &RuntimeActivity,
+    ) {
+        let now = self.clock.now();
+        {
+            let mut guard = self.lock();
+            let registry = &mut *guard;
+            let Some(entry) = current_mut(registry, agent_id, session_id) else {
+                return;
+            };
+            if entry.state != SessionState::Active {
+                return;
+            }
+            entry.last_activity = now;
+            if let Some(state) = registry.work.get_mut(agent_id)
+                && let Some(change) = state.tracker.activity(activity, now)
+            {
+                self.enqueue_work(agent_id, state, &change);
+            }
+        }
+        self.flush();
+    }
+
     /// Publishes how a turn of the Agent's current, `ACTIVE` session ended
     /// (`session.turn_completed` or `session.turn_failed`, ADR 0009), with the
     /// bound attempt's `execution_id` when there is one, and counts the turn
@@ -743,16 +840,28 @@ impl SessionRegistry {
         outcome: &TurnOutcome,
         correlation_id: &CorrelationId,
     ) {
+        let now = self.clock.now();
         {
-            let mut registry = self.lock();
-            let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
+            let mut guard = self.lock();
+            let registry = &mut *guard;
+            let Some(entry) = current_mut(registry, agent_id, session_id) else {
                 return;
             };
             if entry.state != SessionState::Active {
                 return;
             }
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
-            entry.last_activity = self.clock.now();
+            entry.last_activity = now;
+            // An input the runtime queued starts running when this turn ends.
+            let queued = if entry.turns_in_flight > 0 {
+                let correlation = entry
+                    .turn_correlation
+                    .clone()
+                    .unwrap_or_else(|| correlation_id.clone());
+                Some(TurnRef::of(entry, &correlation))
+            } else {
+                None
+            };
             let mut payload = json!({
                 "session_id": entry.session_id.as_str(),
                 "agent_id": agent_id.as_str(),
@@ -777,8 +886,36 @@ impl SessionRegistry {
                 }
             };
             self.enqueue(event_type, correlation_id, payload);
+            if let Some(state) = registry.work.get_mut(agent_id) {
+                if let Some(change) = state.tracker.turn_ended(outcome, now) {
+                    self.enqueue_work(agent_id, state, &change);
+                }
+                if let Some(turn) = queued
+                    && let Some(change) = state.tracker.turn_started(now)
+                {
+                    state.turn = Some(turn);
+                    self.enqueue_work(agent_id, state, &change);
+                }
+            }
         }
         self.flush();
+    }
+
+    /// The Agent's work phase and progress (ADR 0018), with the ids of the
+    /// turn they describe. An Agent with no turn since its session opened,
+    /// or with no session, has none.
+    pub fn work(&self, agent_id: &AgentId) -> AgentWork {
+        let registry = self.lock();
+        let Some(state) = registry.work.get(agent_id) else {
+            return AgentWork::default();
+        };
+        let turn = state.turn.as_ref();
+        AgentWork {
+            snapshot: state.tracker.snapshot(),
+            session_id: turn.map(|turn| turn.session_id.clone()),
+            execution_id: turn.and_then(|turn| turn.execution_id.clone()),
+            task_id: turn.and_then(|turn| turn.task_id.clone()),
+        }
     }
 
     /// The Agent's output after `after`, from its current and earlier sessions.
@@ -795,6 +932,7 @@ impl SessionRegistry {
         let mut registry = self.lock();
         registry.outputs.remove(agent_id);
         registry.terminals.remove(agent_id);
+        registry.work.remove(agent_id);
     }
 
     /// The Agent's `ACTIVE` terminal session, if it has one.
@@ -951,6 +1089,93 @@ impl SessionRegistry {
     fn flush(&self) {
         self.outbox.flush(self.events.as_ref());
     }
+
+    /// Clears the Agent's work state when its session ends; the turn it
+    /// described stays in the event.
+    fn end_work(
+        &self,
+        registry: &mut Registry,
+        agent_id: &AgentId,
+        correlation_id: &CorrelationId,
+    ) {
+        let now = self.clock.now();
+        if let Some(state) = registry.work.get_mut(agent_id)
+            && let Some(change) = state.tracker.session_ended(now)
+        {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.correlation_id = correlation_id.clone();
+            }
+            self.enqueue_work(agent_id, state, &change);
+            state.turn = None;
+        }
+    }
+
+    /// `agent.phase_changed` and/or `agent.progress_changed` for one change,
+    /// each with the whole snapshot after it, so a reader can apply either.
+    fn enqueue_work(&self, agent_id: &AgentId, state: &WorkState, change: &WorkChange) {
+        let Some(turn) = &state.turn else {
+            return;
+        };
+        let after = &change.after;
+        let mut payload = json!({
+            "agent_id": agent_id.as_str(),
+            "session_id": turn.session_id.as_str(),
+            "runtime_id": turn.runtime_id.as_str(),
+            "reason": change.reason.as_str(),
+            "revision": after.revision,
+            "turn": after.turn.as_str(),
+            "phase": phase_value(after.phase),
+            "progress": progress_value(after.progress),
+        });
+        if let Some(execution_id) = &turn.execution_id {
+            payload["execution_id"] = json!(execution_id.as_str());
+        }
+        if let Some(task_id) = &turn.task_id {
+            payload["task_id"] = json!(task_id.as_str());
+        }
+        if change.phase_changed() {
+            let mut phase = payload.clone();
+            phase["from"] = phase_value(change.before.phase);
+            phase["to"] = phase_value(after.phase);
+            self.enqueue(
+                event_types::AGENT_PHASE_CHANGED,
+                &turn.correlation_id,
+                phase,
+            );
+        }
+        if change.progress_changed() {
+            payload["from"] = progress_value(change.before.progress);
+            payload["to"] = progress_value(after.progress);
+            self.enqueue(
+                event_types::AGENT_PROGRESS_CHANGED,
+                &turn.correlation_id,
+                payload,
+            );
+        }
+    }
+}
+
+impl TurnRef {
+    fn of(entry: &Entry, correlation_id: &CorrelationId) -> Self {
+        Self {
+            session_id: entry.session_id.clone(),
+            runtime_id: entry.runtime_id.clone(),
+            execution_id: entry.execution.clone(),
+            task_id: entry.task_id.clone(),
+            correlation_id: correlation_id.clone(),
+        }
+    }
+}
+
+fn phase_value(phase: Option<crate::work::WorkPhase>) -> Value {
+    phase.map_or(Value::Null, |phase| json!(phase.as_str()))
+}
+
+fn progress_value(progress: Option<crate::work::StepProgress>) -> Value {
+    progress.map_or(
+        Value::Null,
+        |progress| json!({ "completed": progress.completed, "total": progress.total }),
+    )
 }
 
 /// Whether the Agent's `ACTIVE` session has no turn of `execution_id` (or no
@@ -975,6 +1200,7 @@ fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionI
         && entry.execution.as_ref() == Some(execution_id)
     {
         entry.execution = None;
+        entry.task_id = None;
     }
 }
 
@@ -1134,6 +1360,10 @@ mod tests {
 
     fn cid() -> CorrelationId {
         CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    fn task() -> TaskId {
+        TaskId::from_string("task-1")
     }
 
     fn runtime_id() -> RuntimeId {
@@ -1854,14 +2084,16 @@ mod tests {
         registry.begin_turn(&agent, None, &cid()).unwrap();
         assert!(!registry.is_idle(&agent));
         let refused = registry
-            .bind_execution(&agent, &execution, &cid())
+            .bind_execution(&agent, &execution, &task(), &cid())
             .err()
             .unwrap();
         assert_eq!(refused.code(), "runtime.turn_in_progress");
 
         registry.record_turn(&agent, &session, &completed(), &cid());
         assert!(registry.is_idle(&agent));
-        let ticket = registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        let ticket = registry
+            .bind_execution(&agent, &execution, &task(), &cid())
+            .unwrap();
         assert_eq!(ticket.session_id, session);
         assert!(!registry.is_idle(&agent));
 
@@ -1899,7 +2131,7 @@ mod tests {
         let execution = ExecutionId::from_string("exec-1");
 
         let refused = registry
-            .bind_execution(&agent, &execution, &cid())
+            .bind_execution(&agent, &execution, &task(), &cid())
             .err()
             .unwrap();
 
@@ -1920,7 +2152,9 @@ mod tests {
         let agent = AgentId::from_string("agent-1");
         let session = active_session(&registry, &agent);
         let execution = ExecutionId::from_string("exec-1");
-        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        registry
+            .bind_execution(&agent, &execution, &task(), &cid())
+            .unwrap();
         registry
             .begin_turn(&agent, Some(&execution), &cid())
             .unwrap();
@@ -1928,7 +2162,9 @@ mod tests {
         registry.abandon_turn(&agent, &session);
         assert!(registry.unbind_if_idle(&agent, &execution));
 
-        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        registry
+            .bind_execution(&agent, &execution, &task(), &cid())
+            .unwrap();
         registry
             .begin_turn(&agent, Some(&execution), &cid())
             .unwrap();
@@ -1985,7 +2221,9 @@ mod tests {
         );
 
         let execution = ExecutionId::from_string("exec-1");
-        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        registry
+            .bind_execution(&agent, &execution, &task(), &cid())
+            .unwrap();
         assert_eq!(registry.idle_since(&agent), None, "a bound attempt is use");
         registry.unbind(&agent, &execution);
 
@@ -2056,7 +2294,7 @@ mod tests {
         assert!(input.message().contains("idle"));
         assert!(
             registry
-                .bind_execution(&agent, &ExecutionId::from_string("exec-1"), &cid())
+                .bind_execution(&agent, &ExecutionId::from_string("exec-1"), &task(), &cid())
                 .is_err()
         );
 
@@ -2084,5 +2322,287 @@ mod tests {
         assert!(registry.claim_idle_release(&agent, 60_000, clock.now()));
 
         assert!(registry.active_terminal(&agent).is_none());
+    }
+
+    mod work {
+        use super::*;
+        use crate::work::{
+            AgentWork, PlanStepStatus, RuntimeActivity, ToolKind, WorkPhase, WorkTurn,
+        };
+
+        fn edit(call_id: &str) -> RuntimeActivity {
+            RuntimeActivity::ToolStarted {
+                call_id: call_id.to_owned(),
+                tool: ToolKind::Edit,
+            }
+        }
+
+        fn work_events(bus: &RecordingEventBus) -> Vec<Event> {
+            bus.published()
+                .into_iter()
+                .filter(|event| {
+                    event.event_type == event_types::AGENT_PHASE_CHANGED
+                        || event.event_type == event_types::AGENT_PROGRESS_CHANGED
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_turn_publishes_its_phases_and_progress_with_the_turn_ids() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            let execution = ExecutionId::from_string("exec-1");
+            registry
+                .bind_execution(&agent, &execution, &task(), &cid())
+                .unwrap();
+            bus.clear();
+
+            registry
+                .begin_turn(
+                    &agent,
+                    Some(&execution),
+                    &CorrelationId::generate(&SequentialIds::new("turn")),
+                )
+                .unwrap();
+            registry.record_activity(
+                &agent,
+                &session,
+                &RuntimeActivity::PlanUpdated {
+                    steps: vec![PlanStepStatus::Completed, PlanStepStatus::Pending],
+                },
+            );
+            registry.record_activity(&agent, &session, &edit("c1"));
+            registry.record_turn(&agent, &session, &completed(), &cid());
+
+            let events = work_events(&bus);
+            let summary: Vec<_> = events
+                .iter()
+                .map(|event| {
+                    (
+                        event.event_type,
+                        event.payload["from"].clone(),
+                        event.payload["to"].clone(),
+                        event.payload["reason"].clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                summary,
+                [
+                    (
+                        event_types::AGENT_PHASE_CHANGED,
+                        json!(null),
+                        json!("unclassified"),
+                        json!("turn_started")
+                    ),
+                    (
+                        event_types::AGENT_PHASE_CHANGED,
+                        json!("unclassified"),
+                        json!("planning"),
+                        json!("plan_updated")
+                    ),
+                    (
+                        event_types::AGENT_PROGRESS_CHANGED,
+                        json!(null),
+                        json!({ "completed": 1, "total": 2 }),
+                        json!("plan_updated")
+                    ),
+                    (
+                        event_types::AGENT_PHASE_CHANGED,
+                        json!("planning"),
+                        json!("writing_code"),
+                        json!("tool_edit")
+                    ),
+                    (
+                        event_types::AGENT_PHASE_CHANGED,
+                        json!("writing_code"),
+                        json!("finished"),
+                        json!("turn_completed")
+                    ),
+                ]
+            );
+            let revisions: Vec<u64> = events
+                .iter()
+                .map(|event| event.payload["revision"].as_u64().unwrap())
+                .collect();
+            assert_eq!(
+                revisions,
+                [1, 2, 2, 3, 4],
+                "one fact, one revision, two events"
+            );
+            for event in &events {
+                assert_eq!(event.payload["agent_id"], "agent-1");
+                assert_eq!(event.payload["session_id"], session.as_str());
+                assert_eq!(event.payload["execution_id"], "exec-1");
+                assert_eq!(event.payload["task_id"], "task-1");
+                assert_eq!(event.correlation_id.as_str(), "turn-1");
+                assert_eq!(event.source, SOURCE);
+            }
+            assert_eq!(events[4].payload["turn"], "completed");
+            assert_eq!(
+                events[4].payload["progress"],
+                json!({ "completed": 1, "total": 2 })
+            );
+
+            let work = registry.work(&agent);
+            assert_eq!(work.snapshot.phase, Some(WorkPhase::Finished));
+            assert_eq!(work.snapshot.revision, 4);
+            assert_eq!(work.task_id, Some(task()));
+            assert_eq!(work.execution_id, Some(execution.clone()));
+            assert!(
+                registry.unbind_if_idle(&agent, &execution),
+                "the turn ended, the attempt can go"
+            );
+            assert_eq!(
+                registry.work(&agent).task_id,
+                Some(task()),
+                "the finished phase still names the Task it finished"
+            );
+        }
+
+        #[test]
+        fn a_repeated_phase_publishes_nothing_and_a_stale_fact_is_ignored() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            registry.record_activity(&agent, &session, &edit("before"));
+            assert!(work_events(&bus).is_empty(), "no turn runs");
+
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.record_activity(&agent, &session, &edit("c1"));
+            bus.clear();
+            registry.record_activity(&agent, &session, &edit("c2"));
+            registry.record_activity(
+                &agent,
+                &SessionId::from_string("an-older-session"),
+                &RuntimeActivity::PermissionDenied,
+            );
+            assert!(work_events(&bus).is_empty());
+            assert_eq!(
+                registry.work(&agent).snapshot.phase,
+                Some(WorkPhase::WritingCode)
+            );
+
+            registry.record_turn(&agent, &session, &completed(), &cid());
+            bus.clear();
+            registry.record_activity(&agent, &session, &edit("late"));
+            assert!(
+                work_events(&bus).is_empty(),
+                "a late fact never reopens the turn"
+            );
+            assert_eq!(
+                registry.work(&agent).snapshot.phase,
+                Some(WorkPhase::Finished)
+            );
+        }
+
+        #[test]
+        fn a_turn_that_could_not_be_sent_gives_back_the_previous_state() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            active_session(&registry, &agent);
+            let ticket = registry.begin_turn(&agent, None, &cid()).unwrap();
+            assert_eq!(registry.work(&agent).snapshot.turn, WorkTurn::Running);
+
+            registry.abandon_turn(&agent, &ticket.session_id);
+
+            let work = registry.work(&agent);
+            assert_eq!(work.snapshot.turn, WorkTurn::Idle);
+            assert_eq!(work.snapshot.phase, None);
+            let last = work_events(&bus).pop().unwrap();
+            assert_eq!(last.payload["reason"], "turn_not_started");
+            assert_eq!(last.payload["to"], json!(null));
+            assert!(registry.is_idle(&agent));
+        }
+
+        #[test]
+        fn the_end_of_the_session_clears_the_phase_and_progress() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.record_activity(
+                &agent,
+                &session,
+                &RuntimeActivity::PlanUpdated {
+                    steps: vec![PlanStepStatus::InProgress],
+                },
+            );
+            bus.clear();
+
+            assert!(registry.mark_lost(
+                &agent,
+                &session,
+                "exit",
+                &CorrelationId::generate(&SequentialIds::new("crash"))
+            ));
+            registry.finish(&agent, &session, &cid());
+
+            let events = work_events(&bus);
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| event.event_type)
+                    .collect::<Vec<_>>(),
+                [
+                    event_types::AGENT_PHASE_CHANGED,
+                    event_types::AGENT_PROGRESS_CHANGED
+                ],
+                "cleared once, by the first end"
+            );
+            assert_eq!(events[0].payload["reason"], "session_ended");
+            assert_eq!(events[0].payload["turn"], "idle");
+            assert_eq!(events[0].correlation_id.as_str(), "crash-1");
+            assert_eq!(events[1].payload["to"], json!(null));
+            let work = registry.work(&agent);
+            assert_eq!(work.snapshot.phase, None);
+            assert_eq!(work.snapshot.progress, None);
+            assert_eq!(work.session_id, None);
+
+            let next = active_session(&registry, &agent);
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            assert!(
+                registry.work(&agent).snapshot.revision
+                    > events[1].payload["revision"].as_u64().unwrap(),
+                "the revision keeps growing across sessions"
+            );
+            assert_eq!(registry.work(&agent).session_id, Some(next));
+        }
+
+        #[test]
+        fn a_queued_input_starts_a_fresh_turn_when_the_running_one_ends() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.record_activity(&agent, &session, &edit("c1"));
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            assert_eq!(
+                registry.work(&agent).snapshot.phase,
+                Some(WorkPhase::WritingCode),
+                "the queued input does not restart the running turn"
+            );
+            bus.clear();
+
+            registry.record_turn(&agent, &session, &completed(), &cid());
+
+            let to: Vec<Value> = work_events(&bus)
+                .iter()
+                .map(|event| event.payload["to"].clone())
+                .collect();
+            assert_eq!(to, [json!("finished"), json!("unclassified")]);
+            assert_eq!(registry.work(&agent).snapshot.turn, WorkTurn::Running);
+        }
+
+        #[test]
+        fn a_removed_agent_has_no_work_state() {
+            let (registry, _bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            active_session(&registry, &agent);
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.forget_output(&agent);
+            assert_eq!(registry.work(&agent), AgentWork::default());
+        }
     }
 }

@@ -15,6 +15,14 @@
 //! - output: JSON lines; `assistant` text blocks are the output for the user,
 //!   the first message of a session is followed by `system`/`init`, whose
 //!   `claude_code_version` is the CLI's version;
+//! - activity (ADR 0018), reported in stream order with the text: the
+//!   `tool_use` blocks of `assistant` messages (`id`, `name`, `input.command`
+//!   of `Bash`/`PowerShell`; `TodoWrite`'s `input.todos[].status` is the plan),
+//!   the `tool_result` blocks of `user` messages (`tool_use_id`, `is_error`),
+//!   and the `system` message with `subtype` `permission_denied` that the CLI
+//!   writes when a tool needs an approval the session cannot give (verified
+//!   against 2.1.301, which wrote it before the failed `tool_result`); nothing
+//!   is inferred from free text;
 //! - turn end: every turn ends with exactly one `result`: `is_error` false is
 //!   a completed turn (`result` is its final text), `is_error` true a failed
 //!   one (`result` may be missing; `terminal_reason: "aborted_streaming"` is a
@@ -66,6 +74,7 @@ use cortex_domain::setup::{
 };
 use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal::TerminalSize;
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "claude-code";
@@ -446,14 +455,24 @@ enum Translated {
     },
     /// The CLI's version, from the session's first message.
     CliVersion(String),
-    /// Text for the user.
-    Output(Vec<String>),
+    /// What the content of an `assistant` or `user` message reported, in the
+    /// order of its blocks: text for the user and tool activity.
+    Content(Vec<Block>),
     /// A turn ended.
     Turn(TurnEnd),
     /// Not used by Cortex yet.
     Nothing,
     /// Not protocol JSON: kept as it is, so nothing is lost silently.
     Unparsed,
+}
+
+/// One thing the content of a message reported.
+#[derive(Debug, PartialEq, Eq)]
+enum Block {
+    /// A line of text for the user.
+    Text(String),
+    /// A tool call, its result or the plan, as the CLI wrote it.
+    Activity(RuntimeActivity),
 }
 
 /// How a `result` message ended a turn.
@@ -504,17 +523,13 @@ fn translate(line: &str) -> Translated {
             .map_or(Translated::Nothing, |version| {
                 Translated::CliVersion(version.to_owned())
             }),
-        Some("assistant") => Translated::Output(
-            message["message"]["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str())
-                .flat_map(str::lines)
-                .map(str::to_owned)
-                .collect(),
-        ),
+        // The CLI says so itself, with a message of its own, when it denies a
+        // tool for want of an approval (verified against 2.1.301).
+        Some("system") if message["subtype"] == "permission_denied" => {
+            Translated::Content(vec![Block::Activity(RuntimeActivity::PermissionDenied)])
+        }
+        Some("assistant") => Translated::Content(assistant_blocks(&message)),
+        Some("user") => Translated::Content(tool_results(&message)),
         Some("result") => {
             let failed = message["is_error"] == true
                 || message["subtype"]
@@ -536,6 +551,88 @@ fn translate(line: &str) -> Translated {
         }
         _ => Translated::Nothing,
     }
+}
+
+/// The content blocks of an `assistant` or `user` message.
+fn content_blocks(message: &Value) -> impl Iterator<Item = &Value> {
+    message["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+}
+
+/// The text lines and the tool activity of an `assistant` message, in block
+/// order. A block that is not well formed reports nothing.
+fn assistant_blocks(message: &Value) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    for block in content_blocks(message) {
+        match block["type"].as_str() {
+            Some("text") => {
+                let text = block["text"].as_str().unwrap_or_default();
+                blocks.extend(text.lines().map(|line| Block::Text(line.to_owned())));
+            }
+            Some("tool_use") => blocks.extend(tool_use(block).map(Block::Activity)),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// What a `tool_use` block started: the plan for `TodoWrite`, else a tool call.
+fn tool_use(block: &Value) -> Option<RuntimeActivity> {
+    let name = block["name"].as_str()?;
+    if name == "TodoWrite" {
+        return plan_steps(&block["input"]["todos"])
+            .map(|steps| RuntimeActivity::PlanUpdated { steps });
+    }
+    let input = &block["input"];
+    let tool = match name {
+        "Read" | "NotebookRead" | "LS" => ToolKind::Read,
+        "Grep" | "Glob" => ToolKind::Search,
+        "WebFetch" | "WebSearch" => ToolKind::Fetch,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolKind::Edit,
+        "Bash" | "PowerShell" => ToolKind::Execute {
+            command: input["command"].as_str().map(str::to_owned),
+        },
+        "ExitPlanMode" => ToolKind::Plan,
+        // Reading or ending a background command's output is not new work.
+        "BashOutput" | "KillShell" | "KillBash" => return None,
+        _ => ToolKind::Other,
+    };
+    Some(RuntimeActivity::ToolStarted {
+        call_id: block["id"].as_str()?.to_owned(),
+        tool,
+    })
+}
+
+/// The steps of a `TodoWrite` list. `None` when it is not a list or any step
+/// has a status this adapter does not know: a plan is reported whole or not at
+/// all.
+fn plan_steps(todos: &Value) -> Option<Vec<PlanStepStatus>> {
+    todos
+        .as_array()?
+        .iter()
+        .map(|todo| match todo["status"].as_str()? {
+            "pending" => Some(PlanStepStatus::Pending),
+            "in_progress" => Some(PlanStepStatus::InProgress),
+            "completed" => Some(PlanStepStatus::Completed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The end of each tool call a `user` message carries the result of; the
+/// CLI's `is_error` says whether it failed.
+fn tool_results(message: &Value) -> Vec<Block> {
+    content_blocks(message)
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            Some(Block::Activity(RuntimeActivity::ToolFinished {
+                call_id: block["tool_use_id"].as_str()?.to_owned(),
+                succeeded: block["is_error"] != true,
+            }))
+        })
+        .collect()
 }
 
 /// Startup progress of a session.
@@ -740,9 +837,14 @@ impl ProcessObserver for Protocol {
                 self.interrupt_answer(&request_id, error);
             }
             Translated::CliVersion(version) => *lock(&self.cli_version) = Some(version),
-            Translated::Output(lines) => {
-                for text in lines {
-                    self.output(stream, text);
+            Translated::Content(blocks) => {
+                for block in blocks {
+                    match block {
+                        Block::Text(text) => self.output(stream, text),
+                        Block::Activity(activity) => {
+                            self.events.on_event(RuntimeEvent::Activity(activity));
+                        }
+                    }
                 }
             }
             Translated::Turn(end) => self.turn_ended(stream, end),

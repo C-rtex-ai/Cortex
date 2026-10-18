@@ -92,13 +92,18 @@ opaque_id!(
     /// (Plan §15.2); the S19 Execution keeps it.
     ExecutionId
 );
+opaque_id!(
+    /// Identifier of one recorded Router decision (Plan §22.5): the
+    /// `routing_decision_ref` of the attempt it started.
+    RoutingDecisionId
+);
 
 const RUNTIME_ID_RULE: &str =
     "must have 1 to 32 characters from a-z, 0-9, '_' and '-', starting with a letter or digit";
 
 /// Slug naming an agent runtime (`^[a-z0-9][a-z0-9_-]{0,31}$`). Validated
 /// because it is typed by users and later used to select an adapter.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct RuntimeId(String);
 

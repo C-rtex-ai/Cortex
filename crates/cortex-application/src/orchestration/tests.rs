@@ -643,6 +643,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                 runtime_id: agent.runtime_id().clone(),
                 session_id: cortex_domain::ids::SessionId::from_string("old-session"),
                 process_refs: Vec::new(),
+                routing: None,
             },
             &startup,
         )
@@ -872,6 +873,134 @@ fn the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_othe
         done.task.attempts()[0].agent_id(),
         first.agent_id(),
         "without a preference, the trivial rule of S8"
+    );
+}
+
+#[test]
+fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_start() {
+    let fixture = Fixture::new();
+    let first = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    let second = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let done = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
+
+    let attempt = &done.task.attempts()[0];
+    let decision = attempt.routing().expect("the attempt keeps its decision");
+    assert_eq!(decision.task_id, *done.task.task_id());
+    assert_eq!(
+        decision.route.mode,
+        cortex_domain::routing::RoutingMode::Auto
+    );
+    let selected = decision.route.selected.as_ref().unwrap();
+    assert_eq!(selected.agent_id, *attempt.agent_id());
+    assert_eq!(
+        attempt.agent_id(),
+        first.agent_id(),
+        "the first eligible agent"
+    );
+    assert_eq!(decision.route.considered.len(), 2);
+    assert_eq!(
+        decision
+            .route
+            .fallbacks
+            .iter()
+            .map(|choice| &choice.agent_id)
+            .collect::<Vec<_>>(),
+        [second.agent_id()]
+    );
+
+    let events = fixture.bus.published();
+    let routed = events
+        .iter()
+        .position(|event| event.event_type == event_types::ROUTING_DECISION)
+        .expect("routing.decision is published");
+    let started = events
+        .iter()
+        .position(|event| event.event_type == event_types::TASK_STARTED)
+        .unwrap();
+    assert!(routed < started, "the decision comes before the start");
+    assert_eq!(
+        events[routed].payload["decision_id"],
+        decision.decision_id.as_str()
+    );
+    assert_eq!(
+        events[started].payload["routing_decision_ref"],
+        decision.decision_id.as_str()
+    );
+    assert_eq!(
+        events[routed].payload["selected"]["agent_id"],
+        first.agent_id().as_str()
+    );
+    assert_eq!(
+        fixture
+            .api
+            .orchestrator
+            .get(done.task.objective_id(), &cid())
+            .unwrap()
+            .tasks()[0]
+            .attempts()[0]
+            .routing(),
+        Some(decision),
+        "the decision is persisted with the objective"
+    );
+}
+
+#[test]
+fn a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "no-turn-runtime", "scope": "global",
+          "routing": { "rules": [
+            { "id": "keep-off", "effect": "deny", "runtime": TURN_RUNTIME } ] } }
+    ]));
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    fixture.api.dispatcher.wake();
+    thread::sleep(Duration::from_millis(50));
+
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert!(view.task.attempts().is_empty(), "never dispatched");
+    let waiting = view.waiting.unwrap();
+    assert_eq!(waiting.code, "waiting.not_routable");
+    assert!(
+        waiting.message.contains("denied by rule keep-off"),
+        "{}",
+        waiting.message
+    );
+}
+
+#[test]
+fn a_failed_attempt_is_retried_on_the_configured_fallback_runtime() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "fallbacks", "scope": "global",
+          "routing": { "fallbacks": { TURN_RUNTIME: [PER_TURN_RUNTIME] } } }
+    ]));
+    let failing = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Fail("no".to_owned()));
+    let fallback = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_for(&fixture, &id, |view| {
+        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+    });
+    skip_backoff(&fixture);
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+
+    let attempts = done.task.attempts();
+    assert_eq!(attempts[0].agent_id(), failing.agent_id());
+    assert_eq!(attempts[1].agent_id(), fallback.agent_id());
+    let retry = attempts[1].routing().unwrap();
+    assert!(
+        retry
+            .route
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("a configured fallback after a failed attempt")),
+        "{:?}",
+        retry.route.reasons
     );
 }
 

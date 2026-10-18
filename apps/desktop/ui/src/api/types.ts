@@ -115,6 +115,47 @@ export interface FailureDto {
   message: string;
 }
 
+/** What the Core classified the Agent's runtime as doing in its latest turn. */
+export type WorkPhaseId =
+  | "unclassified"
+  | "scoping"
+  | "planning"
+  | "researching"
+  | "writing_code"
+  | "running_commands"
+  | "running_tests"
+  | "reviewing"
+  | "fixing"
+  | "awaiting_approval"
+  | "finished"
+  | "blocked";
+
+export type WorkTurn = "idle" | "running" | "completed" | "interrupted" | "failed";
+
+/** Steps of the runtime's own plan (its todo list) marked completed, out of all its steps. */
+export interface WorkProgressDto {
+  completed: number;
+  total: number;
+}
+
+/**
+ * What the Agent's runtime reported in its latest turn. `phase` is `null` when there is none (no turn yet, a
+ * failed or interrupted turn, an ended session, terminal mode); `"unclassified"` means a turn runs and nothing
+ * reported says which phase. `progress` is `null` when the runtime wrote no plan in this turn: unknown, never
+ * zero. `revision` grows by 1 per change and never goes back.
+ */
+export interface AgentWorkDto {
+  revision: number;
+  turn: WorkTurn;
+  phase: WorkPhaseId | null;
+  progress: WorkProgressDto | null;
+  session_id: string | null;
+  execution_id: string | null;
+  task_id: string | null;
+  /** RFC 3339; `null` before the first change. */
+  updated_at: string | null;
+}
+
 export interface AgentDto {
   agent_id: string;
   display_name: string;
@@ -130,6 +171,8 @@ export interface AgentDto {
   /** RFC 3339 */
   updated_at: string;
   last_failure: FailureDto | null;
+  /** Always the Core's latest at the time of the snapshot; the UI keeps the greatest `revision` apart from it. */
+  work: AgentWorkDto;
 }
 
 export interface ProcessOwnerDto {
@@ -165,6 +208,37 @@ export interface CauseDto {
   message: string;
 }
 
+export type RoutingMode = "manual" | "policy" | "auto";
+
+/** An Agent the Router weighed, with the runtime it hosts. */
+export interface RouteChoiceDto {
+  agent_id: string;
+  runtime_id: string;
+}
+
+/** An Agent the Router ruled out, and why. */
+export interface RouteExclusionDto {
+  agent_id: string;
+  runtime_id: string;
+  code: string;
+  message: string;
+  rule: string | null;
+}
+
+/** How the Router chose the Agent of an attempt; `selected` is `null` when it found none. */
+export interface RoutingDecisionDto {
+  decision_id: string;
+  mode: RoutingMode;
+  /** RFC 3339 */
+  decided_at: string;
+  considered: RouteChoiceDto[];
+  excluded: RouteExclusionDto[];
+  selected: RouteChoiceDto | null;
+  fallbacks: RouteChoiceDto[];
+  rule_applied: string | null;
+  reasons: string[];
+}
+
 /** One attempt of a Task (its Execution); `outcome` is `null` while it runs. */
 export interface AttemptDto {
   execution_id: string;
@@ -180,6 +254,8 @@ export interface AttemptDto {
   outcome: AttemptOutcome | null;
   cause: CauseDto | null;
   failure_class: "retryable" | "fatal" | "user_action_required" | null;
+  /** `null` for an attempt made before the Router existed. */
+  routing: RoutingDecisionDto | null;
 }
 
 /** What a `COMPLETED` Task reported; `text` is `null` when its runtime ended the turn without a final message. */

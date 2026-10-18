@@ -3,6 +3,7 @@ import type {
   AgentBehavioursDto,
   AgentDto,
   AgentSkillsDto,
+  AgentWorkDto,
   BehavioursDto,
   HooksDto,
   AgentState,
@@ -67,6 +68,21 @@ export function makeProject(overrides: Partial<ProjectDto> = {}): ProjectDto {
   };
 }
 
+/** What the Core reports for an Agent that has not worked yet. */
+export function makeWork(overrides: Partial<AgentWorkDto> = {}): AgentWorkDto {
+  return {
+    revision: 0,
+    turn: "idle",
+    phase: null,
+    progress: null,
+    session_id: null,
+    execution_id: null,
+    task_id: null,
+    updated_at: null,
+    ...overrides,
+  };
+}
+
 let agentCounter = 0;
 export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
   agentCounter += 1;
@@ -83,6 +99,7 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     updated_at: stamp,
     last_failure: null,
     current_execution_id: null,
+    work: makeWork(),
     ...overrides,
   };
 }
@@ -129,6 +146,7 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     outcome: null,
     cause: null,
     failure_class: null,
+    routing: null,
     ...overrides,
   };
 }
@@ -425,6 +443,38 @@ export class FakeCore implements CortexClient {
     if (!current) throw new Error(`unknown agent ${agentId}`);
     this.agents[index] = { ...current, ...patch, state: to, updated_at: tick() };
     this.emit("agent.state_changed", { agent_id: agentId, from: current.state, to, reason: "test" });
+  }
+
+  /**
+   * Moves the work an Agent reports in the Core and announces it like the real one: the event carries the whole
+   * snapshot after the change, and the Agent's own `updated_at` does not move.
+   */
+  reportWork(
+    agentId: string,
+    event: "agent.phase_changed" | "agent.progress_changed",
+    change: Partial<AgentWorkDto>,
+  ) {
+    const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
+    const current = this.agents[index];
+    if (!current) throw new Error(`unknown agent ${agentId}`);
+    const before = current.work;
+    const work: AgentWorkDto = { ...before, ...change, revision: before.revision + 1, updated_at: tick() };
+    this.agents[index] = { ...current, work };
+    const changed = event === "agent.phase_changed";
+    this.emit(event, {
+      agent_id: agentId,
+      session_id: work.session_id ?? "session-test",
+      runtime_id: current.runtime_id,
+      reason: "test",
+      revision: work.revision,
+      turn: work.turn,
+      phase: work.phase,
+      progress: work.progress,
+      execution_id: work.execution_id ?? undefined,
+      task_id: work.task_id ?? undefined,
+      from: changed ? before.phase : before.progress,
+      to: changed ? work.phase : work.progress,
+    });
   }
 
   async coreStatus() {

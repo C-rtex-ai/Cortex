@@ -27,6 +27,7 @@ use cortex_domain::runtime::{
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
+use cortex_domain::work::AgentWork;
 
 use cortex_domain::permission::Action;
 use cortex_domain::process::EnvVar;
@@ -259,6 +260,14 @@ impl CortexApi {
             self.agents.get(agent_id, correlation_id)?;
             Ok(self.sessions.output(agent_id, after))
         })
+    }
+
+    /// The Agent's work phase and progress (ADR 0018): what its runtime
+    /// reported in its latest turn, with the ids of that turn. In memory
+    /// only; an unknown Agent, or one with no turn since its session opened,
+    /// has none.
+    pub fn agent_work(&self, agent_id: &AgentId) -> AgentWork {
+        self.sessions.work(agent_id)
     }
 
     /// What the runtime of a new Session gets in its environment (ADR 0008):
@@ -673,6 +682,10 @@ impl RuntimeEventSink for SessionEvents {
             RuntimeEvent::Terminal(bytes) => {
                 self.sessions
                     .record_terminal(&self.agent_id, &self.session_id, &bytes);
+            }
+            RuntimeEvent::Activity(activity) => {
+                self.sessions
+                    .record_activity(&self.agent_id, &self.session_id, &activity);
             }
             RuntimeEvent::TurnEnded(outcome) => {
                 self.sessions.record_turn(

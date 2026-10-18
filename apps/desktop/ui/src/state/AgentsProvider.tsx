@@ -20,6 +20,7 @@ import type {
   ProjectDto,
   UpdateAgentRequest,
 } from "../api/types";
+import { WORK_EVENTS, workFromEvent } from "./agentWork";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
 interface AgentsApi {
@@ -112,6 +113,11 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
         dispatch({ type: "agentRemoved", agentId });
       } else if (event.event_type === "agent.created" || event.event_type === "agent.state_changed") {
         void refreshAgent(agentId);
+      } else if (WORK_EVENTS.has(event.event_type)) {
+        // The event carries the whole work snapshot, so it is applied as is; only a malformed one reads the Agent.
+        const reported = workFromEvent(event);
+        if (reported) dispatch({ type: "workChanged", ...reported });
+        else void refreshAgent(agentId);
       }
     };
     client.onEvent(handle).then(

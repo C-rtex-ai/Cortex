@@ -145,7 +145,7 @@ pub async fn list_agents(state: State<'_, CoreState>) -> Result<Vec<AgentDto>, E
     state
         .call(|api| {
             api.list_agents()
-                .map(|agents| agents.iter().map(AgentDto::from).collect())
+                .map(|agents| agents.iter().map(|agent| agent_dto(api, agent)).collect())
         })
         .await
 }
@@ -172,7 +172,7 @@ pub async fn create_agent(
                 config: request.config,
                 interaction: request.interaction,
             })
-            .map(|agent| AgentDto::from(&agent))
+            .map(|agent| agent_dto(api, &agent))
         })
         .await
 }
@@ -197,7 +197,7 @@ pub async fn update_agent_config(
                     interaction: Some(request.interaction),
                 },
             )
-            .map(|agent| AgentDto::from(&agent))
+            .map(|agent| agent_dto(api, &agent))
         })
         .await
 }
@@ -589,8 +589,13 @@ async fn agent_call(
 ) -> Result<AgentDto, ErrorDto> {
     let agent_id = AgentId::from_string(agent_id);
     state
-        .call(move |api| call(api, &agent_id).map(|agent| AgentDto::from(&agent)))
+        .call(move |api| call(api, &agent_id).map(|agent| agent_dto(api, &agent)))
         .await
+}
+
+/// The Agent's snapshot with its current work phase and progress.
+fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto {
+    AgentDto::new(agent, &api.agent_work(agent.agent_id()))
 }
 
 #[cfg(test)]
