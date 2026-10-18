@@ -26,14 +26,14 @@ use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
-use cortex_infrastructure::filesystem::LocalFilesystem;
+use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::policies;
-use cortex_infrastructure::processes::LocalProcesses;
+use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
     FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
     FileSkillApprovals,
@@ -130,6 +130,11 @@ pub fn start_with(
     let dirs = CortexDirs::discover(options.data_dir, &correlation_id)?;
     filesystem.create_dir_all(dirs.data_dir(), &correlation_id)?;
     let instance_lock = InstanceLock::acquire(dirs.data_dir(), &correlation_id)?;
+    // Before any process is created: see `contain_this_process`.
+    let containment = processes::contain_this_process();
+    // The lock is held and nothing was written yet: what writes cut short by a
+    // killed Cortex left in the directory is stale (I11).
+    let partial_writes = remove_partial_writes(dirs.data_dir());
 
     let storage = Arc::new(FileStorage::new(
         dirs.data_dir().to_path_buf(),
@@ -155,6 +160,18 @@ pub fn start_with(
             .field("data_dir", dirs.data_dir().display().to_string())
             .field("data_dir_source", dirs.source().as_str()),
     );
+    if let Err(reason) = containment {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "process.containment_unavailable",
+                &correlation_id,
+            )
+            .field("reason", reason),
+        );
+    }
+    log_partial_writes(log.as_ref(), &correlation_id, partial_writes);
     if let Some(reason) = dirs.remembered_skipped() {
         log.log(
             LogRecord::new(
@@ -521,6 +538,37 @@ fn prepare_mcp(
         public_url: config.public_url.clone(),
     };
     Some((listener, access))
+}
+
+/// What the removal of the partial writes of an earlier run did. A failure
+/// never stops the start: a leftover file is litter, not state.
+fn log_partial_writes(
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+    outcome: std::io::Result<PartialWrites>,
+) {
+    let record =
+        |level: LogLevel, event: &'static str| LogRecord::new(level, MODULE, event, correlation_id);
+    match outcome {
+        Ok(outcome) => {
+            for file in outcome.removed {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_removed").field("file", file),
+                );
+            }
+            for (file, error) in outcome.failed {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_not_removed")
+                        .field("file", file)
+                        .field("reason", error.to_string()),
+                );
+            }
+        }
+        Err(error) => log.log(
+            record(LogLevel::Warn, "storage.partial_write_scan_failed")
+                .field("reason", error.to_string()),
+        ),
+    }
 }
 
 /// `mcp.start_failed`: the operator's only sign that the MCP server is not

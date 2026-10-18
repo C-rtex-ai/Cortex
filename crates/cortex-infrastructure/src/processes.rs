@@ -154,6 +154,28 @@ impl LocalProcesses {
     }
 }
 
+/// Puts this process in a Job Object that ends every process in it when its
+/// last handle closes, which the OS does when this process ends, however it
+/// ends. A process created suspended belongs to no job of its own until
+/// `assign` runs, and a Cortex killed in between would leave it behind,
+/// suspended and unrecorded; created inside this job it cannot outlive Cortex.
+/// The jobs of the individual trees nest inside it. Once per process: later
+/// calls repeat the first outcome. A failure is the reason in words; the
+/// processes are then covered by their own jobs only.
+pub fn contain_this_process() -> Result<(), String> {
+    static CONTAINMENT: OnceLock<Result<job::Job, String>> = OnceLock::new();
+    CONTAINMENT
+        .get_or_init(|| {
+            let job = job::Job::new().map_err(|error| error.to_string())?;
+            job.assign_current_process()
+                .map_err(|error| error.to_string())?;
+            Ok(job)
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
+}
+
 impl ProcessPort for LocalProcesses {
     fn spawn(
         &self,
@@ -1104,7 +1126,8 @@ pub(crate) mod job {
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenThread, ResumeThread,
+        THREAD_SUSPEND_RESUME,
     };
 
     /// How often `wait_empty` looks again; it only runs while a tree ends.
@@ -1143,6 +1166,12 @@ pub(crate) mod job {
         /// Puts the suspended `child` in the job.
         pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
             self.assign_handle(child.as_raw_handle())
+        }
+
+        /// Puts the running process itself in the job.
+        pub(crate) fn assign_current_process(&self) -> io::Result<()> {
+            // SAFETY: the pseudo handle of the current process is always valid.
+            self.assign_handle(unsafe { GetCurrentProcess() })
         }
 
         /// Puts the suspended process `process`, given by its handle, in the job.
@@ -1271,6 +1300,10 @@ pub(crate) mod job {
         }
 
         pub(crate) fn assign(&self, _child: &Child) -> io::Result<()> {
+            unreachable!("no job exists outside Windows")
+        }
+
+        pub(crate) fn assign_current_process(&self) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 

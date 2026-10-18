@@ -211,6 +211,29 @@ fn a_process_record_of_a_dead_process_is_cleaned_at_boot() {
     core.shutdown().unwrap();
 }
 
+/// A Cortex killed between the write of a record and its rename leaves the
+/// temporary file behind (I11): the next boot removes it, logs it and leaves
+/// everything else alone.
+#[test]
+fn a_partial_write_left_by_a_killed_cortex_is_removed_at_boot() {
+    let setup = Setup::new();
+    let dir = setup.data_dir();
+    let partial_name = ".agents.json.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp";
+    let partial = dir.join(partial_name);
+    let unrelated = dir.join(".notes.tmp");
+    fs::write(&partial, "{ half a record").unwrap();
+    fs::write(&unrelated, "mine").unwrap();
+
+    let core = setup.boot(&Arc::new(FakeRuntime::new(RUNTIME)));
+
+    assert!(!partial.exists(), "the leftover of the cut write is gone");
+    assert_eq!(fs::read_to_string(&unrelated).unwrap(), "mine");
+    let removed = setup.logged("storage.partial_write_removed");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0]["fields"]["file"], partial_name);
+    core.shutdown().unwrap();
+}
+
 #[test]
 fn a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory() {
     let setup = Setup::new();

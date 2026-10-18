@@ -152,6 +152,50 @@ fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::now_v7()))
 }
 
+/// Whether `name` is what `temp_path_for` makes: `.<file name>.<uuid>.tmp`.
+fn is_partial_write(name: &str) -> bool {
+    let Some(inner) = name
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    inner
+        .rsplit_once('.')
+        .is_some_and(|(file, id)| !file.is_empty() && id.len() == 36 && Uuid::try_parse(id).is_ok())
+}
+
+/// What `remove_partial_writes` did.
+#[derive(Debug, Default)]
+pub struct PartialWrites {
+    pub removed: Vec<String>,
+    pub failed: Vec<(String, io::Error)>,
+}
+
+/// Removes the temporary files that writes cut short (a Cortex killed between
+/// the write and the rename) left directly in `dir`: only regular files named
+/// as `write_atomic` names them. The target of such a write was never
+/// replaced, so nothing is lost. For a directory its caller owns exclusively,
+/// before the first write of the run: a file of another writer in flight would
+/// be taken for a leftover.
+pub fn remove_partial_writes(dir: &Path) -> io::Result<PartialWrites> {
+    let mut outcome = PartialWrites::default();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_partial_write(&name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => outcome.removed.push(name),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => outcome.failed.push((name, error)),
+        }
+    }
+    outcome.removed.sort();
+    Ok(outcome)
+}
+
 fn write_temp_file(
     temp_path: &Path,
     contents: &[u8],
@@ -238,6 +282,70 @@ mod tests {
             Some(&b"second"[..])
         );
         assert_eq!(entries(dir.path()), ["record with spaces.json"]);
+    }
+
+    #[test]
+    fn the_name_of_a_temporary_file_is_what_the_cleanup_recognises() {
+        for target in ["agents.json", "record with spaces.json", "x"] {
+            let temp = temp_path_for(&Path::new("data").join(target));
+            let name = temp.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(is_partial_write(&name), "{name}");
+        }
+        for name in [
+            "agents.json",
+            ".agents.json.tmp",
+            ".agents.json.not-a-uuid.tmp",
+            "..01a1503f-685a-7502-b896-25ba0ca34a4c.tmp",
+            "agents.json.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp",
+            ".agents.json.01a1503f-685a-7502-b896-25ba0ca34a4c.json",
+        ] {
+            assert!(!is_partial_write(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn partial_writes_are_removed_and_nothing_else_is_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("agents.json");
+        fs::write(&record, "{}").unwrap();
+        let cut_short = [
+            temp_path_for(&record),
+            temp_path_for(&dir.path().join("processes.json")),
+        ];
+        for path in &cut_short {
+            fs::write(path, "{ half a record").unwrap();
+        }
+        // Look like leftovers but are not what `write_atomic` names.
+        let kept_files = [".hidden.tmp", "notes.tmp", ".agents.json.tmp"];
+        for name in kept_files {
+            fs::write(dir.path().join(name), "mine").unwrap();
+        }
+        let kept_dir = dir
+            .path()
+            .join(".logs.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp");
+        fs::create_dir(&kept_dir).unwrap();
+
+        let outcome = remove_partial_writes(dir.path()).unwrap();
+
+        let mut expected: Vec<String> = cut_short
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(outcome.removed, expected);
+        assert!(outcome.failed.is_empty());
+        let mut kept: Vec<String> = kept_files.iter().map(|name| (*name).to_owned()).collect();
+        kept.extend([
+            "agents.json".to_owned(),
+            kept_dir.file_name().unwrap().to_string_lossy().into_owned(),
+        ]);
+        kept.sort();
+        assert_eq!(entries(dir.path()), kept);
+        assert_eq!(
+            remove_partial_writes(dir.path()).unwrap().removed,
+            Vec::<String>::new(),
+            "a second run finds nothing"
+        );
     }
 
     #[test]
