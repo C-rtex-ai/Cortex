@@ -32,6 +32,7 @@ use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
+use cortex_infrastructure::policies;
 use cortex_infrastructure::processes::LocalProcesses;
 use cortex_infrastructure::repositories::{
     FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
@@ -217,7 +218,10 @@ pub fn start_with(
         supported
     });
     let runtimes = StaticRuntimeRegistry::new(adapters);
-    let api = Arc::new(CortexApi::new(ApiDependencies {
+    // Read once at boot; a bad file never stops the Core (I-L5).
+    let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
+    let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
+    let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
         clock,
@@ -240,7 +244,9 @@ pub fn start_with(
         secrets,
         permissions: Arc::new(BasicPermissions),
         mcp: mcp_access,
-    }));
+        hooks,
+        behaviors,
+    });
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.

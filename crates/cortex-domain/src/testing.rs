@@ -23,10 +23,10 @@ use crate::process::{
 };
 use crate::project::Project;
 use crate::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
-    capability_missing, turn_in_progress, unsupported_in_terminal_mode,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
+    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind,
+    TurnOutcome, capability_missing, turn_in_progress, unsupported_in_terminal_mode,
 };
 use crate::setup::{
     CommandOutcome, CommandPort, CommandSpec, ExecutableLocator, InstallMethod, KnownFolder,
@@ -655,6 +655,8 @@ pub struct FakeRuntime {
     capabilities: RuntimeCapabilities,
     start: Mutex<FakeStart>,
     stop_delay: Mutex<Duration>,
+    /// `(send_delay, panicking_sends)` of the sessions started from now on.
+    sends: Mutex<(Duration, bool)>,
     turns: Mutex<FakeTurns>,
     health: Mutex<Option<String>>,
     health_delay: Mutex<Duration>,
@@ -686,6 +688,7 @@ impl FakeRuntime {
             capabilities,
             start: Mutex::new(FakeStart::Ready),
             stop_delay: Mutex::new(Duration::ZERO),
+            sends: Mutex::new((Duration::ZERO, false)),
             turns: Mutex::new(FakeTurns::Complete),
             health: Mutex::new(None),
             health_delay: Mutex::new(Duration::ZERO),
@@ -761,6 +764,12 @@ impl FakeRuntime {
     /// runtime that needs its grace period.
     pub fn set_stop_delay(&self, delay: Duration) {
         *lock(&self.stop_delay) = delay;
+    }
+
+    /// How the `send` of the sessions started from now on behaves: it
+    /// blocks `delay` first, or it panics (see the session's setters).
+    pub fn set_sends(&self, delay: Duration, panicking: bool) {
+        *lock(&self.sends) = (delay, panicking);
     }
 
     /// From now on `health` fails with `runtime.not_installed` and `reason`;
@@ -891,6 +900,7 @@ impl AgentRuntime for FakeRuntime {
             )
             .with_remediation("Install the fake runtime."));
         }
+        let (send_delay, panicking_sends) = *lock(&self.sends);
         let session = Arc::new(FakeRuntimeSession {
             process_id: ProcessId::from_string(format!("process-of-{}", request.session_id)),
             start,
@@ -901,6 +911,8 @@ impl AgentRuntime for FakeRuntime {
             events: Some(events),
             state: Mutex::new(FakeProcess {
                 size: request.terminal_size,
+                send_delay,
+                panicking_sends,
                 ..FakeProcess::default()
             }),
             changed: Condvar::new(),
@@ -941,6 +953,10 @@ struct FakeProcess {
     inputs: Vec<String>,
     /// `send` fails while the session lives, like a broken pipe.
     failing_sends: bool,
+    /// How long `send` blocks before it echoes, like a full pipe.
+    send_delay: Duration,
+    /// `send` panics, like an adapter with a bug.
+    panicking_sends: bool,
     /// What was typed into the terminal, one entry per write.
     writes: Vec<Vec<u8>>,
     /// The size of the pretend console.
@@ -974,6 +990,16 @@ impl FakeRuntimeSession {
     /// How the next turns of this session end.
     pub fn set_turns(&self, turns: FakeTurns) {
         *lock(&self.turns) = turns;
+    }
+
+    /// From now on `send` blocks `delay` before it echoes.
+    pub fn set_send_delay(&self, delay: Duration) {
+        lock(&self.state).send_delay = delay;
+    }
+
+    /// While `true`, `send` panics.
+    pub fn panic_on_send(&self, panic: bool) {
+        lock(&self.state).panicking_sends = panic;
     }
 
     fn per_turn(&self) -> bool {
@@ -1197,6 +1223,12 @@ impl RuntimeSession for FakeRuntimeSession {
         if self.interaction == InteractionMode::Terminal {
             return Err(unsupported_in_terminal_mode(correlation_id));
         }
+        let (delay, panicking) = {
+            let process = lock(&self.state);
+            (process.send_delay, process.panicking_sends)
+        };
+        assert!(!panicking, "the fake runtime's send panicked");
+        thread::sleep(delay);
         {
             let mut process = lock(&self.state);
             if process.ended.is_some() || process.failing_sends {

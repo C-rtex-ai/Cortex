@@ -105,6 +105,24 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
   });
 
+  it.each([
+    ["Hooks", "hooks"],
+    ["Behaviours", "behaviours"],
+] as const)("enables %s and navigates to it, marking it as the current screen when it is open", async (name, target) => {
+    const onNavigate = renderSidebar();
+    const item = screen.getByRole("button", { name });
+    expect(item).not.toHaveAttribute("aria-disabled");
+    expect(item).not.toHaveAttribute("title");
+
+    await userEvent.click(item);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(target);
+
+    cleanup();
+    renderSidebar(target);
+    expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
   it("enables Runtimes right after Processes in SYSTEM and navigates to it, marking it when it is open", async () => {
     const onNavigate = renderSidebar();
     const system = screen.getByText("SYSTEM").parentElement!;
@@ -157,7 +175,7 @@ describe("Sidebar", () => {
     });
   });
 
-  it.each(["Context", "Resources", "Events", "Tools", "Hooks", "Behaviours"])(
+  it.each(["Context", "Resources", "Events", "Tools"])(
     "keeps %s inert and labeled as unavailable",
     async (name) => {
       const onNavigate = renderSidebar();

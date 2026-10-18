@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
+use crate::hook::HookOrigin;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
     TaskId,
@@ -25,8 +26,8 @@ use crate::time::Timestamp;
 pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
 /// The highest `max_retries` a Task may ask for.
 pub const MAX_RETRIES: u32 = 5;
-const MAX_TITLE_CHARS: usize = 200;
-const MAX_DESCRIPTION_CHARS: usize = 20_000;
+pub(crate) const MAX_TITLE_CHARS: usize = 200;
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
 const MAX_KEY_CHARS: usize = 64;
 /// The capabilities a Task may require of its Agent's runtime: the declared
 /// ones that make sense for a structured turn (Plan §15.1 `requirements`).
@@ -96,7 +97,9 @@ impl TaskState {
 
 /// Kind of work (Plan §15.1 `type`). Informative in V1.5: the trivial
 /// dispatch rule does not look at it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskType {
     #[default]
@@ -187,11 +190,16 @@ pub enum TaskOwner {
 /// How the Orchestrator retries a failed attempt (Plan §15.4, §45.3): at most
 /// `max_retries` new attempts after failures, the n-th one no earlier than
 /// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure.
+/// Only a retryable failure of a class in `retry_on` is retried. A behavior
+/// may set every field (TODO 11.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
     pub max_retries: u32,
     pub backoff_ms: u64,
     pub max_backoff_ms: u64,
+    /// Absent in what S8 stored: every class, as S8 retried.
+    #[serde(default)]
+    pub retry_on: RetryOn,
 }
 
 impl Default for RetryPolicy {
@@ -200,6 +208,27 @@ impl Default for RetryPolicy {
             max_retries: 1,
             backoff_ms: 5_000,
             max_backoff_ms: 60_000,
+            retry_on: RetryOn::default(),
+        }
+    }
+}
+
+/// The classes of retryable failure the retry policy retries (Plan §43.2):
+/// `failed` (the runtime reported the turn failed, the Agent failed, or the
+/// Task could not be sent) and `crashed` (the Agent's Session or Process
+/// died, or the attempt was lost). A fatal failure, or one that needs the
+/// user, is never retried, whatever the policy says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryOn {
+    pub failed: bool,
+    pub crashed: bool,
+}
+
+impl Default for RetryOn {
+    fn default() -> Self {
+        Self {
+            failed: true,
+            crashed: true,
         }
     }
 }
@@ -407,6 +436,10 @@ pub struct Task {
     attempts: Vec<Attempt>,
     /// While `READY` after a failure: no attempt before this instant.
     not_before: Option<Timestamp>,
+    /// The chain of hooks whose action created the Task (TODO 11.2); `None`
+    /// for the user's. Every event of the Task carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<HookOrigin>,
     /// Why the Task is `FAILED` or `CANCELLED`, or why it went back to
     /// `READY`.
     cause: Option<Cause>,
@@ -494,6 +527,10 @@ impl Task {
 
     pub fn not_before(&self) -> Option<Timestamp> {
         self.not_before
+    }
+
+    pub fn origin(&self) -> Option<&HookOrigin> {
+        self.origin.as_ref()
     }
 
     pub fn cause(&self) -> Option<&Cause> {
@@ -635,6 +672,8 @@ pub struct ObjectiveDraft {
     pub project_id: ProjectId,
     pub title: String,
     pub tasks: Vec<TaskDraft>,
+    /// The hooks whose action asks for it; `None` when the user does.
+    pub origin: Option<HookOrigin>,
 }
 
 /// Derived state of an Objective; it is not a state machine of its own.
@@ -766,6 +805,7 @@ impl Objective {
                 result: None,
                 attempts: Vec::new(),
                 not_before: None,
+                origin: draft.origin.clone(),
                 cause: None,
                 created_at: now,
                 updated_at: now,
@@ -1050,7 +1090,7 @@ fn parse_title(
     Ok(title.to_owned())
 }
 
-fn has_control(text: &str, allow_breaks: bool) -> bool {
+pub(crate) fn has_control(text: &str, allow_breaks: bool) -> bool {
     text.chars().any(|character| {
         character.is_control() && !(allow_breaks && matches!(character, '\n' | '\r' | '\t'))
     })
@@ -1094,6 +1134,7 @@ mod tests {
             project_id: ProjectId::from_string("project-1"),
             title: "Ship the feature".to_owned(),
             tasks,
+            origin: None,
         }
     }
 

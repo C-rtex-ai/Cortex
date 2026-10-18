@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::ids::{AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, TaskId};
@@ -64,7 +65,8 @@ pub struct CreateObjectiveRequest {
 }
 
 /// One Task of a `CreateObjectiveRequest`. `key` names it for `depends_on`;
-/// `None` takes the default (`implementation`, `normal`, one retry).
+/// `None` takes the default (`implementation`, `normal`, and the retry policy
+/// of the behaviors). `max_retries`, when given, wins over the behaviors.
 #[derive(Debug, Clone)]
 pub struct CreateTaskRequest {
     pub key: String,
@@ -133,7 +135,12 @@ impl CortexApi {
                 if let Some(agent_id) = &task.assigned_agent_id {
                     self.ensure_can_run_tasks(agent_id, &request.project_id, correlation_id)?;
                 }
-                let defaults = RetryPolicy::default();
+                // The retry behavior of the project and of the assigned Agent
+                // (TODO 11.3); the Task's own `max_retries` is more specific.
+                let policy = self
+                    .behaviors
+                    .resolve(Some(&request.project_id), task.assigned_agent_id.as_ref())
+                    .retry_policy();
                 tasks.push(TaskDraft {
                     task_type: task
                         .task_type
@@ -154,8 +161,8 @@ impl CortexApi {
                     assigned_agent_id: task.assigned_agent_id,
                     requirements: task.requirements,
                     retry_policy: RetryPolicy {
-                        max_retries: task.max_retries.unwrap_or(defaults.max_retries),
-                        ..defaults
+                        max_retries: task.max_retries.unwrap_or(policy.max_retries),
+                        ..policy
                     },
                 });
             }
@@ -164,6 +171,7 @@ impl CortexApi {
                     project_id: request.project_id,
                     title: request.title,
                     tasks,
+                    origin: context.hook_origin().cloned(),
                 },
                 correlation_id,
             )?;
@@ -477,6 +485,7 @@ fn candidates(
         .map(|agent| Candidate {
             agent_id: agent.agent_id().clone(),
             project_id: agent.project_id().clone(),
+            runtime_id: agent.runtime_id().clone(),
             state: agent.state(),
             structured: agent.interaction() == InteractionMode::Structured,
             capabilities: runtimes
@@ -594,6 +603,8 @@ pub(crate) struct Orchestration {
     pub(crate) log: Arc<dyn LogPort>,
     pub(crate) config: OrchestrationConfig,
     pub(crate) signal: Arc<Signal>,
+    /// For the runtime the routing behavior prefers (TODO 11.3).
+    pub(crate) behaviors: Arc<BehaviorCatalog>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -755,11 +766,18 @@ impl Orchestration {
         let mut trouble = !self.sweep(&objectives, &agents, &correlation_id);
         let now = self.clock.now();
         let candidates = candidates(&agents, &self.sessions, self.runtimes.as_ref());
+        let preferred = |task: &Task| {
+            self.behaviors
+                .resolve(Some(task.project_id()), None)
+                .preferred_runtime(task.task_type())
+                .cloned()
+        };
         for assignment in plan_dispatch(
             &objectives,
             &candidates,
             self.config.max_parallel_tasks,
             now,
+            preferred,
         ) {
             trouble |= !self.dispatch(&assignment, &correlation_id);
         }
@@ -1259,6 +1277,22 @@ impl Dispatcher {
 impl Drop for Dispatcher {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+impl Dispatcher {
+    /// Waits until no round runs or is asked for, at most 5 s: a test that
+    /// counts ids or events starts from a quiet Core.
+    pub(crate) fn wait_quiet(&self) {
+        let signal = &self.orchestration.signal;
+        let state = signal.lock();
+        let _quiet = signal
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(5), |state| {
+                state.mode == Mode::Running && (state.pending || state.in_round)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 

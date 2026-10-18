@@ -439,3 +439,112 @@ export interface RuntimeSetupDto {
   installing: boolean;
   runtimes: RuntimeSetupItemDto[];
 }
+
+/** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */
+export interface PolicyScopeDto {
+  kind: "global" | "project" | "agent";
+  target: string | null;
+}
+
+/** One field of `hooks.json`/`behaviors.json` and its value, ready to show (`1000 ms`, `failed, crashed`). */
+export interface SettingDto {
+  field: string;
+  value: string;
+}
+
+/** An entry that is not valid; `index` (its position in the file) is `null` for a problem of the whole file. */
+export interface InvalidEntryDto {
+  index: number | null;
+  name: string | null;
+  problem: string;
+}
+
+/** `text` is the notification, the message or the Task's title; `agent_id` the Agent written to or assigned. */
+export interface HookActionDto {
+  kind: "notify" | "send_message" | "create_task";
+  text: string;
+  agent_id: string | null;
+  task_type: string | null;
+  priority: string | null;
+}
+
+/** A valid hook; `filter` holds only the conditions it sets. */
+export interface HookDto {
+  name: string;
+  scope: PolicyScopeDto;
+  enabled: boolean;
+  trigger: string;
+  order: number;
+  filter: SettingDto[];
+  action: HookActionDto;
+  timeout_ms: number;
+}
+
+/** One run of a hook. `hook` is `null` for an event dropped before any hook was chosen (a full queue). */
+export interface HookRunDto {
+  at: string;
+  hook: string | null;
+  trigger: string;
+  outcome: "executed" | "failed";
+  code: string | null;
+  message: string | null;
+  duration_ms: number;
+  /** The chain of hooks, first to last. */
+  origin: string[];
+  /** What the action did: `task <id>` or `agent <id>`. */
+  effect: string | null;
+}
+
+/** What the Core read from `hooks.json` at boot, and the latest runs, newest first. */
+export interface HooksDto {
+  hooks: HookDto[];
+  invalid: InvalidEntryDto[];
+  runs: HookRunDto[];
+}
+
+/** A valid behaviour; `settings` holds only the fields it sets. */
+export interface BehaviourDto {
+  name: string;
+  scope: PolicyScopeDto;
+  enabled: boolean;
+  settings: SettingDto[];
+}
+
+/** A behaviour's request for permissions: never applied, only recorded. */
+export interface IgnoredPermissionsDto {
+  index: number;
+  name: string | null;
+  requested: string[];
+  critical: string[];
+}
+
+/** Behaviours of one scope that set different values for `field`: neither applies, the level below decides. */
+export interface BehaviourConflictDto {
+  field: string;
+  level: string;
+  behaviors: string[];
+}
+
+/** One effective value and where it comes from. */
+export interface EffectiveSettingDto {
+  field: string;
+  value: string;
+  level: "default" | "global" | "project" | "agent";
+  behavior: string | null;
+}
+
+/** What the behaviours decide for one Agent; a required review is only declared while `review_enforced` is false. */
+export interface AgentBehavioursDto {
+  agent_id: string;
+  review_enforced: boolean;
+  settings: EffectiveSettingDto[];
+}
+
+/** What the Core read from `behaviors.json` at boot; `effective` is set exactly when an Agent was named. */
+export interface BehavioursDto {
+  behaviors: BehaviourDto[];
+  invalid: InvalidEntryDto[];
+  ignored_permissions: IgnoredPermissionsDto[];
+  conflicts: BehaviourConflictDto[];
+  effective: AgentBehavioursDto | null;
+}

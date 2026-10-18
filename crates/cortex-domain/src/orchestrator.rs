@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, event_types};
-use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
+use crate::ids::{
+    AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, TaskId,
+};
 use crate::lifecycle::AgentState;
 use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
 use crate::task::{
@@ -507,12 +509,15 @@ impl Change {
     fn created(task: &Task) -> Self {
         Self {
             event_type: event_types::TASK_CREATED,
-            payload: json!({
-                "task_id": task.task_id().as_str(),
-                "objective_id": task.objective_id().as_str(),
-                "project_id": task.project_id().as_str(),
-                "title": task.title(),
-            }),
+            payload: with_origin(
+                task,
+                json!({
+                    "task_id": task.task_id().as_str(),
+                    "objective_id": task.objective_id().as_str(),
+                    "project_id": task.project_id().as_str(),
+                    "title": task.title(),
+                }),
+            ),
         }
     }
 
@@ -531,9 +536,18 @@ impl Change {
         }
         Self {
             event_type: task_state_event_type(to),
-            payload,
+            payload: with_origin(task, payload),
         }
     }
+}
+
+/// The mark of origin (TODO 11.2): the event of a Task a hook created names
+/// the chain of hooks behind it, so the Hooks Engine can stop a loop.
+fn with_origin(task: &Task, mut payload: Value) -> Value {
+    if let Some(origin) = task.origin() {
+        payload["hook_origin"] = origin.to_json();
+    }
+    payload
 }
 
 /// The event announcing that a Task entered `state`.
@@ -560,7 +574,13 @@ fn next_after(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'sta
         ),
         AttemptOutcome::Failed | AttemptOutcome::Crashed => {
             let retryable = end.failure_class == Some(FailureClass::Retryable);
-            if retryable && task.failures() <= task.retry_policy().max_retries {
+            if retryable && !task.retry_policy().retry_on.covers(end.outcome) {
+                (
+                    TaskState::Failed,
+                    end.cause.clone(),
+                    "the retry policy does not retry this class of failure",
+                )
+            } else if retryable && task.failures() <= task.retry_policy().max_retries {
                 (TaskState::Ready, end.cause.clone(), "retry after a failure")
             } else if retryable {
                 let last = end
@@ -718,6 +738,7 @@ fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError {
 pub struct Candidate {
     pub agent_id: AgentId,
     pub project_id: crate::ids::ProjectId,
+    pub runtime_id: RuntimeId,
     pub state: AgentState,
     /// The Agent runs in structured mode: a terminal Agent takes no input
     /// from Cortex and reports no turn.
@@ -760,11 +781,17 @@ pub struct Assignment {
 /// assigned Agent, or else to the first eligible available candidate (in the
 /// given order), one Task per Agent, while fewer than `max_parallel` Tasks
 /// run. FIFO within a priority; no spawn: a Task without an Agent waits.
+///
+/// `preferred` is the routing behavior (TODO 11.3): the runtime preferred for
+/// an unassigned Task, if any. A candidate on that runtime goes first; the
+/// preference never excludes anyone, so a Task the preferred runtime cannot
+/// take goes to the first eligible candidate as before.
 pub fn plan_dispatch(
     objectives: &[Objective],
     candidates: &[Candidate],
     max_parallel: usize,
     now: Timestamp,
+    preferred: impl Fn(&Task) -> Option<RuntimeId>,
 ) -> Vec<Assignment> {
     let mut running = running_tasks(objectives);
     let mut due: Vec<&Task> = objectives
@@ -785,14 +812,27 @@ pub fn plan_dispatch(
         if running >= max_parallel {
             break;
         }
-        let chosen = candidates.iter().find(|candidate| {
+        let can_take = |candidate: &&Candidate| {
             candidate.available()
                 && candidate.eligible_for(task)
                 && !taken.contains(&candidate.agent_id)
                 && task
                     .assigned_agent_id()
                     .is_none_or(|assigned| *assigned == candidate.agent_id)
-        });
+        };
+        let preference = task
+            .assigned_agent_id()
+            .is_none()
+            .then(|| preferred(task))
+            .flatten();
+        let chosen = preference
+            .and_then(|runtime_id| {
+                candidates
+                    .iter()
+                    .filter(can_take)
+                    .find(|candidate| candidate.runtime_id == runtime_id)
+            })
+            .or_else(|| candidates.iter().find(can_take));
         if let Some(candidate) = chosen {
             taken.insert(&candidate.agent_id);
             running += 1;
@@ -990,6 +1030,7 @@ mod tests {
                         project_id: ProjectId::from_string("project-1"),
                         title: "Objective".to_owned(),
                         tasks,
+                        origin: None,
                     },
                     &cid(),
                 )
@@ -1415,6 +1456,7 @@ mod tests {
                 project_id: ProjectId::from_string("project-1"),
                 title: "Another".to_owned(),
                 tasks: vec![draft("a", &[])],
+                origin: None,
             },
             &cid(),
         );
@@ -1431,6 +1473,7 @@ mod tests {
         Candidate {
             agent_id: AgentId::from_string(agent),
             project_id: ProjectId::from_string("project-1"),
+            runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
             state,
             structured: true,
             capabilities: vec!["interrupt", "turn_completion"],
@@ -1455,7 +1498,7 @@ mod tests {
             candidate("a3", AgentState::Ready, true),
         ];
 
-        let plan = plan_dispatch(&objectives, &agents, 2, fixture.clock.now());
+        let plan = plan_dispatch(&objectives, &agents, 2, fixture.clock.now(), |_| None);
 
         assert_eq!(
             plan,
@@ -1491,7 +1534,7 @@ mod tests {
             candidate("a1", AgentState::Ready, true),
             candidate("a2", AgentState::Busy, false),
         ];
-        assert!(plan_dispatch(&objectives, &busy, 4, now).is_empty());
+        assert!(plan_dispatch(&objectives, &busy, 4, now, |_| None).is_empty());
         assert_eq!(
             wait_reason(&objective, task, &busy, 1, 4, now),
             Some(WaitReason::AgentUnavailable {
@@ -1511,7 +1554,7 @@ mod tests {
         );
 
         let free = [candidate("a2", AgentState::Ready, true)];
-        assert_eq!(plan_dispatch(&objectives, &free, 4, now).len(), 1);
+        assert_eq!(plan_dispatch(&objectives, &free, 4, now, |_| None).len(), 1);
         assert_eq!(wait_reason(&objective, task, &free, 0, 4, now), None);
     }
 
@@ -1533,7 +1576,16 @@ mod tests {
         let without_streaming = candidate("plain", AgentState::Ready, true);
         let ineligible = [terminal, elsewhere, no_turns, without_streaming];
 
-        assert!(plan_dispatch(std::slice::from_ref(&objective), &ineligible, 4, now).is_empty());
+        assert!(
+            plan_dispatch(
+                std::slice::from_ref(&objective),
+                &ineligible,
+                4,
+                now,
+                |_| None
+            )
+            .is_empty()
+        );
         assert_eq!(
             wait_reason(&objective, task, &ineligible, 0, 4, now),
             Some(WaitReason::NoEligibleAgent)
@@ -1547,6 +1599,115 @@ mod tests {
         );
         able.state = AgentState::Ready;
         able.idle = true;
-        assert_eq!(plan_dispatch(&[objective], &[able], 4, now).len(), 1);
+        assert_eq!(
+            plan_dispatch(&[objective], &[able], 4, now, |_| None).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once() {
+        let fixture = Fixture::new();
+        let mut crashes_only = draft("a", &[]);
+        crashes_only.retry_policy.max_retries = 3;
+        crashes_only.retry_policy.retry_on = crate::task::RetryOn {
+            failed: false,
+            crashed: true,
+        };
+        let objective = fixture.create(vec![crashes_only]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let after = fixture
+            .finish(&execution, failed(FailureClass::Retryable))
+            .unwrap();
+
+        let task = &after.tasks()[0];
+        assert_eq!(task.status(), TaskState::Failed);
+        assert_eq!(task.attempts().len(), 1);
+        assert_eq!(
+            fixture.bus.published().last().unwrap().payload["reason"],
+            "the retry policy does not retry this class of failure"
+        );
+    }
+
+    #[test]
+    fn every_event_of_a_task_a_hook_created_names_the_chain_of_hooks() {
+        let fixture = Fixture::new();
+        let origin = crate::hook::HookOrigin::new(vec!["on-done".to_owned()]);
+        let objective = fixture
+            .orchestrator
+            .create(
+                ObjectiveDraft {
+                    project_id: ProjectId::from_string("project-1"),
+                    title: "From a hook".to_owned(),
+                    tasks: vec![draft("a", &[])],
+                    origin: Some(origin.clone()),
+                },
+                &cid(),
+            )
+            .unwrap();
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.finish(&execution, completed("ok"));
+
+        let events = fixture.bus.published();
+        assert_eq!(
+            fixture.types(),
+            [
+                "task.created",
+                "task.ready",
+                "task.started",
+                "task.completed"
+            ]
+        );
+        for event in &events {
+            assert_eq!(
+                event.payload["hook_origin"],
+                origin.to_json(),
+                "{}",
+                event.event_type
+            );
+        }
+        assert_eq!(fixture.task(&objective, 0).origin(), Some(&origin));
+        let users = fixture.create(vec![draft("b", &[])]);
+        assert_eq!(fixture.task(&users, 0).origin(), None);
+        assert!(
+            fixture
+                .bus
+                .published()
+                .last()
+                .unwrap()
+                .payload
+                .get("hook_origin")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_preferred_runtime_goes_first_and_never_excludes_another_candidate() {
+        let fixture = Fixture::new();
+        let mut test = draft("test", &[]);
+        test.task_type = TaskType::Test;
+        fixture.create(vec![test]);
+        let objectives = fixture.orchestrator.list(&cid()).unwrap();
+        let mut on_codex = candidate("a2", AgentState::Ready, true);
+        on_codex.runtime_id = RuntimeId::try_from("codex".to_owned()).unwrap();
+        let agents = [candidate("a1", AgentState::Ready, true), on_codex];
+        let now = fixture.clock.now();
+        let codex = RuntimeId::try_from("codex".to_owned()).unwrap();
+        let opencode = RuntimeId::try_from("opencode".to_owned()).unwrap();
+
+        let preferred = plan_dispatch(&objectives, &agents, 4, now, |task| {
+            (task.task_type() == TaskType::Test).then(|| codex.clone())
+        });
+        let unavailable = plan_dispatch(&objectives, &agents, 4, now, |_| Some(opencode.clone()));
+        let none = plan_dispatch(&objectives, &agents, 4, now, |_| None);
+
+        assert_eq!(preferred[0].agent_id.as_str(), "a2");
+        assert_eq!(
+            unavailable[0].agent_id.as_str(),
+            "a1",
+            "a preference never excludes"
+        );
+        assert_eq!(none[0].agent_id.as_str(), "a1");
     }
 }

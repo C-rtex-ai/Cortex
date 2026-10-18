@@ -14,9 +14,9 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::dto::{
-    AgentDto, ConnectedClientDto, CoreStatusDto, ErrorDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto, SkillsDto,
-    TaskDto, TerminalInfoDto, TerminalSliceDto,
+    AgentDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto, ObjectiveDto,
+    OutputSliceDto, PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto,
+    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto,
 };
 use crate::state::CoreState;
 
@@ -471,6 +471,32 @@ pub async fn list_skills(
         .call(move |api| {
             api.list_skills(agent_id.as_ref())
                 .map(|view| SkillsDto::from(&view))
+        })
+        .await
+}
+
+/// The hooks of `hooks.json`, valid or not, and their latest runs, newest
+/// first (ADR 0016). Read only: the file is edited by hand and read at boot.
+#[tauri::command]
+pub async fn list_hooks(state: State<'_, CoreState>) -> Result<HooksDto, ErrorDto> {
+    state
+        .call(|api| api.list_hooks().map(|view| HooksDto::from(&view)))
+        .await
+}
+
+/// The behaviors of `behaviors.json`, valid or not, the ignored permission
+/// requests and the conflicts. With `agent_id` the answer also has what they
+/// decide for that Agent; `agent.not_found` when there is no such Agent.
+#[tauri::command]
+pub async fn list_behaviors(
+    state: State<'_, CoreState>,
+    agent_id: Option<String>,
+) -> Result<BehaviorsDto, ErrorDto> {
+    let agent_id = agent_id.map(AgentId::from_string);
+    state
+        .call(move |api| {
+            api.list_behaviors(agent_id.as_ref())
+                .map(|view| BehaviorsDto::from(&view))
         })
         .await
 }
@@ -1735,6 +1761,97 @@ mod tests {
         assert_eq!(events[1]["payload"]["client_id"], json!(client_id));
         assert_eq!(events[1]["payload"]["approved"], json!(true));
         assert_eq!(events[2]["payload"]["client_id"], json!(client_id));
+    }
+
+    #[test]
+    fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent() {
+        let harness = Harness::start_with_config(|root| {
+            let data = root.join("Cortex Data");
+            std::fs::create_dir_all(&data).unwrap();
+            let hooks = json!({"schema_version": 1, "hooks": [
+                {"name": "done", "scope": "global", "trigger": "task.completed",
+                 "filter": {"task_type": "test"},
+                 "action": {"type": "notify", "message": "A test passed"}},
+                {"name": "shell", "scope": "global", "trigger": "task.completed",
+                 "action": {"type": "run_command", "command": "x"}}
+            ]});
+            let behaviors = json!({"schema_version": 1, "behaviors": [
+                {"name": "patient", "scope": "global",
+                 "retry": {"max_retries": 3, "backoff_ms": 1000, "retry_on": ["crashed"]},
+                 "idle": {"release_after_secs": 600},
+                 "permissions": {"git.force_push": "allow"}}
+            ]});
+            std::fs::write(data.join("hooks.json"), hooks.to_string()).unwrap();
+            std::fs::write(data.join("behaviors.json"), behaviors.to_string()).unwrap();
+            None
+        });
+
+        let hooks = serde_json::to_value(block_on(list_hooks(harness.state())).unwrap()).unwrap();
+        assert_eq!(
+            hooks["hooks"],
+            json!([{
+                "name": "done", "scope": {"kind": "global", "target": null}, "enabled": true,
+                "trigger": "task.completed", "order": 0,
+                "filter": [{"field": "task_type", "value": "test"}],
+                "action": {"kind": "notify", "text": "A test passed", "agent_id": null,
+                           "task_type": null, "priority": null},
+                "timeout_ms": 10000
+            }])
+        );
+        assert_eq!(hooks["invalid"][0]["name"], "shell");
+        assert_eq!(hooks["runs"], json!([]));
+
+        let project = block_on(create_project(
+            harness.state(),
+            NewProject {
+                name: "Demo".to_owned(),
+                root_path: harness.project_dir().display().to_string(),
+            },
+        ))
+        .unwrap();
+        let agent = harness
+            .api()
+            .create_agent(CreateAgentRequest {
+                display_name: "Coder".to_owned(),
+                project_id: ProjectId::from_string(project.project_id.clone()),
+                runtime_id: "claude-code".to_owned(),
+                config: BTreeMap::new(),
+                interaction: InteractionMode::Structured,
+            })
+            .unwrap();
+        let behaviors = serde_json::to_value(
+            block_on(list_behaviors(
+                harness.state(),
+                Some(agent.agent_id().as_str().to_owned()),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            behaviors["behaviors"][0]["settings"],
+            json!([
+                {"field": "retry.max_retries", "value": "3"},
+                {"field": "retry.backoff_ms", "value": "1000 ms"},
+                {"field": "retry.retry_on", "value": "crashed"},
+                {"field": "idle.release_after_secs", "value": "600 s"}
+            ])
+        );
+        assert_eq!(
+            behaviors["ignored_permissions"][0]["critical"],
+            json!(["git.force_push"])
+        );
+        let effective = &behaviors["effective"];
+        assert_eq!(effective["review_enforced"], false);
+        assert_eq!(
+            effective["settings"][0],
+            json!({"field": "retry.max_retries", "value": "3", "level": "global", "behavior": "patient"})
+        );
+        assert_eq!(
+            effective["settings"][2],
+            json!({"field": "retry.max_backoff_ms", "value": "60000 ms", "level": "default", "behavior": null})
+        );
+        assert!(crate::events::is_forwarded("hook.executed"));
+        assert!(crate::events::is_forwarded("hook.failed"));
     }
 
     /// A skill folder in the global skills directory of the Core's data directory.

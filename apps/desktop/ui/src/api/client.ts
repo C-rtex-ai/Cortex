@@ -1,11 +1,13 @@
 import type {
   AgentDto,
+  BehavioursDto,
   ConnectedClientDto,
   CoreStatusDto,
   CortexEventDto,
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
+  HooksDto,
   ObjectiveDto,
   OutputSliceDto,
   PendingAuthorizationDto,
@@ -86,6 +88,13 @@ export interface CortexClient {
    * or `skill.invalid_manifest`.
    */
   setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
+  /** The hooks read from `hooks.json` at boot, valid or not, and their latest runs (newest first). */
+  listHooks(): Promise<HooksDto>;
+  /**
+   * The behaviours read from `behaviors.json` at boot, the ignored permission requests and the conflicts. With
+   * `agentId` the answer also has what they decide for that Agent; rejects with `agent.not_found` for an unknown Agent.
+   */
+  listBehaviours(agentId: string | null): Promise<BehavioursDto>;
   /** The agent CLIs and the install job (ADR 0015). A CLI never checked is checked in the background: read again to see the result. */
   runtimeSetup(): Promise<RuntimeSetupDto>;
   /** Checks every CLI again in the background. */

@@ -6,7 +6,9 @@ import type { CoreStatusDto, ErrorDto } from "./api/types";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
+import { BehavioursProvider } from "./state/BehavioursProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
+import { HooksProvider } from "./state/HooksProvider";
 import { McpProvider } from "./state/McpProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
 import { RuntimeSetupProvider } from "./state/RuntimeSetupProvider";
@@ -71,9 +73,13 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
             <TasksProvider client={client}>
               <McpProvider client={client}>
                 <SkillsProvider client={client}>
-                  <RuntimeSetupProvider client={client}>
-                    <Shell core={gate.status} />
-                  </RuntimeSetupProvider>
+                  <HooksProvider client={client}>
+                    <BehavioursProvider client={client}>
+                      <RuntimeSetupProvider client={client}>
+                        <Shell core={gate.status} />
+                      </RuntimeSetupProvider>
+                    </BehavioursProvider>
+                  </HooksProvider>
                 </SkillsProvider>
               </McpProvider>
             </TasksProvider>

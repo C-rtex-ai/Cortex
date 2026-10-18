@@ -1,7 +1,10 @@
 import type { CortexClient } from "../api/client";
 import type {
+  AgentBehavioursDto,
   AgentDto,
   AgentSkillsDto,
+  BehavioursDto,
+  HooksDto,
   AgentState,
   ConnectedClientDto,
   CoreStatusDto,
@@ -361,6 +364,11 @@ export class FakeCore implements CortexClient {
   skillConflicts: SkillConflictDto[] = [];
   /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
   effectiveSkills = new Map<string, AgentSkillsDto>();
+  /** What the Core read from `hooks.json` at boot, with its latest runs (newest first). */
+  hooks: HooksDto = { hooks: [], invalid: [], runs: [] };
+  /** What the Core read from `behaviors.json`; `effectiveBehaviours` holds what it decides for each Agent, by id. */
+  behaviours: Omit<BehavioursDto, "effective"> = { behaviors: [], invalid: [], ignored_permissions: [], conflicts: [] };
+  effectiveBehaviours = new Map<string, AgentBehavioursDto>();
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
   setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
   output = new Map<string, OutputLineDto[]>();
@@ -684,6 +692,24 @@ export class FakeCore implements CortexClient {
     }
     this.mcpClients.splice(index, 1);
     this.emit("mcp.client_revoked", { client_id: clientId });
+  }
+
+  async listHooks(): Promise<HooksDto> {
+    this.record("listHooks");
+    return structuredClone(this.hooks);
+  }
+
+  /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */
+  async listBehaviours(agentId: string | null): Promise<BehavioursDto> {
+    this.record("listBehaviours", agentId);
+    if (agentId !== null) this.snapshot(agentId);
+    return structuredClone({
+      ...this.behaviours,
+      effective:
+        agentId === null
+          ? null
+          : (this.effectiveBehaviours.get(agentId) ?? { agent_id: agentId, review_enforced: false, settings: [] }),
+    });
   }
 
   /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */

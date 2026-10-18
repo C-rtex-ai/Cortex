@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::{Agent, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::behavior::BehaviorCatalog;
+use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
@@ -22,6 +24,8 @@ use cortex_domain::testing::{
     InMemoryProjectRepository, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
     SequentialIds,
 };
+
+use serde_json::Value;
 
 use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig};
 
@@ -93,7 +97,7 @@ impl LogPort for RecordingLog {
 }
 
 pub(crate) struct Fixture {
-    pub(crate) api: CortexApi,
+    pub(crate) api: Arc<CortexApi>,
     pub(crate) log: Arc<RecordingLog>,
     pub(crate) bus: Arc<RecordingEventBus>,
     pub(crate) projects: Arc<InMemoryProjectRepository>,
@@ -166,6 +170,23 @@ impl Fixture {
             Mcp::Off,
             Arc::default(),
             runtimes,
+            Policies::default(),
+        ))
+    }
+
+    /// Like `new`, with the fields of `hooks.json` and `behaviors.json` (each
+    /// `{"hooks": [...]}` / `{"behaviors": [...]}`) and `limit` process slots.
+    pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            limit,
+            Mcp::Off,
+            Arc::default(),
+            standard_runtimes(),
+            Policies {
+                hooks: HookCatalog::parse(hooks),
+                behaviors: BehaviorCatalog::parse(behaviors),
+            },
         ))
     }
 
@@ -175,6 +196,10 @@ impl Fixture {
             .api
             .advance_lifecycle(CorePhase::Ready, &startup)
             .unwrap();
+        // The first rounds of the dispatcher and of the idle monitor take an
+        // id: once they are over, the ids follow from what the test does.
+        fixture.api.dispatcher.wait_quiet();
+        fixture.api.idle_monitor.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
@@ -209,11 +234,14 @@ impl Fixture {
         mcp: Mcp,
         oauth: Arc<InMemoryOAuthStore>,
     ) -> Self {
-        let runtimes = FakeRuntimeRegistry::with([RUNTIME])
-            .with_terminal(TERMINAL_RUNTIME)
-            .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
-            .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME));
-        Self::build_over(directories, limit, mcp, oauth, runtimes)
+        Self::build_over(
+            directories,
+            limit,
+            mcp,
+            oauth,
+            standard_runtimes(),
+            Policies::default(),
+        )
     }
 
     fn build_over(
@@ -222,6 +250,7 @@ impl Fixture {
         mcp: Mcp,
         oauth: Arc<InMemoryOAuthStore>,
         runtimes: FakeRuntimeRegistry,
+        policies: Policies,
     ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
@@ -282,6 +311,8 @@ impl Fixture {
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
             commands: commands.clone(),
             setup_record: setup_record.clone(),
+            hooks: policies.hooks,
+            behaviors: policies.behaviors,
         });
         Self {
             api,
@@ -302,4 +333,18 @@ impl Fixture {
             setup_record,
         }
     }
+}
+
+/// The hooks and behaviors of a fixture; none unless it says otherwise.
+#[derive(Default)]
+struct Policies {
+    hooks: HookCatalog,
+    behaviors: BehaviorCatalog,
+}
+
+fn standard_runtimes() -> FakeRuntimeRegistry {
+    FakeRuntimeRegistry::with([RUNTIME])
+        .with_terminal(TERMINAL_RUNTIME)
+        .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
+        .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME))
 }

@@ -807,6 +807,71 @@ mod tests {
         assert_eq!(stored_ids.len(), WRITERS * PER_WRITER);
     }
 
+    /// What S8 stored (no `retry_on`, no `origin`) loads as S8 meant it:
+    /// every class retried, and a Task of the user (TODO S11).
+    #[test]
+    fn objectives_stored_before_hooks_and_behaviors_still_load() {
+        use cortex_domain::orchestrator::Orchestrator;
+        use cortex_domain::task::{ObjectiveDraft, RetryOn, RetryPolicy, TaskDraft};
+        use cortex_domain::testing::{FakeClock, RecordingEventBus};
+
+        let dir = data_dir();
+        let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        ));
+        let orchestrator = Orchestrator::new(
+            Arc::new(FileObjectiveRepository::new(storage.clone())),
+            Arc::new(RecordingEventBus::new()),
+            Arc::new(FakeClock::new(1_000)),
+            Arc::new(SequentialIds::new("id")),
+        );
+        orchestrator
+            .create(
+                ObjectiveDraft {
+                    project_id: ProjectId::from_string("project-1"),
+                    title: "Old".to_owned(),
+                    tasks: vec![TaskDraft {
+                        key: "a".to_owned(),
+                        title: "Task a".to_owned(),
+                        description: String::new(),
+                        task_type: Default::default(),
+                        priority: Default::default(),
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        retry_policy: RetryPolicy::default(),
+                    }],
+                    origin: None,
+                },
+                &cid(),
+            )
+            .unwrap();
+        let path = dir.path().join("objectives.json");
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut found = 0;
+        for objective in stored["objectives"].as_array_mut().unwrap() {
+            for task in objective["tasks"].as_array_mut().unwrap() {
+                let policy = task["retry_policy"].as_object_mut().unwrap();
+                assert!(policy.remove("retry_on").is_some());
+                assert!(
+                    task.get("origin").is_none(),
+                    "a user's Task stores no origin"
+                );
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        std::fs::write(&path, serde_json::to_string(&stored).unwrap()).unwrap();
+
+        let reloaded = FileObjectiveRepository::new(storage).list(&cid()).unwrap();
+
+        let task = &reloaded[0].tasks()[0];
+        assert_eq!(task.retry_policy().retry_on, RetryOn::default());
+        assert_eq!(task.origin(), None);
+    }
+
     #[test]
     fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository() {
         use cortex_domain::ids::{ExecutionId, ProcessId, SessionId};
@@ -847,6 +912,7 @@ line two"
                     project_id: ProjectId::from_string("project-1"),
                     title: "Persisted".to_owned(),
                     tasks: vec![draft("a", &[]), draft("b", &["a"])],
+                    origin: None,
                 },
                 &cid(),
             )

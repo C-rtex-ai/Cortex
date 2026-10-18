@@ -279,7 +279,7 @@ fn new_task_schema() -> Value {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": MAX_RETRIES,
-                "description": "New attempts after a retryable failure. Default 1.",
+                "description": "New attempts after a retryable failure. Default: the retry behavior of the project or of the assigned agent, else 1.",
             },
         }),
         &["key", "title"],

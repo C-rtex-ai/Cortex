@@ -75,6 +75,8 @@ fn main() -> ExitCode {
                 commands::revoke_mcp_client,
                 commands::list_skills,
                 commands::set_skill_enabled,
+                commands::list_hooks,
+                commands::list_behaviors,
                 commands::runtime_setup,
                 commands::check_runtime_setup,
                 commands::install_runtimes,

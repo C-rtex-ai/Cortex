@@ -18,6 +18,7 @@ use crate::process::OutputStream;
 use crate::resource::{ProcessReservation, ProcessSlots};
 use crate::runtime::{RuntimeSession, TurnOutcome, turn_in_progress};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
+use crate::time::Timestamp;
 
 const SOURCE: &str = "SessionRegistry";
 /// The most characters of a turn's result or failure message an event
@@ -162,6 +163,14 @@ struct Entry {
     /// while set, only that attempt starts turns, so every turn that ends
     /// belongs to it.
     execution: Option<ExecutionId>,
+    /// The last sign of use, on the Core's clock (TODO 11.5): the session
+    /// opened or became `ACTIVE`, an input or a turn started or ended, the
+    /// process printed, or the user typed into its terminal.
+    last_activity: Timestamp,
+    /// An idle release claimed the session: no input, turn or attempt starts
+    /// on it any more, so nothing that comes after the decision is lost when
+    /// it closes.
+    releasing: bool,
     /// Released when the entry is dropped.
     _reservation: ProcessReservation,
 }
@@ -251,6 +260,8 @@ impl SessionRegistry {
                 exit_while_opening: None,
                 turns_in_flight: 0,
                 execution: None,
+                last_activity: self.clock.now(),
+                releasing: false,
                 _reservation: reservation,
             },
         );
@@ -343,6 +354,7 @@ impl SessionRegistry {
             let payload = session_payload(agent_id, entry, runtime.as_ref(), None);
             entry.move_to(SessionState::Active);
             entry.opened = true;
+            entry.last_activity = self.clock.now();
             self.enqueue(event_types::SESSION_OPENED, correlation_id, payload);
         }
         self.flush();
@@ -530,6 +542,9 @@ impl SessionRegistry {
             .get_mut(agent_id)
             .filter(|entry| entry.state == SessionState::Active)
             .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
+        if entry.releasing {
+            return Err(being_released(agent_id, correlation_id));
+        }
         let runtime = entry
             .runtime
             .clone()
@@ -544,6 +559,7 @@ impl SessionRegistry {
             .with_remediation("Wait until its task ends, or cancel the task."));
         }
         entry.turns_in_flight += 1;
+        entry.last_activity = self.clock.now();
         Ok(TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -577,6 +593,7 @@ impl SessionRegistry {
                 entry.state == SessionState::Active
                     && entry.interaction == InteractionMode::Structured
                     && entry.execution.is_none()
+                    && !entry.releasing
             })
             .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
         let runtime = entry
@@ -651,7 +668,46 @@ impl SessionRegistry {
             entry.state == SessionState::Active
                 && entry.execution.is_none()
                 && entry.turns_in_flight == 0
+                && !entry.releasing
         })
+    }
+
+    /// Since when the Agent's session is idle (TODO 11.5): it is `ACTIVE`,
+    /// with no attempt bound, no turn in flight and no release claimed, and
+    /// this is the time of its last activity. `None` while it is in use, and
+    /// without such a session.
+    pub fn idle_since(&self, agent_id: &AgentId) -> Option<Timestamp> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        is_unused(entry).then_some(entry.last_activity)
+    }
+
+    /// Claims the idle release of the Agent's session if it has been idle
+    /// (see [`Self::idle_since`]) for at least `idle_for_ms` at `now`; whether
+    /// it did. From then on the session takes no input, turn or attempt and
+    /// shows no terminal, so an operation that arrives after the decision is
+    /// refused instead of lost. The Agent Manager calls it under its lock
+    /// (`request_stop_if`), which makes it atomic with the claim of a Task;
+    /// [`Self::cancel_idle_release`] undoes it if the stop is not stored.
+    pub fn claim_idle_release(&self, agent_id: &AgentId, idle_for_ms: u64, now: Timestamp) -> bool {
+        let mut registry = self.lock();
+        let Some(entry) = registry.sessions.get_mut(agent_id) else {
+            return false;
+        };
+        let idle_ms = now.as_unix_millis() - entry.last_activity.as_unix_millis();
+        if !is_unused(entry) || idle_ms < i64::try_from(idle_for_ms).unwrap_or(i64::MAX) {
+            return false;
+        }
+        entry.releasing = true;
+        true
+    }
+
+    /// Gives back a release [`Self::claim_idle_release`] claimed and the stop
+    /// did not take: the session is usable again.
+    pub fn cancel_idle_release(&self, agent_id: &AgentId) {
+        if let Some(entry) = self.lock().sessions.get_mut(agent_id) {
+            entry.releasing = false;
+        }
     }
 
     /// Keeps a line the session produced, unless the session is no longer
@@ -663,10 +719,12 @@ impl SessionRegistry {
         stream: OutputStream,
         text: &str,
     ) {
+        let now = self.clock.now();
         let mut registry = self.lock();
-        if current(&registry, agent_id, session_id).is_none() {
+        let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
             return;
-        }
+        };
+        entry.last_activity = now;
         if let Some(buffer) = registry.outputs.get_mut(agent_id) {
             buffer.push(stream, text);
         }
@@ -694,6 +752,7 @@ impl SessionRegistry {
                 return;
             }
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
+            entry.last_activity = self.clock.now();
             let mut payload = json!({
                 "session_id": entry.session_id.as_str(),
                 "agent_id": agent_id.as_str(),
@@ -742,7 +801,10 @@ impl SessionRegistry {
     pub fn active_terminal(&self, agent_id: &AgentId) -> Option<ActiveTerminal> {
         let registry = self.lock();
         let entry = registry.sessions.get(agent_id)?;
-        if entry.state != SessionState::Active || entry.interaction != InteractionMode::Terminal {
+        if entry.state != SessionState::Active
+            || entry.interaction != InteractionMode::Terminal
+            || entry.releasing
+        {
             return None;
         }
         Some(ActiveTerminal {
@@ -757,10 +819,12 @@ impl SessionRegistry {
     /// Keeps bytes the session's console produced, unless the session is no
     /// longer the Agent's current one: the bytes of an old session are dropped.
     pub fn record_terminal(&self, agent_id: &AgentId, session_id: &SessionId, bytes: &[u8]) {
+        let now = self.clock.now();
         let mut registry = self.lock();
-        if current(&registry, agent_id, session_id).is_none() {
+        let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
             return;
-        }
+        };
+        entry.last_activity = now;
         if let Some(stream) = registry
             .terminals
             .get_mut(agent_id)
@@ -768,6 +832,22 @@ impl SessionRegistry {
         {
             stream.buffer.push(bytes);
             self.terminal_changed.notify_all();
+        }
+    }
+
+    /// Counts typing into the session's terminal as activity, before it
+    /// reaches the process; whether it may go on. `false`, with nothing
+    /// recorded, when the session is not the Agent's current `ACTIVE` one or
+    /// an idle release already claimed it: the input must then be refused, so
+    /// a release never cuts what was just typed.
+    pub fn record_terminal_input(&self, agent_id: &AgentId, session_id: &SessionId) -> bool {
+        let now = self.clock.now();
+        match current_mut(&mut self.lock(), agent_id, session_id) {
+            Some(entry) if entry.state == SessionState::Active && !entry.releasing => {
+                entry.last_activity = now;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -912,6 +992,24 @@ fn no_active_session(agent_id: &AgentId, correlation_id: &CorrelationId) -> Cort
         correlation_id,
     )
     .with_remediation("Start the agent and wait until it is READY.")
+}
+
+/// `ACTIVE`, no attempt bound, no turn in flight and no release claimed.
+fn is_unused(entry: &Entry) -> bool {
+    entry.state == SessionState::Active
+        && entry.execution.is_none()
+        && entry.turns_in_flight == 0
+        && !entry.releasing
+}
+
+fn being_released(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!("Agent {agent_id} is being stopped after staying idle and takes no input"),
+        correlation_id,
+    )
+    .with_remediation("Start the agent again once it is STOPPED.")
 }
 
 /// The Agent's entry, if it is still the session `session_id`.
@@ -1844,5 +1942,147 @@ mod tests {
         registry.finish(&agent, &session_id, &cid());
         assert!(!registry.unbind_if_idle(&agent, &execution));
         assert!(registry.begin_turn(&agent, None, &cid()).is_err());
+    }
+
+    fn clocked_registry() -> (SessionRegistry, Arc<FakeClock>, Arc<ProcessSlots>) {
+        let clock = Arc::new(FakeClock::new(1_000));
+        let slots = ProcessSlots::new(2);
+        let registry = SessionRegistry::new(
+            Arc::new(RecordingEventBus::new()),
+            clock.clone(),
+            Arc::new(SequentialIds::new("session")),
+            slots.clone(),
+        );
+        (registry, clock, slots)
+    }
+
+    #[test]
+    fn every_sign_of_use_moves_the_last_activity_and_a_session_in_use_is_never_idle() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        clock.set(2_000);
+        let session = active_session(&registry, &agent);
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(2_000))
+        );
+
+        clock.set(3_000);
+        registry.record_output(&agent, &session, OutputStream::Stdout, "working");
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(3_000))
+        );
+
+        clock.set(4_000);
+        registry.begin_turn(&agent, None, &cid()).unwrap();
+        assert_eq!(registry.idle_since(&agent), None, "a turn in flight is use");
+        clock.set(5_000);
+        registry.record_turn(&agent, &session, &completed(), &cid());
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(5_000))
+        );
+
+        let execution = ExecutionId::from_string("exec-1");
+        registry.bind_execution(&agent, &execution, &cid()).unwrap();
+        assert_eq!(registry.idle_since(&agent), None, "a bound attempt is use");
+        registry.unbind(&agent, &execution);
+
+        clock.set(6_000);
+        registry.record_output(
+            &AgentId::from_string("agent-2"),
+            &session,
+            OutputStream::Stdout,
+            "x",
+        );
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(5_000)),
+            "another Agent's output is not this one's activity"
+        );
+        assert_eq!(registry.idle_since(&AgentId::from_string("nobody")), None);
+    }
+
+    #[test]
+    fn terminal_bytes_and_typed_input_are_activity() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+        clock.set(7_000);
+        registry.record_terminal(&agent, &session, b"prompt");
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(7_000))
+        );
+        clock.set(8_000);
+        assert!(registry.record_terminal_input(&agent, &session));
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(Timestamp::from_unix_millis(8_000))
+        );
+        clock.set(68_000);
+        assert!(registry.claim_idle_release(&agent, 60_000, clock.now()));
+        assert!(
+            !registry.record_terminal_input(&agent, &session),
+            "typing after the release was claimed is refused"
+        );
+    }
+
+    #[test]
+    fn a_release_is_claimed_only_after_the_idle_time_and_then_fences_every_new_use() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_session(&registry, &agent);
+        let idle_for: u64 = 60_000;
+
+        clock.set(61_000 - 1);
+        assert!(!registry.claim_idle_release(&agent, idle_for, clock.now()));
+        assert!(registry.is_idle(&agent), "nothing was claimed");
+
+        clock.set(61_000);
+        assert!(registry.claim_idle_release(&agent, idle_for, clock.now()));
+        assert!(
+            !registry.claim_idle_release(&agent, idle_for, clock.now()),
+            "claimed once"
+        );
+        assert_eq!(registry.idle_since(&agent), None);
+        assert!(
+            !registry.is_idle(&agent),
+            "the dispatcher sees no free Agent"
+        );
+        let input = registry.begin_turn(&agent, None, &cid()).err().unwrap();
+        assert_eq!(input.code(), "agent.state_conflict");
+        assert!(input.message().contains("idle"));
+        assert!(
+            registry
+                .bind_execution(&agent, &ExecutionId::from_string("exec-1"), &cid())
+                .is_err()
+        );
+
+        registry.cancel_idle_release(&agent);
+        assert!(
+            registry.is_idle(&agent),
+            "a cancelled claim gives the session back"
+        );
+        registry.begin_turn(&agent, None, &cid()).unwrap();
+        assert!(
+            !registry.claim_idle_release(&agent, idle_for, clock.now()),
+            "a session with a turn in flight is never claimed"
+        );
+        registry.record_turn(&agent, &session, &completed(), &cid());
+    }
+
+    #[test]
+    fn a_claimed_terminal_session_shows_no_terminal() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        active_terminal_session(&registry, &agent);
+        clock.advance(60_000);
+        assert!(registry.active_terminal(&agent).is_some());
+
+        assert!(registry.claim_idle_release(&agent, 60_000, clock.now()));
+
+        assert!(registry.active_terminal(&agent).is_none());
     }
 }

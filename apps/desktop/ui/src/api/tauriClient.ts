@@ -50,6 +50,8 @@ export const tauriClient: CortexClient = {
   listSkills: (agentId) => call("list_skills", { agentId }),
   setSkillEnabled: (skillId, enabled, fingerprint) =>
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
+  listHooks: () => call("list_hooks"),
+  listBehaviours: (agentId) => call("list_behaviors", { agentId }),
   runtimeSetup: () => call("runtime_setup"),
   checkRuntimeSetup: () => call("check_runtime_setup"),
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),

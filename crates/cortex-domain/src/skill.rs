@@ -767,7 +767,7 @@ fn index_line(skill: &SkillRef) -> String {
 }
 
 /// `[a-z0-9][a-z0-9_-]*`, at most [`MAX_NAME_CHARS`].
-fn is_slug(raw: &str) -> bool {
+pub(crate) fn is_slug(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let is_slug_char = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     (1..=MAX_NAME_CHARS).contains(&bytes.len())

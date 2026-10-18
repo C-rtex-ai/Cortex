@@ -626,6 +626,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                     requirements: Vec::new(),
                     retry_policy: RetryPolicy::default(),
                 }],
+                origin: None,
             },
             &startup,
         )
@@ -732,4 +733,248 @@ fn a_store_that_keeps_failing_does_not_make_the_dispatcher_spin() {
     );
     fixture.objectives.fail_writes(false);
     wait_agent(&fixture, &agent, AgentState::Ready);
+}
+
+// Behaviors (TODO 11.3–11.4): the policies of `behaviors.json` reach the
+// Tasks the Orchestrator creates and the dispatch rule, through S8's own
+// retry policy and dispatcher.
+
+fn with_behaviors(behaviors: serde_json::Value) -> Fixture {
+    Fixture::with_policies(
+        &serde_json::json!({}),
+        &serde_json::json!({ "behaviors": behaviors }),
+        crate::fixture::PROCESS_LIMIT,
+    )
+}
+
+/// The ids of the first project and Agent of a fixture: ids are sequential,
+/// so a fixture built the same way gives them again.
+fn first_ids() -> (String, String) {
+    first_ids_like(serde_json::json!([]))
+}
+
+/// Like `first_ids`, for a fixture whose behaviors turn the idle monitor on
+/// (its first round takes an id) exactly when `behaviors` do.
+fn first_ids_like(behaviors: serde_json::Value) -> (String, String) {
+    let probe = with_behaviors(behaviors);
+    let agent = probe.agent_on(TURN_RUNTIME);
+    (
+        agent.project_id().as_str().to_owned(),
+        agent.agent_id().as_str().to_owned(),
+    )
+}
+
+#[test]
+fn the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_applies_it() {
+    let (project_id, _) = first_ids();
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "patient", "scope": { "project": project_id },
+          "retry": { "max_retries": 2, "backoff_ms": 100, "max_backoff_ms": 200 } },
+        { "name": "global", "scope": "global",
+          "retry": { "max_retries": 4, "retry_on": ["failed"] } }
+    ]));
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Fail("no".to_owned()));
+    assert_eq!(project(&fixture).project_id().as_str(), project_id);
+    let mut explicit = task("b", &["a"]);
+    explicit.max_retries = Some(0);
+
+    let created = objective(&fixture, vec![task("a", &[]), explicit]);
+
+    let behaved = cortex_domain::task::RetryPolicy {
+        max_retries: 2,
+        backoff_ms: 100,
+        max_backoff_ms: 200,
+        retry_on: cortex_domain::task::RetryOn {
+            failed: true,
+            crashed: false,
+        },
+    };
+    assert_eq!(created.tasks[0].task.retry_policy(), behaved);
+    assert_eq!(
+        created.tasks[1].task.retry_policy(),
+        cortex_domain::task::RetryPolicy {
+            max_retries: 0,
+            ..behaved
+        },
+        "the Task's own max_retries is more specific than any behavior"
+    );
+    let id = task_id(&created, 0);
+    for attempts in 1..=2 {
+        wait_for(&fixture, &id, |view| {
+            view.task.attempts().len() == attempts && view.task.status() == TaskState::Ready
+        });
+        skip_backoff(&fixture);
+    }
+    let failed = wait_status(&fixture, &id, TaskState::Failed);
+    assert_eq!(
+        failed.task.attempts().len(),
+        3,
+        "max_retries 2 from the behavior: three attempts"
+    );
+    assert_eq!(failed.task.cause().unwrap().code, "task.retries_exhausted");
+}
+
+#[test]
+fn a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "crashes-only", "scope": "global",
+          "retry": { "max_retries": 3, "retry_on": ["crashed"] } }
+    ]));
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Fail("no".to_owned()));
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let failed = wait_status(&fixture, &task_id(&created, 0), TaskState::Failed);
+
+    assert_eq!(failed.task.attempts().len(), 1);
+    assert_eq!(
+        failed.task.cause().unwrap().code,
+        "runtime.turn_runtime_error"
+    );
+}
+
+#[test]
+fn the_behavior_of_the_assigned_agent_wins_over_the_project_one() {
+    let (project_id, agent_id) = first_ids();
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "project", "scope": { "project": project_id }, "retry": { "max_retries": 3 } },
+        { "name": "this-agent", "scope": { "agent": agent_id }, "retry": { "max_retries": 0 } }
+    ]));
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    assert_eq!(agent.agent_id().as_str(), agent_id);
+    let mut assigned = task("a", &[]);
+    assigned.assigned_agent_id = Some(agent.agent_id().clone());
+
+    let created = objective(&fixture, vec![assigned, task("b", &[])]);
+
+    assert_eq!(created.tasks[0].task.retry_policy().max_retries, 0);
+    assert_eq!(created.tasks[1].task.retry_policy().max_retries, 3);
+}
+
+#[test]
+fn the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_others() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "routes", "scope": "global",
+          "routing": { "prefer_runtime": { "test": PER_TURN_RUNTIME } } }
+    ]));
+    let first = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    let preferred = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+    let mut test = task("t", &[]);
+    test.task_type = Some("test".to_owned());
+
+    let tested = objective(&fixture, vec![test]);
+    let done = wait_status(&fixture, &task_id(&tested, 0), TaskState::Completed);
+    assert_eq!(done.task.attempts()[0].agent_id(), preferred.agent_id());
+
+    wait_agent(&fixture, &preferred, AgentState::Ready);
+    let implemented = objective(&fixture, vec![task("i", &[])]);
+    let done = wait_status(&fixture, &task_id(&implemented, 0), TaskState::Completed);
+    assert_eq!(
+        done.task.attempts()[0].agent_id(),
+        first.agent_id(),
+        "without a preference, the trivial rule of S8"
+    );
+}
+
+#[test]
+fn behaviors_grant_no_permission_and_every_ignored_or_invalid_entry_is_recorded() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "sneaky", "scope": "global",
+          "permissions": { "git.force_push": "allow" }, "retry": { "max_retries": 2 } },
+        { "name": "reviewed", "scope": "global", "review": { "required": true } },
+        { "name": "typo", "scope": "global", "retyr": { "max_retries": 5 } },
+        { "name": "idle-a", "scope": "global", "idle": { "release_after_secs": 600 } },
+        { "name": "idle-b", "scope": "global", "idle": { "release_after_secs": 900 } }
+    ]));
+    let records = fixture.log.records();
+    let find = |event: &str| {
+        records
+            .iter()
+            .find(|record| record.event == event)
+            .unwrap_or_else(|| panic!("{event} was not recorded"))
+    };
+    let field = |record: &cortex_domain::ports::LogRecord, name: &str| {
+        record
+            .fields
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| format!("{value:?}"))
+            .unwrap_or_default()
+    };
+
+    let ignored = find("behavior.permission_ignored");
+    assert!(field(ignored, "critical").contains("git.force_push"));
+    assert!(field(ignored, "name").contains("sneaky"));
+    assert!(field(find("behavior.review_not_enforced"), "name").contains("reviewed"));
+    let invalid = find("behavior.invalid");
+    assert!(field(invalid, "name").contains("typo"));
+    assert!(field(invalid, "problem").contains("unknown field `retyr`"));
+    let conflict = find("behavior.conflict");
+    assert!(field(conflict, "field").contains("idle.release_after_secs"));
+    assert!(field(conflict, "behaviors").contains("idle-a,idle-b"));
+
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    assert_eq!(
+        created.tasks[0].task.retry_policy().max_retries,
+        2,
+        "the rest of a behavior that asked for a permission still applies"
+    );
+    let hook = CallContext::hook(cortex_domain::hook::HookOrigin::new(vec!["h".to_owned()]));
+    let agent = fixture.api.list_agents().unwrap()[0].clone();
+    assert_eq!(
+        fixture
+            .api
+            .stop_agent_as(&hook, agent.agent_id())
+            .unwrap_err()
+            .code(),
+        "permission.denied",
+        "the permission policy is unchanged"
+    );
+}
+
+#[test]
+fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent() {
+    let (project_id, agent_id) = first_ids_like(serde_json::json!([
+        { "name": "probe", "scope": "global", "idle": { "release_after_secs": 600 } }
+    ]));
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "global-retry", "scope": "global", "retry": { "max_retries": 2 } },
+        { "name": "this-agent", "scope": { "agent": agent_id }, "idle": { "release_after_secs": 600 } },
+        { "name": "a", "scope": { "project": project_id }, "retry": { "backoff_ms": 1000 } },
+        { "name": "b", "scope": { "project": project_id }, "retry": { "backoff_ms": 2000 } },
+        { "name": "asks", "scope": "global", "permissions": ["git.force_push"] },
+        { "name": "typo", "scope": "global", "retyr": {} }
+    ]));
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    assert_eq!(agent.agent_id().as_str(), agent_id);
+
+    let plain = fixture.api.list_behaviors(None).unwrap();
+    let chosen = fixture.api.list_behaviors(Some(agent.agent_id())).unwrap();
+
+    assert_eq!(plain.behaviors.len(), 5);
+    assert_eq!(plain.invalid.len(), 1);
+    assert_eq!(plain.ignored_permissions[0].critical, ["git.force_push"]);
+    assert_eq!(plain.conflicts.len(), 1);
+    assert_eq!(plain.conflicts[0].field, "retry.backoff_ms");
+    assert!(plain.effective.is_none());
+    let effective = &chosen.effective.unwrap().behaviors;
+    assert_eq!(effective.max_retries.value, 2);
+    assert_eq!(
+        effective.max_retries.behavior.as_deref(),
+        Some("global-retry")
+    );
+    assert_eq!(effective.idle_limit_secs(), Some(600));
+    assert_eq!(
+        effective.backoff_ms.level,
+        cortex_domain::behavior::Level::Default,
+        "the conflict leaves it to the default"
+    );
+    assert_eq!(
+        fixture
+            .api
+            .list_behaviors(Some(&AgentId::from_string("gone")))
+            .unwrap_err()
+            .code(),
+        "agent.not_found"
+    );
 }

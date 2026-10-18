@@ -14,6 +14,11 @@ use cortex_application::{
     SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
     TerminalSlice, Waiting,
 };
+use cortex_application::{
+    AgentBehaviors, BehaviorConflict, BehaviorDefinition, BehaviorsView, EffectiveBehaviors,
+    HookAction, HookDefinition, HookOutcome, HookRun, HooksView, IdleRelease, IgnoredPermissions,
+    InvalidEntry, PolicyScope, RetryOn, Sourced, TaskType,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -863,6 +868,443 @@ impl From<&SkillsView> for SkillsDto {
             invalid: view.invalid.iter().map(InvalidSkillDto::from).collect(),
             conflicts: view.conflicts.iter().map(SkillConflictDto::from).collect(),
             effective: view.effective.as_ref().map(AgentSkillsDto::from),
+        }
+    }
+}
+
+/// Where a hook or a behavior applies: `kind` is `global`, `project` or
+/// `agent`, and `target` names the project or Agent (absent for `global`).
+#[derive(Debug, Serialize)]
+pub struct PolicyScopeDto {
+    pub kind: &'static str,
+    pub target: Option<String>,
+}
+
+impl From<&PolicyScope> for PolicyScopeDto {
+    fn from(scope: &PolicyScope) -> Self {
+        let (kind, target) = match scope {
+            PolicyScope::Global => ("global", None),
+            PolicyScope::Project(project_id) => ("project", Some(project_id.as_str().to_owned())),
+            PolicyScope::Agent(agent_id) => ("agent", Some(agent_id.as_str().to_owned())),
+        };
+        Self { kind, target }
+    }
+}
+
+/// One field of a file and its value, as the screens show it: `field` is the
+/// path in the file (`retry.max_retries`), `value` already reads well
+/// (`1000 ms`, `failed, crashed`).
+#[derive(Debug, Serialize)]
+pub struct SettingDto {
+    pub field: String,
+    pub value: String,
+}
+
+fn setting(field: impl Into<String>, value: impl Into<String>) -> SettingDto {
+    SettingDto {
+        field: field.into(),
+        value: value.into(),
+    }
+}
+
+/// An entry of `hooks.json` or `behaviors.json` that is not valid; `index`
+/// is absent for a problem of the whole file.
+#[derive(Debug, Serialize)]
+pub struct InvalidEntryDto {
+    pub index: Option<usize>,
+    pub name: Option<String>,
+    pub problem: String,
+}
+
+impl From<&InvalidEntry> for InvalidEntryDto {
+    fn from(entry: &InvalidEntry) -> Self {
+        Self {
+            index: entry.index,
+            name: entry.name.clone(),
+            problem: entry.problem.clone(),
+        }
+    }
+}
+
+/// What a hook does: `kind` is `notify`, `send_message` or `create_task`;
+/// `text` is the message, the input or the Task's title; `agent_id` the Agent
+/// written to or assigned.
+#[derive(Debug, Serialize)]
+pub struct HookActionDto {
+    pub kind: &'static str,
+    pub text: String,
+    pub agent_id: Option<String>,
+    pub task_type: Option<&'static str>,
+    pub priority: Option<&'static str>,
+}
+
+impl From<&HookAction> for HookActionDto {
+    fn from(action: &HookAction) -> Self {
+        let kind = action.kind();
+        match action {
+            HookAction::Notify { message } => Self {
+                kind,
+                text: message.clone(),
+                agent_id: None,
+                task_type: None,
+                priority: None,
+            },
+            HookAction::SendMessage { agent_id, text } => Self {
+                kind,
+                text: text.clone(),
+                agent_id: Some(agent_id.as_str().to_owned()),
+                task_type: None,
+                priority: None,
+            },
+            HookAction::CreateTask {
+                title,
+                task_type,
+                priority,
+                agent_id,
+                ..
+            } => Self {
+                kind,
+                text: title.clone(),
+                agent_id: agent_id.as_ref().map(|id| id.as_str().to_owned()),
+                task_type: Some(task_type.as_str()),
+                priority: Some(priority.as_str()),
+            },
+        }
+    }
+}
+
+/// A valid hook of `hooks.json`; `filter` holds only the conditions it sets.
+#[derive(Debug, Serialize)]
+pub struct HookDto {
+    pub name: String,
+    pub scope: PolicyScopeDto,
+    pub enabled: bool,
+    pub trigger: &'static str,
+    pub order: i32,
+    pub filter: Vec<SettingDto>,
+    pub action: HookActionDto,
+    pub timeout_ms: u64,
+}
+
+impl From<&HookDefinition> for HookDto {
+    fn from(hook: &HookDefinition) -> Self {
+        let filter = hook.filter();
+        let mut conditions = Vec::new();
+        if let Some(agent_id) = &filter.agent_id {
+            conditions.push(setting("agent_id", agent_id.as_str()));
+        }
+        if let Some(runtime_id) = &filter.runtime_id {
+            conditions.push(setting("runtime_id", runtime_id.as_str()));
+        }
+        if let Some(task_type) = filter.task_type {
+            conditions.push(setting("task_type", task_type.as_str()));
+        }
+        if let Some(code) = &filter.failure_code {
+            conditions.push(setting("failure_code", code.as_str()));
+        }
+        Self {
+            name: hook.name().to_owned(),
+            scope: PolicyScopeDto::from(hook.scope()),
+            enabled: hook.enabled(),
+            trigger: hook.trigger(),
+            order: hook.order(),
+            filter: conditions,
+            action: HookActionDto::from(hook.action()),
+            timeout_ms: hook.timeout_ms(),
+        }
+    }
+}
+
+/// One run of a hook; `outcome` is `executed` or `failed`.
+#[derive(Debug, Serialize)]
+pub struct HookRunDto {
+    pub at: String,
+    pub hook: Option<String>,
+    pub trigger: String,
+    pub outcome: &'static str,
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub duration_ms: u64,
+    pub origin: Vec<String>,
+    pub effect: Option<String>,
+}
+
+impl From<&HookRun> for HookRunDto {
+    fn from(run: &HookRun) -> Self {
+        Self {
+            at: run.at.to_rfc3339(),
+            hook: run.hook.clone(),
+            trigger: run.trigger.clone(),
+            outcome: match run.outcome {
+                HookOutcome::Executed => "executed",
+                HookOutcome::Failed => "failed",
+            },
+            code: run.code.clone(),
+            message: run.message.clone(),
+            duration_ms: run.duration_ms,
+            origin: run.origin.clone(),
+            effect: run.effect.clone(),
+        }
+    }
+}
+
+/// What `list_hooks` answers: `runs` newest first.
+#[derive(Debug, Serialize)]
+pub struct HooksDto {
+    pub hooks: Vec<HookDto>,
+    pub invalid: Vec<InvalidEntryDto>,
+    pub runs: Vec<HookRunDto>,
+}
+
+impl From<&HooksView> for HooksDto {
+    fn from(view: &HooksView) -> Self {
+        Self {
+            hooks: view.hooks.iter().map(HookDto::from).collect(),
+            invalid: view.invalid.iter().map(InvalidEntryDto::from).collect(),
+            runs: view.runs.iter().map(HookRunDto::from).collect(),
+        }
+    }
+}
+
+fn retry_on_text(retry_on: RetryOn) -> String {
+    let classes: Vec<&str> = [("failed", retry_on.failed), ("crashed", retry_on.crashed)]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect();
+    classes.join(", ")
+}
+
+fn idle_text(idle: IdleRelease) -> String {
+    match idle {
+        IdleRelease::Never => "never".to_owned(),
+        IdleRelease::AfterSecs(secs) => format!("{secs} s"),
+    }
+}
+
+fn task_types_text(types: &[TaskType]) -> String {
+    types
+        .iter()
+        .map(|task_type| task_type.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// A valid behavior of `behaviors.json`; `settings` holds only the fields it
+/// sets, in the order of the file format.
+#[derive(Debug, Serialize)]
+pub struct BehaviorDto {
+    pub name: String,
+    pub scope: PolicyScopeDto,
+    pub enabled: bool,
+    pub settings: Vec<SettingDto>,
+}
+
+impl From<&BehaviorDefinition> for BehaviorDto {
+    fn from(behavior: &BehaviorDefinition) -> Self {
+        let retry = behavior.retry();
+        let review = behavior.review();
+        let mut settings = Vec::new();
+        if let Some(max) = retry.max_retries {
+            settings.push(setting("retry.max_retries", max.to_string()));
+        }
+        if let Some(ms) = retry.backoff_ms {
+            settings.push(setting("retry.backoff_ms", format!("{ms} ms")));
+        }
+        if let Some(ms) = retry.max_backoff_ms {
+            settings.push(setting("retry.max_backoff_ms", format!("{ms} ms")));
+        }
+        if let Some(retry_on) = retry.retry_on {
+            settings.push(setting("retry.retry_on", retry_on_text(retry_on)));
+        }
+        if let Some(required) = review.required {
+            settings.push(setting("review.required", yes_no(required)));
+        }
+        if let Some(types) = &review.task_types {
+            settings.push(setting("review.task_types", task_types_text(types)));
+        }
+        if let Some(reviewers) = review.reviewers {
+            settings.push(setting("review.reviewers", reviewers.to_string()));
+        }
+        if let Some(idle) = behavior.idle() {
+            settings.push(setting("idle.release_after_secs", idle_text(idle)));
+        }
+        for (task_type, runtime_id) in behavior.routing() {
+            settings.push(setting(
+                format!("routing.prefer_runtime.{}", task_type.as_str()),
+                runtime_id.as_str(),
+            ));
+        }
+        Self {
+            name: behavior.name().to_owned(),
+            scope: PolicyScopeDto::from(behavior.scope()),
+            enabled: behavior.enabled(),
+            settings,
+        }
+    }
+}
+
+/// A behavior's request for permissions: never applied, only recorded.
+#[derive(Debug, Serialize)]
+pub struct IgnoredPermissionsDto {
+    pub index: usize,
+    pub name: Option<String>,
+    pub requested: Vec<String>,
+    pub critical: Vec<String>,
+}
+
+impl From<&IgnoredPermissions> for IgnoredPermissionsDto {
+    fn from(ignored: &IgnoredPermissions) -> Self {
+        Self {
+            index: ignored.index,
+            name: ignored.behavior.clone(),
+            requested: ignored.requested.clone(),
+            critical: ignored.critical.clone(),
+        }
+    }
+}
+
+/// Behaviors of one scope that set different values for `field`: neither
+/// applies, the level below decides.
+#[derive(Debug, Serialize)]
+pub struct BehaviorConflictDto {
+    pub field: String,
+    pub level: &'static str,
+    pub behaviors: Vec<String>,
+}
+
+impl From<&BehaviorConflict> for BehaviorConflictDto {
+    fn from(conflict: &BehaviorConflict) -> Self {
+        Self {
+            field: conflict.field.clone(),
+            level: conflict.level.as_str(),
+            behaviors: conflict.behaviors.clone(),
+        }
+    }
+}
+
+/// One effective value and where it comes from: `level` is `default`,
+/// `global`, `project` or `agent`; `behavior` names the behavior that set it.
+#[derive(Debug, Serialize)]
+pub struct EffectiveSettingDto {
+    pub field: String,
+    pub value: String,
+    pub level: &'static str,
+    pub behavior: Option<String>,
+}
+
+fn effective<T>(
+    field: impl Into<String>,
+    sourced: &Sourced<T>,
+    value: String,
+) -> EffectiveSettingDto {
+    EffectiveSettingDto {
+        field: field.into(),
+        value,
+        level: sourced.level.as_str(),
+        behavior: sourced.behavior.clone(),
+    }
+}
+
+/// What the behaviors decide for one Agent. `review_enforced` is false until
+/// the Task can be `REVIEWING` (S19): a required review is only declared.
+#[derive(Debug, Serialize)]
+pub struct AgentBehaviorsDto {
+    pub agent_id: String,
+    pub review_enforced: bool,
+    pub settings: Vec<EffectiveSettingDto>,
+}
+
+impl From<&AgentBehaviors> for AgentBehaviorsDto {
+    fn from(agent: &AgentBehaviors) -> Self {
+        let decided = &agent.behaviors;
+        let mut settings = vec![
+            effective(
+                "retry.max_retries",
+                &decided.max_retries,
+                decided.max_retries.value.to_string(),
+            ),
+            effective(
+                "retry.backoff_ms",
+                &decided.backoff_ms,
+                format!("{} ms", decided.backoff_ms.value),
+            ),
+            effective(
+                "retry.max_backoff_ms",
+                &decided.max_backoff_ms,
+                format!("{} ms", decided.max_backoff_ms.value),
+            ),
+            effective(
+                "retry.retry_on",
+                &decided.retry_on,
+                retry_on_text(decided.retry_on.value),
+            ),
+            effective(
+                "review.required",
+                &decided.review_required,
+                yes_no(decided.review_required.value).to_owned(),
+            ),
+            effective(
+                "review.task_types",
+                &decided.review_task_types,
+                task_types_text(&decided.review_task_types.value),
+            ),
+            effective(
+                "review.reviewers",
+                &decided.reviewers,
+                decided.reviewers.value.to_string(),
+            ),
+            effective(
+                "idle.release_after_secs",
+                &decided.idle_release,
+                idle_text(decided.idle_release.value),
+            ),
+        ];
+        for (task_type, runtime) in &decided.routing {
+            settings.push(effective(
+                format!("routing.prefer_runtime.{}", task_type.as_str()),
+                runtime,
+                runtime.value.as_str().to_owned(),
+            ));
+        }
+        Self {
+            agent_id: agent.agent_id.as_str().to_owned(),
+            review_enforced: EffectiveBehaviors::REVIEW_ENFORCED,
+            settings,
+        }
+    }
+}
+
+/// What `list_behaviors` answers; `effective` is set exactly when an Agent
+/// was named.
+#[derive(Debug, Serialize)]
+pub struct BehaviorsDto {
+    pub behaviors: Vec<BehaviorDto>,
+    pub invalid: Vec<InvalidEntryDto>,
+    pub ignored_permissions: Vec<IgnoredPermissionsDto>,
+    pub conflicts: Vec<BehaviorConflictDto>,
+    pub effective: Option<AgentBehaviorsDto>,
+}
+
+impl From<&BehaviorsView> for BehaviorsDto {
+    fn from(view: &BehaviorsView) -> Self {
+        Self {
+            behaviors: view.behaviors.iter().map(BehaviorDto::from).collect(),
+            invalid: view.invalid.iter().map(InvalidEntryDto::from).collect(),
+            ignored_permissions: view
+                .ignored_permissions
+                .iter()
+                .map(IgnoredPermissionsDto::from)
+                .collect(),
+            conflicts: view
+                .conflicts
+                .iter()
+                .map(BehaviorConflictDto::from)
+                .collect(),
+            effective: view.effective.as_ref().map(AgentBehaviorsDto::from),
         }
     }
 }

@@ -17,6 +17,8 @@ pub const EVENT_NAME: &str = "cortex://event";
 /// events say when the Processes view and an Agent's pid are stale. The MCP
 /// events say when the authorization requests or the connected clients are
 /// (ADR 0010). The task events say when the Objectives are stale (ADR 0011).
+/// The hook events say when the latest runs of the Hooks screen are (ADR
+/// 0016).
 pub fn is_forwarded(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -36,6 +38,8 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "mcp.authorization_requested"
             | "mcp.authorization_decided"
             | "mcp.client_revoked"
+            | "hook.executed"
+            | "hook.failed"
     )
 }
 

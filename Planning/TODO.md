@@ -692,7 +692,7 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 - **Revisão.** Um revisor independente: sem achado alto; 3 médios e 8 baixos corrigidos (aprovação cobrindo todos os arquivos e recusa de links nas raízes, habilitar com o fingerprint mostrado, desabilitar skill `changed` sem aprovar, orçamento do índice, limite de pastas, pasta-link reportada, separadores de linha na descrição, mescla do `OPENCODE_CONFIG_CONTENT` herdado, chave React dos conflitos, aviso de que sessões em andamento mantêm o conjunto, doc comment fora do lugar).
 - **Limitações.** O runtime lê o conteúdo depois da conferência do início da sessão (uma edição nesse intervalo chega até o próximo início; no Codex, a cada turno da sessão). Pastas de skill sem subpastas por enquanto.
 
-## [ ] Sessão 11 — Hooks e behaviors
+## [x] Sessão 11 — Hooks e behaviors
 
 **Plan:** §42, §43 · **Depende de:** S5 (Event Bus), S8, S10 · **Paralela com:** S9, S12, S13
 
@@ -703,24 +703,34 @@ Mesmo Process/Session e mesmo adapter também mantêm o protocolo estruturado da
 **Componentes afetados:** Hooks Engine (assinante do Event Bus), Behaviors (configuração), Orchestrator/Agent Manager (leitura de behaviors).
 
 **Tarefas**
-- [ ] 11.1 Hook: `name`, `scope`, `enabled`, `trigger` (evento do catálogo: `agent.created`, `agent.ready`, `agent.failed`, `agent.crashed`, `task.started`, `task.completed`, `task.failed`), `filter`, `order`, `action` **tipada** (notificar, enviar mensagem, criar Task) e `timeout`.
+- [x] 11.1 Hook: `name`, `scope`, `enabled`, `trigger` (evento do catálogo: `agent.created`, `agent.ready`, `agent.failed`, `agent.crashed`, `task.started`, `task.completed`, `task.failed`), `filter`, `order`, `action` **tipada** (notificar, enviar mensagem, criar Task) e `timeout`.
   - Teste: hooks do mesmo trigger executam na ordem; filtro por payload.
-- [ ] 11.2 Execução previsível com **guarda de recursão** (profundidade e origem do hook no evento), registro de duração/resultado (`hook.executed/failed`); falha de hook nunca derruba o publisher.
+- [x] 11.2 Execução previsível com **guarda de recursão** (profundidade e origem do hook no evento), registro de duração/resultado (`hook.executed/failed`); falha de hook nunca derruba o publisher.
   - Teste: hook que dispara o próprio trigger não entra em laço.
-- [ ] 11.3 Behaviors como **política configurável tipada** (nunca código arbitrário): retry (`max_retries`, backoff, classes), review exigido, ociosidade (tempo para liberar o Process de um Agent `READY` ocioso), roteamento padrão; ativação por projeto/Agent; precedência determinística entre regras conflitantes.
+- [x] 11.3 Behaviors como **política configurável tipada** (nunca código arbitrário): retry (`max_retries`, backoff, classes), review exigido, ociosidade (tempo para liberar o Process de um Agent `READY` ocioso), roteamento padrão; ativação por projeto/Agent; precedência determinística entre regras conflitantes.
   - Teste: regra mais específica vence de forma determinística; behavior de retry altera a `retry_policy` efetiva da S8.
-- [ ] 11.4 Behaviors e hooks **não contornam permissões críticas** nem concedem privilégio.
+- [x] 11.4 Behaviors e hooks **não contornam permissões críticas** nem concedem privilégio.
   - Teste: behavior tentando liberar `git.force_push` é ignorado e registrado.
-- [ ] 11.5 Liberação por ociosidade: Agent `READY` ocioso além do limite tem Process/Session encerrados (Agent segue existindo, `STOPPED`), liberando o slot da S5.
+- [x] 11.5 Liberação por ociosidade: Agent `READY` ocioso além do limite tem Process/Session encerrados (Agent segue existindo, `STOPPED`), liberando o slot da S5.
   - Teste: slot volta ao pool; novo start funciona.
 
 **Validação:** configurar um hook de notificação em `task.completed` e um behavior de ociosidade; observar execução, duração registrada e liberação de slot.
 
 **Critérios de conclusão**
-- [ ] Sem recursão; execução previsível e auditável; falha isolada.
-- [ ] Behaviors são dados tipados, não código; não contornam permissões.
+- [x] Sem recursão; execução previsível e auditável; falha isolada.
+- [x] Behaviors são dados tipados, não código; não contornam permissões.
 
 **Fora do escopo:** hooks executando comandos arbitrários sem política, behaviors de isolamento/loop/autonomia (S21–S23), UI avançada de edição.
+
+**Registro de implementação (ADR 0016; decisões confirmadas com o usuário, 2026-10-17):**
+
+- **Decisões.** `hooks.json` e `behaviors.json` no data dir, lidos no boot, cada entrada validada sozinha (inválida = registrada e ignorada, nunca impede o boot); review tipado e resolvido, mas **não aplicado** até a S19 (`REVIEWING`); a cadeia de hooks é persistida na Task (`origin`, aditivo) e vai como `hook_origin` nos eventos `task.*`; as ações rodam como o chamador `hook` do `PermissionCheck` existente (lê, `send_to_agent`, `create_objective`; nunca controle nem `create_agent`), com texto estático.
+- **Core.** Domínio: `hook.rs` (definição, gatilhos do TODO, filtro tipado, ordem `(order, name)`, guarda de recursão: hook já na cadeia → `hook.recursion_blocked`, cadeia de 3 → `hook.depth_exceeded`) e `behavior.rs` (retry com `retry_on`, review, idle, routing; precedência campo a campo padrão < global < projeto < agent; conflito no mesmo nível = nenhum vale, registrado; `permissions` só registrado). Application: Hooks Engine (assinante só enfileira, fila de 64 só com o Core `READY`; um worker; notify no lugar; mensagem e Task em thread própria com timeout, ação vencida registrada com desfecho desconhecido e limite de 4 abandonadas; `hook.executed`/`hook.failed`) e monitor de ociosidade (dorme até o próximo prazo; `request_stop_if` + reivindicação na Session, que cerca input, turno, tentativa e terminal; depois `close_session`). Retry efetiva resolvida em `create_objective`; preferência de runtime na regra trivial do dispatcher. Hooks e monitor seguem as fases do Core como o dispatcher.
+- **Desvios do texto acima.** Gatilhos: a lista do TODO, não a do Plan §42.3 (`agent.started`, `worktree.created` e `permission.requested` não estão no catálogo). Todo hook é não bloqueante (sem `on_error: block`) e não há ação de comando. Review: declarado, não aplicado (decisão do usuário). Roteamento: só a preferência de runtime por tipo de Task; o modo `manual/policy/auto` fica com a S12. A marca de origem vai no payload e na Task, porque `causation_id` é da V2. Mudanças de behavior não geram `behavior.changed`: os arquivos são lidos só no boot, e a auditoria é o registro do boot.
+- **Validação.** fmt dos arquivos da sessão e clippy limpos (o `fmt --check` do workspace acusa só arquivos de outras sessões já no HEAD: `runtimes.rs`, `setup.rs` e os três adapters). `cargo test --workspace --exclude cortex-desktop` verde: domínio 191, aplicação 212 (3 repetições estáveis), infraestrutura 109 + 32, MCP 68, adapters 41/40/48 e composition root com a nova suíte `hooks` (2; o real fica `#[ignore]`). `cargo check -p cortex-desktop` OK. Real, pelo composition root com Claude Code (haiku): uma Task concluída disparou o hook de notificação em `task.completed` (duração registrada), o Agent ficou 60 s ocioso e foi liberado (`agent.idle_released`, `claude.exe` encerrado), e com `max_active_processes: 1` o slot voltou e outro Agent iniciou. Regressão V1.0 com o runtime real (`tests/runtime.rs --ignored`: iniciar, responder, parar, crash externo, terminal) 4/4; nenhum `claude.exe` órfão; nenhum segredo nos logs.
+- **Revisão independente.** Dois revisores (concorrência/ciclo de vida e segurança/contratos): nenhum achado alto; 2 médios e 6 baixos corrigidos (fatos de `task.*` da tentativa nomeada pelo evento; conflitos de behaviors registrados no boot; digitação contada e cercada antes de chegar ao processo; auditoria de `permissions` em qualquer formato; limite de entradas invalida só as excedentes; texto do schema MCP de `max_retries`; testes de compatibilidade com o `objectives.json` da S8 e do Agent removido).
+- **Telas somente leitura (pedido do usuário após o fechamento).** Hooks e Behaviours deixaram de ser placeholders na barra lateral, no padrão da tela Skills: definições, entradas inválidas com o motivo, execuções recentes dos hooks (atualizadas pelos eventos `hook.*`), permissões ignoradas, conflitos e valores efetivos por Agent com a origem de cada um. Core `list_hooks`/`list_behaviors`, comandos Tauri de mesmo nome. Validação: aplicação 215, host do desktop 39, Vitest 423, `npm run build`, clippy limpo e as duas telas conferidas no app real com dados de exemplo.
+- **Limitações.** Hooks e behaviors valem a partir do restart (sem recarga). Uma ação vencida não é cancelada: termina sozinha, e o resultado vai só para o log. Um crash assíncrono depois de uma mensagem enviada por hook não é atribuído à cadeia (não há laço possível: o hook mandaria mensagem a um Agent parado). `notify` publica evento e log, e a tela Hooks mostra a notificação nas execuções recentes (só as últimas 50, em memória). O teste real de ociosidade leva cerca de 75 s (mínimo de 60 s do behavior).
 
 ## [ ] Sessão 12 — Routing
 

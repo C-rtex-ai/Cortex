@@ -29,7 +29,7 @@ const SECTIONS: { label: string; items: string[] }[] = [
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills";
+export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills" | "hooks" | "behaviours";
 
 /** Only these items have a screen; the others are placeholders until their Core part exists. */
 const SCREENS: Record<string, Screen> = {
@@ -39,6 +39,8 @@ const SCREENS: Record<string, Screen> = {
   Runtimes: "runtimes",
   MCP: "mcp",
   Skills: "skills",
+  Hooks: "hooks",
+  Behaviours: "behaviours",
 };
 
 interface SidebarProps {

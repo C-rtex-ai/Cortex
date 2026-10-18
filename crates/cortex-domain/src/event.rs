@@ -64,8 +64,8 @@ impl Drop for Subscription {
 }
 
 /// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
-/// `mcp.*` and `skill.*` event type the Core emits (Plan §18.2), the only place that spells them out. The
-/// V1.0 catalog has no formal versioning.
+/// `mcp.*`, `skill.*` and `hook.*` event type the Core emits (Plan §18.2), the
+/// only place that spells them out. The V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -109,6 +109,13 @@ pub mod event_types {
     pub const MCP_CLIENT_REVOKED: &str = "mcp.client_revoked";
     /// A skill was enabled or disabled (TODO 10.4); its definition is kept.
     pub const SKILL_CHANGED: &str = "skill.changed";
+    /// A hook ran its action (TODO 11.2), with its duration and result. No
+    /// hook may name a `hook.*` event as its trigger, so these never start
+    /// another hook.
+    pub const HOOK_EXECUTED: &str = "hook.executed";
+    /// A triggered hook did not complete: refused by the recursion guard,
+    /// timed out, failed, panicked or dropped, with the reason.
+    pub const HOOK_FAILED: &str = "hook.failed";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

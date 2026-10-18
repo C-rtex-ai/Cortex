@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
+import { useBehaviours } from "../state/BehavioursProvider";
+import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
@@ -9,8 +11,10 @@ import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { AgentGrid } from "./AgentGrid";
+import { BehavioursView } from "./BehavioursView";
 import { Button } from "./Button";
 import { Header } from "./Header";
+import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
@@ -32,6 +36,8 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const mcp = useMcp();
   const tasks = useTasks();
   const skills = useSkills();
+  const hooks = useHooks();
+  const behaviours = useBehaviours();
   const runtimeSetup = useRuntimeSetup();
   const [screen, setScreen] = useState<Screen>("agents");
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
@@ -178,6 +184,40 @@ export function Shell({ core }: { core: CoreStatusDto }) {
               </Button>
             </Header>
             <SkillsView dataDir={core.data_dir_display} />
+          </>
+        ) : screen === "hooks" ? (
+          <>
+            <Header
+              title="Hooks"
+              count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void hooks.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <HooksView dataDir={core.data_dir_display} />
+          </>
+        ) : screen === "behaviours" ? (
+          <>
+            <Header
+              title="Behaviours"
+              count={count(
+                behaviours.behaviours ? behaviours.behaviours.behaviors.length : null,
+                "behaviour",
+                "behaviours",
+              )}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void behaviours.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <BehavioursView dataDir={core.data_dir_display} />
           </>
         ) : (
           <>
