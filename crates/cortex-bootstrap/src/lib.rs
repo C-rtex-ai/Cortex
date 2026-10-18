@@ -130,11 +130,6 @@ pub fn start_with(
     let dirs = CortexDirs::discover(options.data_dir, &correlation_id)?;
     filesystem.create_dir_all(dirs.data_dir(), &correlation_id)?;
     let instance_lock = InstanceLock::acquire(dirs.data_dir(), &correlation_id)?;
-    // Before any process is created: see `contain_this_process`.
-    let containment = processes::contain_this_process();
-    // The lock is held and nothing was written yet: what writes cut short by a
-    // killed Cortex left in the directory is stale (I11).
-    let partial_writes = remove_partial_writes(dirs.data_dir());
 
     let storage = Arc::new(FileStorage::new(
         dirs.data_dir().to_path_buf(),
@@ -160,7 +155,9 @@ pub fn start_with(
             .field("data_dir", dirs.data_dir().display().to_string())
             .field("data_dir_source", dirs.source().as_str()),
     );
-    if let Err(reason) = containment {
+    // Before any process is created (none is, up to here): see
+    // `contain_this_process`.
+    if let Err(reason) = processes::contain_this_process() {
         log.log(
             LogRecord::new(
                 LogLevel::Warn,
@@ -171,7 +168,16 @@ pub fn start_with(
             .field("reason", reason),
         );
     }
-    log_partial_writes(log.as_ref(), &correlation_id, partial_writes);
+    // The lock is held and no record of this run is being written: what writes
+    // cut short by a killed Cortex left in the directory is stale (I11). The
+    // workspace history is written to the default directory, which another
+    // instance may own, so its files are not touched.
+    let history_file = format!("{}.json", workspaces::WORKSPACES_RECORD);
+    log_partial_writes(
+        log.as_ref(),
+        &correlation_id,
+        remove_partial_writes(dirs.data_dir(), &[history_file.as_str()]),
+    );
     if let Some(reason) = dirs.remembered_skipped() {
         log.log(
             LogRecord::new(
@@ -560,6 +566,12 @@ fn log_partial_writes(
                 log.log(
                     record(LogLevel::Warn, "storage.partial_write_not_removed")
                         .field("file", file)
+                        .field("reason", error.to_string()),
+                );
+            }
+            if let Some(error) = outcome.interrupted {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_scan_failed")
                         .field("reason", error.to_string()),
                 );
             }

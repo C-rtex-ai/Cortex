@@ -170,6 +170,8 @@ fn is_partial_write(name: &str) -> bool {
 pub struct PartialWrites {
     pub removed: Vec<String>,
     pub failed: Vec<(String, io::Error)>,
+    /// The listing broke off: the files after it were not looked at.
+    pub interrupted: Option<io::Error>,
 }
 
 /// Removes the temporary files that writes cut short (a Cortex killed between
@@ -177,14 +179,29 @@ pub struct PartialWrites {
 /// as `write_atomic` names them. The target of such a write was never
 /// replaced, so nothing is lost. For a directory its caller owns exclusively,
 /// before the first write of the run: a file of another writer in flight would
-/// be taken for a leftover.
-pub fn remove_partial_writes(dir: &Path) -> io::Result<PartialWrites> {
+/// be taken for a leftover. `foreign` names the files of `dir` that a writer
+/// outside that ownership also writes (they are not looked at).
+pub fn remove_partial_writes(dir: &Path, foreign: &[&str]) -> io::Result<PartialWrites> {
     let mut outcome = PartialWrites::default();
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                outcome.interrupted = Some(error);
+                break;
+            }
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !is_partial_write(&name) || !entry.file_type()?.is_file() {
+        if !is_partial_write(&name) || foreign.iter().any(|file| is_temp_of(&name, file)) {
             continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                outcome.failed.push((name, error));
+                continue;
+            }
         }
         match fs::remove_file(entry.path()) {
             Ok(()) => outcome.removed.push(name),
@@ -194,6 +211,13 @@ pub fn remove_partial_writes(dir: &Path) -> io::Result<PartialWrites> {
     }
     outcome.removed.sort();
     Ok(outcome)
+}
+
+/// Whether `name` is a temporary file of a write to `file`.
+fn is_temp_of(name: &str, file: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(file))
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn write_temp_file(
@@ -325,7 +349,11 @@ mod tests {
             .join(".logs.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp");
         fs::create_dir(&kept_dir).unwrap();
 
-        let outcome = remove_partial_writes(dir.path()).unwrap();
+        // Another writer's file, in the same directory, with a perfect name.
+        let foreign = temp_path_for(&dir.path().join("workspaces.json"));
+        fs::write(&foreign, "in flight").unwrap();
+
+        let outcome = remove_partial_writes(dir.path(), &["workspaces.json"]).unwrap();
 
         let mut expected: Vec<String> = cut_short
             .iter()
@@ -337,12 +365,15 @@ mod tests {
         let mut kept: Vec<String> = kept_files.iter().map(|name| (*name).to_owned()).collect();
         kept.extend([
             "agents.json".to_owned(),
+            foreign.file_name().unwrap().to_string_lossy().into_owned(),
             kept_dir.file_name().unwrap().to_string_lossy().into_owned(),
         ]);
         kept.sort();
         assert_eq!(entries(dir.path()), kept);
         assert_eq!(
-            remove_partial_writes(dir.path()).unwrap().removed,
+            remove_partial_writes(dir.path(), &["workspaces.json"])
+                .unwrap()
+                .removed,
             Vec::<String>::new(),
             "a second run finds nothing"
         );

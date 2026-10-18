@@ -13,17 +13,19 @@
 
 ### 1. O processo do Cortex entra em um Job Object com kill-on-close
 
-`processes::contain_this_process()` cria um Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) e coloca nele o próprio processo, uma vez por processo do SO, em `start_with`, logo depois do lock da instância e antes de qualquer criação de processo. Todo filho nasce dentro desse job, inclusive o que o kernel termina de criar depois da morte do pai, e o OS o encerra quando o último handle fecha, que é na morte do Cortex, qualquer que seja a causa. Os jobs por árvore (um por processo de runtime, ADR 0005) continuam como são, aninhados dentro dele (Windows 8 ou superior).
+`processes::contain_this_process()` cria um Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) e coloca nele o próprio processo, uma vez por processo do SO, em `start_with`, logo depois do lock da instância e de abrir o log, antes de qualquer criação de processo (até ali o Cortex não cria nenhum). Todo filho nasce dentro desse job, inclusive o que o kernel termina de criar depois da morte do pai, e o OS o encerra quando o último handle fecha, que é na morte do Cortex, qualquer que seja a causa. Os jobs por árvore (um por processo de runtime, ADR 0005) continuam como são, aninhados dentro dele (Windows 8 ou superior).
 
 Se a contenção não puder ser aplicada, o Cortex segue: registra `process.containment_unavailable` (aviso) e fica com a garantia anterior (jobs por árvore, sem cobrir a janela do `CreateProcess`). Isso respeita I12.
 
 Consequência de produto: nenhum filho do Cortex sobrevive a ele. Hoje isso já era a regra (Plan §47.1) para runtimes e comandos, e o código de produção só cria processos por esses três caminhos; o crate do app desktop não abre programa nenhum (sem plugin de shell ou opener, sem `Command::new`). **Se um dia o Cortex precisar iniciar um programa que deve sobreviver a ele (editor, instalador, relançamento do app), isso exige `JOB_OBJECT_LIMIT_BREAKAWAY_OK` e `CREATE_BREAKAWAY_FROM_JOB` explícitos naquele ponto.**
 
+Há uma mudança de comportamento além dos runtimes: os processos auxiliares do WebView2 (`msedgewebview2.exe`, criados pelo Tauri como filhos do Cortex, fora dos três caminhos) agora também entram no job. Antes eles se encerravam sozinhos depois da saída do Cortex; agora o OS os encerra junto com ele, inclusive em uma saída normal. A interface não usa `localStorage`, `sessionStorage` nem IndexedDB, então não há dado a perder; o app real abre e fecha normalmente (ver Evidência).
+
 Para reverter: remover a chamada em `start_with`.
 
 ### 2. O boot remove as gravações parciais da execução anterior
 
-Depois de obter o lock e antes da primeira gravação, `start_with` chama `filesystem::remove_partial_writes` no diretório de dados: remove só arquivos regulares, diretamente no diretório, cujo nome é o que `temp_path_for` produz (`.<nome>.<uuid de 36 caracteres>.tmp`). O lock da instância (I13) garante que não há outro escritor. Cada arquivo removido vira `storage.partial_write_removed` (aviso). Uma falha de listagem ou remoção é registrada e nunca impede o start.
+Depois do lock da instância e de abrir o log, antes de qualquer gravação deste boot, `start_with` chama `filesystem::remove_partial_writes` no diretório de dados: remove só arquivos regulares, diretamente no diretório, cujo nome é o que `temp_path_for` produz (`.<nome>.<uuid de 36 caracteres>.tmp`). O lock (I13) garante que não há outro escritor do diretório, com uma exceção que a revisão apontou: `workspaces.json` (histórico de workspaces) é gravado no diretório de dados **padrão**, que outra instância pode estar usando. Os temporários de `workspaces.json` ficam de fora. Cada arquivo removido vira `storage.partial_write_removed` (aviso); uma falha de remoção, `storage.partial_write_not_removed`; uma listagem interrompida, `storage.partial_write_scan_failed` (a lista dos já removidos é mantida). Nada disso impede o start (I12), e há teste com um arquivo preso por outro programa.
 
 ## Alternativas descartadas
 
@@ -32,11 +34,13 @@ Depois de obter o lock e antes da primeira gravação, `start_with` chama `files
 
 ## Evidência
 
-- `kill_recovery.rs`: 20 mortes nos pontos definidos (10 pontos × 2), mortes em 8 momentos de um laço de start/stop (repetido em várias rodadas), 1 sobrevivente real plantado e encerrado com a árvore, 1 PID reutilizado preservado.
-- Antes da contenção, 4 de 16 mortes de laço deixaram o processo suspenso; depois, 0 de 120. O teste determinístico `a_contained_cortex_takes_a_child_still_suspended_with_it` reproduz a condição sem corrida e tem o controle `without_the_containment_a_child_still_suspended_outlives_the_kill`, que mostra o vazamento sem a contenção.
-- Aplicativo real (Tauri + WebView2 + Claude Code real em terminal, sem prompt): parada normal e morte abrupta com o runtime em `READY`, sem processo restante e com o agente `CRASHED(recovery.cortex_restart)` no reinício.
+- `kill_recovery.rs` (`cargo test -p cortex-bootstrap --test kill_recovery`; um histórico de uma linha por morte em `target/tmp/kill-recovery/history.jsonl`). Seis rodadas completas do código final: 120 mortes nos 10 pontos definidos (cada ponto confere o que ficou em disco antes de valer: estados dos Agents, registros, Tasks `RUNNING`, processos), 48 mortes em momentos de um laço de start/stop, 30 no mesmo laço sobre pseudoconsole, 30 com um Cortex que cria processos suspensos sem pausa (2781 criados, várias criações em curso a cada morte), mais 1 sobrevivente real plantado e encerrado com a árvore e 1 PID reutilizado preservado por rodada. 0 violações e 0 processos vivos depois da morte em todas.
+- Antes da contenção, em duas rodadas do laço de start/stop (números anteriores ao histórico retido), 4 de 16 mortes deixaram o processo suspenso.
+- Testes determinísticos com controle: `a_contained_cortex_takes_a_child_still_suspended_with_it` e `without_the_containment_a_child_still_suspended_outlives_the_kill`; `suspended_children_being_created_when_the_cortex_is_killed_die_with_it` e `without_the_containment_the_children_of_a_killed_cortex_stay`. Os controles provam que os testes de cima podem falhar.
+- Aplicativo real (Tauri + WebView2 + Claude Code real em terminal, sem prompt): parada normal e morte abrupta com o runtime em `READY`, sem processo restante e com o agente `CRASHED(recovery.cortex_restart)` no reinício. O WebView2 funciona sob o job.
 
 ## Limites
 
-- A janela do `CreateProcess` fecha para filhos criados pelo Cortex; processos que um filho cria já herdam o job do filho e, por ele, o do Cortex.
-- Não verificado: o aninhamento quando o Cortex já roda dentro de um job que proíbe aninhar (não existe no Windows 8 ou superior, mas não foi testado em um instalador real) e os runtimes Codex e OpenCode com processos reais (os testes usam um stub e o Claude Code).
+- Uma criação que o kernel termina depois da morte do criador é coberta pelo teste da tempestade (centenas de criações em curso por morte), não por um teste que a force. Processos criados fora de processo (COM, WMI, serviços) não são membros do job e podem sobreviver; o Cortex não cria processos assim.
+- O caminho `SystemCommands` (sondas de saúde dos runtimes) tem a mesma janela e a mesma correção, mas nenhuma morte do harness o atinge; ele é coberto por construção, não por teste.
+- Não verificado: o aninhamento quando o Cortex já roda dentro de um job que proíbe aninhar (não existe no Windows 8 ou superior, mas não foi testado em um instalador real), a profundidade máxima de jobs aninhados, a compilação fora do Windows e os runtimes Codex e OpenCode com processos reais (os testes usam um stub e o Claude Code).

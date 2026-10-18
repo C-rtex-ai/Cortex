@@ -51,6 +51,12 @@ const HOST_SCENARIO: &str = "CORTEX_KILL_HOST_SCENARIO";
 const HOST_ROOT: &str = "CORTEX_KILL_HOST_ROOT";
 /// Written by the child once it is at the kill point.
 const KILL_POINT_FILE: &str = "kill_point.json";
+/// Written by the churn child: how many starts it completed.
+const STARTS_FILE: &str = "starts.txt";
+/// The most suspended children the storm child creates.
+const STORM_CAP: u32 = 400;
+/// A PowerShell call that takes longer than this is a failure, not a wait.
+const POWERSHELL_TIMEOUT: Duration = Duration::from_secs(90);
 /// `CREATE_SUSPENDED` of `CreateProcess`: the process exists but its only
 /// thread has not run.
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -90,6 +96,13 @@ enum Scenario {
     SuspendedContained,
     /// The same without the containment: the control of the test above.
     SuspendedUncontained,
+    /// No Core: a contained Cortex that creates suspended children as fast as
+    /// it can until it is killed, so the kill meets creations in flight.
+    SuspendedStorm,
+    /// The control of `SuspendedStorm`: the same without the containment.
+    SuspendedStormUncontained,
+    /// `Churn` on a pseudoconsole: the other process-creation path.
+    ChurnConsole,
     /// Agents started, given a Task and stopped over and over; the kill
     /// lands at a moment the parent picks.
     Churn,
@@ -107,7 +120,7 @@ enum Shape {
 }
 
 impl Scenario {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 16] = [
         Self::Idle,
         Self::Starting,
         Self::Ready,
@@ -121,6 +134,9 @@ impl Scenario {
         Self::Churn,
         Self::SuspendedContained,
         Self::SuspendedUncontained,
+        Self::SuspendedStorm,
+        Self::SuspendedStormUncontained,
+        Self::ChurnConsole,
     ];
 
     fn name(self) -> &'static str {
@@ -138,6 +154,9 @@ impl Scenario {
             Self::Churn => "churn",
             Self::SuspendedContained => "suspended_contained",
             Self::SuspendedUncontained => "suspended_uncontained",
+            Self::SuspendedStorm => "suspended_storm",
+            Self::SuspendedStormUncontained => "suspended_storm_uncontained",
+            Self::ChurnConsole => "churn_console",
         }
     }
 
@@ -163,11 +182,18 @@ impl Scenario {
             }
             Self::Console => "Agent READY on a pseudoconsole (ConPTY)",
             Self::TreeKilledToo => {
-                "Agent READY; the runtime process tree is ended from outside, then Cortex"
+                "Agent READY, its runtime process tree already ended from outside and not yet \
+                 known to the Core, then Cortex killed"
             }
-            Self::Churn => "Agent started, running a Task and stopped in a loop: any moment of it",
+            Self::Churn => "Agent started and stopped in a loop: any moment of it",
+            Self::ChurnConsole => {
+                "Agent on a pseudoconsole started and stopped in a loop: any moment of it"
+            }
             Self::SuspendedContained | Self::SuspendedUncontained => {
                 "a child created suspended and never assigned to a job, as a kill inside CreateProcess leaves it"
+            }
+            Self::SuspendedStorm | Self::SuspendedStormUncontained => {
+                "suspended children created in a tight loop: creations in flight"
             }
         }
     }
@@ -175,10 +201,53 @@ impl Scenario {
     fn shape(self) -> Shape {
         match self {
             Self::ReadyTree | Self::TreeKilledToo => Shape::Tree,
-            Self::Console => Shape::Console,
+            Self::Console | Self::ChurnConsole => Shape::Console,
             _ => Shape::Pipes,
         }
     }
+
+    /// What the files must show once the child is killed, which is what proves
+    /// that the scenario reached the point it names. `None` where the moment
+    /// is not fixed (the churns) or there is no Core.
+    fn expected(self) -> Option<Expected> {
+        let at = |agents, records, running_tasks, processes| {
+            Some(Expected {
+                agents,
+                records,
+                running_tasks,
+                processes,
+            })
+        };
+        match self {
+            Self::Idle => at(&["CREATED"], 0, 0, 0),
+            Self::Starting => at(&["STARTING"], 1, 0, 3),
+            Self::Ready => at(&["READY"], 1, 0, 3),
+            Self::ReadyTwo => at(&["READY", "READY"], 2, 0, 6),
+            Self::ReadyTree => at(&["READY"], 1, 0, 4),
+            Self::Busy => at(&["BUSY"], 1, 1, 3),
+            Self::BusyAndReady => at(&["BUSY", "READY"], 2, 1, 6),
+            Self::Stopping => at(&["STOPPING"], 1, 0, 3),
+            Self::Console => at(&["READY"], 1, 0, 2),
+            // The tree is dead and its record gone, the Agent still READY.
+            Self::TreeKilledToo => at(&["READY"], 0, 0, 4),
+            Self::Churn
+            | Self::ChurnConsole
+            | Self::SuspendedContained
+            | Self::SuspendedUncontained
+            | Self::SuspendedStorm
+            | Self::SuspendedStormUncontained => None,
+        }
+    }
+}
+
+/// The state a kill point must have left on disk, and how many processes the
+/// child had below it when it signalled (at least).
+struct Expected {
+    /// Agent states, sorted.
+    agents: &'static [&'static str],
+    records: usize,
+    running_tasks: usize,
+    processes: usize,
 }
 
 // ---- The stub runtime, in the child ----------------------------------------
@@ -189,6 +258,9 @@ struct StubRuntime {
     shape: Shape,
     /// `wait_ready` never succeeds: the Agent stays `STARTING`.
     hold_ready: bool,
+    /// The exit of the process is never reported to the Core: the Core stays
+    /// unaware of a tree that is already dead.
+    hold_exit: bool,
     stop_grace: Duration,
 }
 
@@ -273,6 +345,7 @@ impl AgentRuntime for StubRuntime {
             Arc::new(StubObserver {
                 events,
                 drawn: Arc::clone(&drawn),
+                hold_exit: self.hold_exit,
             }),
             correlation_id,
         )?;
@@ -296,6 +369,7 @@ struct Drawn {
 struct StubObserver {
     events: Arc<dyn RuntimeEventSink>,
     drawn: Arc<Drawn>,
+    hold_exit: bool,
 }
 
 impl ProcessObserver for StubObserver {
@@ -312,6 +386,11 @@ impl ProcessObserver for StubObserver {
     }
 
     fn on_exit(&self, exit: &ProcessExit) {
+        if self.hold_exit {
+            // By now the Process Manager has ended the tree and dropped its
+            // record; the Agent is not told, as if the Core were slow.
+            thread::sleep(HOST_LIFETIME);
+        }
         self.events.on_event(RuntimeEvent::Exited(Some(*exit)));
     }
 }
@@ -515,6 +594,26 @@ fn host_with_a_suspended_child(scenario: Scenario, root: &Path) -> ! {
     std::process::exit(3);
 }
 
+/// The child of the storm scenarios: contained (not in the control), and
+/// creating suspended children without pause (up to a cap) until it is killed.
+fn host_creating_suspended_children(scenario: Scenario, root: &Path) -> ! {
+    if scenario == Scenario::SuspendedStorm {
+        processes::contain_this_process().expect("the child can contain itself");
+    }
+    signal_kill_point(root, scenario);
+    for _ in 0..STORM_CAP {
+        let _ = Command::new(system32("cmd.exe"))
+            .args(["/d", "/c", "ping -n 600 127.0.0.1 >nul"])
+            .creation_flags(CREATE_SUSPENDED)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    thread::sleep(HOST_LIFETIME);
+    std::process::exit(3);
+}
+
 fn host(scenario: Scenario, root: &Path) {
     if matches!(
         scenario,
@@ -522,11 +621,18 @@ fn host(scenario: Scenario, root: &Path) {
     ) {
         host_with_a_suspended_child(scenario, root);
     }
+    if matches!(
+        scenario,
+        Scenario::SuspendedStorm | Scenario::SuspendedStormUncontained
+    ) {
+        host_creating_suspended_children(scenario, root);
+    }
     let layout = Layout {
         root: root.to_path_buf(),
     };
     let shape = scenario.shape();
     let hold_ready = scenario == Scenario::Starting;
+    let hold_exit = scenario == Scenario::TreeKilledToo;
     let stop_grace = match scenario {
         Scenario::Stopping => LONG_GRACE,
         Scenario::Churn => CHURN_GRACE,
@@ -538,6 +644,7 @@ fn host(scenario: Scenario, root: &Path) {
             processes: Arc::clone(&context.processes),
             shape,
             hold_ready,
+            hold_exit,
             stop_grace,
         }) as Arc<dyn AgentRuntime>]
     })
@@ -586,20 +693,36 @@ fn host(scenario: Scenario, root: &Path) {
                         && !core.api().list_processes().unwrap().is_empty()
                 });
             }
-            Scenario::Churn => {
+            Scenario::Churn | Scenario::ChurnConsole => {
                 let agent = new_agent(core, &project, "Churn", shape);
                 core.api().start_agent(agent.agent_id()).unwrap();
-                give_task(core, &project, agent.agent_id());
+                if scenario == Scenario::Churn {
+                    give_task(core, &project, agent.agent_id());
+                }
+                let began = Instant::now();
+                let mut starts = 1_u32;
+                let _ = fs::write(root.join(STARTS_FILE), starts.to_string());
                 signal_kill_point(root, scenario);
-                // The Task goes back to READY with every stop and the
-                // dispatcher hands it to the Agent again at every start. A
-                // refused call is part of the race and is ignored.
+                // The loop exercises the start and the stop of the Agent. The
+                // Task goes back to READY with the first stop, but its retry
+                // backoff outlasts the run, so BUSY and open attempts belong
+                // to the defined kill points. A refused call is part of the
+                // race and is ignored.
                 loop {
+                    if began.elapsed() > HOST_LIFETIME {
+                        std::process::exit(3);
+                    }
                     let _ = core.api().stop_agent(agent.agent_id());
-                    let _ = core.api().start_agent(agent.agent_id());
+                    if core.api().start_agent(agent.agent_id()).is_ok() {
+                        starts += 1;
+                        let _ = fs::write(root.join(STARTS_FILE), starts.to_string());
+                    }
                 }
             }
-            Scenario::SuspendedContained | Scenario::SuspendedUncontained => {
+            Scenario::SuspendedContained
+            | Scenario::SuspendedUncontained
+            | Scenario::SuspendedStorm
+            | Scenario::SuspendedStormUncontained => {
                 unreachable!("played before any Core boots")
             }
             Scenario::Stopping => {
@@ -671,30 +794,68 @@ impl Proc {
     }
 }
 
+/// Runs a PowerShell script and returns what it printed. A call that hangs
+/// (WMI can) or fails fails the test instead of hanging it or reading as
+/// "nothing there".
+fn powershell(script: &str) -> String {
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("powershell starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = io::Read::read_to_end(&mut stdout, &mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + POWERSHELL_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert!(status.success(), "powershell failed: {status}");
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("powershell did not answer within {POWERSHELL_TIMEOUT:?}");
+            }
+        }
+    }
+    String::from_utf8_lossy(&reader.join().expect("the reader ends")).into_owned()
+}
+
 fn process_table() -> Vec<Proc> {
     let script = "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | \
                   ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.ParentProcessId, \
                   $_.CreationDate.ToFileTimeUtc(), $_.ExecutablePath }";
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .expect("powershell runs");
-    assert!(
-        output.status.success(),
-        "the process table could not be read"
-    );
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(4, '|');
-            Some(Proc {
-                pid: fields.next()?.trim().parse().ok()?,
-                parent: fields.next()?.trim().parse().ok()?,
-                created: fields.next()?.trim().parse().ok()?,
-                executable: fields.next().unwrap_or_default().trim().to_owned(),
+    for _ in 0..3 {
+        let table: Vec<Proc> = powershell(script)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(4, '|');
+                Some(Proc {
+                    pid: fields.next()?.trim().parse().ok()?,
+                    parent: fields.next()?.trim().parse().ok()?,
+                    created: fields.next()?.trim().parse().ok()?,
+                    executable: fields.next().unwrap_or_default().trim().to_owned(),
+                })
             })
-        })
-        .collect()
+            .collect();
+        // A table without this very process is a failed read, not an empty
+        // machine: "nothing is alive" must never come from a broken query.
+        if table
+            .iter()
+            .any(|process| process.pid == std::process::id())
+        {
+            return table;
+        }
+    }
+    panic!("the process table never listed the test process itself");
 }
 
 /// Everything below `root_pid`, found through the parent PID and accepted
@@ -841,14 +1002,22 @@ impl Persisted {
     }
 }
 
-/// The fields of the `index`-th `recovery.completed` line of the log.
-fn recovery_logged(data_dir: &Path, index: usize) -> Value {
+/// The log records of `event`, oldest first (the child and every boot after it
+/// write to the same log).
+fn log_records(data_dir: &Path, event: &str) -> Vec<Value> {
     fs::read_to_string(data_dir.join("logs").join("cortex.log"))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|record| record["event"] == "recovery.completed")
-        .nth(index)
+        .filter(|record| record["event"] == event)
+        .collect()
+}
+
+/// The fields of the `index`-th `recovery.completed` line of the log: 0 is the
+/// child's own boot, 1 the first boot after the kill, 2 the second.
+fn recovery_logged(data_dir: &Path, index: usize) -> Value {
+    log_records(data_dir, "recovery.completed")
+        .get(index)
         .map_or(Value::Null, |record| record["fields"].clone())
 }
 
@@ -938,29 +1107,59 @@ fn reach_kill_point(root: &Path, child: &mut Child) -> u32 {
     host_pid
 }
 
-/// Ends the whole tree of `pid` from outside Cortex's job.
-fn end_tree_from_outside(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// Ends by identity the earlier processes still alive, so a failed trial never
-/// leaves the machine dirty. Not a recovery: only the harness's own cleanup.
-fn clean_up(leftovers: &[Proc]) {
-    if leftovers.is_empty() {
+/// Ends each of `targets` that is still the process seen: PID and creation
+/// time are compared in the very script that ends it, so a PID taken over by
+/// another program in the meantime is never touched. Used to end the tree of
+/// a runtime from outside the Cortex, and as the harness's own cleanup after
+/// a failure; never as a recovery.
+fn end_by_identity(targets: &[Proc]) {
+    if targets.is_empty() {
         return;
     }
-    // Checked again by PID and creation time: a PID alone may be another
-    // program's by now.
-    for process in &survivors(leftovers) {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/PID", &process.pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    let list = targets
+        .iter()
+        .map(|process| format!("'{}:{}'", process.pid, process.created))
+        .collect::<Vec<_>>()
+        .join(",");
+    powershell(&format!(
+        "foreach ($t in @({list})) {{ $a = $t.Split(':'); \
+         $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $a[0]); \
+         if ($p -and $p.CreationDate -and $p.CreationDate.ToFileTimeUtc() -eq [long]$a[1]) \
+         {{ Stop-Process -Id ([int]$a[0]) -Force -ErrorAction SilentlyContinue }} }}"
+    ));
+}
+
+/// The child Cortex of a trial: killed when dropped, so a trial that panics
+/// never leaves it running.
+struct Host(Child);
+
+impl std::ops::Deref for Host {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Host {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Processes to end by identity when dropped.
+struct Leftovers(Vec<Proc>);
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        end_by_identity(&self.0);
     }
 }
 
@@ -1003,19 +1202,12 @@ fn left_by(table: &[Proc], host: &Proc, killed_at: u64) -> Vec<Proc> {
 /// The OS creation time of `pid` in 100 ns ticks, exactly as `GetProcessTimes`
 /// reports it and the process record keeps it.
 fn start_ticks(pid: u32) -> u64 {
-    let output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!("(Get-Process -Id {pid}).StartTime.ToFileTimeUtc()"),
-        ])
-        .output()
-        .expect("powershell runs");
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .expect("the creation time of a live process")
+    powershell(&format!(
+        "(Get-Process -Id {pid}).StartTime.ToFileTimeUtc()"
+    ))
+    .trim()
+    .parse()
+    .expect("the creation time of a live process")
 }
 
 /// What the OS says about a process that should not exist any more:
@@ -1030,18 +1222,23 @@ fn describe(pid: u32) -> String {
          [string]$_.WaitReason }}) -join ',' }} else {{ '' }}; \
          [string]$p.Name + '|' + [string]$p.ThreadCount + '|' + [string]$p.HandleCount + '|' + $t"
     );
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .expect("powershell runs");
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    powershell(&script).trim().to_owned()
 }
 
-/// A live tree outside any job: `cmd.exe` with two `ping.exe` below it.
+/// A live tree that is no process of the dead Cortex's job: `cmd.exe` with two
+/// `ping.exe` below it. (It may belong to the job of this test process.)
+/// Ended by identity when dropped.
 struct Planted {
     root: Child,
     /// The root and what it started.
     all: Vec<Proc>,
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        end_by_identity(&self.all);
+        let _ = self.root.wait();
+    }
 }
 
 /// Starts a tree and rewrites the process record of the dead one so that it
@@ -1096,7 +1293,7 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
     let churn = matches!(variant, Variant::Churn(_));
 
     // 1. The child Cortex reaches its kill point.
-    let mut child = spawn_host(scenario, &layout.root);
+    let mut child = Host(spawn_host(scenario, &layout.root));
     let host_pid = reach_kill_point(&layout.root, &mut child);
 
     // 2. What it launched, by identity, and the records it wrote for it.
@@ -1107,11 +1304,7 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
         .cloned()
         .expect("the child Cortex is in the process table");
     let mut known = descendants(&table, host_pid);
-    let direct: Vec<u32> = known
-        .iter()
-        .filter(|process| process.parent == host_pid)
-        .map(|process| process.pid)
-        .collect();
+    let launched_before_kill = known.len();
     if !churn {
         for record in &Persisted::read(&data_dir).process_records {
             let pid = u32::try_from(record["pid"].as_u64().unwrap_or_default()).unwrap_or_default();
@@ -1134,9 +1327,13 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
         thread::sleep(Duration::from_millis(delay));
     }
     if scenario == Scenario::TreeKilledToo {
-        for pid in &direct {
-            end_tree_from_outside(*pid);
-        }
+        // The tree of the runtime ends first. The child does not tell the
+        // Agent (`hold_exit`), so once its record is gone the files say: tree
+        // dead, Agent READY.
+        end_by_identity(&known);
+        wait_until("the record of the ended tree is dropped", || {
+            Persisted::read(&data_dir).process_records.is_empty()
+        });
     }
     if let Ok(Some(status)) = child.try_wait() {
         violations.push(format!(
@@ -1150,18 +1347,7 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
     let killed_at = ticks_now();
 
     // 4. What the OS made of it by itself (kill-on-close of the Job Object).
-    let leftovers = |known: &[Proc]| -> Vec<Proc> {
-        let table = process_table();
-        let mut found = left_by(&table, &host_process, killed_at);
-        for process in known {
-            if table.iter().any(|now| now.same(process))
-                && !found.iter().any(|seen| seen.same(process))
-            {
-                found.push(process.clone());
-            }
-        }
-        found
-    };
+    let leftovers = |known: &[Proc]| leftovers_of(&host_process, killed_at, known);
     let settle = Instant::now() + OS_SETTLE;
     let mut alive_after_kill = leftovers(&known);
     while !alive_after_kill.is_empty() && Instant::now() < settle {
@@ -1187,6 +1373,60 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
     let active_before = before.active_agents().len();
     let running_before = before.running_tasks().len();
     let records_before = before.process_records.len();
+    let starts = fs::read_to_string(layout.root.join(STARTS_FILE))
+        .ok()
+        .and_then(|count| count.trim().parse::<u64>().ok());
+
+    // The scenario must have reached the point it names: without this a
+    // scenario can degrade into a weaker one and still be green.
+    if let Some(expected) = scenario.expected() {
+        let mut agents: Vec<&str> = before
+            .agents
+            .iter()
+            .map(|agent| agent["state"].as_str().unwrap_or_default())
+            .collect();
+        agents.sort_unstable();
+        if agents != expected.agents {
+            violations.push(format!(
+                "precondition: {} left agents {agents:?}, not {:?}",
+                scenario.name(),
+                expected.agents
+            ));
+        }
+        if records_before != expected.records {
+            violations.push(format!(
+                "precondition: {} left {records_before} process record(s), not {}",
+                scenario.name(),
+                expected.records
+            ));
+        }
+        if running_before != expected.running_tasks {
+            violations.push(format!(
+                "precondition: {} left {running_before} RUNNING task(s), not {}",
+                scenario.name(),
+                expected.running_tasks
+            ));
+        }
+        if launched_before_kill < expected.processes {
+            violations.push(format!(
+                "precondition: {} had {launched_before_kill} process(es) below the child, at least {} expected",
+                scenario.name(),
+                expected.processes
+            ));
+        }
+    }
+    // The OS ends every tree of a killed Cortex by itself (kill-on-close). A
+    // process still alive after the settle time means that failed, and a
+    // recovery that then ends it would hide the failure.
+    if matches!(variant, Variant::Kill | Variant::Churn(_)) && !alive_after_kill.is_empty() {
+        violations.push(format!(
+            "I7: {} process(es) of the killed Cortex were still alive {OS_SETTLE:?} after the kill",
+            alive_after_kill.len()
+        ));
+    }
+    if !log_records(&data_dir, "process.containment_unavailable").is_empty() {
+        violations.push("I7: the child could not contain itself in a Job Object".to_owned());
+    }
 
     // 5. The next start: the boot recovery.
     let first = start_with(layout.options(), |_| Vec::new());
@@ -1227,11 +1467,8 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
     let planted_json = planted
         .as_ref()
         .map(|planted| planted.all.iter().map(Proc::json).collect::<Vec<_>>());
-    clean_up(&alive_after_recovery);
-    if let Some(mut planted) = planted {
-        clean_up(&planted.all);
-        let _ = planted.root.wait();
-    }
+    end_by_identity(&alive_after_recovery);
+    drop(planted);
     let recovery = recovery_logged(&data_dir, 1);
     let second_recovery = recovery_logged(&data_dir, 2);
     let stale_after = stale_temp_files(&data_dir);
@@ -1321,6 +1558,8 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
                 after.process_records.len()
             ));
         }
+        // The Core booted here has no runtime, so this can only fail if the
+        // Process Manager invented a process; the real check is the OS table.
         if live_processes != 0 {
             violations.push(format!(
                 "I7: the new Core lists {live_processes} live process(es)"
@@ -1347,6 +1586,9 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
             ));
         }
         match variant {
+            Variant::Kill | Variant::Churn(_) if terminated != 0 => violations.push(format!(
+                "I7: the recovery had to end {terminated} live process(es) the OS should have ended"
+            )),
             Variant::Survivor if terminated != 1 => violations.push(format!(
                 "I7: the recorded survivor was not ended (orphans_terminated = {terminated})"
             )),
@@ -1400,7 +1642,9 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
         "label": label,
         "kill_point": scenario.kill_point(),
         "host_pid": host_pid,
+        "starts_before_kill": starts,
         "before": {
+            "launched_before_kill": launched_before_kill,
             "persisted": before.json(),
             "processes_launched": known.iter().map(Proc::json).collect::<Vec<_>>(),
             "alive_after_kill": alive_after_kill.iter().map(Proc::json).collect::<Vec<_>>(),
@@ -1422,22 +1666,37 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
         serde_json::to_string_pretty(&record).unwrap(),
     )
     .unwrap();
+    append_history(&record);
     record
 }
 
-/// Runs the trials of a test, writes their records and fails with every
-/// violation of every trial.
-fn run_trials(name: &str, trials: Vec<(Scenario, Variant, String)>) {
-    let records: Vec<Value> = trials
-        .iter()
-        .map(|(scenario, variant, label)| trial(*scenario, *variant, label))
-        .collect();
+/// One line per trial, kept across runs: the tally of a claim like "none in N
+/// kills" comes from here, not from memory.
+fn append_history(record: &Value) {
+    use std::io::Write as _;
+
     fs::create_dir_all(report_dir()).unwrap();
-    fs::write(
-        report_dir().join(format!("{name}.json")),
-        serde_json::to_string_pretty(&records).unwrap(),
-    )
-    .unwrap();
+    let line = json!({
+        "label": record["label"],
+        "scenario": record["scenario"],
+        "variant": record["variant"],
+        "starts_before_kill": record["starts_before_kill"],
+        "launched_before_kill": record["before"]["launched_before_kill"],
+        "alive_after_kill": record["before"]["alive_after_kill"].as_array().map_or(0, Vec::len),
+        "alive_after_recovery": record["after"]["alive_after_recovery"].as_array().map_or(0, Vec::len),
+        "violations": record["violations"].as_array().map_or(0, Vec::len),
+    });
+    let mut history = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(report_dir().join("history.jsonl"))
+        .unwrap();
+    // One write, so lines of tests that run at the same time never mix.
+    history.write_all(format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// Fails with every violation of every record.
+fn assert_no_violations(records: &[Value]) {
     let failures: Vec<String> = records
         .iter()
         .flat_map(|record| {
@@ -1451,6 +1710,43 @@ fn run_trials(name: &str, trials: Vec<(Scenario, Variant, String)>) {
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn write_report(name: &str, records: &[Value]) {
+    fs::create_dir_all(report_dir()).unwrap();
+    fs::write(
+        report_dir().join(format!("{name}.json")),
+        serde_json::to_string_pretty(records).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Runs the trials of a test, writes their records and fails with every
+/// violation of every trial.
+fn run_trials(name: &str, trials: Vec<(Scenario, Variant, String)>) {
+    let records: Vec<Value> = trials
+        .iter()
+        .map(|(scenario, variant, label)| trial(*scenario, *variant, label))
+        .collect();
+    write_report(name, &records);
+    assert_no_violations(&records);
+    // A loop that stopped turning would leave every churn trial green and
+    // exposed to nothing: across the run it must have started more than the
+    // once each trial begins with.
+    if trials
+        .iter()
+        .any(|(_, variant, _)| matches!(variant, Variant::Churn(_)))
+    {
+        let starts: u64 = records
+            .iter()
+            .filter_map(|record| record["starts_before_kill"].as_u64())
+            .sum();
+        assert!(
+            starts > records.len() as u64,
+            "the churn never started an Agent again ({starts} starts in {} kills)",
+            records.len()
+        );
+    }
 }
 
 /// The two repetitions of a kill point.
@@ -1517,6 +1813,8 @@ fn killed_with_an_agent_ready_on_a_pseudoconsole() {
     kill_trials(Scenario::Console);
 }
 
+/// The runtime's tree is ended from outside and the Core is not told, so the
+/// files hold a READY Agent without a process or a record; then Cortex dies.
 #[test]
 fn killed_together_with_the_runtime_process_tree() {
     kill_trials(Scenario::TreeKilledToo);
@@ -1529,29 +1827,30 @@ fn killed_together_with_the_runtime_process_tree() {
 /// not, was killed.
 fn suspended_child_outlives_the_kill(scenario: Scenario) -> bool {
     let layout = Layout::create(report_dir().join(scenario.name()));
-    let mut child = spawn_host(scenario, &layout.root);
+    let mut child = Host(spawn_host(scenario, &layout.root));
     let host_pid = reach_kill_point(&layout.root, &mut child);
-    let suspended = descendants(&process_table(), host_pid);
+    let suspended = Leftovers(descendants(&process_table(), host_pid));
     assert_eq!(
-        suspended.len(),
+        suspended.0.len(),
         1,
-        "the child made one process: {suspended:?}"
+        "the child made one process: {:?}",
+        suspended.0
     );
     child.kill().unwrap();
     child.wait().unwrap();
     let settle = Instant::now() + OS_SETTLE;
-    let mut alive = survivors(&suspended);
+    let mut alive = survivors(&suspended.0);
     while !alive.is_empty() && Instant::now() < settle {
         thread::sleep(Duration::from_millis(250));
-        alive = survivors(&suspended);
+        alive = survivors(&suspended.0);
     }
-    clean_up(&alive);
     !alive.is_empty()
 }
 
-/// The race that churn finds, without the race: the process of a Cortex killed
-/// inside `CreateProcess` is born before `assign` and is in no job of its own.
-/// Born in the job of a Cortex that contained itself, it dies with it.
+/// A child created suspended and never assigned to a job, as a Cortex killed
+/// inside `CreateProcess` leaves it, born in the job of a Cortex that
+/// contained itself: it dies with it. (The child exists before the kill here;
+/// the creations in flight at the kill are the storm test's.)
 #[test]
 fn a_contained_cortex_takes_a_child_still_suspended_with_it() {
     assert!(
@@ -1570,9 +1869,117 @@ fn without_the_containment_a_child_still_suspended_outlives_the_kill() {
     );
 }
 
-/// Kills at eight moments of a start/run/stop loop: the writes in flight,
-/// the transitional states and the processes half made are the oracle's to
-/// find, not the scenario's.
+/// What the killed `host` left running, for the trials that have no snapshot
+/// of the whole tree before the kill.
+fn leftovers_of(host: &Proc, killed_at: u64, known: &[Proc]) -> Vec<Proc> {
+    let table = process_table();
+    let mut found = left_by(&table, host, killed_at);
+    for process in known {
+        if table.iter().any(|now| now.same(process)) && !found.iter().any(|seen| seen.same(process))
+        {
+            found.push(process.clone());
+        }
+    }
+    found
+}
+
+/// A child creates suspended children as fast as it can; it is killed `delay`
+/// ms later, at a moment when creations are in flight. When it is contained,
+/// none of what it made, before or during the kill, may be left; the control
+/// scenario is the same child without the containment.
+fn storm_trial(scenario: Scenario, delay: u64, label: &str) -> Value {
+    let layout = Layout::create(report_dir().join(label));
+    let mut child = Host(spawn_host(scenario, &layout.root));
+    let host_pid = reach_kill_point(&layout.root, &mut child);
+    thread::sleep(Duration::from_millis(delay));
+    let table = process_table();
+    let host_process = table
+        .iter()
+        .find(|process| process.pid == host_pid)
+        .cloned()
+        .expect("the child Cortex is in the process table");
+    let known = Leftovers(descendants(&table, host_pid));
+    let created = known.0.len();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let killed_at = ticks_now();
+    let settle = Instant::now() + OS_SETTLE;
+    let mut alive = leftovers_of(&host_process, killed_at, &known.0);
+    while !alive.is_empty() && Instant::now() < settle {
+        thread::sleep(Duration::from_millis(250));
+        alive = leftovers_of(&host_process, killed_at, &known.0);
+    }
+    let mut violations = Vec::new();
+    if created == 0 {
+        violations.push("the storm had created nothing when it was killed".to_owned());
+    }
+    if !alive.is_empty() {
+        violations.push(format!(
+            "I7: {} of the suspended children of the killed Cortex are still alive",
+            alive.len()
+        ));
+    }
+    let record = json!({
+        "scenario": scenario.name(),
+        "variant": format!("Storm({delay})"),
+        "label": label,
+        "starts_before_kill": created,
+        "before": {
+            "launched_before_kill": created,
+            "alive_after_kill": alive.iter().map(Proc::json).collect::<Vec<_>>(),
+        },
+        "after": {"alive_after_recovery": []},
+        "violations": violations,
+    });
+    end_by_identity(&alive);
+    if scenario == Scenario::SuspendedStorm {
+        // The control leaks on purpose and stays out of the tally.
+        append_history(&record);
+    }
+    record
+}
+
+/// The claim behind the containment, at the exposure it needs: a Cortex that
+/// creates suspended children without pause is killed at five moments, so the
+/// kill meets creations in flight (the kernel finishes a creation the creator
+/// no longer lives to complete). Without the containment each of those
+/// children would stay.
+#[test]
+fn suspended_children_being_created_when_the_cortex_is_killed_die_with_it() {
+    let records: Vec<Value> = [0_u64, 250, 500, 800, 1100]
+        .iter()
+        .enumerate()
+        .map(|(index, delay)| {
+            storm_trial(
+                Scenario::SuspendedStorm,
+                *delay,
+                &format!("storm-{}", index + 1),
+            )
+        })
+        .collect();
+    write_report("storm", &records);
+    assert_no_violations(&records);
+}
+
+/// The control of the storm: without the containment the children created
+/// before the kill stay, and `left_by` sees them, so "none left" above means
+/// something.
+#[test]
+fn without_the_containment_the_children_of_a_killed_cortex_stay() {
+    let record = storm_trial(Scenario::SuspendedStormUncontained, 300, "storm_control");
+    let left = record["before"]["alive_after_kill"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let created = record["starts_before_kill"].as_u64().unwrap_or(0);
+    assert!(
+        left > 0 && left as u64 >= created,
+        "the control left {left} of the {created} children it had created: it shows no leak, so the storm test proves nothing"
+    );
+}
+
+/// Kills at eight moments of a start and stop loop: the writes in flight, the
+/// transitional states and the processes half made are the oracle's to find,
+/// not the scenario's.
 #[test]
 fn killed_at_random_moments_of_a_start_and_stop_churn() {
     let trials = CHURN_DELAYS
@@ -1587,6 +1994,24 @@ fn killed_at_random_moments_of_a_start_and_stop_churn() {
         })
         .collect();
     run_trials("churn", trials);
+}
+
+/// The same loop on a pseudoconsole: the other process-creation path
+/// (`Console::spawn_suspended`, with the console host below it).
+#[test]
+fn killed_at_random_moments_of_a_pseudoconsole_start_and_stop_churn() {
+    let trials = [150_u64, 330, 520, 760, 1000]
+        .iter()
+        .enumerate()
+        .map(|(index, delay)| {
+            (
+                Scenario::ChurnConsole,
+                Variant::Churn(*delay),
+                format!("churn_console-{}", index + 1),
+            )
+        })
+        .collect();
+    run_trials("churn_console", trials);
 }
 
 /// The path the Job Object makes unreachable in a real kill, with real
