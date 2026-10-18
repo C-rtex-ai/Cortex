@@ -25,6 +25,27 @@ export interface CoreStatusDto {
   mcp: McpStatusDto | null;
 }
 
+/** The workspaces a switch can go back to (docs/adr/0017-troca-de-workspace.md). */
+export interface WorkspacesDto {
+  /** Most recent first, without the current workspace. */
+  recent: WorkspaceDto[];
+  /** Whether the next start opens the workspace switched to: `false` while `CORTEX_DATA_DIR` pins the workspace. */
+  remembered: boolean;
+}
+
+export interface WorkspaceDto {
+  path: string;
+  /** `path` with the user's home written as `~`. */
+  path_display: string;
+}
+
+/** A switch that changed the Core: every view reloads. */
+export interface WorkspaceSwitchDto {
+  status: CoreStatusDto;
+  /** Why the target does not run: the previous workspace runs again, or no Core does (`status.startup_error`). */
+  error: ErrorDto | null;
+}
+
 export interface McpStatusDto {
   /** The local endpoint, `http://127.0.0.1:<port>/mcp`. */
   endpoint: string;

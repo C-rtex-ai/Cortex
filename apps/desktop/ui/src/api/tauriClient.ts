@@ -18,6 +18,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export const tauriClient: CortexClient = {
   coreStatus: () => call("core_status"),
+  listWorkspaces: () => call("list_workspaces"),
+  switchWorkspace: (path) => call("switch_workspace", { path }),
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
   listRuntimes: () => call("list_runtimes"),

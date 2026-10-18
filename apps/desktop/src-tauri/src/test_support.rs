@@ -49,7 +49,8 @@ impl Harness {
             .unwrap(),
         );
         let app = tauri::test::mock_app();
-        app.manage(CoreState::running(Arc::clone(&core)));
+        let history = cortex_bootstrap::workspace_history_in(root.path().join("History"));
+        app.manage(CoreState::running(Arc::clone(&core), Some(history)));
         Self { app, core, root }
     }
 
@@ -75,12 +76,26 @@ impl Harness {
     pub fn data_dir(&self) -> PathBuf {
         self.root.path().join("Cortex Data")
     }
+
+    /// A workspace next to the Harness's, with the MCP server off.
+    pub fn other_workspace(&self, name: &str) -> PathBuf {
+        let dir = self.root.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+        )
+        .unwrap();
+        dir
+    }
 }
 
 impl Drop for Harness {
     fn drop(&mut self) {
         self.state().release_events();
         // Teardown only: the shutdown itself is covered by the Core's tests.
+        // The state's Core is another one after a workspace switch.
+        let _ = self.state().shutdown();
         let _ = self.core.shutdown();
     }
 }

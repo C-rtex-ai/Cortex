@@ -22,3 +22,4 @@ pub mod runtimes;
 pub mod secrets;
 pub mod skills;
 pub mod storage;
+pub mod workspaces;

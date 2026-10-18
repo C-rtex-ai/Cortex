@@ -20,6 +20,8 @@ import type {
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  WorkspaceSwitchDto,
+  WorkspacesDto,
 } from "./types";
 
 /** The terminal commands, which the Agent cards use without the rest of the client. */
@@ -34,6 +36,14 @@ export type TerminalClient = Pick<
  */
 export interface CortexClient {
   coreStatus(): Promise<CoreStatusDto>;
+  /** The workspaces a switch can go back to. */
+  listWorkspaces(): Promise<WorkspacesDto>;
+  /**
+   * Stops the running Agents and moves the Core to the workspace `path` (ADR 0017). Resolves once the Core changed,
+   * even when the target did not start (`error`); rejects, with nothing changed, when the target is refused:
+   * `workspace.invalid_path`, `workspace.already_open`, `workspace.not_a_workspace`, `instance.already_running`.
+   */
+  switchWorkspace(path: string): Promise<WorkspaceSwitchDto>;
   listProjects(): Promise<ProjectDto[]>;
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
   listRuntimes(): Promise<RuntimeDto[]>;

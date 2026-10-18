@@ -3,7 +3,7 @@
 //! no logging either, since the API already logs a failure at its boundary.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
@@ -11,12 +11,12 @@ use cortex_application::{
     SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
 use serde::Deserialize;
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
     AgentDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto, ObjectiveDto,
     OutputSliceDto, PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto,
-    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto,
+    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -88,6 +88,22 @@ impl From<NewTask> for CreateTaskRequest {
 #[tauri::command]
 pub async fn core_status(state: State<'_, CoreState>) -> Result<CoreStatusDto, ErrorDto> {
     Ok(state.status())
+}
+
+#[tauri::command]
+pub async fn list_workspaces(state: State<'_, CoreState>) -> Result<WorkspacesDto, ErrorDto> {
+    state.workspaces()
+}
+
+/// `path` as typed or pasted: Explorer's "Copy as path" quotes it.
+#[tauri::command]
+pub async fn switch_workspace<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, CoreState>,
+    path: String,
+) -> Result<WorkspaceSwitchDto, ErrorDto> {
+    let path = PathBuf::from(path.trim().trim_matches('"'));
+    state.switch_workspace(app, path).await
 }
 
 #[tauri::command]
@@ -2093,5 +2109,104 @@ mod tests {
             (Some("STARTING"), Some("FAILED"))
         );
         assert_eq!(failed["failure_code"], "runtime.not_installed");
+    }
+
+    fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto> {
+        block_on(switch_workspace(
+            harness.app.handle().clone(),
+            harness.state(),
+            path.to_string_lossy().into_owned(),
+        ))
+    }
+
+    fn agent_ids(harness: &Harness) -> Vec<String> {
+        block_on(list_agents(harness.state()))
+            .unwrap()
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect()
+    }
+
+    #[test]
+    fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents() {
+        let harness = Harness::start();
+        let (sender, receiver) = mpsc::channel();
+        harness.app.listen(EVENT_NAME, move |event| {
+            sender
+                .send(serde_json::from_str::<Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+        harness.state().forward_events(harness.app.handle().clone());
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let second = harness.other_workspace("Second");
+
+        // Quoted, as Explorer's "Copy as path" puts it on the clipboard.
+        let switched = block_on(switch_workspace(
+            harness.app.handle().clone(),
+            harness.state(),
+            format!(" \"{}\" ", second.display()),
+        ))
+        .unwrap();
+        assert!(switched.error.is_none());
+        assert_eq!(switched.status.phase, Some("READY"));
+        assert_eq!(
+            switched.status.data_dir.as_deref(),
+            second.to_str(),
+            "the status names the new workspace"
+        );
+        assert!(agent_ids(&harness).is_empty());
+        let workspaces = block_on(list_workspaces(harness.state())).unwrap();
+        assert!(workspaces.remembered);
+        let recent: Vec<_> = workspaces.recent.into_iter().map(|w| w.path).collect();
+        assert_eq!(recent, [harness.data_dir().to_string_lossy()]);
+
+        // The bridge now forwards the events of the new Core.
+        receiver.try_iter().for_each(drop);
+        let other = new_agent(&harness, &new_project(&harness), "claude-code", &[]).unwrap();
+        let created: Vec<Value> = receiver
+            .try_iter()
+            .filter(|event| event["event_type"] == "agent.created")
+            .collect();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["payload"]["agent_id"], json!(other.agent_id));
+
+        let back = switch(&harness, &harness.data_dir()).unwrap();
+        assert!(back.error.is_none());
+        assert_eq!(agent_ids(&harness), [agent.agent_id]);
+    }
+
+    #[test]
+    fn a_refused_switch_leaves_the_core_as_it_was() {
+        let harness = Harness::start();
+        let project_dir = harness.project_dir();
+        std::fs::write(project_dir.join("README.md"), "# Demo").unwrap();
+
+        let error = switch(&harness, &project_dir).unwrap_err();
+        assert_eq!(error.code, "workspace.not_a_workspace");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+        let status = harness.state().status();
+        assert_eq!(status.phase, Some("READY"));
+        assert_eq!(status.data_dir.as_deref(), harness.data_dir().to_str());
+        assert!(!project_dir.join("config.json").exists());
+    }
+
+    #[test]
+    fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it() {
+        let harness = Harness::start();
+        let second = harness.other_workspace("Second");
+        switch(&harness, &second).unwrap();
+
+        harness.state().shutdown().unwrap();
+        assert_eq!(harness.state().status().phase, Some("STOPPED"));
+        for data_dir in [harness.data_dir(), second] {
+            let core = cortex_bootstrap::start(BootOptions {
+                data_dir: Some(data_dir),
+            })
+            .expect("the workspace is free");
+            core.shutdown().unwrap();
+        }
+        let error = switch(&harness, &harness.data_dir()).unwrap_err();
+        assert_eq!(error.code, "workspace.closing");
     }
 }

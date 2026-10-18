@@ -9,6 +9,7 @@ import { useProcesses } from "../state/ProcessesProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
+import { useWorkspace } from "../state/WorkspaceProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { AgentGrid } from "./AgentGrid";
 import { BehavioursView } from "./BehavioursView";
@@ -22,6 +23,7 @@ import { SearchBar } from "./SearchBar";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
+import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
 import styles from "./Shell.module.css";
 
@@ -49,6 +51,10 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const [tab, setTab] = useState<PanelTab>("orchestrator");
   const [adding, setAdding] = useState(false);
   const closeDialog = useCallback(() => setAdding(false), []);
+  // A switch that did not reach its target reopens the dialog with why, once the views reloaded.
+  const workspace = useWorkspace();
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(() => workspace.failure !== null);
+  const closeSwitchDialog = useCallback(() => setSwitchingWorkspace(false), []);
 
   // Each screen filters its own list, so a filter does not follow the user to the other one.
   const navigate = (next: Screen) => {
@@ -80,6 +86,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
         screen={screen}
         onNavigate={navigate}
         pendingAuthorizations={mcp.pending?.length ?? 0}
+        onSwitchWorkspace={() => setSwitchingWorkspace(true)}
       />
       <main className={styles.main}>
         {screen === "agents" ? (
@@ -242,6 +249,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
       </main>
       {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
       {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
+      {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
     </div>
   );
 }

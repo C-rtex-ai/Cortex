@@ -57,6 +57,18 @@ impl ErrorDto {
             correlation_id: String::new(),
         }
     }
+
+    /// A workspace switch that arrives after the app shut the Core down.
+    pub fn closing() -> Self {
+        Self {
+            code: "workspace.closing",
+            category: ErrorCategoryDto::Internal,
+            message: "Cortex is closing: the workspace can no longer change".to_owned(),
+            remediation: None,
+            causes: Vec::new(),
+            correlation_id: String::new(),
+        }
+    }
 }
 
 impl From<&CortexError> for ErrorDto {
@@ -105,6 +117,32 @@ pub struct McpStatusDto {
     /// The HTTPS origin configured as `mcp.public_url`; `None` when the server
     /// is reachable only locally.
     pub public_url: Option<String>,
+}
+
+/// The workspaces a switch can go back to (ADR 0017).
+#[derive(Debug, Serialize)]
+pub struct WorkspacesDto {
+    /// Most recent first, without the current workspace.
+    pub recent: Vec<WorkspaceDto>,
+    /// Whether the next start opens the workspace switched to: `false` while
+    /// `CORTEX_DATA_DIR` pins the workspace.
+    pub remembered: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceDto {
+    pub path: String,
+    /// `path` with the user's home directory written as `~`.
+    pub path_display: String,
+}
+
+/// A switch that changed the Core: every view reloads from `status`.
+#[derive(Debug, Serialize)]
+pub struct WorkspaceSwitchDto {
+    pub status: CoreStatusDto,
+    /// Why the target does not run: the previous workspace runs again, or no
+    /// Core does (`status.startup_error` says why). `None` once switched.
+    pub error: Option<ErrorDto>,
 }
 
 /// An OAuth authorization request waiting for the user's decision (ADR 0010).

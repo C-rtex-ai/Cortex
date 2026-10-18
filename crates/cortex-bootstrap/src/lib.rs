@@ -24,7 +24,7 @@ use cortex_domain::setup::ExecutableLocator;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
-use cortex_infrastructure::dirs::CortexDirs;
+use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::LocalFilesystem;
 use cortex_infrastructure::ids::UuidV7Ids;
@@ -42,6 +42,8 @@ use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::workspaces;
+pub use cortex_infrastructure::workspaces::WorkspaceHistory;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
@@ -150,8 +152,20 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "core.starting", &correlation_id)
             .field("version", VERSION)
             .field("pid", std::process::id())
-            .field("data_dir", dirs.data_dir().display().to_string()),
+            .field("data_dir", dirs.data_dir().display().to_string())
+            .field("data_dir_source", dirs.source().as_str()),
     );
+    if let Some(reason) = dirs.remembered_skipped() {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "workspace.remembered_skipped",
+                &correlation_id,
+            )
+            .field("reason", reason),
+        );
+    }
     log.log(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
@@ -284,6 +298,173 @@ pub fn start_with(
         mcp,
         log,
     })
+}
+
+/// Where the desktop remembers the workspaces the user opened (ADR 0017):
+/// `workspaces.json` in the default data directory. `None` while
+/// `CORTEX_DATA_DIR` pins the data directory (a switch then lasts until the
+/// app closes) or when there is no default data directory.
+pub fn user_workspace_history() -> Option<WorkspaceHistory> {
+    if std::env::var_os(DATA_DIR_ENV).is_some() {
+        return None;
+    }
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let default_dir = CortexDirs::default_data_dir(&correlation_id).ok()?;
+    Some(workspace_history_in(default_dir))
+}
+
+/// A workspace history kept in `dir` instead of the default data directory.
+pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
+    WorkspaceHistory::new(dir, Arc::new(LocalFilesystem))
+}
+
+/// The workspaces of `history` other than `current`, most recent first: the
+/// ones a switch can go back to.
+pub fn recent_workspaces(
+    history: &WorkspaceHistory,
+    current: &Path,
+) -> Result<Vec<PathBuf>, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let mut recent = history.recent(&correlation_id)?;
+    recent.retain(|path| !workspaces::same_workspace(path, current));
+    Ok(recent)
+}
+
+/// How a workspace switch ended.
+pub enum WorkspaceSwitch {
+    /// The target was refused before anything stopped: the current Core
+    /// still runs.
+    Refused(CortexError),
+    /// The Core runs in the target workspace.
+    Switched(RunningCore),
+    /// The target did not start; the previous workspace runs again, with
+    /// its Agents stopped.
+    Restored {
+        core: RunningCore,
+        error: CortexError,
+    },
+    /// The current Core did not shut down cleanly: nothing was started.
+    NotStopped(CortexError),
+    /// Neither the target nor the previous workspace started: no Core runs.
+    Failed {
+        error: CortexError,
+        restore_error: CortexError,
+    },
+}
+
+/// [`switch_workspace_with`] with the production runtimes.
+pub fn switch_workspace(
+    current: &RunningCore,
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+) -> WorkspaceSwitch {
+    switch_workspace_with(current, target, history, production_runtimes)
+}
+
+/// Moves the Core to the workspace `target` (ADR 0017). The target is checked
+/// while `current` still runs; then `current` shuts down as it does on exit
+/// (its running Agents stop, its lock is released, I-L2) and a Core starts in
+/// `target`. If that start fails, the previous workspace starts again. Each
+/// workspace keeps its own records, so nothing is copied or moved. Only a
+/// switch that reached the target is remembered in `history`, the workspace it
+/// left first, so the history always offers the way back; a failure to write
+/// it is logged and the switch stands. Unless the switch is `Refused`,
+/// `current` is shut down and only good for dropping.
+pub fn switch_workspace_with(
+    current: &RunningCore,
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+    runtimes: impl Fn(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+) -> WorkspaceSwitch {
+    let correlation_id = CorrelationId::generate(current.ids.as_ref());
+    let previous = current.data_dir().to_path_buf();
+    if let Err(error) = workspaces::check_switch_target(&previous, &target, &correlation_id) {
+        current.log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "workspace.switch_refused",
+                &correlation_id,
+            )
+            .field("target", target.display().to_string())
+            .field("code", error.code()),
+        );
+        return WorkspaceSwitch::Refused(error);
+    }
+    current.log.log(
+        LogRecord::new(
+            LogLevel::Info,
+            MODULE,
+            "workspace.switching",
+            &correlation_id,
+        )
+        .field("target", target.display().to_string()),
+    );
+    if let Err(error) = current.shutdown() {
+        return WorkspaceSwitch::NotStopped(error);
+    }
+    let boot = |data_dir: &Path| {
+        start_with(
+            BootOptions {
+                data_dir: Some(data_dir.to_path_buf()),
+            },
+            &runtimes,
+        )
+    };
+    let error = match boot(&target) {
+        Ok(core) => {
+            core.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "workspace.switched",
+                    &correlation_id,
+                )
+                .field("previous", previous.display().to_string()),
+            );
+            if let Some(history) = history {
+                let remembered = history
+                    .remember(&previous, &correlation_id)
+                    .and_then(|()| history.remember(&target, &correlation_id));
+                if let Err(error) = remembered {
+                    core.log.log(
+                        LogRecord::new(
+                            LogLevel::Warn,
+                            MODULE,
+                            "workspace.remember_failed",
+                            &correlation_id,
+                        )
+                        .field("code", error.code())
+                        .field("cause", error.message()),
+                    );
+                }
+            }
+            return WorkspaceSwitch::Switched(core);
+        }
+        Err(error) => error,
+    };
+    match boot(&previous) {
+        Ok(core) => {
+            let mut record = LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "workspace.switch_failed",
+                &correlation_id,
+            )
+            .field("target", target.display().to_string())
+            .field("code", error.code())
+            .field("cause", error.message());
+            if let Some(remediation) = error.remediation() {
+                record = record.field("remediation", remediation);
+            }
+            core.log.log(record);
+            WorkspaceSwitch::Restored { core, error }
+        }
+        Err(restore_error) => WorkspaceSwitch::Failed {
+            error,
+            restore_error,
+        },
+    }
 }
 
 /// Binds the socket of the MCP server and reads the token of the user, or

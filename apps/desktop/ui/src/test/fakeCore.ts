@@ -34,6 +34,8 @@ import type {
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  WorkspaceSwitchDto,
+  WorkspacesDto,
 } from "../api/types";
 
 let clock = 0;
@@ -371,6 +373,10 @@ export class FakeCore implements CortexClient {
   effectiveBehaviours = new Map<string, AgentBehavioursDto>();
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
   setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
+  /** What `listWorkspaces` answers; `switchWorkspace` keeps it current. */
+  workspaces: WorkspacesDto = { recent: [], remembered: true };
+  /** The Projects and Agents of the workspaces switched away from, by path, as each one keeps them. */
+  private otherWorkspaces = new Map<string, { projects: ProjectDto[]; agents: AgentDto[] }>();
   output = new Map<string, OutputLineDto[]>();
   calls: { method: string; args: unknown[] }[] = [];
   /** The latest terminal session of each Agent, by Agent id. */
@@ -424,6 +430,36 @@ export class FakeCore implements CortexClient {
   async coreStatus() {
     this.record("coreStatus");
     return this.status;
+  }
+
+  async listWorkspaces() {
+    this.record("listWorkspaces");
+    return { ...this.workspaces, recent: this.workspaces.recent.map((workspace) => ({ ...workspace })) };
+  }
+
+  /**
+   * Moves to `path` like the Core: the workspace left keeps its Projects and Agents (the running ones stopped) and
+   * heads the recent list; the target's come back, none for a new one.
+   */
+  async switchWorkspace(path: string): Promise<WorkspaceSwitchDto> {
+    this.record("switchWorkspace", path);
+    const previous = { path: this.status.data_dir ?? "", path_display: this.status.data_dir_display ?? "" };
+    const stopped = this.agents.map((agent) =>
+      agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY"
+        ? { ...agent, state: "STOPPED" as const, current_execution_id: null }
+        : agent,
+    );
+    this.otherWorkspaces.set(previous.path, { projects: this.projects, agents: stopped });
+    const target = this.otherWorkspaces.get(path);
+    this.otherWorkspaces.delete(path);
+    this.projects = target?.projects ?? [];
+    this.agents = target?.agents ?? [];
+    this.workspaces = {
+      ...this.workspaces,
+      recent: [previous, ...this.workspaces.recent.filter((workspace) => workspace.path !== path)],
+    };
+    this.status = { ...this.status, data_dir: path, data_dir_display: path };
+    return { status: this.status, error: null };
   }
 
   async listProjects() {

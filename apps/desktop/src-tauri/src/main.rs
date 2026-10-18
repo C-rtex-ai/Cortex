@@ -16,36 +16,36 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cortex_application::CortexError;
-use cortex_bootstrap::{BootOptions, RunningCore};
+use cortex_bootstrap::BootOptions;
 use tauri::{Manager, RunEvent};
 
 use crate::state::CoreState;
 
 /// Desktop entrypoint: starts the Core through the composition root, runs the
-/// window until it is closed, then shuts the Core down. When the Core cannot
-/// start the window still opens, so the UI can show why, and the exit code
-/// reports the failure.
+/// window until it is closed, then shuts down the Core that runs then (a
+/// workspace switch may have replaced the first one, ADR 0017). When the Core
+/// cannot start the window still opens, so the UI can show why, and the exit
+/// code reports the failure.
 fn main() -> ExitCode {
-    let (core, core_state) = match cortex_bootstrap::start(BootOptions::default()) {
-        Ok(core) => {
-            let core = Arc::new(core);
-            (Some(Arc::clone(&core)), CoreState::running(core))
-        }
+    let core_state = match cortex_bootstrap::start(BootOptions::default()) {
+        Ok(core) => CoreState::running(Arc::new(core), cortex_bootstrap::user_workspace_history()),
         Err(error) => {
             report("Cortex could not start", &error);
-            (None, CoreState::unavailable(&error))
+            CoreState::unavailable(&error)
         }
     };
 
     let shutdown_failed = Rc::new(Cell::new(false));
-    let (window_core, window_shutdown_failed) = (core.clone(), Rc::clone(&shutdown_failed));
+    let (window_state, window_shutdown_failed) = (core_state.clone(), Rc::clone(&shutdown_failed));
     // Tauri reports a window that cannot be created by panicking inside its
     // event loop; catching the unwind lets the Core still drain and stop.
     let window = panic::catch_unwind(AssertUnwindSafe(|| {
         tauri::Builder::default()
-            .manage(core_state)
+            .manage(window_state)
             .invoke_handler(tauri::generate_handler![
                 commands::core_status,
+                commands::list_workspaces,
+                commands::switch_workspace,
                 commands::list_projects,
                 commands::create_project,
                 commands::list_runtimes,
@@ -93,11 +93,10 @@ fn main() -> ExitCode {
                 app.run_return(move |app, event| {
                     // `Exit` is also the last event on Windows logoff/shutdown
                     // (WM_ENDSESSION); the OS ends the process right after it.
-                    if let RunEvent::Exit = event
-                        && let Some(core) = &window_core
-                    {
-                        app.state::<CoreState>().release_events();
-                        if !shutdown(core) {
+                    if let RunEvent::Exit = event {
+                        let state = app.state::<CoreState>();
+                        state.release_events();
+                        if !shutdown(&state) {
                             window_shutdown_failed.set(true);
                         }
                     }
@@ -117,16 +116,16 @@ fn main() -> ExitCode {
     };
 
     // Idempotent: a no-op when the `Exit` event already shut the Core down.
-    let shutdown_ok = core.as_deref().is_none_or(shutdown) && !shutdown_failed.get();
-    if core.is_some() && window_ok && shutdown_ok {
+    let shutdown_ok = shutdown(&core_state) && !shutdown_failed.get();
+    if core_state.has_core() && window_ok && shutdown_ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
 }
 
-fn shutdown(core: &RunningCore) -> bool {
-    match core.shutdown() {
+fn shutdown(state: &CoreState) -> bool {
+    match state.shutdown() {
         Ok(()) => true,
         Err(error) => {
             report("Cortex did not shut down cleanly", &error);
