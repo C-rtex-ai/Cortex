@@ -1234,7 +1234,9 @@ impl Protocol {
         let _ = self.write(&answer, &self.correlation_id);
         if was_denied {
             self.events
-                .on_event(RuntimeEvent::Activity(RuntimeActivity::PermissionDenied));
+                .on_event(RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                    call_id: params["toolCall"]["toolCallId"].as_str().map(str::to_owned),
+                }));
         }
     }
 }

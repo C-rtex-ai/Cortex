@@ -146,7 +146,11 @@ struct Registry {
 #[derive(Default)]
 struct WorkState {
     tracker: WorkTracker,
+    /// The turn the snapshot describes; `None` without one.
     turn: Option<TurnRef>,
+    /// The turn described before the running one started, given back with
+    /// the snapshot when the running one is never sent.
+    previous_turn: Option<TurnRef>,
 }
 
 /// The ids of the turn a work snapshot is about, taken when it started.
@@ -613,7 +617,7 @@ impl SessionRegistry {
         let turn = TurnRef::of(entry, correlation_id);
         let state = registry.work.entry(agent_id.clone()).or_default();
         if let Some(change) = state.tracker.turn_started(now) {
-            state.turn = Some(turn);
+            state.previous_turn = state.turn.replace(turn);
             self.enqueue_work(agent_id, state, &change);
         }
         Ok(ticket)
@@ -629,11 +633,24 @@ impl SessionRegistry {
                 return;
             };
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
-            if entry.turns_in_flight == 0
-                && let Some(state) = registry.work.get_mut(agent_id)
+            if entry.turns_in_flight > 0 {
+                return;
+            }
+            let session = entry
+                .turn_correlation
+                .clone()
+                .map(|correlation_id| TurnRef::of(entry, &correlation_id).without_turn());
+            if let Some(state) = registry.work.get_mut(agent_id)
                 && let Some(change) = state.tracker.turn_not_started(now)
             {
-                self.enqueue_work(agent_id, state, &change);
+                let abandoned = state.turn.take();
+                state.turn = state.previous_turn.take();
+                if let Some(mut ids) = state.turn.clone().or(session) {
+                    if let Some(abandoned) = abandoned {
+                        ids.correlation_id = abandoned.correlation_id;
+                    }
+                    self.enqueue_work_for(agent_id, &ids, &change);
+                }
             }
         }
         self.flush();
@@ -888,12 +905,13 @@ impl SessionRegistry {
             self.enqueue(event_type, correlation_id, payload);
             if let Some(state) = registry.work.get_mut(agent_id) {
                 if let Some(change) = state.tracker.turn_ended(outcome, now) {
+                    state.previous_turn = None;
                     self.enqueue_work(agent_id, state, &change);
                 }
                 if let Some(turn) = queued
                     && let Some(change) = state.tracker.turn_started(now)
                 {
-                    state.turn = Some(turn);
+                    state.previous_turn = state.turn.replace(turn);
                     self.enqueue_work(agent_id, state, &change);
                 }
             }
@@ -1099,23 +1117,31 @@ impl SessionRegistry {
         correlation_id: &CorrelationId,
     ) {
         let now = self.clock.now();
-        if let Some(state) = registry.work.get_mut(agent_id)
-            && let Some(change) = state.tracker.session_ended(now)
-        {
+        let Some(state) = registry.work.get_mut(agent_id) else {
+            return;
+        };
+        if let Some(change) = state.tracker.session_ended(now) {
             if let Some(turn) = state.turn.as_mut() {
                 turn.correlation_id = correlation_id.clone();
             }
             self.enqueue_work(agent_id, state, &change);
-            state.turn = None;
+        }
+        // Nothing of the ended session is current, changed or not.
+        state.turn = None;
+        state.previous_turn = None;
+    }
+
+    /// `agent.phase_changed` and/or `agent.progress_changed` for one change
+    /// of the turn the state describes.
+    fn enqueue_work(&self, agent_id: &AgentId, state: &WorkState, change: &WorkChange) {
+        if let Some(turn) = &state.turn {
+            self.enqueue_work_for(agent_id, turn, change);
         }
     }
 
-    /// `agent.phase_changed` and/or `agent.progress_changed` for one change,
-    /// each with the whole snapshot after it, so a reader can apply either.
-    fn enqueue_work(&self, agent_id: &AgentId, state: &WorkState, change: &WorkChange) {
-        let Some(turn) = &state.turn else {
-            return;
-        };
+    /// The events of one change, each with the whole snapshot after it, so a
+    /// reader can apply either; `turn` gives the ids and the correlation.
+    fn enqueue_work_for(&self, agent_id: &AgentId, turn: &TurnRef, change: &WorkChange) {
         let after = &change.after;
         let mut payload = json!({
             "agent_id": agent_id.as_str(),
@@ -1163,6 +1189,15 @@ impl TurnRef {
             execution_id: entry.execution.clone(),
             task_id: entry.task_id.clone(),
             correlation_id: correlation_id.clone(),
+        }
+    }
+
+    /// The session alone, for a snapshot that describes no turn.
+    fn without_turn(self) -> Self {
+        Self {
+            execution_id: None,
+            task_id: None,
+            ..self
         }
     }
 }
@@ -2476,7 +2511,7 @@ mod tests {
             registry.record_activity(
                 &agent,
                 &SessionId::from_string("an-older-session"),
-                &RuntimeActivity::PermissionDenied,
+                &RuntimeActivity::PermissionDenied { call_id: None },
             );
             assert!(work_events(&bus).is_empty());
             assert_eq!(
@@ -2495,6 +2530,62 @@ mod tests {
                 registry.work(&agent).snapshot.phase,
                 Some(WorkPhase::Finished)
             );
+        }
+
+        #[test]
+        fn a_task_turn_that_is_never_sent_gives_back_the_ids_of_the_turn_before() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.record_turn(&agent, &session, &completed(), &cid());
+            let execution = ExecutionId::from_string("exec-b");
+            registry
+                .bind_execution(&agent, &execution, &TaskId::from_string("task-b"), &cid())
+                .unwrap();
+            let ticket = registry
+                .begin_turn(&agent, Some(&execution), &cid())
+                .unwrap();
+            assert_eq!(
+                registry.work(&agent).task_id,
+                Some(TaskId::from_string("task-b"))
+            );
+
+            registry.abandon_turn(&agent, &ticket.session_id);
+
+            let work = registry.work(&agent);
+            assert_eq!(work.snapshot.phase, Some(WorkPhase::Finished));
+            assert_eq!(work.task_id, None, "the finished turn was no Task's");
+            assert_eq!(work.execution_id, None);
+            let last = work_events(&bus).pop().unwrap();
+            assert_eq!(last.payload["reason"], "turn_not_started");
+            assert_eq!(last.payload.get("task_id"), None);
+        }
+
+        #[test]
+        fn the_ids_of_an_abandoned_first_turn_never_outlive_the_session() {
+            let (registry, bus) = registry();
+            let agent = AgentId::from_string("agent-1");
+            let session = active_session(&registry, &agent);
+            let ticket = registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.abandon_turn(&agent, &ticket.session_id);
+            let reverted = work_events(&bus).pop().unwrap();
+            assert_eq!(reverted.payload["session_id"], session.as_str());
+            assert_eq!(reverted.payload["to"], json!(null));
+            assert_eq!(registry.work(&agent).session_id, None);
+
+            registry.begin_turn(&agent, None, &cid()).unwrap();
+            registry.record_turn(&agent, &session, &completed(), &cid());
+            assert!(registry.mark_lost(&agent, &session, "exit", &cid()));
+            registry.finish(&agent, &session, &cid());
+            assert_eq!(
+                registry.work(&agent),
+                AgentWork {
+                    snapshot: registry.work(&agent).snapshot,
+                    ..AgentWork::default()
+                }
+            );
+            assert_eq!(registry.work(&agent).session_id, None);
         }
 
         #[test]

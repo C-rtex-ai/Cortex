@@ -1565,12 +1565,92 @@ mod tests {
     use std::fmt;
 
     use cortex_application::{
-        AgentId, ProcessId, ProcessOwner, ProcessSnapshot, ProcessState, SessionId, Timestamp,
+        AgentId, ProcessId, ProcessOwner, ProcessSnapshot, ProcessState, SessionId, StepProgress,
+        TaskId, Timestamp, WorkPhase, WorkSnapshot, WorkTurn,
     };
     use serde_json::json;
 
     use super::*;
     use crate::test_support::Harness;
+
+    /// The work snapshot has the fields of the `agent.phase_changed` and
+    /// `agent.progress_changed` payloads, with the stable ids (ADR 0018).
+    #[test]
+    fn the_work_of_an_agent_serializes_with_the_ids_the_window_maps() {
+        let work = AgentWork {
+            snapshot: WorkSnapshot {
+                revision: 7,
+                turn: WorkTurn::Running,
+                phase: Some(WorkPhase::RunningTests),
+                progress: Some(StepProgress {
+                    completed: 1,
+                    total: 3,
+                }),
+                updated_at: Some(Timestamp::from_unix_millis(1_000)),
+            },
+            session_id: Some(SessionId::from_string("session-1")),
+            execution_id: None,
+            task_id: Some(TaskId::from_string("task-1")),
+        };
+
+        assert_eq!(
+            serde_json::to_value(AgentWorkDto::from(&work)).unwrap(),
+            json!({
+                "revision": 7,
+                "turn": "running",
+                "phase": "running_tests",
+                "progress": {"completed": 1, "total": 3},
+                "session_id": "session-1",
+                "execution_id": null,
+                "task_id": "task-1",
+                "updated_at": Timestamp::from_unix_millis(1_000).to_rfc3339(),
+            })
+        );
+    }
+
+    /// A recorded Router decision as the Tasks screen reads it: the mode and
+    /// the `routing.*` codes as strings, absent values as `null`.
+    #[test]
+    fn a_routing_decision_serializes_as_the_tasks_screen_reads_it() {
+        let decision: RoutingDecision = serde_json::from_value(json!({
+            "decision_id": "decision-1",
+            "task_id": "task-1",
+            "decided_at": 1_000,
+            "correlation_id": "corr-1",
+            "mode": "policy",
+            "considered": [
+                {"agent_id": "a1", "runtime_id": "claude-code"},
+                {"agent_id": "a2", "runtime_id": "codex"}
+            ],
+            "excluded": [{"agent_id": "a2", "runtime_id": "codex",
+                          "code": "routing.denied_by_rule", "message": "denied by rule no-codex",
+                          "rule": "no-codex"}],
+            "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+            "fallbacks": [],
+            "reasons": ["mode policy"]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(RoutingDecisionDto::from(&decision)).unwrap(),
+            json!({
+                "decision_id": "decision-1",
+                "mode": "policy",
+                "decided_at": Timestamp::from_unix_millis(1_000).to_rfc3339(),
+                "considered": [
+                    {"agent_id": "a1", "runtime_id": "claude-code"},
+                    {"agent_id": "a2", "runtime_id": "codex"}
+                ],
+                "excluded": [{"agent_id": "a2", "runtime_id": "codex",
+                              "code": "routing.denied_by_rule",
+                              "message": "denied by rule no-codex", "rule": "no-codex"}],
+                "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+                "fallbacks": [],
+                "rule_applied": null,
+                "reasons": ["mode policy"],
+            })
+        );
+    }
 
     /// One link of an error chain, like the causes a failing adapter wraps.
     #[derive(Debug)]

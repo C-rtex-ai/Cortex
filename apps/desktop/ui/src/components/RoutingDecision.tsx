@@ -63,17 +63,20 @@ export function RoutingDecision({
 
   return (
     <details className={styles.details}>
+      {/* The parts sit in an inner span: a flex summary loses the disclosure marker. */}
       <summary className={styles.summary}>
-        {parts.map((part, index) => (
-          <Fragment key={index}>
-            {index > 0 ? (
-              <span className={styles.sep} aria-hidden="true">
-                ·
-              </span>
-            ) : null}
-            {part}
-          </Fragment>
-        ))}
+        <span className={styles.parts}>
+          {parts.map((part, index) => (
+            <Fragment key={index}>
+              {index > 0 ? (
+                <span className={styles.sep} aria-hidden="true">
+                  ·
+                </span>
+              ) : null}
+              {part}
+            </Fragment>
+          ))}
+        </span>
       </summary>
       <dl className={styles.body}>
         <List title="Fallbacks" items={routing.fallbacks.map((choice) => choiceLabel(choice, context))} />

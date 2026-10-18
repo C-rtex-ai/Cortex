@@ -561,11 +561,12 @@ fn status_outcome(item: &Value) -> Option<bool> {
 }
 
 /// A command ended well when its status is `completed` and its exit code 0;
-/// a `completed` one with no exit code does not say.
+/// a `completed` one with no exit code does not say. A `declined` one never
+/// ran, so it says nothing either: its end is not a result.
 fn command_outcome(item: &Value) -> Option<bool> {
     match item["status"].as_str() {
         Some("completed") => item["exit_code"].as_i64().map(|code| code == 0),
-        Some("failed" | "declined") => Some(false),
+        Some("failed") => Some(false),
         _ => None,
     }
 }

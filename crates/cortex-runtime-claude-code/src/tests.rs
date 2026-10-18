@@ -1654,7 +1654,9 @@ fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_t
         fixture.sink.events(),
         [
             RuntimeEvent::Activity(tool_started("toolu_w", ToolKind::Edit)),
-            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied),
+            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                call_id: Some("toolu_w".to_owned())
+            }),
             RuntimeEvent::Activity(tool_finished("toolu_w", false)),
             RuntimeEvent::TurnEnded(completed(Some("Blocked"))),
         ]
@@ -1667,7 +1669,9 @@ fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_t
         r#"{"type":"system","subtype":"status","message":"permission denied"}"#,
     ] {
         assert!(
-            !activities_of(line).contains(&RuntimeActivity::PermissionDenied),
+            !activities_of(line)
+                .iter()
+                .any(|activity| matches!(activity, RuntimeActivity::PermissionDenied { .. })),
             "{line}"
         );
     }

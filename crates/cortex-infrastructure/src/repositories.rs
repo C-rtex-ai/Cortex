@@ -928,6 +928,21 @@ line two"
                     runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
                     session_id: SessionId::from_string("session-1"),
                     process_refs: vec![ProcessId::from_string("process-1")],
+                    routing: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "decision_id": "decision-1",
+                            "task_id": a.as_str(),
+                            "decided_at": 1_000,
+                            "correlation_id": "corr-1",
+                            "mode": "auto",
+                            "considered": [{"agent_id": "agent-1", "runtime_id": "claude-code"}],
+                            "excluded": [],
+                            "selected": {"agent_id": "agent-1", "runtime_id": "claude-code"},
+                            "fallbacks": [],
+                            "reasons": ["mode auto"]
+                        }))
+                        .unwrap(),
+                    ),
                 },
                 &cid(),
             )
@@ -962,11 +977,28 @@ line two"
         assert_eq!(tasks[0].status(), TaskState::Completed);
         assert_eq!(tasks[1].status(), TaskState::Ready);
         assert_eq!(tasks[0].attempts()[0].process_refs().len(), 1);
+        assert_eq!(
+            tasks[0].attempts()[0]
+                .routing()
+                .map(|decision| decision.decision_id.as_str()),
+            Some("decision-1"),
+            "the Router's decision is kept with its attempt (TODO 12.5)"
+        );
         let stored: Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join("objectives.json")).unwrap())
                 .unwrap();
         assert_eq!(stored["schema_version"], 1);
         assert_eq!(stored["objectives"][0]["tasks"][0]["status"], "COMPLETED");
+        assert_eq!(
+            stored["objectives"][0]["tasks"][0]["attempts"][0]["routing"]["selected"]["agent_id"],
+            "agent-1"
+        );
+        assert!(
+            stored["objectives"][0]["tasks"][1]
+                .get("attempts")
+                .is_none_or(|attempts| { attempts.as_array().is_some_and(Vec::is_empty) }),
+            "a Task never routed records no decision"
+        );
     }
 
     #[test]

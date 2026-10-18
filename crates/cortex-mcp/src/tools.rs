@@ -53,7 +53,9 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "get_agent_status",
-            "Get one agent: its state, configuration, the reason of its last failure, if any, and              `work`: the phase and plan progress its runtime reported in its latest turn              (`phase` null: none known; `progress` null: the runtime wrote no plan).",
+            "Get one agent: its state, configuration, the reason of its last failure, if any, and \
+             `work`: the phase and plan progress its runtime reported in its latest turn \
+             (`phase` null: none known; `progress` null: the runtime wrote no plan).",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
             Hints::Read,
         ),

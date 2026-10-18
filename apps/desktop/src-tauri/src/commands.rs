@@ -712,6 +712,17 @@ mod tests {
             "created_at": agent.created_at,
             "updated_at": agent.updated_at,
             "last_failure": null,
+            // ADR 0018: no turn yet, so no phase and no progress.
+            "work": {
+                "revision": 0,
+                "turn": "idle",
+                "phase": null,
+                "progress": null,
+                "session_id": null,
+                "execution_id": null,
+                "task_id": null,
+                "updated_at": null,
+            },
         });
         assert_eq!(serde_json::to_value(&agent).unwrap(), expected);
         let listed = block_on(list_agents(harness.state())).unwrap();

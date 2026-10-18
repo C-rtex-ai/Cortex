@@ -104,7 +104,7 @@ export function TaskTable() {
               </div>
               {routedAttempts(task).map(({ attempt, routing }) => (
                 <div key={attempt.execution_id} role="row" className={styles.routing}>
-                  <div role="cell">
+                  <div role="cell" aria-colspan={6}>
                     <RoutingDecision
                       attempt={attempt}
                       routing={routing}

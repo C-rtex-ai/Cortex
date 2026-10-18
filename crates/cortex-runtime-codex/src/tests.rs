@@ -988,7 +988,8 @@ fn a_command_ends_well_only_when_completed_with_exit_code_zero() {
     assert_eq!(outcome("completed", Some(1)), Some(false));
     assert_eq!(outcome("failed", Some(1)), Some(false));
     assert_eq!(outcome("failed", None), Some(false));
-    assert_eq!(outcome("declined", None), Some(false));
+    // A declined command never ran: its end is not a result.
+    assert_eq!(outcome("declined", None), None);
     // What Codex did not say is not guessed.
     assert_eq!(outcome("completed", None), None);
     assert_eq!(outcome("in_progress", None), None);

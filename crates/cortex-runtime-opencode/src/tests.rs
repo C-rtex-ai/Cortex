@@ -1419,7 +1419,10 @@ fn a_shell_call_announced_without_its_command_is_started_again_once_with_it() {
         "status": "in_progress", "rawInput": {"command": "cargo test", "description": "Test"}});
     live.reply(update(SESSION, running.clone()));
     live.reply(update(SESSION, running));
-    live.reply(update(SESSION, tool_call_update_body("call_1", "completed")));
+    live.reply(update(
+        SESSION,
+        tool_call_update_body("call_1", "completed"),
+    ));
     // A call announced with its command, and an update for a call never
     // announced, are not reported again.
     live.reply(update(
@@ -1549,7 +1552,9 @@ fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_den
                 stream: OutputStream::Stdout,
                 text: "Denied edit: C:\\project\\hello.txt".to_owned()
             },
-            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied),
+            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }),
         ]
     );
 
@@ -1561,8 +1566,12 @@ fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_den
     assert_eq!(
         fixture.sink.activities(),
         [
-            RuntimeActivity::PermissionDenied,
-            RuntimeActivity::PermissionDenied
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            },
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }
         ]
     );
 

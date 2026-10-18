@@ -32,8 +32,9 @@ pub enum RuntimeActivity {
     PlanUpdated { steps: Vec<PlanStepStatus> },
     /// The runtime asked for a permission and the adapter denied it: the step
     /// that needed it did not run (until the Permission System, V2, every
-    /// request is denied).
-    PermissionDenied,
+    /// request is denied). `call_id` names the tool call that needed it, when
+    /// the runtime says: its failed end is the denial, not a result.
+    PermissionDenied { call_id: Option<String> },
 }
 
 /// The kind of a tool call, as the adapter recognized it.
@@ -464,7 +465,16 @@ impl WorkTracker {
                     now,
                 )
             }
-            RuntimeActivity::PermissionDenied => {
+            RuntimeActivity::PermissionDenied { call_id } => {
+                // A denied test run never ran: its failed end says nothing
+                // about the tests. Without the call's id, no open test run
+                // can be trusted to have run.
+                match call_id {
+                    Some(call_id) => {
+                        self.open_tests.remove(call_id);
+                    }
+                    None => self.open_tests.clear(),
+                }
                 self.worked = true;
                 self.apply(
                     WorkTurn::Running,
@@ -962,12 +972,29 @@ mod tests {
     fn a_denied_permission_is_blocked_until_the_next_activity() {
         let mut tracker = running();
         let change = tracker
-            .activity(&RuntimeActivity::PermissionDenied, at(2))
+            .activity(&RuntimeActivity::PermissionDenied { call_id: None }, at(2))
             .unwrap();
         assert_eq!(change.after.phase, Some(WorkPhase::Blocked));
         assert_eq!(change.reason, WorkReason::PermissionDenied);
         tracker.activity(&tool("c1", ToolKind::Read), at(3));
         assert_eq!(phase(&tracker), Some(WorkPhase::Researching));
+    }
+
+    #[test]
+    fn a_denied_test_run_is_no_failed_test_run() {
+        for call_id in [Some("t1".to_owned()), None] {
+            let mut tracker = running();
+            tracker.activity(&execute("t1", "cargo test"), at(2));
+            tracker.activity(
+                &RuntimeActivity::PermissionDenied {
+                    call_id: call_id.clone(),
+                },
+                at(3),
+            );
+            tracker.activity(&finished("t1", false), at(4));
+            tracker.activity(&tool("e1", ToolKind::Edit), at(5));
+            assert_eq!(phase(&tracker), Some(WorkPhase::WritingCode), "{call_id:?}");
+        }
     }
 
     #[test]

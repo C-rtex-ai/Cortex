@@ -485,7 +485,10 @@ fn task_view(
 
 /// What the Router knows about every Agent, in creation order: its runtime's
 /// declarations and last known health come from the runtime registry and the
-/// health board, never from a check made here.
+/// health board, never from a check made here. A `READY` or `BUSY` Agent has a
+/// live Session, which proves its runtime runs whatever an older check said,
+/// so the health of the board only excludes the Agents that would need a
+/// start.
 fn candidates(
     agents: &[Agent],
     sessions: &SessionRegistry,
@@ -509,7 +512,9 @@ fn candidates(
                     .unwrap_or_default(),
                 idle: sessions.is_idle(agent.agent_id()),
                 runtime_registered: runtime.is_some(),
-                runtime_unavailable: (known.state == HealthState::Unavailable).then(|| {
+                runtime_unavailable: (known.state == HealthState::Unavailable
+                    && !matches!(agent.state(), AgentState::Ready | AgentState::Busy))
+                .then(|| {
                     known
                         .code
                         .clone()
@@ -667,10 +672,12 @@ impl EventSubscriber for TaskFacts {
                 }
                 orchestration.signal.wake();
             }
+            // A runtime that became available may route a waiting Task.
             event_types::AGENT_REMOVED
             | event_types::SESSION_CLOSED
             | event_types::SESSION_LOST
-            | event_types::TASK_READY => orchestration.signal.wake(),
+            | event_types::TASK_READY
+            | event_types::RUNTIME_HEALTH_CHANGED => orchestration.signal.wake(),
             _ => {}
         }
         Ok(())

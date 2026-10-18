@@ -947,6 +947,47 @@ fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_st
 }
 
 #[test]
+fn a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_is_explained() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_unavailable(Some("fake.exe was not found in PATH"));
+    fixture.api.refresh_runtime_health();
+    let deadline = Instant::now() + PATIENCE;
+    while fixture.api.runtime_health.health(TURN_RUNTIME).state
+        != crate::runtimes::HealthState::Unavailable
+    {
+        assert!(Instant::now() < deadline, "the check never answered");
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let routed = objective(&fixture, vec![task("a", &[])]);
+    let done = wait_status(&fixture, &task_id(&routed, 0), TaskState::Completed);
+    assert_eq!(
+        done.task.attempts()[0].agent_id(),
+        agent.agent_id(),
+        "its live Session proves the runtime runs"
+    );
+
+    wait_agent(&fixture, &agent, AgentState::Ready);
+    fixture.api.stop_agent(agent.agent_id()).unwrap();
+    let waiting = objective(&fixture, vec![task("b", &[])]).tasks[0]
+        .waiting
+        .clone()
+        .unwrap();
+    assert_eq!(waiting.code, "waiting.not_routable");
+    assert!(
+        waiting
+            .message
+            .contains("is unavailable (runtime.not_installed)"),
+        "{}",
+        waiting.message
+    );
+}
+
+#[test]
 fn a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule() {
     let fixture = with_behaviors(serde_json::json!([
         { "name": "no-turn-runtime", "scope": "global",

@@ -526,7 +526,9 @@ fn translate(line: &str) -> Translated {
         // The CLI says so itself, with a message of its own, when it denies a
         // tool for want of an approval (verified against 2.1.301).
         Some("system") if message["subtype"] == "permission_denied" => {
-            Translated::Content(vec![Block::Activity(RuntimeActivity::PermissionDenied)])
+            Translated::Content(vec![Block::Activity(RuntimeActivity::PermissionDenied {
+                call_id: message["tool_use_id"].as_str().map(str::to_owned),
+            })])
         }
         Some("assistant") => Translated::Content(assistant_blocks(&message)),
         Some("user") => Translated::Content(tool_results(&message)),
