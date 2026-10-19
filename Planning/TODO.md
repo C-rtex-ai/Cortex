@@ -173,11 +173,12 @@ Cada pacote traz: objetivo, motivo, escopo (dentro e fora), aceite, validação,
 - **Validação:** roteiro manual com artefatos (logs, diff, saída).
 - **Dependências:** gasto autorizado (D-09). Recomendado depois de WP-01, pelo risco de processo órfão.
 - **Config:** **Model:** Sonnet 5.5 · **Effort:** high · **Reason:** envolve processo real, saída estruturada e análise de falhas do runtime.
+- **Resultado (2026-10-19, execução 1 de 10 de D-09; registro em `Planning/wp06-run.md`):** 19,4 s, custo não disponível, zero processos órfãos. Classificada como **falha de verificação**. Achado: Claude Code estruturado roda com `--permission-prompts none` e por isso nega `Edit` e `Bash`; o agente não alterou nada e o `npm test` seguiu falhando, mas a Task foi marcada `COMPLETED` porque o fim de turno é a conclusão. Não repetida. Também: a interface não permite cadastrar projeto (o sandbox foi adicionado a `projects.json` com o app fechado) e o Cortex não expõe custo nem tokens.
 
 ### WP-07 — Verificação de conclusão por evidência (D-02)
 
 - **Objetivo:** uma Task só vira `COMPLETED` quando a verificação configurada passa, ou quando um humano aprova explicitamente. Caso contrário, fica em estado não concluído com motivo registrado.
-- **Motivo:** hoje, o fim de turno com sucesso do agente é a conclusão. É a principal promessa de confiabilidade do produto ainda não implementada.
+- **Motivo:** hoje, o fim de turno com sucesso do agente é a conclusão. É a principal promessa de confiabilidade do produto ainda não implementada. O WP-06 confirmou: uma Task em que o agente não conseguiu escrever nada terminou `COMPLETED`.
 - **Escopo, fase de desenho (ADR):** onde fica a configuração (por projeto: comando, código de saída esperado, timeout); o que acontece na falha (nova tentativa com a saída da verificação como contexto, ou `BLOCKED`); como a verificação roda (processo sob reserva e owner, I7 e I14); como a saída é redigida (I19).
   **Escopo, fase de implementação (após ADR aprovado):** transição e evento no domínio; aplicação; UI mínima; MCP. Testes de transição válida e inválida, de verificação que falha, e de cancelamento durante a verificação.
   **Fora:** verificação por LLM como juiz; fila de revisão humana; múltiplos comandos por tarefa.
