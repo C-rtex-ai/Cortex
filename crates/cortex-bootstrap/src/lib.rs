@@ -638,6 +638,25 @@ impl RunningCore {
         self.mcp.as_ref().and_then(McpServer::public_url)
     }
 
+    /// The host could not open its window and is leaving (`window.unavailable`).
+    /// An installed build has no console, so this record is the only trace of
+    /// why Cortex closed by itself.
+    pub fn record_window_unavailable(&self) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "window.unavailable",
+                &correlation_id,
+            )
+            .field(
+                "remediation",
+                "Check that the WebView2 Runtime is installed and not in use by an app with other WebView2 settings.",
+            ),
+        );
+    }
+
     /// Drains and stops the Core, then releases the data directory. The MCP
     /// server stops accepting first and closes its connections. From the
     /// drain on, new commands are refused and every running Agent is stopped,

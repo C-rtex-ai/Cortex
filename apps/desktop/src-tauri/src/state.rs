@@ -207,6 +207,14 @@ impl CoreState {
         }
     }
 
+    /// Records that the window could not be opened; does nothing without a Core
+    /// (its startup error was already reported).
+    pub fn window_unavailable(&self) {
+        if let Ok(core) = self.current() {
+            core.record_window_unavailable();
+        }
+    }
+
     /// Forwards the Core's events to the window; does nothing without a Core.
     pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>) {
         if let Ok(core) = self.current() {
