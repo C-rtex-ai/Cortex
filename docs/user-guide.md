@@ -148,7 +148,7 @@ Each CLI that is not installed has a checkbox, checked by default. **Install sel
 Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
-- The server exposes 14 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `list_tasks`, `get_task_status`, `cancel_task`. Agents created over MCP are structured.
+- The server exposes 15 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `list_tasks`, `get_task_status`, `cancel_task`, `list_skills`. Agents created over MCP are structured.
 - Local clients authenticate with a user token Cortex stores in `mcp.json` in the data directory. The window never shows it. Treat the file as a secret. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN` and may only read.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The sidebar MCP item shows the pending count.
@@ -197,14 +197,14 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
-- Sidebar items: Context, Resources, Events, Tools, Hooks, Behaviours. Agents, Tasks, Processes, Runtimes, MCP and Skills open a screen.
+- Sidebar items: Context, Resources, Events, Tools. Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
 - Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
 - Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 - Processes: the Memory column.
 
 ## 10. Not implemented
 
-Planned in [TODO.md](../Planning/TODO.md), not built: communication between agents (S9), global skills (S10), hooks and behaviors (S11), routing (S12), a command-line interface (S13), the rest of the documentation and installation session (S14: clean-machine validation, signing), process/resource/state/event core work (S16), persistence, crash recovery and diagnostics (S17), execution, task graph, planner/validator, scheduler and supervisor (S19), context manager (S20), isolation, file ownership and git worktrees (S21), capability registry and advanced router (S22), spawning, permissions and autonomy (S23), observability, resource dashboard and timeline (S24). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: communication between agents, routing, a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (execution graph and scheduler, context manager, isolation and git worktrees, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
 
 ## 11. Limitations
 
