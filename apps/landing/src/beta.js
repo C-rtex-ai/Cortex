@@ -1144,15 +1144,18 @@ export function createApplyButton({ doc = document, section, observe } = {}) {
   };
 }
 
-// Called by main.js: wires the real page.
-export function init() {
+// Called by main.js: wires the real page. `onView` lets the page follow the form's view (presentation only).
+export function init({ onView } = {}) {
   const root = document.getElementById("beta-app");
   if (!root) return null;
   const apply = createApplyButton({ section: document.getElementById("beta") });
   const beta = createBeta({
     root,
     apiBase: import.meta.env?.VITE_BETA_API_URL || DEFAULT_API,
-    onView: (view) => apply.setView(view),
+    onView: (view) => {
+      apply.setView(view);
+      onView?.(view);
+    },
   });
   beta.start();
   return beta;

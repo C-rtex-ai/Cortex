@@ -34,3 +34,49 @@ A página tinha ficado para trás do produto (Tasks como Planned, terminal "pend
 6. **Sem `canonical` nem `og:url`**, e `og:image` relativo: o domínio nunca foi verificado. Quando houver domínio, voltar com URLs absolutas. O `og.png` é uma composição (título + screenshot real) renderizada com o Edge headless a partir de um HTML temporário, fora do repositório.
 
 Observação do produto feita durante a gravação: o dispatcher despacha as Tasks prontas em sequência numa rodada, e o `send` de um runtime `per_turn` (Codex) inclui o lançamento do processo; por isso a Task do OpenCode começou 4,5 s depois da do Codex. A página mostra o tempo como foi medido.
+
+## Revisão de 2026-10-17: página reconstruída a partir do master prompt
+
+O usuário pediu (`CORTEX_LANDING_PAGE_MASTER_PROMPT.md`) uma página nova do zero, guiada por pesquisa de concorrentes e de público, preservando o backend do beta. Mesmo projeto, mesmo build e nenhuma dependência nova.
+
+1. **Posicionamento.** O público são desenvolvedores no Windows que já usam Claude Code, Codex ou OpenCode. A promessa é "Stop copy-pasting between your coding agents.", porque a pesquisa em discussões públicas de desenvolvedores mostrou o repasse manual de resultados como a dor mais forte e menos resolvida entre fornecedores. O "ver o estado de todos os agentes" já está comoditizado (hooks de tmux, Agent View do Claude Code). O contexto, a matriz de concorrentes (Superset, Conductor, Emdash, Nimbalyst, Warp Agents e Oz, Agent View, Vibe Kanban) e as objeções estão em `.agents/product-marketing.md`.
+2. **Estrutura nova:**
+   - hero com o painel Orchestrator real;
+   - "Today / With Cortex";
+   - a execução gravada como quadro de hand-off (barras nas posições registradas, com a linha do resultado indo para as duas tasks dependentes), depois a tela Agents;
+   - quatro capacidades;
+   - tabela "terminal tabs ou tmux / Agent View / Cortex";
+   - "Before you install" (datado);
+   - beta com passos ligados à view do formulário;
+   - FAQ e rodapé.
+
+   Saíram da página a arquitetura em camadas, as decisões D-01..D-07 e a lista Planned: ficam nos docs e nos ADRs. As âncoras antigas `#run`, `#status`, `#mcp`, `#runtimes` e `#beta` continuam existindo.
+3. **Fatos atualizados contra o código:**
+   - versão 0.2.0 (só na seção datada);
+   - 15 ferramentas MCP (`list_skills`);
+   - skills globais;
+   - tela Runtimes;
+   - nenhum botão de interrupção na janela;
+   - EmailJS citado como processador do e-mail do código;
+   - setup, desinstalação e instalações pela tela Runtimes ainda não testados numa máquina limpa.
+
+   O `docs/user-guide.md` está desatualizado nas ferramentas e nas skills; a página segue o código e o `docs/reference.md`.
+4. **Visual.** Mesmos tokens do app e só Inter, com JetBrains Mono apenas para identificadores, estados e código. O verde fica para ação, foco, estado saudável e a linha do hand-off. Há uma única animação (o quadro, uma vez, desligada com reduced motion e sem JS). Não há gradientes, vidro, cartões repetidos nem rótulos em caixa-alta. Mesmos screenshots reais de 2026-10-13, com a data e a versão na legenda. O `og.png` foi refeito com o novo título.
+5. **Beta preservado:**
+   - `src/beta.js` não mudou de comportamento: só `init()` passou a aceitar `onView`, para a lista de passos acompanhar o formulário;
+   - o CSS novo estiliza as mesmas classes;
+   - o botão flutuante "Apply now: Beta tester" ficou como o usuário pediu.
+
+   A capacidade e a versão do instalador não ficam fixas no texto; vêm da API.
+6. **Metadados:** `canonical`, `og:url` e `og:image` absolutos em `https://cortex-ai.pntr.dev` (o domínio de produção que a Edge Function aceita). Isso substitui a decisão 6 da revisão anterior.
+7. **Testes novos:**
+   - `src/page.test.js` cobre o contrato do HTML com `beta.js`, âncoras, links para páginas dos docs e arquivos de `public/`, `alt` e dimensões das imagens, e versão só na seção datada;
+   - um teste de `init({ onView })` em `beta.test.js`, com `fetch` substituído.
+
+   O QA no navegador usou um mock local da API (fora do repositório) para todos os estados do formulário, sem tocar a produção.
+8. **Analytics:** não havia e não foi adicionado. O funil (pendente, expirado, verificado) pode ser lido em `beta.participants` no servidor; o plano mínimo de eventos está no contexto de marketing.
+
+Riscos encontrados fora do escopo:
+- Em produção, `/docs/` e qualquer caminho desconhecido devolvem o HTML da landing: o site de docs não está publicado sob `/docs/`, então os links para os docs (inclusive o do painel de download) caem na própria landing.
+- O host injeta `/.webmcp/bridge.js` na página publicada; esse script não está no repositório.
+- Não existe página de privacidade nem contato de suporte.

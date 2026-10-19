@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApplyButton, createBeta } from "./beta.js";
+import { createApplyButton, createBeta, init } from "./beta.js";
 
 const BASE = "https://api.test/beta";
 const T0 = Date.parse("2026-10-14T12:00:00.000Z");
@@ -1230,5 +1230,34 @@ describe("floating apply button", () => {
     await beta.start();
     await settle();
     expect(views).toEqual(["register", "full"]);
+  });
+});
+
+describe("page wiring", () => {
+  it("init renders the form, forwards each view to the page and calls only the beta API", async () => {
+    document.body.innerHTML =
+      '<section id="beta"><h2 id="beta-title" tabindex="-1">Beta</h2><div id="beta-app"><p class="beta-nojs">Registration needs JavaScript.</p></div></section>';
+    const urls = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url) => {
+        urls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ ok: true, capacity: 15, occupied: 3, held: 0, available: 12 }) };
+      }),
+    );
+    try {
+      const views = [];
+      const beta = init({ onView: (view) => views.push(view) });
+      current = { beta, api: { unexpected: [] } };
+      await settle();
+      await settle();
+      expect(views).toEqual(["register"]);
+      expect(document.querySelector(".beta-nojs")).toBeNull();
+      expect(text(document.getElementById("beta-app"))).toContain("12 of 15 places open");
+      expect(urls.length).toBeGreaterThan(0);
+      expect(urls.every((url) => url.endsWith("/functions/v1/beta/status"))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

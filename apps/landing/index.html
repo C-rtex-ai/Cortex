@@ -5,54 +5,55 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0D0F0E" />
-    <title>Cortex: a control plane for coding agents</title>
+    <title>Cortex: coordinate Claude Code, Codex and OpenCode on Windows</title>
     <meta
       name="description"
-      content="Cortex is a Windows desktop app that runs Claude Code, Codex and OpenCode as processes it owns, shows the state each agent is really in, and runs tasks across them. In early development."
+      content="Cortex is a native Windows app that runs Claude Code, Codex and OpenCode, records each agent's state and passes each task's result to the tasks that depend on it. Early beta."
     />
+    <link rel="canonical" href="https://cortex-ai.pntr.dev/" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Cortex" />
-    <meta property="og:title" content="Cortex: a control plane for coding agents" />
+    <meta property="og:url" content="https://cortex-ai.pntr.dev/" />
+    <meta property="og:title" content="Stop copy-pasting between your coding agents" />
     <meta
       property="og:description"
-      content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development."
+      content="A native Windows app that runs Claude Code, Codex and OpenCode as processes it owns and passes each task's result to the tasks that depend on it. Early beta."
     />
-    <meta property="og:image" content="/og.png" />
+    <meta property="og:image" content="https://cortex-ai.pntr.dev/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Cortex: stop copy-pasting between your coding agents, beside the Orchestrator panel showing one objective with three completed tasks."
+    />
     <meta name="twitter:card" content="summary_large_image" />
     <script type="module" src="/src/main.js"></script>
   </head>
   <body id="top">
     <a class="skip" href="#main">Skip to content</a>
 
-    <header class="nav">
-      <div class="wrap nav-row">
+    <header class="site-nav">
+      <div class="shell nav-bar">
         <a class="brand" href="#top" aria-label="Cortex, back to top">
-          <span class="mark" aria-hidden="true"></span>
-          <span class="wordmark">CORTEX</span>
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-word">CORTEX</span>
         </a>
-        <nav class="nav-links" aria-label="Sections">
-          <a href="#run">Run</a>
-          <a href="#runtimes">Runtimes</a>
-          <a href="#mcp">MCP</a>
-          <a href="#architecture">Architecture</a>
-          <a href="#decisions">Decisions</a>
-          <a href="#beta">Beta</a>
+        <nav class="nav-links" aria-label="Main">
+          <a href="#run">How it works</a>
+          <a href="#capabilities">Capabilities</a>
           <a href="/docs/">Docs</a>
         </nav>
-        <a class="btn btn-sm nav-cta" href="#status">What works today</a>
-        <details class="menu">
+        <a class="btn btn-primary nav-cta" href="#beta">Join the beta</a>
+        <details class="nav-menu">
           <summary>Menu</summary>
-          <nav class="menu-list" aria-label="Sections, menu">
-            <a href="#run">Run</a>
-            <a href="#runtimes">Runtimes</a>
-            <a href="#mcp">MCP</a>
-            <a href="#architecture">Architecture</a>
-            <a href="#decisions">Decisions</a>
-            <a href="#status">What works today</a>
-            <a href="#beta">Beta</a>
+          <nav class="nav-menu-list" aria-label="Main, menu">
+            <a href="#run">How it works</a>
+            <a href="#capabilities">Capabilities</a>
+            <a href="#compare">Compared with tabs and Agent View</a>
+            <a href="#status">Before you install</a>
+            <a href="#beta">Join the beta</a>
+            <a href="#faq">Questions</a>
             <a href="/docs/">Docs</a>
           </nav>
         </details>
@@ -60,189 +61,207 @@
     </header>
 
     <main id="main">
-      <!-- Hero -->
       <section class="hero" aria-labelledby="hero-title">
-        <div class="wrap hero-head">
-          <p class="meta">
-            <span>Windows desktop app</span>
-            <span class="mono">v0.1.0</span>
-            <span>Early development</span>
-          </p>
-          <h1 id="hero-title">A control plane for the coding agents on&nbsp;your&nbsp;machine.</h1>
-          <div class="hero-side">
-            <p class="lede">
-              Cortex is a desktop app that starts Claude Code, Codex and OpenCode as processes it owns, shows whether each
-              agent is ready, busy or crashed, and runs tasks across them where one agent's result feeds the next. Any MCP
-              client you configure can drive the same core.
+        <div class="shell hero-grid">
+          <div class="hero-copy">
+            <h1 id="hero-title">Stop copy&#8209;pasting between your coding agents.</h1>
+            <p class="hero-lede">
+              Cortex is a native Windows app that runs Claude Code, Codex and OpenCode as processes it owns. It records
+              what each agent is doing and runs your tasks in dependency order, handing each result to the tasks that
+              need it.
             </p>
-            <div class="actions">
-              <a class="btn btn-primary" href="#run">See a real run</a>
-              <a class="btn" href="#status">What works today</a>
+            <div class="hero-actions">
+              <a class="btn btn-primary btn-lg" href="#beta">Join the Windows beta</a>
+              <a class="btn btn-lg" href="#run">See a recorded run</a>
             </div>
+            <p class="hero-fit">
+              For developers who already use Claude Code, Codex or OpenCode on Windows. Today, Codex and OpenCode agents
+              and multi-task objectives are set up over MCP, from a script or an MCP client. Early beta, with a limited
+              number of places.
+            </p>
           </div>
-        </div>
 
-        <figure class="plate">
-          <div class="plate-bar">
-            <span class="mono">Fig. 1</span>
-            <span class="mono plate-spec">Agents screen · 1280 × 800 · real app, example project</span>
-          </div>
-          <div class="plate-frame">
-            <a class="plate-link" href="/shots/fig-agents@2x.webp">
+          <figure class="hero-shot">
+            <div class="frame">
               <img
-                src="/shots/fig-agents@1x.webp"
-                srcset="/shots/fig-agents@1x.webp 1280w, /shots/fig-agents@2x.webp 2560w"
-                sizes="(min-width: 1416px) 1318px, calc(100vw - 50px)"
-                width="1280"
-                height="800"
+                src="/shots/fig-orchestrator@2x.webp"
+                width="331"
+                height="560"
                 fetchpriority="high"
-                alt="The Cortex Agents screen: five agent cards on three runtimes, one of them showing the Claude Code interface, and the Orchestrator panel with a completed three-task objective."
+                alt="The Cortex Orchestrator panel. The objective Charge invoice tax exactly once is COMPLETED. Its first task, Trace the invoice total, found tax applied twice on POST /invoices; the next task, Propose the smallest fix, is also COMPLETED."
               />
-              <span class="sr-only">(full-size image)</span>
-            </a>
-            <ol class="markers" aria-hidden="true">
-              <li data-n="1" style="--x: 40.4%; --y: 19%">1</li>
-              <li data-n="2" style="--x: 37.6%; --y: 58.1%">2</li>
-              <li data-n="3" style="--x: 70.4%; --y: 21.2%">3</li>
-              <li data-n="4" style="--x: 73.2%; --y: 7.2%">4</li>
-              <li data-n="5" style="--x: 15.55%; --y: 48.8%">5</li>
-            </ol>
-          </div>
-          <figcaption>
-            <p class="plate-caption">
-              The Agents screen during a real run. The app and the agents' output are real; the project is a small example
-              service with two planted bugs.
-            </p>
-            <ol class="legend">
-              <li data-n="1">
-                <strong>State comes from Cortex's records.</strong>
-                READY, BUSY, STOPPED, CRASHED: the card shows what the component that owns the agent recorded, not text read
-                from a terminal.
-              </li>
-              <li data-n="2">
-                <strong>Three runtimes side by side.</strong>
-                Claude Code, Codex and OpenCode behind one adapter contract. The red line is Codex's own log on stderr, kept
-                apart from stdout.
-              </li>
-              <li data-n="3">
-                <strong>Terminal mode.</strong>
-                Claude Code's own interface runs inside the card, in a Windows pseudoconsole (ConPTY) that Cortex owns.
-              </li>
-              <li data-n="4">
-                <strong>One objective, three tasks.</strong>
-                Claude Code traced a bug; Cortex passed its result to Codex and OpenCode.
-              </li>
-              <li data-n="5">
-                <strong>Not built yet, so greyed out.</strong>
-                Context, Resources, Events, Tools, Skills, Hooks and Behaviours stay inert until they exist.
-              </li>
-            </ol>
-          </figcaption>
-        </figure>
-      </section>
-
-      <!-- 01 Problem -->
-      <section id="problem" class="sec" aria-labelledby="problem-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>01</span>Problem</p>
-            <h2 id="problem-title">Three agents, three terminals, and you in the middle.</h2>
-          </header>
-          <ul class="pains">
-            <li>
-              <h3>State lives in scrollback.</h3>
-              <p>Is it working, waiting for input or gone? You find out by reading each terminal in turn.</p>
-            </li>
-            <li>
-              <h3>Processes outlive the session.</h3>
-              <p>
-                Agent CLIs start shells and tools of their own. When a session ends badly, nothing records which processes
-                belonged to it.
-              </p>
-            </li>
-            <li>
-              <h3>You are the message bus.</h3>
-              <p>Chaining work means pasting one agent's answer into the next agent's prompt, by hand.</p>
-            </li>
-            <li>
-              <h3>Each CLI works its own way.</h3>
-              <p>
-                Starting it, sending an instruction, knowing a turn has ended and stopping it differ from one agent CLI to
-                the next.
-              </p>
-            </li>
-          </ul>
+            </div>
+            <figcaption>
+              The Orchestrator panel after a recorded run: one objective, three tasks on three runtimes. Real app, example
+              project, captured on 13 October 2026.
+            </figcaption>
+          </figure>
         </div>
       </section>
 
-      <!-- 02 Run -->
-      <section id="run" class="sec" aria-labelledby="run-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>02</span>A real run</p>
-            <h2 id="run-title">One objective, three runtimes.</h2>
+      <section id="why" class="section" aria-labelledby="why-title">
+        <div class="shell">
+          <header class="section-head">
+            <h2 id="why-title">Each CLI works alone, so you end up as the message bus.</h2>
             <p>
-              A short script, acting as an MCP client, submitted the objective “Charge invoice tax exactly once” as three
-              tasks with their dependencies. Cortex did not plan them: it ran each one on the agent it was assigned to, in
-              dependency order, and passed the trace to the two tasks waiting on it.
+              Plenty of developers already pair agents, one to write and one to review. Between them sits a person
+              switching terminals and pasting text. Cortex takes over the parts that are mechanical.
             </p>
-            <p>
-              All three agents worked read-only. In structured mode Cortex denies anything that would need approval, so they
-              read the project and answered; none of them edited a file.
-            </p>
-            <p class="note">An objective is a list of tasks; a task is one instruction for one agent; an attempt is one try at it.</p>
           </header>
 
-          <div class="run">
-            <div class="run-main">
-            <figure class="timeline">
-              <div class="tl-head" aria-hidden="true">
-                <span>Task</span>
-                <span>Agent · runtime</span>
-                <span class="tl-axis">
-                  <span style="--at: 0%">0 s</span>
-                  <span style="--at: 22.73%">5</span>
-                  <span style="--at: 45.45%">10</span>
-                  <span style="--at: 68.18%">15</span>
-                  <span style="--at: 90.91%">20</span>
-                </span>
-              </div>
-              <ol class="tl-rows">
-                <li class="tl-row">
-                  <span class="tl-task">Trace the invoice total</span>
-                  <span class="tl-agent">invoice-trace · Claude Code</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 0.09%; --len: 38.51%"><span class="tl-dur">8.5 s</span></span>
-                  </span>
-                </li>
-                <li class="tl-row">
-                  <span class="tl-task">Propose the smallest fix <em>after trace</em></span>
-                  <span class="tl-agent">fix-review · Codex</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 38.72%; --len: 50.46%"><span class="tl-dur">11.1 s</span></span>
-                  </span>
-                </li>
-                <li class="tl-row">
-                  <span class="tl-task">List the missing tests <em>after trace</em></span>
-                  <span class="tl-agent">test-plan · OpenCode</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 59.21%; --len: 34.7%"><span class="tl-dur">7.6 s</span></span>
-                  </span>
-                </li>
-              </ol>
-              <figcaption class="tl-caption">
-                Each attempt's start and finish as Cortex recorded them, from the moment the objective was created. Each
-                task needed one attempt; the two follow-ups waited for the trace, then overlapped, and all three were
-                COMPLETED after 20.7 s. One run on one machine, not a runtime benchmark: tasks are started one after another,
-                and a bar starts when Cortex records the attempt, so the Codex bar includes the 4.5 s its turn took to start,
-                process launch included, while the OpenCode task waited.
-              </figcaption>
-            </figure>
+          <div class="contrast-head" aria-hidden="true">
+            <span>Today</span>
+            <span>With Cortex</span>
+          </div>
+          <dl class="contrast">
+            <div class="contrast-row">
+              <dt><span class="contrast-label">Today</span>You check each terminal to see which agent is working, waiting or finished.</dt>
+              <dd>
+                <span class="contrast-label">With Cortex</span>Every agent has one recorded state, such as READY, BUSY,
+                FAILED or CRASHED. The part of Cortex that started the agent sets it, and its card shows it.
+              </dd>
+            </div>
+            <div class="contrast-row">
+              <dt><span class="contrast-label">Today</span>You paste one agent’s answer into the next agent’s prompt and explain the context again.</dt>
+              <dd>
+                <span class="contrast-label">With Cortex</span>A task can wait for others. When they complete, Cortex adds
+                their results to its prompt and starts it on the agent you assigned.
+              </dd>
+            </div>
+            <div class="contrast-row">
+              <dt><span class="contrast-label">Today</span>Each CLI starts, takes input, ends a turn and stops in its own way.</dt>
+              <dd>
+                <span class="contrast-label">With Cortex</span>One adapter per CLI handles its flags, protocol and end of
+                turn, so Cortex starts, stops and limits all three through one interface.
+              </dd>
+            </div>
+            <div class="contrast-row">
+              <dt><span class="contrast-label">Today</span>A session that ends badly can leave its child processes running.</dt>
+              <dd>
+                <span class="contrast-label">With Cortex</span>Each CLI runs inside a Windows Job Object that Cortex owns.
+                Stopping an agent ends its whole process tree.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
 
-              <div class="run-details">
-                <details class="results">
-                  <summary>The request that started the run</summary>
-                  <pre><code>create_objective {
+      <section id="run" class="section" aria-labelledby="run-title">
+        <div class="shell">
+          <header class="section-head">
+            <h2 id="run-title">One objective across three runtimes</h2>
+            <p>
+              This run was recorded in the real app on 13 October 2026, on a small example service with two planted bugs.
+              A script acting as an MCP client submitted one objective with three tasks. Cortex did not plan them: it ran
+              them in dependency order and passed the first result to the other two.
+            </p>
+          </header>
+
+          <ol class="steps">
+            <li>
+              <h3>Write the objective</h3>
+              <p>
+                List up to 10 tasks, who runs each and what each waits for. Objectives like this are submitted over MCP,
+                from a script or a client such as Claude Code; in the window, one instruction is one task.
+              </p>
+            </li>
+            <li>
+              <h3>Cortex starts the work</h3>
+              <p>
+                Ready tasks go to their agents, two at a time by default. An agent shows BUSY while its task runs, and
+                takes no other instruction.
+              </p>
+            </li>
+            <li>
+              <h3>Results move on by themselves</h3>
+              <p>
+                When a task completes, its final message, up to 4,096 characters, is added to the prompt of every task
+                that depends on it.
+              </p>
+            </li>
+            <li>
+              <h3>You follow it in one place</h3>
+              <p>
+                The Orchestrator panel and the Tasks screen show each task’s status, attempts and result. A failed
+                attempt that can be retried is retried once by default.
+              </p>
+            </li>
+          </ol>
+
+          <figure class="board" data-play aria-labelledby="board-title" aria-describedby="board-caption">
+            <div class="board-head">
+              <p class="board-title" id="board-title">Objective: Charge invoice tax exactly once</p>
+              <p class="board-meta"><span class="state">COMPLETED</span> after 20.7&nbsp;s, one attempt per task</p>
+            </div>
+
+            <ol class="lanes">
+              <li class="lane">
+                <div class="lane-task">
+                  <strong>Trace the invoice total</strong>
+                  <span class="lane-agent"><code>invoice-trace</code> on Claude Code</span>
+                </div>
+                <div class="lane-track">
+                  <span class="attempt" style="--from: 0.09%; --len: 38.51%; --dur: 900ms">8.5 s</span>
+                  <span class="handoff handoff-out" style="--at: 38.6%; --delay: 900ms; --dur: 220ms" aria-hidden="true"></span>
+                  <span class="sr-only">Started at 0.0 s, completed at 8.5 s. Its result went to the next two tasks.</span>
+                </div>
+              </li>
+              <li class="lane">
+                <div class="lane-task">
+                  <strong>Propose the smallest fix</strong>
+                  <span class="lane-agent"><code>fix-review</code> on Codex, after the trace</span>
+                </div>
+                <div class="lane-track">
+                  <span class="handoff handoff-through" style="--at: 38.6%; --delay: 1100ms; --dur: 220ms" aria-hidden="true"></span>
+                  <span class="handoff-arrow" style="--to: 38.72%; --delay: 1150ms" aria-hidden="true"></span>
+                  <span class="attempt" style="--from: 38.72%; --len: 50.46%; --delay: 1200ms; --dur: 1100ms">11.1 s</span>
+                  <span class="sr-only">Started at 8.5 s with the trace result, completed at 19.6 s.</span>
+                </div>
+              </li>
+              <li class="lane">
+                <div class="lane-task">
+                  <strong>List the missing tests</strong>
+                  <span class="lane-agent"><code>test-plan</code> on OpenCode, after the trace</span>
+                </div>
+                <div class="lane-track">
+                  <span class="handoff handoff-in" style="--at: 38.6%; --delay: 1320ms; --dur: 160ms" aria-hidden="true"></span>
+                  <span class="attempt-wait" style="--from: 38.6%; --len: 20.61%; --delay: 1480ms" aria-hidden="true"></span>
+                  <span class="handoff-arrow" style="--to: 59.21%; --delay: 1700ms" aria-hidden="true"></span>
+                  <span class="attempt" style="--from: 59.21%; --len: 34.7%; --delay: 1750ms; --dur: 800ms">7.6 s</span>
+                  <span class="sr-only">Started at 13.0 s with the trace result, completed at 20.7 s.</span>
+                </div>
+              </li>
+            </ol>
+
+            <div class="axis" aria-hidden="true">
+              <span></span>
+              <div class="axis-ticks">
+                <span style="--at: 0%">0 s</span>
+                <span style="--at: 22.73%">5</span>
+                <span style="--at: 45.45%">10</span>
+                <span style="--at: 68.18%">15</span>
+                <span style="--at: 90.91%">20</span>
+              </div>
+            </div>
+
+            <p class="handoff-note" style="--delay: 2400ms">
+              <span>Passed to both follow-up tasks:</span>
+              <q>Tax is applied twice on POST /invoices, so the response is over-charged.</q>
+            </p>
+
+            <figcaption class="board-caption" id="board-caption">
+              Each bar is one attempt as Cortex recorded it, timed from the moment the objective was created. Both
+              follow-up tasks waited for the trace. Cortex starts ready tasks one after another, and a Codex turn includes
+              launching its process, so the OpenCode task started 4.5&nbsp;s after the Codex one. One run on one machine, not a
+              benchmark. All three agents worked read-only: none of them edited a file.
+            </figcaption>
+          </figure>
+
+          <div class="run-more">
+            <details class="disclosure">
+              <summary>The request that started the run</summary>
+              <div class="disclosure-body">
+                <pre><code>create_objective {
   "title": "Charge invoice tax exactly once",
   "tasks": [
     { "key": "trace", "title": "Trace the invoice total",
@@ -255,550 +274,482 @@
       "assigned_agent_id": "&lt;test-plan&gt;" }
   ]
 }</code></pre>
-                  <p class="note">Abridged: each task also carried its instruction as <span class="mono">description</span>.</p>
-                </details>
-                <details class="results">
-                  <summary>The three results as text</summary>
-                  <dl>
-                    <dt>Trace the invoice total · Claude Code</dt>
-                    <dd>
-                      Tax is applied twice on POST /invoices, so the response is over-charged. For a 10,000-cent EU-DE
-                      order, the stored total is 11,900 and the response returns 14,161. (1) src/invoices/createInvoice.ts:25
-                      applies tax the first time, and the result is persisted. (2) src/routes/invoices.ts:15 applies it again
-                      in the HTTP response. (3) src/invoices/tax.ts:19-20, applyTax, is the shared helper, not a tax site on
-                      its own. (4) src/invoices/refund.ts:8 reads the stored totalCents, so refunds use the single-taxed
-                      value.
-                    </dd>
-                    <dt>Propose the smallest fix · Codex</dt>
-                    <dd>
-                      Remove the second tax application: src/routes/invoices.ts:15, change totalCents:
-                      applyTax(invoice.totalCents, region) to totalCents: invoice.totalCents.
-                    </dd>
-                    <dt>List the missing tests · OpenCode</dt>
-                    <dd>
-                      Double taxation: assert the POST /invoices response totalCents equals the stored total (11,900 for
-                      10,000 EU-DE). Double taxation: assert the response totalCents equals applyTax(subtotalCents, region)
-                      on the raw subtotal. Refund rounding: a full refund of subtotalCents returns exactly totalCents. Refund
-                      rounding: partial refunds whose ratios sum to 1 return the same cents as one full refund.
-                    </dd>
-                  </dl>
-                </details>
+                <p>Abridged: each task also carried its instruction as <code>description</code>.</p>
               </div>
-            </div>
-
-            <div class="run-side">
-              <figure class="shot shot-panel">
-                <a href="/shots/fig-orchestrator@2x.webp">
-                  <img
-                    src="/shots/fig-orchestrator@2x.webp"
-                    width="332"
-                    height="560"
-                    loading="lazy"
-                    alt="The Orchestrator panel: the objective Charge invoice tax exactly once, COMPLETED, with the result of each of its three tasks."
-                  />
-                  <span class="sr-only">(full-size image)</span>
-                </a>
-                <figcaption><span class="mono">Fig. 2</span> The Orchestrator panel after the run.</figcaption>
-              </figure>
-
-            </div>
+            </details>
+            <details class="disclosure">
+              <summary>The three results, as recorded</summary>
+              <div class="disclosure-body">
+                <dl>
+                  <dt>Trace the invoice total, Claude Code</dt>
+                  <dd>
+                    Tax is applied twice on POST /invoices, so the response is over-charged. For a 10,000-cent EU-DE
+                    order, the stored total is 11,900 and the response returns 14,161. (1) src/invoices/createInvoice.ts:25
+                    applies tax the first time, and the result is persisted. (2) src/routes/invoices.ts:15 applies it again
+                    in the HTTP response. (3) src/invoices/tax.ts:19-20, applyTax, is the shared helper, not a tax site on
+                    its own. (4) src/invoices/refund.ts:8 reads the stored totalCents, so refunds use the single-taxed
+                    value.
+                  </dd>
+                  <dt>Propose the smallest fix, Codex</dt>
+                  <dd>
+                    Remove the second tax application: src/routes/invoices.ts:15, change totalCents:
+                    applyTax(invoice.totalCents, region) to totalCents: invoice.totalCents.
+                  </dd>
+                  <dt>List the missing tests, OpenCode</dt>
+                  <dd>
+                    Double taxation: assert the POST /invoices response totalCents equals the stored total (11,900 for
+                    10,000 EU-DE). Double taxation: assert the response totalCents equals applyTax(subtotalCents, region)
+                    on the raw subtotal. Refund rounding: a full refund of subtotalCents returns exactly totalCents. Refund
+                    rounding: partial refunds whose ratios sum to 1 return the same cents as one full refund.
+                  </dd>
+                </dl>
+              </div>
+            </details>
           </div>
-        </div>
-      </section>
 
-      <!-- 03 Runtimes -->
-      <section id="runtimes" class="sec" aria-labelledby="runtimes-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>03</span>Runtimes</p>
-            <h2 id="runtimes-title">Three CLIs behind one contract.</h2>
-            <p>
-              Cortex drives the CLIs already installed and signed in on your machine; it does not bundle them. Each adapter
-              translates one CLI: executable, flags, protocol, readiness, end of turn. Starting, stopping, limits and
-              recovery are the same for all three.
-            </p>
-          </header>
-
-          <div class="runtimes">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Runtime adapters">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Runtime</th>
-                    <th scope="col">Process</th>
-                    <th scope="col">Protocol</th>
-                    <th scope="col">Created from</th>
-                    <th scope="col">Modes</th>
-                    <th scope="col">In structured mode</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">Claude Code</th>
-                    <td>One per session</td>
-                    <td><span class="mono">stream-json</span><br />JSON lines over stdio</td>
-                    <td>New agent dialog or MCP</td>
-                    <td>Structured (default) or terminal</td>
-                    <td>
-                      Anything that would need approval is denied. Rules you allowed in Claude Code's own settings still
-                      apply.
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Codex</th>
-                    <td>One per instruction, resuming the same thread</td>
-                    <td><span class="mono">exec --json</span><br />JSON events on stdout</td>
-                    <td>MCP</td>
-                    <td>Structured</td>
-                    <td>Runs in a read-only sandbox: it can read and run read-only commands, not write.</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">OpenCode</th>
-                    <td>One per session</td>
-                    <td><span class="mono">ACP</span><br />Agent Client Protocol over stdio</td>
-                    <td>MCP</td>
-                    <td>Structured</td>
-                    <td>Edit, shell and web requests are refused.</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="runtimes-notes">
-              <p>
-                Terminal mode gives you Claude Code's own interface in the card. Cortex owns the pseudoconsole and the
-                process tree; the CLI's own permission rules apply, including an auto mode you turned on there, as in Fig. 3.
-                A terminal agent is driven only by you: it takes no tasks, MCP messages or interrupts, and Cortex keeps no
-                transcript of it.
-              </p>
-              <p class="note">
-                A missing CLI marks its runtime unavailable, with a fix; Cortex still starts. All three declare interrupt and
-                turn completion. The contract is built so another CLI can be added without changing the core; none is
-                scheduled.
-              </p>
-            </div>
-
-            <figure class="shot shot-terminal">
+          <figure class="screen">
+            <a class="frame" href="/shots/fig-agents@2x.webp">
               <img
-                src="/shots/fig-terminal@2x.webp"
-                width="368"
-                height="324"
+                src="/shots/fig-agents@1x.webp"
+                srcset="/shots/fig-agents@1x.webp 1280w, /shots/fig-agents@2x.webp 2560w"
+                sizes="(min-width: 1180px) 1132px, (min-width: 641px) calc(100vw - 48px), calc(100vw - 32px)"
+                width="1280"
+                height="800"
                 loading="lazy"
-                alt="The pairing agent card in terminal mode: the Claude Code interface inside the card, answering that retries wait 2, 4 and 8 milliseconds instead of seconds, with its input box and auto-mode footer."
+                alt="The Cortex Agents screen with five READY agents on three runtimes and the Orchestrator panel."
               />
-              <figcaption><span class="mono">Fig. 3</span> Terminal mode: Claude Code's own interface in the card, about 43 × 12 characters.</figcaption>
-            </figure>
+              <span class="sr-only">(open the full-size image)</span>
+            </a>
+            <figcaption class="shot-caption">
+              The Agents screen in the same session: five agent cards on Claude Code, Codex and OpenCode, each showing
+              its state, runtime, project and interaction mode; one runs Claude Code in terminal mode, and the
+              Orchestrator panel lists the completed objective. Real app (version 0.1.0 at the time), example project.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="capabilities" class="section" aria-labelledby="capabilities-title">
+        <div class="shell">
+          <header class="section-head">
+            <h2 id="capabilities-title">What Cortex does today</h2>
+            <p>Four things, each checked against the code. All four were at work in the recorded run above.</p>
+          </header>
+
+          <div class="caps">
+            <article class="cap cap-tall" id="runtimes" aria-labelledby="cap-runtimes">
+              <h3 id="cap-runtimes">Three CLIs, driven the same way</h3>
+              <p>
+                Cortex runs the Claude Code, Codex and OpenCode you already have, each through an adapter that knows its
+                flags, protocol and end of turn. In structured mode an agent reads your project and answers. Claude Code
+                can also run in terminal mode, with its own interface inside the agent card.
+              </p>
+              <ul class="cap-proof">
+                <li>Claude Code: stream-json over stdio, one process per session</li>
+                <li>Codex: <code>exec --json</code>, one process per turn, resuming the same thread</li>
+                <li>OpenCode: Agent Client Protocol over stdio</li>
+                <li>Skills you approve in the Skills screen are offered to all three at start</li>
+              </ul>
+              <figure class="cap-figure">
+                <img
+                  src="/shots/fig-terminal@2x.webp"
+                  width="368"
+                  height="324"
+                  loading="lazy"
+                  alt="An agent card in terminal mode: Claude Code's own interface inside the card, with its answer, its input box and its status line."
+                />
+                <figcaption class="shot-caption">Terminal mode: Claude Code’s own interface in the card.</figcaption>
+              </figure>
+            </article>
+
+            <article class="cap" id="ownership" aria-labelledby="cap-ownership">
+              <h3 id="cap-ownership">Processes it owns, states it recorded</h3>
+              <p>
+                Each CLI is created suspended inside its own Windows Job Object, recorded, then resumed. Stopping an agent
+                ends its whole process tree. After a crash, Cortex ends a leftover process at the next start only if its
+                PID, creation time and executable path all match its record.
+              </p>
+              <ul class="cap-proof">
+                <li>The Processes screen lists PID, parent, command, owning agent and start time</li>
+                <li>At most 6 agent processes at once by default, configurable from 1 to 32</li>
+                <li>Agents interrupted by a crash come back as CRASHED, with the cause</li>
+              </ul>
+            </article>
+
+            <article class="cap" id="tasks" aria-labelledby="cap-tasks">
+              <h3 id="cap-tasks">Tasks that wait for each other</h3>
+              <p>
+                An objective holds 1 to 10 tasks and their dependencies. Cortex runs ready tasks in parallel, two at a
+                time by default, retries a retryable failed attempt once, and hands each result to the tasks that depend
+                on it.
+                Cancelling a task also cancels the tasks waiting on it.
+              </p>
+              <ul class="cap-proof">
+                <li>Task states: CREATED, READY, RUNNING, COMPLETED, FAILED, CANCELLED</li>
+                <li>Results passed on are cut at 4,096 characters</li>
+                <li>No timeout yet: a CLI that hangs keeps its task running until you cancel it</li>
+              </ul>
+            </article>
+
+            <article class="cap cap-wide" id="mcp" aria-labelledby="cap-mcp">
+              <h3 id="cap-mcp">The same core from any MCP client</h3>
+              <p>
+                Cortex hosts an MCP server on 127.0.0.1, port 47821 by default. A client with your token can create and
+                start agents, send instructions, submit objectives, follow events and cancel tasks. Agents that Cortex
+                starts get a read-only credential for their own session.
+              </p>
+              <ul class="tool-list mono" aria-label="The 15 MCP tools">
+                <li>list_projects</li>
+                <li>list_runtimes</li>
+                <li>list_agents</li>
+                <li>get_agent_status</li>
+                <li>create_agent</li>
+                <li>start_agent</li>
+                <li>send_message</li>
+                <li>interrupt_agent</li>
+                <li>stop_agent</li>
+                <li>poll_agent_events</li>
+                <li>create_objective</li>
+                <li>list_tasks</li>
+                <li>get_task_status</li>
+                <li>cancel_task</li>
+                <li>list_skills</li>
+              </ul>
+              <p class="note">
+                Remote clients can connect through an HTTPS tunnel you set up, with OAuth 2.1. You approve each one by
+                typing, in the Cortex window, the code its browser shows. This was verified with a test client against a
+                simulated public URL, not yet through a real tunnel.
+              </p>
+            </article>
           </div>
         </div>
       </section>
 
-      <!-- 04 MCP -->
-      <section id="mcp" class="sec" aria-labelledby="mcp-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>04</span>MCP</p>
-            <h2 id="mcp-title">Any MCP client can drive the same core.</h2>
+      <section id="compare" class="section" aria-labelledby="compare-title">
+        <div class="shell">
+          <header class="section-head">
+            <h2 id="compare-title">Why not terminal tabs, or Claude Code’s Agent View?</h2>
             <p>
-              Cortex hosts an MCP server on <span class="mono">127.0.0.1</span>, port 47821 by default. Claude Code, or any
-              MCP client you configure with your token, can list, create, start, message, interrupt and stop agents, submit
-              objectives, cancel tasks and follow every turn. The run above was submitted this way.
-            </p>
-            <p class="note">
-              Restarting or editing an agent, creating a project, the process list and terminals stay in the window. Events
-              are read by cursor with <span class="mono">poll_agent_events</span>, which keeps the latest 256; there are no
-              push notifications yet.
+              Both are good at what they do. Cortex is for a narrower job: getting different vendors’ CLIs to work on one
+              objective, in order, on Windows.
             </p>
           </header>
 
-          <div class="mcp">
-            <table class="callers">
-              <caption class="sr-only">Who can call the MCP server, with which credential, and what they may do</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Caller</th>
-                  <th scope="col">Credential</th>
-                  <th scope="col">May</th>
+          <div class="compare-wrap">
+            <table class="compare" role="table">
+              <caption class="sr-only">Terminal tabs or tmux, Claude Code Agent View and Cortex, compared</caption>
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col"><span class="sr-only">Question</span></th>
+                  <th role="columnheader" scope="col">Terminal tabs or tmux</th>
+                  <th role="columnheader" scope="col">Claude Code Agent View</th>
+                  <th role="columnheader" scope="col" class="is-cortex">Cortex</th>
                 </tr>
               </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">You</th>
-                  <td>User token, stored unencrypted in your Cortex data folder</td>
-                  <td>Every tool</td>
+              <tbody role="rowgroup">
+                <tr role="row">
+                  <th role="rowheader" scope="row">Agents from different vendors</th>
+                  <td role="cell" data-label="Tabs or tmux">Any CLI, each in its own tab</td>
+                  <td role="cell" data-label="Agent View">Claude Code sessions only</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">Claude Code, Codex and OpenCode in one window</td>
                 </tr>
-                <tr>
-                  <th scope="row">An agent Cortex started</th>
-                  <td>A credential for its session, valid while the session lives</td>
-                  <td>Read only</td>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Knowing what each agent is doing</th>
+                  <td role="cell" data-label="Tabs or tmux">You read each terminal, or script hooks</td>
+                  <td role="cell" data-label="Agent View">Working, needs input, completed and more, for background sessions</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">One recorded state per agent, such as READY, BUSY, FAILED or CRASHED</td>
                 </tr>
-                <tr>
-                  <th scope="row">A remote client</th>
-                  <td>
-                    OAuth 2.1 with PKCE, through a tunnel you set up. You approve it by typing, in the Cortex window, the code
-                    its browser shows. Revocable.
-                  </td>
-                  <td>Acts as you</td>
+                <tr role="row">
+                  <th role="rowheader" scope="row">One task’s result feeding the next</th>
+                  <td role="cell" data-label="Tabs or tmux">You copy and paste</td>
+                  <td role="cell" data-label="Agent View">No task graph: sessions can message each other, but nothing orders them or adds one result to the next prompt</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">Automatic, in dependency order, up to 10 tasks per objective</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Processes when something breaks</th>
+                  <td role="cell" data-label="Tabs or tmux">Yours to find and end</td>
+                  <td role="cell" data-label="Agent View">A supervisor restarts crashed sessions</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">Job Object per CLI, whole tree ended on stop, checked cleanup after a crash</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Control from another program</th>
+                  <td role="cell" data-label="Tabs or tmux">Whatever you script</td>
+                  <td role="cell" data-label="Agent View">JSON output and hooks</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">15 MCP tools on 127.0.0.1</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Agents editing your files</th>
+                  <td role="cell" data-label="Tabs or tmux">Yes, with each CLI’s own approvals</td>
+                  <td role="cell" data-label="Agent View">Yes; sessions dispatched inside a git repository get their own worktree by default</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">Not in structured mode. Terminal mode (Claude Code) uses its own approvals</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">After you close the window</th>
+                  <td role="cell" data-label="Tabs or tmux">Sessions end with their terminal, unless tmux keeps them</td>
+                  <td role="cell" data-label="Agent View">Background sessions keep running</td>
+                  <td role="cell" data-label="Cortex" class="is-cortex">Agents and tasks stop</td>
                 </tr>
               </tbody>
             </table>
-            <p class="note">
-              Agents started by Cortex run as your Windows user, so the read-only credential limits what Cortex hands them,
-              not what they could read on disk. Remote access was verified with a test client against a simulated public
-              URL on one machine, not yet through a real tunnel or with ChatGPT.
-            </p>
-
-            <div class="tools" role="group" aria-labelledby="tools-title">
-              <p class="tools-title" id="tools-title">The 14 tools</p>
-              <div>
-                <p class="tools-head" id="tools-read">Read</p>
-                <ul class="mono" aria-labelledby="tools-read">
-                  <li>list_projects</li>
-                  <li>list_runtimes</li>
-                  <li>list_agents</li>
-                  <li>get_agent_status</li>
-                  <li>poll_agent_events</li>
-                  <li>list_tasks</li>
-                  <li>get_task_status</li>
-                </ul>
-              </div>
-              <div>
-                <p class="tools-head" id="tools-write">Write</p>
-                <ul class="mono" aria-labelledby="tools-write">
-                  <li>create_agent</li>
-                  <li>send_message</li>
-                  <li>create_objective</li>
-                </ul>
-              </div>
-              <div>
-                <p class="tools-head" id="tools-control">Control</p>
-                <ul class="mono" aria-labelledby="tools-control">
-                  <li>start_agent</li>
-                  <li>stop_agent</li>
-                  <li>interrupt_agent</li>
-                  <li>cancel_task</li>
-                </ul>
-              </div>
-            </div>
           </div>
-        </div>
-      </section>
-
-      <!-- 05 Architecture -->
-      <section id="architecture" class="sec paper" aria-labelledby="arch-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>05</span>Architecture</p>
-            <h2 id="arch-title">One way in. One owner for each piece of state.</h2>
-            <p>
-              Cortex is one Windows desktop process. The window and the MCP server are two surfaces over the same API: every
-              use case enters there, and agent, session, process and task state each have exactly one component allowed to
-              change them. Cortex has no cloud service, account or telemetry of its own; the agent CLIs talk to their own
-              providers. Because everything lives in that process, agents, tasks and the MCP server stop when you close the
-              window.
-            </p>
-          </header>
-
-          <div class="arch">
-            <ol class="stack" aria-label="Layers, from the surfaces down to Windows">
-              <li class="layer" data-layer="surfaces">
-                <p class="layer-name">Surfaces</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Desktop window</strong><span>React UI over Tauri IPC</span></li>
-                  <li class="node"><strong>MCP server</strong><span>127.0.0.1 · 14 tools · token or OAuth</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="api">
-                <p class="layer-name">API</p>
-                <ul class="nodes">
-                  <li class="node node-door">
-                    <strong>Cortex API</strong><span>Checks the caller and the permission, and tags each call with an ID for tracing</span>
-                  </li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="owners">
-                <p class="layer-name">State owners</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Agent Manager</strong><span>Agent state, from CREATED to CRASHED</span></li>
-                  <li class="node"><strong>Session Registry</strong><span>Sessions, turns, output buffers, process slots</span></li>
-                  <li class="node"><strong>Orchestrator</strong><span>Tasks, attempts, retries, dependencies</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="adapters">
-                <p class="layer-name">Runtime adapters</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Claude Code</strong><span>One process · stream-json</span></li>
-                  <li class="node"><strong>Codex</strong><span>Process per turn · <code class="nw">exec --json</code></span></li>
-                  <li class="node"><strong>OpenCode</strong><span>One process · ACP</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="processes">
-                <p class="layer-name">Processes</p>
-                <ul class="nodes">
-                  <li class="node">
-                    <strong>Process Manager</strong><span>One Job Object per process, a Windows handle that can end the whole tree · ConPTY for terminal mode · recorded before it runs</span>
-                  </li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="os">
-                <p class="layer-name">Windows</p>
-                <ul class="nodes nodes-os">
-                  <li class="node"><strong class="mono">claude.exe</strong></li>
-                  <li class="node"><strong class="mono">codex.exe</strong></li>
-                  <li class="node"><strong class="mono">opencode.exe</strong></li>
-                  <li class="node node-ghost"><span>and the child processes they create</span></li>
-                </ul>
-              </li>
-            </ol>
-
-            <div class="rail">
-              <p class="layer-name" id="rail-title">Across layers</p>
-              <ul class="nodes nodes-rail" aria-labelledby="rail-title">
-                <li class="node">
-                  <strong>Event bus</strong><span>In process. Carries state changes to the window, the MCP event feed and the task dispatcher.</span>
-                </li>
-                <li class="node">
-                  <strong>Data folder</strong><span>JSON records written atomically: config, projects, agents, objectives, processes, MCP credentials.</span>
-                </li>
-                <li class="node">
-                  <strong>Recovery at startup</strong><span>Ends verified leftover processes and marks interrupted agents CRASHED, before the Core is READY.</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="path-wrap">
-            <h3 id="path-title">What happens when you press Enter in the console</h3>
-            <ol class="path" aria-labelledby="path-title">
-              <li data-layer="surfaces">The window sends the text over Tauri IPC; the host runs the call off the UI thread.</li>
-              <li data-layer="api">
-                The Cortex API admits the call, identifies the caller, checks permission and refuses an agent that is not
-                READY. A BUSY agent belongs to its task.
-              </li>
-              <li data-layer="owners">
-                The Session Registry records the turn, so a typed message and a task can never share one.
-              </li>
-              <li data-layer="adapters">
-                The Claude Code adapter writes one stream-json line to the CLI's stdin. Only adapters know flags and
-                protocols.
-              </li>
-              <li data-layer="processes">
-                <span class="mono">claude.exe</span> is already inside its own Job Object: it was created suspended,
-                recorded, then resumed.
-              </li>
-              <li data-layer="owners">
-                Output goes into a bounded per-agent buffer that the window reads by cursor. The end of the turn becomes the
-                event <span class="mono">session.turn_completed</span>, which tasks and MCP clients see.
-              </li>
-            </ol>
-          </div>
-        </div>
-      </section>
-
-      <!-- 06 Decisions -->
-      <section id="decisions" class="sec" aria-labelledby="decisions-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>06</span>Decisions</p>
-            <h2 id="decisions-title">Each decision, and the failure it prevents.</h2>
-          </header>
-          <ol class="decisions">
-            <li>
-              <p class="d-id mono">D-01</p>
-              <h3>A PID is never an identity.</h3>
-              <p>
-                Every process gets a Cortex ID and exactly one owning session. After a crash, a leftover process is ended
-                only if its PID, OS creation time and executable path all match the record.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> ending an unrelated program that was given a reused PID.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-02</p>
-              <h3>The process tree is owned before it runs.</h3>
-              <p>
-                Processes start suspended, join their own Job Object with kill-on-close, get recorded, and only then resume.
-                Claude Code and OpenCode are asked to stop first; Codex's per-turn process is ended at once. Then the whole
-                tree goes.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> child processes the agent creates escaping cleanup, or outliving Cortex itself.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-03</p>
-              <h3>Intent is written before effect.</h3>
-              <p>
-                If the process record cannot be written, the suspended process is killed. At startup, recovery ends verified
-                leftovers and marks agents that were running as CRASHED, with the cause. No session is silently resumed.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> an untracked process after a crash, and a READY badge on a runtime that died.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-04</p>
-              <h3>One writer per state machine.</h3>
-              <p>
-                Agent, session, process and task state each have one owner. A runtime fact applies only if the session it
-                describes is still current. Events are queued under the owner's lock and published after it is released.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a late exit overwriting a newer start, deadlocks and reordered events.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-05</p>
-              <h3>Capabilities are declared, never simulated.</h3>
-              <p>
-                Each adapter implements runtime contract version 2 and declares what it supports: interrupt, streaming, turn
-                completion, a terminal, one process per session or per turn. Anything undeclared fails with an explicit
-                error.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a window or MCP client relying on an operation the CLI cannot perform.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-06</p>
-              <h3>Boundaries are tests.</h3>
-              <p>
-                The test suite fails on a forbidden dependency between layers, and on any CLI name, flag or protocol message
-                outside the adapters.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> runtime-specific branches creeping into the core.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-07</p>
-              <h3>The MCP endpoint is treated as hostile.</h3>
-              <p>
-                The listener binds 127.0.0.1 and always checks Host, against DNS rebinding. Without a tunnel it checks Origin
-                too; with one, every MCP call needs a bearer token, which another site's page cannot send. The bearer is
-                resolved inside the core, and a remote client is approved only by typing, in the Cortex window, the code its
-                browser shows.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a web page or an unapproved remote client taking control of processes that run code on your machine.</p>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      <!-- 07 Status -->
-      <section id="status" class="sec" aria-labelledby="status-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>07</span>Status</p>
-            <h2 id="status-title">What works today, and what does not yet.</h2>
-            <p>
-              As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on
-              Windows.
-            </p>
-          </header>
-
-          <div class="ledger">
-            <div class="ledger-col">
-              <h3><span class="status status-available">Available</span></h3>
-              <ul>
-                <li>Agents with an ID, a project and a runtime; definitions persist across restarts</li>
-                <li>Start, stop and restart, with buttons enabled only by the reported state</li>
-                <li>Structured and terminal interaction modes, chosen per agent</li>
-                <li>A console to send an instruction and read the output</li>
-                <li>Processes screen: PID, parent, command, owner, kind, start time</li>
-                <li>A cap on running agents: 6 by default, 1 to 32 in <span class="mono">config.json</span></li>
-                <li>Job Object ownership and recovery at startup</li>
-                <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
-                <li>MCP server with 14 tools</li>
-                <li><a href="/docs/">Documentation</a>: installation, user guide, command and MCP tool reference</li>
-                <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
-              </ul>
-            </div>
-            <div class="ledger-col">
-              <h3><span class="status status-limit">Known limits</span></h3>
-              <ul>
-                <li>Windows only: process ownership uses Job Objects and the terminal uses ConPTY. The installer is unsigned and not public; it is reserved for the beta testers below.</li>
-                <li>Claude Code, Codex and OpenCode must already be installed and signed in.</li>
-                <li>Agents, tasks and the MCP server run only while the Cortex window is open.</li>
-                <li>In structured mode agents read and answer; applying edits through Cortex is not available yet.</li>
-                <li>The New agent dialog creates Claude Code agents; Codex and OpenCode agents are created over MCP.</li>
-                <li>Edit changes only the interaction mode of a stopped agent. Agents cannot be removed from the window.</li>
-                <li>Terminal-mode agents take no tasks or MCP messages, and Cortex keeps no transcript of them.</li>
-                <li>You list the tasks; Cortex does not plan them. With no supervisor yet, a CLI that hangs keeps its task running until you cancel it.</li>
-                <li>A turn's result is cut at 4,096 characters before it reaches a dependent task or an MCP client.</li>
-                <li>Tokens are stored unencrypted in your data folder, and agents run as your Windows user.</li>
-                <li>No CPU or memory measurement; the Memory column shows a dash.</li>
-              </ul>
-            </div>
-            <div class="ledger-col">
-              <h3><span class="status">Planned</span></h3>
-              <p class="ledger-group">Next (V1.5)</p>
-              <ul>
-                <li>Messages between agents</li>
-                <li>Global skills, hooks and behaviours</li>
-                <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
-                <li>A command-line interface</li>
-                <li>A public, signed download of the installer</li>
-              </ul>
-              <p class="ledger-group">Later (V2)</p>
-              <ul>
-                <li>Scheduler and resource manager, with CPU and memory</li>
-                <li>Supervisor and timeouts</li>
-                <li>Git worktree isolation and file ownership</li>
-                <li>Loop detection and journal-based recovery</li>
-                <li>Permissions and autonomy modes</li>
-                <li>Execution timeline</li>
-              </ul>
-            </div>
-          </div>
-
-          <p class="closing-note">
-            There is no public build yet. The <a href="/docs/">documentation</a> covers installing, using and driving
-            Cortex over MCP; a limited beta below reserves the installer for 15 testers. Until then, follow the project on
-            <a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a>,
-            <a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a> and
-            <a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a>.
+          <p class="note compare-note">
+            Agent View facts are from Anthropic’s documentation, checked on 17 October 2026; it is a research preview and
+            may change. Desktop tools built around git worktrees and diff review solve a different problem, many agents
+            editing code in parallel. Cortex has no worktree or review features yet.
           </p>
         </div>
       </section>
 
-      <!-- 08 Beta -->
-      <section id="beta" class="sec" aria-labelledby="beta-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>08</span>Beta</p>
-            <h2 id="beta-title" tabindex="-1">Fifteen places in the first beta.</h2>
+      <section id="status" class="section" aria-labelledby="status-title">
+        <div class="shell">
+          <header class="section-head">
+            <h2 id="status-title">Before you install</h2>
             <p>
-              The first beta has 15 testers. You confirm your email with a 6-digit code that expires in 10 minutes. Your
-              place is held while you confirm, for at most 30 minutes, and becomes yours once the code is accepted. After
-              that, this page offers the Windows installer (x64, unsigned) with its version, size and SHA-256.
-            </p>
-            <p class="note">
-              Your name and email are stored only to run the beta. Registrations that are not confirmed are released within
-              30 minutes and deleted later.
+              Cortex is an early beta. This is what it needs and what it cannot do yet, checked against version 0.2.0 on
+              17 October 2026.
             </p>
           </header>
+
+          <div class="fit">
+            <div>
+              <h3>What you need</h3>
+              <ul class="fit-list">
+                <li>
+                  <strong>Windows 11, 64-bit.</strong>
+                  <span>Windows 10 version 1809 or later should work but is untested. Cortex runs natively; there is no WSL step.</span>
+                </li>
+                <li>
+                  <strong>Your own Claude Code, Codex or OpenCode.</strong>
+                  <span>At least one, signed in with your own subscription or API access. Cortex bundles no model and never handles your logins.</span>
+                </li>
+                <li>
+                  <strong>A first-start setup screen.</strong>
+                  <span>The Runtimes screen finds those CLIs and can install missing ones with their official installers: winget for Claude Code, OpenAI’s installer for Codex, and npm for OpenCode, which needs Node.js. OpenCode 2 is not supported yet.</span>
+                </li>
+                <li>
+                  <strong>A script or an MCP client, for the full workflow.</strong>
+                  <span>Multi-task objectives and Codex or OpenCode agents are created over MCP, for example from Claude Code connected with your Cortex token.</span>
+                </li>
+                <li>
+                  <strong>An unsigned installer.</strong>
+                  <span>Windows SmartScreen may warn you. The download panel shows the file’s SHA-256 so you can check it first.</span>
+                </li>
+                <li>
+                  <strong>The Cortex window open.</strong>
+                  <span>Closing it stops agents, tasks and the MCP server.</span>
+                </li>
+              </ul>
+            </div>
+            <div>
+              <h3>What it does not do yet</h3>
+              <ul class="fit-list">
+                <li>
+                  <strong>Edit files in structured mode.</strong>
+                  <span>Agents read and answer; anything that needs approval is denied. Terminal mode, for Claude Code only, keeps the CLI’s own approvals.</span>
+                </li>
+                <li>
+                  <strong>Plan for you.</strong>
+                  <span>You write the tasks and their dependencies; Cortex runs them.</span>
+                </li>
+                <li>
+                  <strong>Build multi-task objectives or non-Claude agents in the window.</strong>
+                  <span>Both come through MCP. The New agent dialog creates Claude Code agents, and one instruction in the window makes one task.</span>
+                </li>
+                <li>
+                  <strong>Time out a stuck CLI, or message between agents.</strong>
+                  <span>A task that hangs runs until you cancel it. Agents share results only through task dependencies.</span>
+                </li>
+                <li>
+                  <strong>Run on macOS or Linux.</strong>
+                  <span>Process ownership uses Job Objects and terminal mode uses the Windows pseudoconsole.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="note fit-foot">
+            This is an early build: the setup, the uninstaller and installing CLIs from the Runtimes screen have not yet
+            been tested on a clean machine. Also worth knowing: your MCP token is stored unencrypted in your Cortex data
+            folder, agents run as your Windows user, and agent output is kept in memory only. The
+            <a href="/docs/user-guide.html#11-limitations">user guide</a> lists every limitation.
+          </p>
+        </div>
+      </section>
+
+      <section id="beta" class="section" aria-labelledby="beta-title">
+        <div class="shell beta-grid">
+          <div class="beta-intro">
+            <h2 id="beta-title" tabindex="-1">Join the Windows beta</h2>
+            <p>
+              The beta is for developers who already run Claude Code, Codex or OpenCode on Windows and want them working on
+              one objective. Places are first come, first served, and the form shows how many are open right now.
+            </p>
+            <p>
+              Confirmed testers get the current Windows installer, with its version, size and SHA-256, and a link to the
+              installation guide.
+            </p>
+            <ol class="beta-steps" aria-label="How registration works">
+              <li>
+                <strong>Register</strong>
+                <span>Your name and email. Registering holds a place for you.</span>
+              </li>
+              <li>
+                <strong>Confirm your email</strong>
+                <span>Enter the 6-digit code we send. It expires after 10 minutes, and your place is held for up to 30.</span>
+              </li>
+              <li>
+                <strong>Download</strong>
+                <span>The installer appears in this panel. Access stays saved in this browser for 30 days, and a new code signs you in again.</span>
+              </li>
+            </ol>
+            <p class="beta-privacy">
+              Your name and email are stored in the beta database, hosted on Supabase, only to run the beta, and the code is
+              sent through the EmailJS email service. Registrations that are not confirmed are released within 30 minutes
+              and deleted later.
+            </p>
+          </div>
           <div id="beta-app" class="beta-app">
             <p class="beta-nojs">Registration needs JavaScript. Turn it on in your browser and reload this page.</p>
           </div>
         </div>
       </section>
+
+      <section id="faq" class="section" aria-labelledby="faq-title">
+        <div class="shell faq-grid">
+          <header class="section-head">
+            <h2 id="faq-title">Questions</h2>
+            <p>
+              The <a href="/docs/">documentation</a> covers installation, the user guide and every MCP tool in more
+              detail.
+            </p>
+          </header>
+          <div class="faq">
+            <details>
+              <summary>Does Cortex replace Claude Code, Codex or OpenCode?</summary>
+              <div class="faq-body">
+                <p>
+                  No. It starts and coordinates the CLIs you installed. Each one keeps its own model, account and
+                  settings, and Cortex adds the process control, the recorded state and the task order around them.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Do I need my own subscriptions or API keys?</summary>
+              <div class="faq-body">
+                <p>
+                  Yes. Cortex runs the official CLI executables, signed in with your own account, and never reads, stores
+                  or proxies their logins. Their usage counts against your plan as it would in a terminal. Installing a CLI
+                  from the Runtimes screen gives you no account or credits.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Does Cortex edit my files?</summary>
+              <div class="faq-body">
+                <p>
+                  Not in structured mode. Agents read and answer, and Cortex denies anything that needs approval: Claude
+                  Code runs with prompts denied, Codex in a read-only sandbox, and OpenCode’s edit, shell and web requests
+                  are refused.
+                </p>
+                <p>
+                  In terminal mode, Claude Code works as it does in your own terminal, with its own approval prompts.
+                  Terminal agents take no tasks.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>How do I give Cortex an objective with several tasks?</summary>
+              <div class="faq-body">
+                <p>
+                  Through its MCP server, with the <code>create_objective</code> tool: from a script, or from an MCP
+                  client such as Claude Code configured with your Cortex token. In the window, the Orchestrator panel turns
+                  one instruction into one task. The <a href="/docs/reference.html">reference</a> documents every tool.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Do agents keep working when I close Cortex?</summary>
+              <div class="faq-body">
+                <p>
+                  No. Agents, tasks and the MCP server live in the Cortex process and stop when you close the window.
+                  After an unexpected exit, agents that were running come back as CRASHED and you start them again.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Does Cortex send my code or data anywhere?</summary>
+              <div class="faq-body">
+                <p>
+                  The desktop app has no account, cloud service or telemetry, and it does not check for updates. Your
+                  agent CLIs talk to their own providers, as they do in a terminal. The Runtimes screen uses the network
+                  only to install the CLIs you select, and the installer downloads Microsoft’s WebView2 runtime if it is
+                  missing.
+                </p>
+                <p>This website is separate: its beta form sends your name and email to the beta service.</p>
+              </div>
+            </details>
+            <details>
+              <summary>Who can control Cortex through MCP?</summary>
+              <div class="faq-body">
+                <p>
+                  Local clients holding your user token, which is stored in <code>mcp.json</code> in your data folder.
+                  Agents that Cortex starts get a read-only credential for their own session.
+                </p>
+                <p>
+                  A remote client needs your own HTTPS tunnel and your approval in the window. Once approved it can do
+                  everything you can, including starting agents that run code on your machine, so approve only clients
+                  you started.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>The installer is unsigned. How do I check it?</summary>
+              <div class="faq-body">
+                <p>
+                  Code signing is not set up yet, so Windows SmartScreen may stop the installer. Before running it,
+                  compare its SHA-256 with the one in the download panel, with <code>Get-FileHash</code> in PowerShell.
+                  If they match, choose More info, then Run anyway.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Does it run on macOS or Linux?</summary>
+              <div class="faq-body">
+                <p>
+                  No. Process ownership relies on Windows Job Objects and terminal mode on the Windows pseudoconsole.
+                  There is no macOS or Linux build.
+                </p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <footer class="footer">
-      <div class="wrap footer-grid">
+    <footer class="site-footer">
+      <div class="shell footer-grid">
         <div>
           <a class="brand" href="#top" aria-label="Cortex, back to top">
-            <span class="mark" aria-hidden="true"></span>
-            <span class="wordmark">CORTEX</span>
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-word">CORTEX</span>
           </a>
-          <p class="footer-note">A control plane for coding agents. Windows, v0.1.0, early development.</p>
-          <nav aria-label="Social">
-            <ul class="footer-social">
-              <li><a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a></li>
-              <li><a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a></li>
-              <li><a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a></li>
-            </ul>
-          </nav>
+          <p class="footer-note">A native Windows app for running and coordinating coding-agent CLIs. Early beta.</p>
         </div>
-        <nav aria-label="Footer">
+        <nav aria-labelledby="footer-product">
+          <p class="footer-title" id="footer-product">Product</p>
           <ul class="footer-links">
-            <li><a href="#run">Run</a></li>
-            <li><a href="#runtimes">Runtimes</a></li>
-            <li><a href="#mcp">MCP</a></li>
-            <li><a href="#architecture">Architecture</a></li>
-            <li><a href="#decisions">Decisions</a></li>
-            <li><a href="#status">What works today</a></li>
-            <li><a href="#beta">Beta</a></li>
-            <li><a href="/docs/">Docs</a></li>
+            <li><a href="#run">How it works</a></li>
+            <li><a href="#capabilities">Capabilities</a></li>
+            <li><a href="#status">Before you install</a></li>
+            <li><a href="#beta">Join the beta</a></li>
+            <li><a href="/docs/">Documentation</a></li>
+          </ul>
+        </nav>
+        <nav aria-labelledby="footer-follow">
+          <p class="footer-title" id="footer-follow">Follow</p>
+          <ul class="footer-links">
+            <li><a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a></li>
+            <li><a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a></li>
+            <li><a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a></li>
           </ul>
         </nav>
         <p class="footer-legal">
