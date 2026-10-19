@@ -50,19 +50,21 @@ São os sete arquivos já listados no TODO (WP-02/P4). Não foram corrigidos.
 
 Roteiro: criar agente → iniciar Claude Code até `READY` → ver saída → parar → confirmar zero processos órfãos.
 
-| Passo | Resultado | Motivo |
-| --- | --- | --- |
-| Criar agente | PENDING: manual | Exige interagir com a janela do app real. Não executado nesta sessão. |
-| Iniciar Claude Code até `READY` | PENDING: manual | Depende do passo anterior. |
-| Ver saída | PENDING: manual | Depende do passo anterior. |
-| Parar | PENDING: manual | Depende do passo anterior. |
-| Zero processos órfãos | PENDING: manual | Depende do passo anterior. |
+Executado em 2026-10-19 (~16:00), commit `525638c`, sobre um build separado (`cargo build -p cortex-desktop --target-dir target/e2e`) com `CORTEX_DATA_DIR` isolado em diretório temporário. A janela foi conduzida via CDP/WebView2. Agente em modo Terminal, runtime Claude Code, pasta de teste vazia e já confiável. Nenhum turno de modelo foi enviado (sem custo).
 
-Nenhum passo foi marcado como PASS: nada foi observado.
+| Passo | Resultado | Evidência observada |
+| --- | --- | --- |
+| Criar agente | PASS | Cartão `baseline-agent` apareceu no estado `CREATED`, "Claude Code · baseline-project · terminal" (captura de tela). |
+| Iniciar Claude Code até `READY` | PASS | Estado `READY` no cartão e no console; processo `claude.exe` (PID 24644) filho do `cortex-desktop`. |
+| Ver saída | PASS | Terminal do cartão mostrou a TUI do Claude Code ("0 awaiting input · 0 working · 1 completed", prompt "describe a task for a new session"). |
+| Parar | PASS | Botão Stop: estado passou a `STOPPED` em menos de 8 s. |
+| Zero processos órfãos | PASS | Depois do Stop, `claude.exe` e seu `conhost` (27196) sumiram; `list_processes` do Cortex retornou `[]`. Restaram só o `conhost` e o `msedgewebview2` do próprio app (criados na partida do app). Após `CloseMainWindow`, o app encerrou e nenhum `claude.exe` associado restou. |
+
+Observações: o painel direito volta sozinho para a aba Orchestrator depois de alguns segundos; o clique em Stop precisou ser feito no mesmo script que abre a aba Console (comportamento observado, não investigado).
 
 ## Lacunas conhecidas
 
-- Roteiro de regressão do app real não executado (acima). Existe um caminho automatizável via CDP/WebView2 (ver notas do projeto), mas ele abre a janela na tela do usuário e exige build do host; ficou fora deste pacote.
+- Roteiro de regressão executado só no modo Terminal e com Claude Code; modo Estruturado, Codex e OpenCode não foram exercitados. A checagem de órfãos foi pela árvore de processos do app e por `list_processes`, nesta máquina Windows 11.
 - Nenhum teste com CLI real de modelo foi executado (sem gasto de tokens).
 - Sem CI: execução apenas local, em uma máquina.
 - Tempos incluem compilação incremental; o primeiro comando cargo após um `clean` será mais lento.
