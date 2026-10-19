@@ -143,13 +143,15 @@ fn write_atomic(
 }
 
 /// Unique across processes, so an orphan left by a crashed process (whose PID
-/// may since have been reused) can never collide with a new write.
+/// may since have been reused) can never collide with a new write. Random, not
+/// time-based: it must not depend on the system clock, which a v7 UUID would
+/// (and panics on one set before 1970).
 fn temp_path_for(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::now_v7()))
+    path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::new_v4()))
 }
 
 /// Whether `name` is what `temp_path_for` makes: `.<file name>.<uuid>.tmp`.

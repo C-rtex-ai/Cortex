@@ -11,6 +11,7 @@ use cortex_domain::time::Timestamp;
 use super::*;
 use crate::CreateAgentRequest;
 use crate::fixture::{Fixture, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
+use crate::threads::refused_thread;
 
 /// The events published before a test starts its own: the `agent.created` of
 /// its Agent.
@@ -745,6 +746,32 @@ fn the_shutdown_stops_run_in_parallel() {
     }
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(fixture.slots.in_use(), 0);
+}
+
+/// A thread the OS refuses must not leave a runtime process running: its stop
+/// runs on the shutdown's own thread instead, and the shutdown says so.
+#[test]
+fn the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones() {
+    let (fixture, agents) = fixture_with_agents(Fixture::new(), 2);
+    for agent in &agents {
+        fixture.api.start_agent(agent.agent_id()).unwrap();
+    }
+    *fixture.api.stop_spawn.lock().unwrap() = refused_thread;
+
+    fixture.api.stop_running_agents(&correlation());
+
+    for agent in &agents {
+        assert_eq!(state(&fixture, agent), AgentState::Stopped);
+    }
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+    let refusals = fixture
+        .log
+        .records()
+        .into_iter()
+        .filter(|record| record.event == "runtime.stop_thread_not_started")
+        .count();
+    assert_eq!(refusals, 2);
 }
 
 #[test]

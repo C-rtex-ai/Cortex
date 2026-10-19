@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::ports::{
-    LogPort, LogRecord, ProcessHandle, ProcessObserver, ProcessPort, StoragePort,
+    LogPort, LogRecord, LogValue, ProcessHandle, ProcessObserver, ProcessPort, StoragePort,
 };
 use cortex_domain::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
@@ -47,6 +47,56 @@ struct NoLog;
 
 impl LogPort for NoLog {
     fn log(&self, _record: LogRecord) {}
+}
+
+fn field_text(record: &LogRecord, field: &str) -> Option<String> {
+    record.fields.iter().find_map(|(name, value)| match value {
+        LogValue::Text(text) if *name == field => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// Keeps the log records, to look for an event.
+#[derive(Default)]
+struct RecordingLog(Mutex<Vec<LogRecord>>);
+
+impl LogPort for RecordingLog {
+    fn log(&self, record: LogRecord) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
+    }
+}
+
+impl RecordingLog {
+    /// The `reason` of the observer panics logged for `callback`.
+    fn reasons_of(&self, callback: &str) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|record| record.event == "process.observer_panicked")
+            .filter(|record| field_text(record, "callback").as_deref() == Some(callback))
+            .filter_map(|record| field_text(record, "reason"))
+            .collect()
+    }
+
+    /// The text field `field` of every record of `event`, in order.
+    fn texts(&self, event: &str, field: &str) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|record| record.event == event)
+            .filter_map(|record| {
+                record.fields.iter().find_map(|(name, value)| match value {
+                    LogValue::Text(text) if *name == field => Some(text.clone()),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Records the lines of each stream and the bytes of the terminal, and
@@ -130,6 +180,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_log(Arc::new(NoLog))
+    }
+
+    fn with_log(log: Arc<dyn LogPort>) -> Self {
         let bus = Arc::new(RecordingEventBus::new());
         let data = tempfile::Builder::new()
             .prefix("Cortex data ")
@@ -141,7 +195,7 @@ impl Fixture {
                 bus.clone(),
                 Arc::new(SequentialIds::new("id")),
                 Arc::new(FakeClock::new(1_000)),
-                Arc::new(NoLog),
+                log,
                 Arc::new(storage()),
             ),
             bus,
@@ -494,6 +548,133 @@ fn a_stop_from_the_report_of_the_exit_returns_that_exit_at_once() {
 
     assert_eq!(exit.state, ProcessState::Crashed);
     assert_eq!(exit.exit_code, Some(3));
+}
+
+/// A recorder whose callbacks panic after recording: on the line `boom`, on
+/// every terminal chunk and on the exit.
+struct Panicky(Arc<Recorder>);
+
+impl ProcessObserver for Panicky {
+    fn on_output(&self, stream: OutputStream, line: &str) {
+        self.0.on_output(stream, line);
+        assert_ne!(line, "boom", "the observer refuses this line");
+    }
+
+    fn on_terminal_output(&self, bytes: &[u8]) {
+        self.0.on_terminal_output(bytes);
+        panic!("the observer refuses this chunk");
+    }
+
+    fn on_exit(&self, exit: &ProcessExit) {
+        self.0.on_exit(exit);
+        panic!("the observer refuses the exit");
+    }
+}
+
+/// Polls until the `callback` fields of the `event` records of `log` satisfy
+/// `holds`, for at most `WAIT`.
+fn wait_for_log(log: &RecordingLog, event: &str, holds: impl Fn(&[String]) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !holds(&log.texts(event, "callback")) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {event}; saw {:?}",
+            log.texts(event, "callback")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_observer_that_panics_neither_stops_the_reading_nor_hides_the_exit() {
+    let log = Arc::new(RecordingLog::default());
+    let fixture = Fixture::with_log(log.clone());
+    let (recorder, exits) = Recorder::new();
+
+    let handle = fixture
+        .processes
+        .spawn(
+            fixture.spec(
+                system32("cmd.exe"),
+                &["/d", "/c", "echo first&echo boom&echo boom&echo last"],
+            ),
+            Arc::new(Panicky(recorder.clone())),
+            &cid(),
+        )
+        .expect("the process starts");
+
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.state, ProcessState::Exited);
+    assert_eq!(
+        recorder.lines(OutputStream::Stdout),
+        ["first", "boom", "boom", "last"],
+        "the lines after the one that panicked are still delivered"
+    );
+    let asked = Instant::now();
+    assert_eq!(
+        handle.stop(GRACE, &cid()).unwrap(),
+        exit,
+        "the exit is recorded although its report panicked"
+    );
+    assert!(asked.elapsed() < STOP_BOUND);
+    wait_for_log(&log, "process.observer_panicked", |callbacks| {
+        callbacks.len() >= 2
+    });
+    let mut callbacks = log.texts("process.observer_panicked", "callback");
+    callbacks.sort();
+    assert_eq!(
+        callbacks,
+        ["on_exit", "on_output"],
+        "one record per callback, though `boom` panicked twice"
+    );
+    assert_eq!(
+        log.reasons_of("on_exit"),
+        ["the observer refuses the exit"],
+        "a literal message is logged"
+    );
+    let line_reason = log.reasons_of("on_output").concat();
+    assert!(!line_reason.contains("boom"), "{line_reason}");
+    assert!(
+        line_reason.contains("not logged"),
+        "a message built from the line is not logged: {line_reason}"
+    );
+}
+
+#[test]
+fn a_terminal_observer_that_panics_keeps_receiving_the_output_and_the_exit() {
+    let log = Arc::new(RecordingLog::default());
+    let fixture = Fixture::with_log(log.clone());
+    let (recorder, exits) = Recorder::new();
+    let mut spec = fixture.spec(
+        system32("cmd.exe"),
+        &[
+            "/d",
+            "/c",
+            "echo first& ping -n 2 127.0.0.1 >nul& echo second",
+        ],
+    );
+    spec.io = ProcessIo::PseudoConsole(size(80, 24));
+
+    let _handle = fixture
+        .processes
+        .spawn(spec, Arc::new(Panicky(recorder.clone())), &cid())
+        .expect("the process starts in its console");
+
+    wait_for_text(&recorder, "the second line", |text| text.contains("second"));
+    let exit = exits.recv_timeout(WAIT).unwrap();
+    assert_eq!(exit.state, ProcessState::Exited);
+    wait_for_log(&log, "process.observer_panicked", |callbacks| {
+        callbacks.contains(&"on_exit".to_owned())
+    });
+    let callbacks = log.texts("process.observer_panicked", "callback");
+    assert_eq!(
+        callbacks
+            .iter()
+            .filter(|callback| *callback == "on_terminal_output")
+            .count(),
+        1,
+        "every chunk panicked and one record was written: {callbacks:?}"
+    );
 }
 
 #[test]

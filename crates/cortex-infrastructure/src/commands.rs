@@ -42,14 +42,31 @@ const MAX_LINE_CHARS: usize = 400;
 /// dropped, so output without line ends cannot grow without bound.
 const MAX_LINE_BYTES: usize = 8 * 1024;
 
+/// Starts a detached thread named `name` that runs `work`.
+type StartThread = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+
+/// The OS's own threads. `thread::spawn` would panic if the OS refused one.
+fn os_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+        .map(drop)
+}
+
 pub struct SystemCommands {
     locator: Arc<dyn ExecutableLocator>,
+    /// Starts the threads that read a command's output; tests replace it with
+    /// one the OS refuses.
+    start_thread: StartThread,
 }
 
 impl SystemCommands {
     /// `locator` finds the installers' tools (winget, Node.js).
     pub fn new(locator: Arc<dyn ExecutableLocator>) -> Self {
-        Self { locator }
+        Self {
+            locator,
+            start_thread: os_thread,
+        }
     }
 
     fn find(&self, name: &str) -> Option<PathBuf> {
@@ -81,18 +98,30 @@ impl CommandPort for SystemCommands {
             .map_err(|error| launch_failed(spec, error, correlation_id))?;
 
         let (sender, receiver) = mpsc::channel();
+        let start = self.start_thread;
         let readers = [
             tree.child
                 .stdout
                 .take()
-                .map(|out| read_lines(out, Stream::Out, sender.clone())),
+                .map(|out| read_lines(out, Stream::Out, sender.clone(), start)),
             tree.child
                 .stderr
                 .take()
-                .map(|err| read_lines(err, Stream::Err, sender.clone())),
+                .map(|err| read_lines(err, Stream::Err, sender.clone(), start)),
         ];
         drop(sender);
-        let mut open = readers.iter().filter(|reader| reader.is_some()).count();
+        let mut open = 0;
+        for reader in readers.into_iter().flatten() {
+            if let Err(error) = reader {
+                // Nobody would drain the pipe, and a full one blocks the
+                // command: it ends with its tree, and the readers already
+                // started see their pipes close.
+                tree.end();
+                let _ = tree.child.wait();
+                return Err(reader_failed(spec, error, correlation_id));
+            }
+            open += 1;
+        }
 
         let started = Instant::now();
         let mut outcome = CommandOutcome::default();
@@ -328,13 +357,14 @@ enum Stream {
 /// Reads `source` into lines on a thread of its own; `None` ends the stream.
 /// A carriage return ends a line as a line feed does, as soon as it arrives,
 /// so progress bars come through as they are redrawn. A line keeps at most
-/// `MAX_LINE_BYTES`.
+/// `MAX_LINE_BYTES`. An error means the thread could not be started.
 fn read_lines(
     mut source: impl Read + Send + 'static,
     stream: Stream,
     sender: Sender<Option<(Stream, String)>>,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
+    start_thread: StartThread,
+) -> io::Result<()> {
+    let reader = move || {
         let mut lines = LineSplitter::default();
         let mut chunk = [0u8; 4096];
         loop {
@@ -355,7 +385,8 @@ fn read_lines(
             return;
         }
         let _ = sender.send(None);
-    })
+    };
+    start_thread("cortex-command-output", Box::new(reader))
 }
 
 /// Splits bytes into lines at `\n` or `\r`, keeping at most
@@ -476,6 +507,24 @@ fn launch_failed(
     .with_remediation(
         "Check that the file exists and that your antivirus allows it, then try again.",
     )
+    .with_cause(error)
+}
+
+fn reader_failed(
+    spec: &CommandSpec,
+    error: io::Error,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "setup.output_not_read",
+        ErrorCategory::Integration,
+        format!(
+            "Could not read the output of {}: the system refused to create a thread",
+            spec.executable.display()
+        ),
+        correlation_id,
+    )
+    .with_remediation("Close programs to free resources, then try again.")
     .with_cause(error)
 }
 
@@ -654,6 +703,34 @@ mod tests {
             environment: vec![("CORTEX_SETUP_TEST".to_owned(), "set".to_owned())],
             timeout,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_whose_output_cannot_be_read_is_ended_and_reported() {
+        fn refused(_name: &str, _work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+            Err(io::Error::other("the OS refused to create a thread"))
+        }
+        let mut commands = commands(FixedLocator::default());
+        commands.start_thread = refused;
+        let started = Instant::now();
+
+        let error = commands
+            .run(
+                &cmd("ping -n 30 127.0.0.1", Duration::from_secs(60)),
+                &mut |_| {},
+                &AtomicBool::new(false),
+                &cid(),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.code(), "setup.output_not_read");
+        assert!(error.remediation().is_some());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the command was ended, not waited for: {:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(windows)]

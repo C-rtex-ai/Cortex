@@ -31,6 +31,7 @@ use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
 use crate::setup::RuntimeSetupBoard;
+use crate::threads::{Spawn, os_thread};
 
 mod agent;
 mod behaviors;
@@ -50,6 +51,7 @@ mod runtimes;
 mod setup;
 mod skills;
 mod terminal;
+mod threads;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
@@ -189,6 +191,9 @@ pub struct CortexApi {
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
     runtime_health: Arc<RuntimeHealthBoard>,
+    /// Starts the threads of the shutdown's runtime stops; tests replace it
+    /// with one the OS refuses.
+    stop_spawn: Mutex<Spawn>,
     /// Owner of the Task Lifecycle (ADR 0011).
     orchestrator: Arc<Orchestrator>,
     orchestration: OrchestrationConfig,
@@ -310,6 +315,7 @@ impl CortexApi {
             agent_events,
             _agent_events_feed: feed,
             runtime_health,
+            stop_spawn: Mutex::new(os_thread),
             orchestrator,
             orchestration: deps.orchestration,
             dispatcher,

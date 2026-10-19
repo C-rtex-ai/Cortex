@@ -397,7 +397,8 @@ pub trait ProcessHandle: Send + Sync {
 
 /// Receives what a process produces, on Process Manager threads. Lines and
 /// terminal chunks may not call `stop` on the same process, which waits for
-/// every one of them to be delivered; the exit may.
+/// every one of them to be delivered; the exit may. A callback that panics is
+/// logged and skipped: reading and the report of the exit go on.
 pub trait ProcessObserver: Send + Sync {
     /// One line of a `Pipes` process.
     fn on_output(&self, stream: OutputStream, line: &str);

@@ -9,8 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, mpsc};
-use std::thread;
+use std::sync::{Arc, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
@@ -37,6 +36,7 @@ use crate::agent::{project_not_found, runtime_not_registered};
 use crate::context::CallContext;
 use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use crate::terminal::ensure_terminal_capable;
+use crate::threads::on_a_thread_or_here;
 use crate::{Access, CortexApi};
 
 const MODULE: &str = "application.runtime";
@@ -303,7 +303,10 @@ impl CortexApi {
     /// only if their session ended in time; the others stay `STOPPING` and are
     /// logged as `runtime.shutdown_incomplete`: the next boot repairs them. A
     /// stop thread that outlives the deadline holds no lock and cannot block
-    /// `STOPPED`. Only the composition root calls it.
+    /// `STOPPED`. If the OS refuses a stop thread, that stop runs on the
+    /// shutdown's own thread instead, after the ones before it and outside the
+    /// deadline, and is logged as `runtime.stop_thread_not_started`: slower, but
+    /// no runtime process is left running. Only the composition root calls it.
     pub fn stop_running_agents(&self, correlation_id: &CorrelationId) {
         let deadline = Instant::now() + SESSIONS_END_TIMEOUT;
         let mut moved = Vec::new();
@@ -323,6 +326,10 @@ impl CortexApi {
             }
             closing.push((agent_id.clone(), self.sessions.begin_close(&agent_id)));
         }
+        let spawn = *self
+            .stop_spawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let (stopped, reports) = mpsc::channel();
         let mut owned = HashSet::new();
         let mut running = 0;
@@ -345,15 +352,30 @@ impl CortexApi {
             }
             let sessions = Arc::clone(&self.sessions);
             let stopped = stopped.clone();
-            let correlation_id = correlation_id.clone();
-            thread::spawn(move || {
-                let outcome = runtime.stop(&correlation_id);
+            let stop_correlation_id = correlation_id.clone();
+            let stopping = agent_id.clone();
+            let stop = move || {
+                let outcome = runtime.stop(&stop_correlation_id);
                 if let Some(session_id) = session_id {
-                    sessions.finish(&agent_id, &session_id, &correlation_id);
+                    sessions.finish(&agent_id, &session_id, &stop_correlation_id);
                 }
                 // Nobody listens once the deadline passed.
                 let _ = stopped.send((agent_id, outcome.err()));
-            });
+            };
+            // A thread the OS refuses runs its stop here, after the ones before
+            // it: slower, but no runtime process is left running.
+            if let Some(error) = on_a_thread_or_here(spawn, "cortex-runtime-stop", stop) {
+                self.log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        MODULE,
+                        "runtime.stop_thread_not_started",
+                        correlation_id,
+                    )
+                    .field("agent_id", stopping.as_str())
+                    .field("reason", error.to_string()),
+                );
+            }
         }
         drop(stopped);
         let mut stop_failures = HashMap::new();
