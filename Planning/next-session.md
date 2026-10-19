@@ -1,3 +1,5 @@
+SUSPENDED on 2026-10-19 (D-06). Autonomous pipeline paused until WP-07.
+
 # Cortex — próxima sessão (execução automática, sem usuário presente)
 
 Você está numa sessão headless encadeada por um hook. **Ninguém vai responder perguntas.** Trabalhe sozinho dentro das regras abaixo e, se elas não bastarem, pare do jeito descrito em "Quando parar".
