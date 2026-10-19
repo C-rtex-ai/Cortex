@@ -1,6 +1,8 @@
 import { Composition, Folder } from "remotion";
 import { Commercial } from "./Commercial";
 import { Dispatch } from "./v3/Dispatch";
+import { MoreAiMoreWork } from "./v4/MoreAiMoreWork";
+import { OneDevWholeTeam } from "./v5/OneDevWholeTeam";
 import { Reset } from "./v2/Reset";
 import { CortexDontFeedTheChaos } from "./chaos/CortexDontFeedTheChaos";
 import { Scene1Opening } from "./scenes/Scene1Opening";
@@ -9,6 +11,7 @@ import { Scene3BrandTurn } from "./scenes/Scene3BrandTurn";
 import { Scene4Product } from "./scenes/Scene4Product";
 import { Scene5Converge } from "./scenes/Scene5Converge";
 import { Scene6Statement } from "./scenes/Scene6Statement";
+import { Architecture } from "./architecture/Architecture";
 import { Scene7Endcard } from "./scenes/Scene7Endcard";
 import { CortexV15Presentation } from "./v1_5/CortexV15Presentation";
 import { Scene1Evolution } from "./v1_5/scenes/Scene1Evolution";
@@ -17,10 +20,21 @@ import { Scene3Mechanics } from "./v1_5/scenes/Scene3Mechanics";
 import { Scene4ProductDemo } from "./v1_5/scenes/Scene4ProductDemo";
 import { Scene5Positioning } from "./v1_5/scenes/Scene5Positioning";
 import { Scene6BrandReveal } from "./v1_5/scenes/Scene6BrandReveal";
+import { MoreAgentsOneDirection } from "./v6/MoreAgentsOneDirection";
+import { DURATION, FPS, HEIGHT, WIDTH } from "./v6/timeline";
 
 export const RemotionRoot: React.FC = () => {
   return (
     <>
+      {/* V6 — "MORE AGENTS. ONE DIRECTION." — 30 s vertical commercial. */}
+      <Composition
+        id="CortexMoreAgentsOneDirection"
+        component={MoreAgentsOneDirection}
+        durationInFrames={DURATION}
+        fps={FPS}
+        width={WIDTH}
+        height={HEIGHT}
+      />
       <Composition
         id="CortexV15Presentation"
         component={CortexV15Presentation}
@@ -58,6 +72,22 @@ export const RemotionRoot: React.FC = () => {
         component={Dispatch}
         durationInFrames={900}
         fps={60}
+        width={1080}
+        height={1920}
+      />
+      <Composition
+        id="CortexMoreWork"
+        component={MoreAiMoreWork}
+        durationInFrames={990}
+        fps={30}
+        width={1080}
+        height={1920}
+      />
+      <Composition
+        id="CortexWholeTeam"
+        component={OneDevWholeTeam}
+        durationInFrames={990}
+        fps={30}
         width={1080}
         height={1920}
       />
@@ -169,6 +199,14 @@ export const RemotionRoot: React.FC = () => {
           height={1920}
         />
       </Folder>
+      <Composition
+        id="ArchitectureOfOrder"
+        component={Architecture}
+        durationInFrames={1200}
+        fps={30}
+        width={1080}
+        height={1920}
+      />
     </>
   );
 };
