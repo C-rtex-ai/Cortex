@@ -57,8 +57,8 @@ Hipóteses a validar (nenhuma está validada):
 | Skills globais, hooks e behaviors | Implementado | ADRs 0014 e 0016; utilidade para o usuário não demonstrada |
 | Painéis listados como inertes no README | **A confirmar** | Commit `f6076cf` adiciona telas de Hooks e Behaviours; README não foi atualizado |
 | Instalador 0.2.0 | Implementado, sem assinatura de código | README; `docs/releases.md` |
-| `unsafe` em processos, PTY e órfãos | Auditado em WP-03 (2026-10-18) | 44 blocos em produção (`pty` 15, `processes` 14, `orphans` 11, `locator` 4), todos com `// SAFETY:` e revisados por agentes independentes; os defeitos achados em `end_survivor` foram corrigidos (TODO, WP-03) |
-| `unwrap`/`expect` em caminho de produção | Auditado em WP-03 (2026-10-18) | 22 `expect` e 0 `unwrap` fora de testes no workspace; os 3 do escopo têm invariante comentado e aplicado. A contagem anterior (~670) incluía arquivos de teste |
+| `unsafe` em processos, PTY e órfãos | Implementado, **não auditado** | ~52 blocos, em `cortex-infrastructure/src/{pty,processes,orphans,locator}.rs` |
+| `unwrap`/`expect` em caminho de produção | **Não auditado** | ~670 fora de testes (contagem heurística) |
 | Testes | Verificado (QA) | Na revisão de 2026-10-17: 790 testes Rust e 409 de UI passando; não reexecutados nesta revisão |
 | Integração contínua de testes | **A confirmar** | README diz que não há CI; existe `.github/workflows/windows-installer.yml`; QA cita um comando "CI" |
 | Comunicação entre agentes, routing, CLI | Planejado | Sem implementação (ver §5.1) |
@@ -136,7 +136,7 @@ O contrato é `AgentRuntime`, com capabilities declaradas (`interactive_input`, 
 
 Ordem: (1) validar o estado persistido (versão e integridade); (2) Process → Session → Agent: um processo registrado como ativo só é mantido se PID, `start_time` e marcador do Cortex confirmarem a identidade; caso contrário, Process vai a estado final, Session é `LOST` e Agent vai a `CRASHED`; (3) Execution não terminal sem processo confirmado vai a `CRASHED(cortex_restart | process_lost)`; (4) Task `RUNNING` sem Execution viva vai a `READY` (retry seguro) ou `BLOCKED` (retry potencialmente destrutivo ou sem política); (5) reservas e locks órfãos são liberados; (6) processo com marcador do Cortex sem dono válido é encerrado após validar identidade (`process.orphan_detected`); (7) emite `core.recovery_completed`.
 
-**Implementado na V1.0:** agentes ativos viram `CRASHED`; tarefas `RUNNING` passam pela política de retry; processos órfãos são encerrados por identidade; registros de processo sem processo real são descartados. **Não existe reanexação** na V1.0, porque sessões não sobrevivem ao reinício. O Cortex entra em um Job Object com kill-on-close antes de criar qualquer processo, então nem um filho criado suspenso e ainda sem job próprio sobrevive à morte dele; gravações parciais (`.arquivo.<uuid>.tmp`) da execução anterior são removidas no boot (ADR 0019). Verificado com morte real do processo em `crates/cortex-bootstrap/tests/kill_recovery.rs` (WP-01).
+**Implementado na V1.0:** agentes ativos viram `CRASHED`; tarefas `RUNNING` passam pela política de retry; processos órfãos são encerrados por identidade; registros de processo sem processo real são descartados. **Não existe reanexação** na V1.0, porque sessões não sobrevivem ao reinício.
 
 | Divergência entre camadas | Ação do recovery |
 | --- | --- |
@@ -235,12 +235,13 @@ O roadmap antigo era uma sequência de sessões (S1–S25). Esta tabela preserva
 | # | Decisão | Status |
 | --- | --- | --- |
 | D-01 | Claude Code é o runtime de referência | Adotada provisoriamente; confirmar com o usuário |
-| D-02 | Conclusão de Task exige verificação por evidência (checagem configurada ou revisão explícita) | Proposta; desenho no WP-07 |
+| D-02 | Conclusão de Task exige verificação por evidência (checagem configurada ou revisão explícita) | **Aprovada em 2026-10-19.** Desenho no WP-07 |
 | D-03 | Windows primeiro. Linux e macOS só depois do Stage C | Mantida |
 | D-04 | F-01 reverte o ADR 0004 ("Sem Remove"): remoção de agente passa a existir na UI | Implementada (QA); confirmar produto, verificar se está commitada e atualizar o ADR 0004 |
 | D-05 | Documentação em português; identificadores em inglês | Mantida |
-| D-06 | O pipeline autônomo (`Planning/next-session.md` e hooks de commit) fica suspenso até ser adaptado a este plano e revisado quanto a permissões e prompt injection | Proposta; decisão do usuário |
-| D-07 | Alterações não commitadas fora de `Planning/` são triadas antes de novas mudanças de código | Pendente do usuário |
+| D-06 | O pipeline autônomo (`Planning/next-session.md` e hooks de commit) fica suspenso até ser adaptado a este plano e revisado quanto a permissões e prompt injection | **Aprovada em 2026-10-19.** Suspensão executada no WP-04 |
+| D-07 | Alterações não commitadas são triadas antes de novas mudanças de código. Os dois arquivos de `Planning/` e a exclusão de `.cortex/` e `target/` são commitados. Landing, vídeo, skills e documentos de produção ficam fora deste ciclo, para commits separados depois | **Aprovada em 2026-10-19.** Execução no WP-04 |
+| D-09 | Claude Code é usado só em tarefas simples nas execuções reais (WP-06 e WP-08). As execuções são alternadas com OpenCode. Essa alternância não conta como validação do segundo runtime (Stage D) | **Aprovada em 2026-10-19.** Limite de custo: 10 execuções, com teto por execução |
 | D-08 | Cortex não é sandbox de sistema operacional. Reduz risco por política, isolamento e controle de processos, e isso deve ser dito ao usuário | Mantida |
 
 ## 7. Validação
@@ -258,7 +259,7 @@ Antes de declarar um item de saída cumprido, deve existir evidência registrada
 - **Fora até o Stage C:** Linux e macOS, nuvem, execução remota, multiusuário, marketplace, equipes, sandbox forte de sistema operacional.
 - **Risco aceito:** um runtime que ignora as restrições do adapter continua sendo risco (I17, D-08).
 - **Dependência externa:** Claude Code, Codex e OpenCode mudam sem aviso. Adapters devem detectar a versão e falhar de forma explícita (`Unsupported` ou `BLOCKED`), nunca em silêncio.
-- **Custo:** testes com CLIs reais consomem tokens. Exigem autorização explícita e teto por execução.
+- **Custo:** testes com CLIs reais consomem tokens. Autorizados em 2026-10-19 para até 10 execuções pequenas, com Claude Code e OpenCode alternados (D-09), e teto por execução.
 
 ## 9. Modelo de ameaças (resumo)
 
