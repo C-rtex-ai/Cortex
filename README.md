@@ -11,7 +11,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 - Projects and Agents kept in JSON files in a per-user data directory; Agent state is tracked (CREATED, STARTING, READY, BUSY, STOPPING, STOPPED, FAILED, CRASHED) and Start / Stop / Restart are available from the window.
 - Three runtime adapters: Claude Code (structured or terminal mode), Codex (structured, read-only sandbox) and OpenCode (structured, over ACP). The window creates only Claude Code agents; Codex and OpenCode agents are created through the MCP `create_agent` tool.
 - Orchestrator panel and Tasks screen: one instruction becomes one Objective with one Task, taken by an eligible READY structured Agent of the project. Retries, waiting reasons and Cancel are supported.
-- MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 14 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
+- MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 15 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
 - Runtimes screen, opened on first start: shows for each CLI whether it is found, its version and whether it is signed in, and installs the missing ones you select with their official installers (winget for Claude Code, OpenAI's installer for Codex, npm for OpenCode). Existing installs are kept; signing in stays with each CLI. A CLI installed while Cortex runs is found without a restart.
 - Processes screen, structured JSON logs with rotation, and a configuration file read at startup.
 
@@ -21,7 +21,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 - No `cortex` command-line tool and no settings screen (edit `config.json` and restart). The installer is not code-signed.
 - Structured agents cannot do anything that needs approval: Claude Code runs with `--permission-prompts none`, Codex with `--sandbox read-only`, and OpenCode permission requests are rejected.
 - Sessions and agent output are in memory: after a normal close agents come back STOPPED, and if Cortex ended abruptly while they were active they come back CRASHED. Either way they must be started again.
-- Several sidebar items (Context, Resources, Events, Tools, Skills, Hooks, Behaviours) and the account menu are visible but inert.
+- Several sidebar items (Context, Resources, Events, Tools) and the account menu are visible but not functional. The Hooks and Behaviours screens open but are read-only: they show what `hooks.json` and `behaviors.json` define.
 
 The full list is in the [user guide](docs/user-guide.md).
 
@@ -78,7 +78,7 @@ cargo build -p cortex-desktop
 Run `Start.bat` (debug build, keeps a console window) or `Start.bat release` (no console window), or start `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly after a build. The executable takes no arguments. The MCP server is hosted by the desktop app and runs only while the app is open.
 
 > [!NOTE]
-> There is no `cortex` command-line tool. It is planned as Session 13 in `Planning/TODO.md` and not implemented; scripts and other tools can drive Cortex through its MCP server instead.
+> There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented; scripts and other tools can drive Cortex through its MCP server instead.
 
 ## Tests and build
 
@@ -90,14 +90,14 @@ Run `Start.bat` (debug build, keeps a console window) or `Start.bat release` (no
 | `npm run typecheck` and `npm test` in `apps/desktop/ui` | `tsc --noEmit` and `vitest run` |
 | `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` | Style and lint, default settings |
 
-Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runtime|codex|opencode -- --ignored`) need the CLI installed and logged in, and can spend model tokens. See [docs/development.md](docs/development.md) for details. There is no CI configuration in the repository.
+Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runtime|codex|opencode -- --ignored`) need the CLI installed and logged in, and can spend model tokens. See [docs/development.md](docs/development.md) for details. The only workflow is `.github/workflows/windows-installer.yml`. It runs on a `v*.*.*` tag or by hand, on a Windows runner: UI `npm ci`, `npm run typecheck` and `npm test`, UI build, `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact (30 days). It does not run `cargo fmt`, `cargo clippy` or `cargo test` on pushes or pull requests, and it publishes nothing.
 
 ## Documentation
 
 - [docs/installation.md](docs/installation.md): prerequisites, building, configuration, data and logs, troubleshooting, cleanup
 - [docs/user-guide.md](docs/user-guide.md): what the app does today, screens, workflows, limitations
 - [docs/development.md](docs/development.md): architecture, lifecycle, build and test
-- [docs/reference.md](docs/reference.md): command reference, the 14 MCP tools with parameters and results, and the actions of the window
+- [docs/reference.md](docs/reference.md): command reference, the 15 MCP tools with parameters and results, and the actions of the window
 - [docs/release.md](docs/release.md): versioning, building the installer, signing and validation
 - [docs/releases.md](docs/releases.md): the releases built so far (0.1.0, 0.2.0), with size and SHA-256
 - [docs/adr/](docs/adr/): design record, ADR 0001 to 0013 (Portuguese)
@@ -105,10 +105,6 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 
 ## Project status
 
-From the headings of [Planning/TODO.md](Planning/TODO.md):
+Current status, work packages and decisions are in [Planning/TODO.md](Planning/TODO.md) and [Planning/Plan.md](Planning/Plan.md).
 
-- V1.0 (foundation): done. Sessions 1, 2, 3, 4, 5 and 5.1.
-- V1.5 (orchestration): Sessions 6 (MCP), 7 (runtime adapters) and 8 (basic orchestration) are done. Sessions 9 (agent communication), 10 (skills), 11 (hooks and behaviors), 12 (routing), 13 (CLI), 14 (documentation and installation) and 15 (landing page) are pending. A first version of the landing page exists in `apps/landing`, but Session 15 is still open.
-- V2 (multi-agent control plane): Sessions 16 to 25 are pending.
-
-Pending sessions are plans, not features. The workspace declares `UNLICENSED` and publishes nothing.
+Whatever is not built yet is a plan, not a feature. The workspace declares `UNLICENSED` and publishes nothing.
