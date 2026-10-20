@@ -195,7 +195,9 @@ fn an_agent_busy_with_a_task_is_not_released() {
         .unwrap();
     let task_id = created.tasks[0].task.task_id().clone();
     let deadline = Instant::now() + PATIENCE;
-    while state(&fixture, &agent) != AgentState::Busy {
+    // The dispatcher claims the Agent `BUSY` before it records the attempt:
+    // waiting for the Agent alone would race the Task's `RUNNING` below.
+    while fixture.api.get_task(&task_id).unwrap().task.status() != TaskState::Running {
         assert!(Instant::now() < deadline, "the task was never dispatched");
         thread::sleep(Duration::from_millis(5));
     }
