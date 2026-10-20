@@ -11,11 +11,12 @@ use std::time::Duration;
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
-use cortex_domain::ids::CorrelationId;
+use cortex_domain::ids::{CorrelationId, ProjectId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
+    VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
@@ -35,13 +36,14 @@ use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::policies;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
-    FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
-    FileSkillApprovals,
+    self, FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
+    FileSkillApprovals, ObjectivesMigration,
 };
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
 use cortex_mcp::{McpListener, McpServer};
@@ -105,6 +107,52 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
                 .with_locator(locator()),
         ),
     ]
+}
+
+/// Reports the configured verifications that cannot apply as they are (ADR
+/// 0020): a project that does not exist (removed, or a typo in its id), or a
+/// command not found now. Neither stops the start: a tool may be installed
+/// later, and the command is resolved again each time it runs.
+fn warn_about_verifications(
+    api: &CortexApi,
+    config: &CortexConfig,
+    commands: &dyn VerificationCommandPort,
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+) {
+    if config.verification.projects.is_empty() {
+        return;
+    }
+    let projects = api.list_projects().unwrap_or_default();
+    for (project_id, entry) in &config.verification.projects {
+        let Some(project) = projects
+            .iter()
+            .find(|project| project.project_id().as_str() == project_id)
+        else {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "config.verification_unknown_project",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str()),
+            );
+            continue;
+        };
+        if let Err(error) = commands.prepare(&entry.spec(), project.root_path(), correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "config.verification_unresolved",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str())
+                .field("reason", error.message()),
+            );
+        }
+    }
 }
 
 /// Starts the Core: resolves the data directory, takes the single-instance
@@ -193,6 +241,22 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
     );
+    // Before anything reads the Objectives (ADR 0020): v1 becomes v2, with a
+    // copy of the v1 file kept.
+    if let ObjectivesMigration::Migrated { backup } =
+        repositories::migrate_objectives(storage.as_ref(), filesystem.as_ref(), &correlation_id)?
+    {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "storage.objectives_migrated",
+                &correlation_id,
+            )
+            .field("to_schema_version", repositories::OBJECTIVES_SCHEMA_VERSION)
+            .field("backup", backup.display().to_string()),
+        );
+    }
 
     let secrets = Arc::new(RandomSecrets);
     let mcp = prepare_mcp(
@@ -231,6 +295,8 @@ pub fn start_with(
         storage.clone(),
     ));
     let locator: Arc<dyn ExecutableLocator> = Arc::new(SystemLocator);
+    let verification_commands: Arc<dyn VerificationCommandPort> =
+        Arc::new(SystemVerificationCommands::new(Arc::clone(&locator)));
     let adapters = runtimes(&RuntimeContext {
         processes: Arc::clone(&processes),
         config: &loaded.config,
@@ -283,7 +349,22 @@ pub fn start_with(
         mcp: mcp_access,
         hooks,
         behaviors,
+        verification: loaded
+            .config
+            .verification
+            .projects
+            .iter()
+            .map(|(id, entry)| (ProjectId::from_string(id.clone()), entry.spec()))
+            .collect(),
+        verification_commands: Arc::clone(&verification_commands),
     });
+    warn_about_verifications(
+        &api,
+        &loaded.config,
+        verification_commands.as_ref(),
+        log.as_ref(),
+        &correlation_id,
+    );
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.

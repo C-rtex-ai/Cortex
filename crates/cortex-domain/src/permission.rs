@@ -25,10 +25,12 @@ pub enum Action {
     CancelTask,
     CancelObjective,
     ListSkills,
+    ApproveTask,
+    RetryTask,
 }
 
 impl Action {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -45,6 +47,8 @@ impl Action {
         Self::CancelTask,
         Self::CancelObjective,
         Self::ListSkills,
+        Self::ApproveTask,
+        Self::RetryTask,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -65,6 +69,8 @@ impl Action {
             Self::CancelTask => "cancel_task",
             Self::CancelObjective => "cancel_objective",
             Self::ListSkills => "list_skills",
+            Self::ApproveTask => "approve_task",
+            Self::RetryTask => "retry_task",
         }
     }
 
@@ -88,6 +94,10 @@ impl Action {
             | Self::InterruptAgent
             | Self::CancelTask
             | Self::CancelObjective => ActionClass::Control,
+            // A person's decision about a BLOCKED Task (ADR 0020): it completes
+            // the Task or starts a runtime turn again. Agents and hooks never
+            // take it (I17).
+            Self::ApproveTask | Self::RetryTask => ActionClass::Control,
         }
     }
 }
@@ -207,6 +217,8 @@ mod tests {
                 ActionClass::Control,
             ),
             (Action::ListSkills, "list_skills", ActionClass::Read),
+            (Action::ApproveTask, "approve_task", ActionClass::Control),
+            (Action::RetryTask, "retry_task", ActionClass::Control),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -277,6 +289,8 @@ mod tests {
             Action::StopAgent,
             Action::InterruptAgent,
             Action::CancelTask,
+            Action::ApproveTask,
+            Action::RetryTask,
             Action::CancelObjective,
         ] {
             assert_eq!(

@@ -23,10 +23,7 @@ fn cid() -> CorrelationId {
 }
 
 fn project(fixture: &Fixture) -> Project {
-    match fixture.api.list_projects().unwrap().into_iter().next() {
-        Some(project) => project,
-        None => fixture.api.create_project("Cortex", &fixture.root).unwrap(),
-    }
+    fixture.project()
 }
 
 /// A started structured Agent of `runtime_id` whose turns end as `turns`.
@@ -1147,4 +1144,290 @@ fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent() {
             .code(),
         "agent.not_found"
     );
+}
+
+mod verification {
+    //! The verification of a Task's completion (ADR 0020) through the real
+    //! Core components; the fake Process Manager plays the command.
+
+    use cortex_domain::process::OutputStream;
+    use cortex_domain::testing::FakeExit;
+    use cortex_domain::verification::{Evidence, VerificationStatus};
+
+    use super::*;
+    use crate::context::{CallContext, Caller, Origin};
+
+    fn attempt_verification(view: &TaskView, index: usize) -> Option<VerificationStatus> {
+        view.task
+            .attempts()
+            .get(index)
+            .and_then(|attempt| attempt.verification())
+            .map(|record| record.status)
+    }
+
+    /// Waits for the `BUSY → READY` of `agent` (its event follows the stored
+    /// state) and returns how many were published: exactly one is expected.
+    fn releases(fixture: &Fixture, agent: &Agent) -> usize {
+        let deadline = Instant::now() + PATIENCE;
+        while published_releases(fixture, agent) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        published_releases(fixture, agent)
+    }
+
+    fn published_releases(fixture: &Fixture, agent: &Agent) -> usize {
+        fixture
+            .bus
+            .published()
+            .iter()
+            .filter(|event| {
+                event.event_type == "agent.state_changed"
+                    && event.payload["agent_id"] == agent.agent_id().as_str()
+                    && event.payload["from"] == "BUSY"
+                    && event.payload["to"] == "READY"
+            })
+            .count()
+    }
+
+    fn unverified(fixture: &Fixture) {
+        let project = project(fixture);
+        fixture
+            .api
+            .verifications
+            .set_spec(project.project_id().clone(), None);
+    }
+
+    #[test]
+    fn a_passing_verification_completes_the_task_with_its_evidence() {
+        let fixture = Fixture::new();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+
+        let done = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
+
+        let result = done.task.result().unwrap();
+        assert!(matches!(
+            result.evidence,
+            Some(Evidence::Verification { exit_code: 0, .. })
+        ));
+        assert_eq!(
+            attempt_verification(&done, 0),
+            Some(VerificationStatus::Passed)
+        );
+        let launched = &fixture.processes.launches()[0];
+        assert_eq!(launched.executable, std::path::PathBuf::from("check"));
+        assert_eq!(launched.args, ["all"]);
+        assert_eq!(
+            launched.working_dir, fixture.root,
+            "it runs in the project folder"
+        );
+        assert!(
+            launched.options.clear_environment,
+            "nothing is inherited (I19)"
+        );
+        assert_eq!(
+            launched.owner.agent_id,
+            *agent.agent_id(),
+            "the attempt's Session owns it (I7)"
+        );
+        assert_eq!(
+            launched.owner.session_id,
+            *done.task.attempts()[0].session_id()
+        );
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
+        assert_eq!(fixture.processes.alive(), 0);
+    }
+
+    #[test]
+    fn a_failing_verification_is_retried_with_its_output_then_blocks() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Code(1));
+        fixture.processes.set_output(vec![(
+            OutputStream::Stderr,
+            "AssertionError with token ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789".to_owned(),
+        )]);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+        let a = task_id(&created, 0);
+
+        wait_for(&fixture, &a, |view| {
+            view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        });
+        skip_backoff(&fixture);
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+
+        assert_eq!(
+            blocked.task.attempts().len(),
+            2,
+            "one retry, then a person decides"
+        );
+        assert_eq!(blocked.task.cause().unwrap().code, "verification.failed");
+        let record = blocked.task.attempts()[0].verification().unwrap();
+        let stderr = &record.stderr.as_ref().unwrap().text;
+        assert!(
+            stderr.contains("[REDACTED]") && !stderr.contains("ghp_"),
+            "{stderr}"
+        );
+        let inputs = session_of(&fixture, TURN_RUNTIME, 0).inputs();
+        assert!(
+            inputs[1].contains("did not pass the project's verification")
+                && inputs[1].contains("[REDACTED]"),
+            "{}",
+            inputs[1]
+        );
+        let b = fixture.api.get_task(&task_id(&created, 1)).unwrap();
+        assert_eq!(
+            b.task.status(),
+            TaskState::Created,
+            "no cascade while BLOCKED"
+        );
+        assert_eq!(
+            fixture.api.list_objectives().unwrap()[0].status,
+            ObjectiveStatus::Blocked
+        );
+        assert_eq!(blocked.waiting.as_ref().unwrap().code, "waiting.blocked");
+        wait_agent(&fixture, &agent, AgentState::Ready);
+    }
+
+    #[test]
+    fn without_a_verification_the_task_waits_for_a_person() {
+        let fixture = Fixture::new();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        unverified(&fixture);
+        let created = objective(&fixture, vec![task("a", &[])]);
+
+        let blocked = wait_status(&fixture, &task_id(&created, 0), TaskState::Blocked);
+
+        assert_eq!(
+            blocked.task.cause().unwrap().code,
+            "verification.not_configured"
+        );
+        assert_eq!(
+            attempt_verification(&blocked, 0),
+            Some(VerificationStatus::NotConfigured)
+        );
+        assert!(fixture.processes.launches().is_empty(), "nothing ran");
+        wait_agent(&fixture, &agent, AgentState::Ready);
+    }
+
+    #[test]
+    fn cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.processes.alive() == 1
+        });
+        assert_eq!(
+            agent_state(&fixture, &agent),
+            AgentState::Busy,
+            "BUSY while it verifies"
+        );
+
+        let cancelled = fixture.api.cancel_task(&a).unwrap();
+
+        assert_eq!(cancelled.task.status(), TaskState::Cancelled);
+        assert_eq!(
+            attempt_verification(&cancelled, 0),
+            Some(VerificationStatus::Cancelled)
+        );
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        assert_eq!(fixture.processes.alive(), 0, "the tree was ended");
+        assert_eq!(releases(&fixture, &agent), 1);
+        assert!(!fixture.api.verifications.runs_for(&a));
+    }
+
+    #[test]
+    fn stopping_the_agent_during_the_verification_ends_its_tree_and_the_task_waits_again() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |_| fixture.processes.alive() == 1);
+
+        fixture.api.stop_agent(agent.agent_id()).unwrap();
+
+        let view = wait_for(&fixture, &a, |view| view.task.status() == TaskState::Ready);
+        assert_eq!(
+            attempt_verification(&view, 0),
+            Some(VerificationStatus::Cancelled)
+        );
+        let deadline = Instant::now() + PATIENCE;
+        while fixture.processes.alive() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the verification tree was never ended"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn approving_follows_the_permissions_of_the_caller_and_is_recorded() {
+        let fixture = Fixture::new();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        unverified(&fixture);
+        let created = objective(&fixture, vec![task("a", &[]), task("b", &[])]);
+        let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+        wait_status(&fixture, &a, TaskState::Blocked);
+        wait_status(&fixture, &b, TaskState::Blocked);
+
+        let as_agent = CallContext::new(
+            Origin::Mcp,
+            Caller::Agent {
+                agent_id: agent.agent_id().clone(),
+                session_id: cortex_domain::ids::SessionId::from_string("s"),
+            },
+        );
+        let refused = fixture
+            .api
+            .approve_task_as(&as_agent, &a, None)
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "permission.denied",
+            "an agent never approves work"
+        );
+
+        let approved = fixture.api.approve_task(&a, Some("looked at it")).unwrap();
+        assert_eq!(approved.task.status(), TaskState::Completed);
+        let decision = &approved.task.decisions()[0];
+        assert_eq!(
+            (
+                decision.approver.origin.as_str(),
+                decision.approver.caller.as_str()
+            ),
+            ("desktop", "user")
+        );
+        assert_eq!(decision.note.as_deref(), Some("looked at it"));
+
+        let as_client = CallContext::new(
+            Origin::Mcp,
+            Caller::Client {
+                client_id: "chatgpt".to_owned(),
+            },
+        );
+        let retried = fixture.api.retry_task_as(&as_client, &b, None).unwrap();
+        let decision = &retried.task.decisions()[0];
+        assert_eq!(
+            (
+                decision.approver.origin.as_str(),
+                decision.approver.caller.as_str()
+            ),
+            ("mcp", "client:chatgpt")
+        );
+        assert!(
+            fixture
+                .log
+                .records()
+                .iter()
+                .any(|record| record.event == "task.human_decision"),
+            "every decision is in the log too"
+        );
+    }
 }

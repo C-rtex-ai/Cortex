@@ -134,7 +134,9 @@ impl PartialEq for EnvVar {
 impl Eq for EnvVar {}
 
 /// What to launch. The executable is already resolved; it is started
-/// directly, never through a shell (Plan §47.5).
+/// directly, never through a shell (Plan §47.5). The one exception is the
+/// Windows compatibility layer of a verification (ADR 0020), which names the
+/// system's `cmd.exe` with a line it built itself (`options.raw_arguments`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
     pub executable: PathBuf,
@@ -143,10 +145,27 @@ pub struct ProcessSpec {
     /// Variables added to the environment the process inherits from Cortex,
     /// replacing an inherited one of the same name (names are
     /// case-insensitive on Windows). Never part of a log, of
-    /// [`ProcessSnapshot::command`] or of a persisted record.
+    /// [`ProcessSnapshot::command`] or of a persisted record. With
+    /// `options.clear_environment`, these are the whole environment.
     pub environment: Vec<EnvVar>,
     pub owner: ProcessOwner,
     pub io: ProcessIo,
+    pub options: SpawnOptions,
+}
+
+/// How a process differs from a runtime's (ADR 0020). The default is what
+/// every runtime gets: the inherited environment and `args` quoted for the
+/// executable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpawnOptions {
+    /// Inherit nothing from the Cortex environment: `environment` is all the
+    /// process gets (I19's allow-list).
+    pub clear_environment: bool,
+    /// The command line after the executable, passed to the OS exactly as it
+    /// is instead of `args` (which must then be empty). Only the batch-file
+    /// layer of a verification builds one, from arguments it validated; the
+    /// Processes view shows it as the arguments.
+    pub raw_arguments: Option<String>,
 }
 
 /// A live process as the Process Manager reports it, for the Processes view.

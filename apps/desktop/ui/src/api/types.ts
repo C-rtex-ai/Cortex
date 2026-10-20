@@ -196,9 +196,9 @@ export interface ProcessDto {
   memory_bytes: number | null;
 }
 
-export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
-export type ObjectiveStatus = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type ObjectiveStatus = "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 
@@ -256,13 +256,57 @@ export interface AttemptDto {
   failure_class: "retryable" | "fatal" | "user_action_required" | null;
   /** `null` for an attempt made before the Router existed. */
   routing: RoutingDecisionDto | null;
+  /** The verification of its turn's result (ADR 0020); `null` when its turn did not end well. */
+  verification: VerificationDto | null;
 }
+
+/** The end of one output stream of a verification, redacted and bounded. */
+export interface OutputTailDto {
+  text: string;
+  truncated: boolean;
+  total_bytes: number;
+}
+
+export interface VerificationDto {
+  status:
+    | "PENDING"
+    | "RUNNING"
+    | "PASSED"
+    | "FAILED"
+    | "TIMED_OUT"
+    | "NOT_RUN"
+    | "CANCELLED"
+    | "ABORTED"
+    | "INTERRUPTED"
+    | "NOT_CONFIGURED";
+  exit_code: number | null;
+  stdout: OutputTailDto | null;
+  stderr: OutputTailDto | null;
+  cause: CauseDto | null;
+}
+
+/** Why a Task is `COMPLETED`: its verification passed, or a person approved. */
+export type EvidenceDto =
+  | { kind: "verification"; execution_id: string; fingerprint: string; exit_code: number }
+  | { kind: "human_approval"; approver: { origin: string; caller: string }; decided_at: string };
 
 /** What a `COMPLETED` Task reported; `text` is `null` when its runtime ended the turn without a final message. */
 export interface TaskResultDto {
   execution_id: string;
   text: string | null;
   truncated: boolean;
+  /** `null` only for a Task completed before verification existed. */
+  evidence?: EvidenceDto | null;
+}
+
+/** What a person decided about a `BLOCKED` Task. */
+export interface DecisionDto {
+  decision: "approve" | "retry" | "cancel";
+  blocked_cause: string;
+  approver: { origin: string; caller: string };
+  /** RFC 3339 */
+  decided_at: string;
+  note: string | null;
 }
 
 /** Why a `CREATED` or `READY` Task does not run; `code` is `waiting.*`. */
@@ -294,6 +338,7 @@ export interface TaskDto {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  decisions: DecisionDto[];
 }
 
 /** An Objective with its Tasks (oldest first in a listing); `status` is derived from the Tasks. */

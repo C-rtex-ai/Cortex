@@ -4,7 +4,7 @@ import { toErrorDto } from "../api/errors";
 import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
 import { useTasks } from "../state/TasksProvider";
-import { agentName, excerpt, isOpenTask, lastAttempt, routedAttempts, taskDetail } from "../taskView";
+import { agentName, excerpt, isApprovable, isOpenTask, lastAttempt, routedAttempts, taskDetail } from "../taskView";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import { RoutingDecision } from "./RoutingDecision";
@@ -22,14 +22,15 @@ function attemptsLabel(task: TaskDto, agents: AgentDto[], loaded: boolean): stri
 
 /** The Tasks screen body: every Task of every Objective, oldest first, with its attempts and what it reported. */
 export function TaskTable() {
-  const { objectives, error, cancelling, cancelTask } = useTasks();
+  const { objectives, error, cancelling, cancelTask, approveTask, retryTask } = useTasks();
   const { state } = useAgents();
   const [actionError, setActionError] = useState<ErrorDto | null>(null);
 
-  const cancel = async (task: TaskDto) => {
+  /** Runs a decision about `task`; a refusal shows above the table. */
+  const decide = async (action: (taskId: string) => Promise<void>, task: TaskDto) => {
     setActionError(null);
     try {
-      await cancelTask(task.task_id);
+      await action(task.task_id);
     } catch (reason) {
       setActionError(toErrorDto(reason));
     }
@@ -82,20 +83,40 @@ export function TaskTable() {
                 </span>
                 <span
                   role="cell"
-                  className={`${styles.name} ${task.status === "FAILED" ? styles.cause : ""}`}
+                  className={`${styles.name} ${task.status === "FAILED" || task.status === "BLOCKED" ? styles.cause : ""}`}
                   title={detail ? (detail.code ? `${detail.text} (${detail.code})` : detail.text) : undefined}
                 >
                   {detail ? excerpt(detail.text) : ""}
                   {detail?.truncated ? " (truncated)" : ""}
                 </span>
                 <span role="cell" className={styles.actions}>
+                  {isApprovable(task) ? (
+                    <Button
+                      size="sm"
+                      aria-label={`Approve task ${task.title}`}
+                      disabled={cancelling.has(task.task_id)}
+                      onClick={() => void decide(approveTask, task)}
+                    >
+                      Approve
+                    </Button>
+                  ) : null}
+                  {task.status === "BLOCKED" ? (
+                    <Button
+                      size="sm"
+                      aria-label={`Retry task ${task.title}`}
+                      disabled={cancelling.has(task.task_id)}
+                      onClick={() => void decide(retryTask, task)}
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
                   {isOpenTask(task) ? (
                     <Button
                       size="sm"
                       aria-label={`Cancel task ${task.title}`}
                       disabled={cancelling.has(task.task_id)}
                       title={cancelling.has(task.task_id) ? "Cancelling…" : undefined}
-                      onClick={() => void cancel(task)}
+                      onClick={() => void decide(cancelTask, task)}
                     >
                       Cancel
                     </Button>

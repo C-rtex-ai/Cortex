@@ -66,6 +66,10 @@ export interface CortexClient {
   createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
   /** Also cancels the Tasks that depend on it. Rejects with `task.state_conflict` for a Task that completed or failed. */
   cancelTask(taskId: string): Promise<TaskDto>;
+  /** A person approves a `BLOCKED` Task (ADR 0020): `COMPLETED` with its last result, the decision recorded. */
+  approveTask(taskId: string, note?: string): Promise<TaskDto>;
+  /** A person asks for a new attempt of a `BLOCKED` Task. */
+  retryTask(taskId: string, note?: string): Promise<TaskDto>;
   /** Cancels every Task of the Objective that has not ended. */
   cancelObjective(objectiveId: string): Promise<ObjectiveDto>;
   sendToAgent(agentId: string, input: string): Promise<void>;

@@ -34,7 +34,7 @@ const MAX_TEXT_CHARS: usize = 4_000;
 const MAX_FAILURE_CODE_CHARS: usize = 128;
 
 /// The events a hook may name (TODO 11.1), all from the catalog (Plan §18.2).
-pub const TRIGGERS: [&str; 7] = [
+pub const TRIGGERS: [&str; 8] = [
     event_types::AGENT_CREATED,
     event_types::AGENT_READY,
     event_types::AGENT_FAILED,
@@ -42,13 +42,15 @@ pub const TRIGGERS: [&str; 7] = [
     event_types::TASK_STARTED,
     event_types::TASK_COMPLETED,
     event_types::TASK_FAILED,
+    event_types::TASK_BLOCKED,
 ];
 
 /// The triggers whose event carries a failure code a filter may name.
-const FAILURE_TRIGGERS: [&str; 3] = [
+const FAILURE_TRIGGERS: [&str; 4] = [
     event_types::AGENT_FAILED,
     event_types::AGENT_CRASHED,
     event_types::TASK_FAILED,
+    event_types::TASK_BLOCKED,
 ];
 
 /// The conditions a hook sets on the facts of its event; all must hold. A

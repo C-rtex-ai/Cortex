@@ -340,6 +340,7 @@ impl AgentRuntime for StubRuntime {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
                 },
+                options: Default::default(),
                 io,
             },
             Arc::new(StubObserver {

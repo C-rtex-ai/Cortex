@@ -39,11 +39,13 @@ use cortex_domain::task::{
     ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
 };
 use cortex_domain::time::Timestamp;
+use cortex_domain::verification::{Approver, parse_note};
 
 use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
+use crate::verification::{Run, Verifications, snapshot};
 
 const MODULE: &str = "application.orchestration";
 /// How long the dispatcher waits before another round after one that could
@@ -252,9 +254,12 @@ impl CortexApi {
         task_id: &TaskId,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::CancelTask, |correlation_id| {
-            let cancellation =
-                self.orchestrator
-                    .cancel_task(task_id, "cancelled by the user", correlation_id)?;
+            let cancellation = self.orchestrator.cancel_task(
+                task_id,
+                "cancelled by the user",
+                Some(&approver_of(context)),
+                correlation_id,
+            )?;
             for attempt in &cancellation.interrupted {
                 self.end_cancelled_attempt(
                     &attempt.agent_id,
@@ -289,6 +294,7 @@ impl CortexApi {
             let cancellation = self.orchestrator.cancel_objective(
                 objective_id,
                 "cancelled by the user",
+                Some(&approver_of(context)),
                 correlation_id,
             )?;
             for attempt in &cancellation.interrupted {
@@ -302,17 +308,147 @@ impl CortexApi {
         })
     }
 
+    /// A person approves a `BLOCKED` Task (ADR 0020 §2.5): `COMPLETED` with
+    /// the candidate result of its last attempt and the approval as its
+    /// evidence; the decision is recorded and logged.
+    pub fn approve_task(
+        &self,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.approve_task_as(&CallContext::DESKTOP, task_id, note)
+    }
+
+    /// `approve_task` for `context`, a control action: the desktop and the
+    /// MCP decide alike, and Agents and hooks are refused.
+    pub fn approve_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::ApproveTask, |correlation_id| {
+            let note = valid_note(note, correlation_id)?;
+            let approver = approver_of(context);
+            let objective =
+                self.orchestrator
+                    .approve_task(task_id, &approver, note, correlation_id)?;
+            self.log_decision("approve", task_id, &approver, correlation_id);
+            task_view(
+                self.view(objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
+    /// A person asks for a new attempt of a `BLOCKED` Task (ADR 0020 §2.5).
+    pub fn retry_task(
+        &self,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.retry_task_as(&CallContext::DESKTOP, task_id, note)
+    }
+
+    /// `retry_task` for `context`, a control action.
+    pub fn retry_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::RetryTask, |correlation_id| {
+            let note = valid_note(note, correlation_id)?;
+            let approver = approver_of(context);
+            let objective =
+                self.orchestrator
+                    .retry_task(task_id, &approver, note, correlation_id)?;
+            self.log_decision("retry", task_id, &approver, correlation_id);
+            task_view(
+                self.view(objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
+    /// The audit record of a person's decision (I21).
+    fn log_decision(
+        &self,
+        decision: &str,
+        task_id: &TaskId,
+        approver: &Approver,
+        correlation_id: &CorrelationId,
+    ) {
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "task.human_decision",
+                correlation_id,
+            )
+            .field("decision", decision)
+            .field("task_id", task_id.as_str())
+            .field("origin", approver.origin.as_str())
+            .field("caller", approver.caller.as_str()),
+        );
+    }
+
+    pub(crate) fn wake_dispatcher(&self) {
+        self.dispatcher.wake();
+    }
+
+    /// Stops the Agent if it still hosts the attempt (its turn may have ended
+    /// meanwhile and the Agent taken another Task), and closes its session.
+    pub(crate) fn stop_agent_of_attempt(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+    ) {
+        match self.agents.request_stop_if(
+            agent_id,
+            |agent| agent.current_execution_id() == Some(execution_id),
+            reason,
+            correlation_id,
+        ) {
+            Ok(cortex_domain::agent_manager::StopRequest::Stopping(_)) => {
+                if let Err(error) = self.close_session(agent_id, correlation_id) {
+                    log_problem(
+                        self.log.as_ref(),
+                        "orchestrator.stop_failed",
+                        Some(agent_id),
+                        &error,
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log_problem(
+                self.log.as_ref(),
+                "orchestrator.stop_failed",
+                Some(agent_id),
+                &error,
+            ),
+        }
+    }
+
     /// The Agent of an attempt the user cancelled: released at once when none
     /// of its turns runs; otherwise the turn is interrupted, and the end of
     /// that turn releases it. A runtime that cannot interrupt, or an interrupt
     /// that fails, stops the Agent instead: the cancellation never leaves the
-    /// work running.
+    /// work running. While the attempt's verification runs, the Verifier ends
+    /// its tree and releases the Agent itself (ADR 0020).
     fn end_cancelled_attempt(
         &self,
         agent_id: &AgentId,
         execution_id: &ExecutionId,
         correlation_id: &CorrelationId,
     ) {
+        if self.verifications.cancel(execution_id) {
+            return;
+        }
         let released = release(
             &self.agents,
             &self.sessions,
@@ -338,32 +474,12 @@ impl CortexApi {
                 Some(agent_id),
                 &error,
             );
-            // Only the Agent still hosting this attempt is stopped: the turn
-            // may have ended meanwhile and the Agent taken another Task.
-            match self.agents.request_stop_if(
+            self.stop_agent_of_attempt(
                 agent_id,
-                |agent| agent.current_execution_id() == Some(execution_id),
+                execution_id,
                 "task cancelled: interrupt failed",
                 correlation_id,
-            ) {
-                Ok(cortex_domain::agent_manager::StopRequest::Stopping(_)) => {
-                    if let Err(error) = self.close_session(agent_id, correlation_id) {
-                        log_problem(
-                            self.log.as_ref(),
-                            "orchestrator.stop_failed",
-                            Some(agent_id),
-                            &error,
-                        );
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => log_problem(
-                    self.log.as_ref(),
-                    "orchestrator.stop_failed",
-                    Some(agent_id),
-                    &error,
-                ),
-            }
+            );
         }
     }
 
@@ -537,7 +653,7 @@ fn routing_policy(
 
 /// `BUSY → READY` for the attempt, once its Session has no turn of it
 /// running. Whether the Agent was released.
-fn release(
+pub(crate) fn release(
     agents: &AgentManager,
     sessions: &SessionRegistry,
     log: &dyn LogPort,
@@ -560,6 +676,28 @@ fn release(
             false
         }
     }
+}
+
+/// Who decided, as the Core resolved the caller (ADR 0020 §2.5).
+fn approver_of(context: &CallContext) -> Approver {
+    Approver {
+        origin: context.origin().as_str().to_owned(),
+        caller: context.caller().describe(),
+    }
+}
+
+fn valid_note(
+    note: Option<&str>,
+    correlation_id: &CorrelationId,
+) -> Result<Option<String>, CortexError> {
+    parse_note(note).map_err(|reason| {
+        CortexError::new(
+            "validation.invalid_arguments",
+            ErrorCategory::User,
+            format!("The note is not valid: {reason}"),
+            correlation_id,
+        )
+    })
 }
 
 fn log_problem(
@@ -645,6 +783,8 @@ pub(crate) struct Orchestration {
     pub(crate) behaviors: Arc<BehaviorCatalog>,
     /// The last known health of each runtime, a hard filter of the Router.
     pub(crate) health: Arc<RuntimeHealthBoard>,
+    /// The verifications of attempts whose turn ended well (ADR 0020).
+    pub(crate) verifications: Arc<Verifications>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -693,23 +833,23 @@ impl Orchestration {
     /// the Agent is released (its Session has no turn of the attempt left).
     /// A turn of an attempt the user already cancelled only releases it.
     fn turn_ended(&self, event: &Event, execution_id: &ExecutionId) {
-        let end = if event.event_type == event_types::SESSION_TURN_COMPLETED {
-            AttemptEnd {
-                outcome: AttemptOutcome::Completed,
-                cause: None,
-                failure_class: None,
-                result: Some(ResultText {
-                    text: text(event, "result").map(str::to_owned),
-                    truncated: event
-                        .payload
-                        .get("result_truncated")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false),
-                }),
+        let recorded = if event.event_type == event_types::SESSION_TURN_COMPLETED {
+            let candidate = ResultText {
+                text: text(event, "result").map(str::to_owned),
+                truncated: event
+                    .payload
+                    .get("result_truncated")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+            };
+            match self.verify_turn(event, execution_id, candidate) {
+                Some(recorded) => recorded,
+                // The Verifier holds the attempt now and releases its Agent.
+                None => return,
             }
         } else {
             let kind = text(event, "cause").unwrap_or("runtime_error");
-            AttemptEnd {
+            let end = AttemptEnd {
                 outcome: AttemptOutcome::Failed,
                 cause: Some(Cause::new(
                     format!("runtime.turn_{kind}"),
@@ -723,12 +863,12 @@ impl Orchestration {
                     FailureClass::Retryable
                 }),
                 result: None,
-            }
-        };
-        if let Err(error) =
+            };
             self.orchestrator
                 .finish_attempt(execution_id, end, &event.correlation_id)
-        {
+                .map(drop)
+        };
+        if let Err(error) = recorded {
             log_problem(
                 self.log.as_ref(),
                 "orchestrator.fact_not_recorded",
@@ -749,9 +889,78 @@ impl Orchestration {
         }
     }
 
+    /// The turn of the running attempt ended well (ADR 0020): its project's
+    /// verification starts, or, without one, the Task waits for a person.
+    /// `None` when the Verifier took the attempt and will release its Agent;
+    /// otherwise what was recorded, after which the Agent is released.
+    fn verify_turn(
+        &self,
+        event: &Event,
+        execution_id: &ExecutionId,
+        candidate: ResultText,
+    ) -> Option<Result<(), CortexError>> {
+        let correlation_id = &event.correlation_id;
+        let task = match self.running_task(execution_id, correlation_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => return Some(Ok(())),
+            Err(error) => return Some(Err(error)),
+        };
+        let Some(spec) = self.verifications.spec_for(task.project_id()) else {
+            return Some(
+                self.orchestrator
+                    .complete_without_verification(execution_id, candidate, correlation_id)
+                    .map(drop),
+            );
+        };
+        // Not `?`: `None` would mean the Verifier holds the Agent.
+        let Some(attempt) = task.running_attempt() else {
+            return Some(Ok(()));
+        };
+        match self.orchestrator.begin_verification(
+            execution_id,
+            snapshot(&spec),
+            candidate,
+            correlation_id,
+        ) {
+            Ok(true) => {
+                // Refused once the Core drains: the stop of the Agent then
+                // ends the attempt, so the Agent is not released here either.
+                self.verifications.start(Run {
+                    execution_id: execution_id.clone(),
+                    task_id: task.task_id().clone(),
+                    agent_id: attempt.agent_id().clone(),
+                    session_id: attempt.session_id().clone(),
+                    project_id: task.project_id().clone(),
+                    spec,
+                });
+                None
+            }
+            Ok(false) => Some(Ok(())),
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    /// The Task whose running attempt is `execution_id`.
+    fn running_task(
+        &self,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Task>, CortexError> {
+        Ok(self
+            .orchestrator
+            .list(correlation_id)?
+            .iter()
+            .flat_map(Objective::tasks)
+            .find(|task| {
+                task.running_attempt()
+                    .is_some_and(|attempt| attempt.execution_id() == execution_id)
+            })
+            .cloned())
+    }
+
     /// The Agent left `BUSY` without the turn's end: stopped (the attempt is
     /// `CANCELLED`, the Task waits again) or crashed/failed (the retry
-    /// policy decides).
+    /// policy decides). A verification of the attempt ends its tree.
     fn left_busy(&self, event: &Event, execution_id: &ExecutionId) {
         let reason = text(event, "reason").unwrap_or("the agent left BUSY");
         let to = match text(event, "to") {
@@ -772,6 +981,7 @@ impl Orchestration {
                 &error,
             );
         }
+        self.verifications.cancel(execution_id);
     }
 
     /// One pass of the dispatcher: the light reconciliation of attempts whose
@@ -820,6 +1030,11 @@ impl Orchestration {
             now,
             |task| routing_policy(&self.behaviors, task),
         ) {
+            // The tree of an earlier verification of the Task is still ending:
+            // a new attempt waits for it to leave the folder (ADR 0020).
+            if self.verifications.runs_for(&assignment.task_id) {
+                continue;
+            }
             trouble |= !self.dispatch(&assignment, &correlation_id);
         }
         let next = objectives
@@ -880,6 +1095,7 @@ impl Orchestration {
                 );
                 recorded = false;
             }
+            self.verifications.cancel(attempt.execution_id());
         }
         recorded
     }

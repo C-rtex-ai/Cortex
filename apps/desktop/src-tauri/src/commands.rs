@@ -305,6 +305,39 @@ pub async fn cancel_task(
         .await
 }
 
+/// A person approves a `BLOCKED` Task (ADR 0020): `COMPLETED` with its last
+/// result, the decision recorded.
+#[tauri::command]
+pub async fn approve_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    state
+        .call(move |api| {
+            api.approve_task(&task_id, note.as_deref())
+                .map(|task| TaskDto::from(&task))
+        })
+        .await
+}
+
+/// A person asks for a new attempt of a `BLOCKED` Task (ADR 0020).
+#[tauri::command]
+pub async fn retry_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    state
+        .call(move |api| {
+            api.retry_task(&task_id, note.as_deref())
+                .map(|task| TaskDto::from(&task))
+        })
+        .await
+}
+
 /// Cancels every Task of the Objective that has not ended.
 #[tauri::command]
 pub async fn cancel_objective(
@@ -1053,6 +1086,7 @@ mod tests {
                     "created_at": task.created_at,
                     "started_at": null,
                     "finished_at": null,
+                    "decisions": [],
                 }],
             })
         );

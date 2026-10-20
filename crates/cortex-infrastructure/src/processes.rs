@@ -42,7 +42,7 @@ use cortex_domain::ports::{
 };
 use cortex_domain::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSnapshot,
-    ProcessSpec, ProcessState,
+    ProcessSpec, ProcessState, SpawnOptions,
 };
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::time::Timestamp;
@@ -881,8 +881,18 @@ fn launch_piped(
     correlation_id: &CorrelationId,
 ) -> Result<Launched, CortexError> {
     let mut command = Command::new(&spec.executable);
+    match &spec.options.raw_arguments {
+        // The batch-file layer of a verification built this line from
+        // arguments it validated (ADR 0020); `args` is empty then.
+        Some(line) => job::raw_arguments(&mut command, line),
+        None => {
+            command.args(&spec.args);
+        }
+    }
+    if spec.options.clear_environment {
+        command.env_clear();
+    }
     command
-        .args(&spec.args)
         .current_dir(&spec.working_dir)
         .envs(
             spec.environment
@@ -936,6 +946,16 @@ fn launch_in_console(
     job: &job::Job,
     correlation_id: &CorrelationId,
 ) -> Result<Launched, CortexError> {
+    if spec.options != SpawnOptions::default() {
+        return Err(spawn_failed(
+            spec,
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a pseudoconsole process always inherits the environment and takes its arguments as a list",
+            ),
+            correlation_id,
+        ));
+    }
     let (console, input, output) =
         pty::Console::create(size).map_err(|error| spawn_failed(spec, error, correlation_id))?;
     let environment: Vec<(&str, &str)> = spec
@@ -1088,6 +1108,7 @@ fn command_line(spec: &ProcessSpec) -> String {
         .into_owned();
     std::iter::once(name)
         .chain(spec.args.iter().cloned())
+        .chain(spec.options.raw_arguments.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -1344,6 +1365,12 @@ pub(crate) mod job {
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
+    /// Appends `line` to the command line exactly as it is, without the
+    /// quoting of `args` (which follows the C runtime, not `cmd.exe`).
+    pub(crate) fn raw_arguments(command: &mut Command, line: &str) {
+        command.raw_arg(line);
+    }
+
     /// Lets the process created suspended, which `assign` put in its job, run.
     /// It has one thread to resume.
     pub(crate) fn resume(child: &Child) -> io::Result<()> {
@@ -1443,6 +1470,12 @@ pub(crate) mod job {
     }
 
     pub(crate) fn create_suspended(_command: &mut Command) {}
+
+    /// Outside Windows a raw line has no meaning; nothing launches anyway,
+    /// since `Job::new` refuses first.
+    pub(crate) fn raw_arguments(command: &mut Command, line: &str) {
+        command.arg(line);
+    }
 
     pub(crate) fn resume(_child: &Child) -> io::Result<()> {
         unreachable!("no job exists outside Windows")

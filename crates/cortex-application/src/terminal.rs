@@ -265,10 +265,7 @@ mod tests {
         runtime: &str,
         interaction: InteractionMode,
     ) -> Result<Agent, CortexError> {
-        let project = match fixture.api.list_projects().unwrap().into_iter().next() {
-            Some(project) => project,
-            None => fixture.api.create_project("Cortex", &fixture.root).unwrap(),
-        };
+        let project = fixture.project();
         fixture.api.create_agent(CreateAgentRequest {
             display_name: name.to_owned(),
             project_id: project.project_id().clone(),

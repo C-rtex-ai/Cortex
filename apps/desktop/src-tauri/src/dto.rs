@@ -12,7 +12,7 @@ use cortex_application::{
     ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
     RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
     SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
-    TerminalSlice, Waiting,
+    TerminalSlice, Waiting, with_rfc3339_timestamps,
 };
 use cortex_application::{
     AgentBehaviors, BehaviorConflict, BehaviorDefinition, BehaviorsView, EffectiveBehaviors,
@@ -388,6 +388,8 @@ pub struct AttemptDto {
     /// The Router's decision that started it (TODO 12.5); `None` for an
     /// attempt recorded before the Router.
     pub routing: Option<RoutingDecisionDto>,
+    /// Its verification (ADR 0020), as the Core stores it.
+    pub verification: Option<serde_json::Value>,
 }
 
 /// A recorded Router decision (Plan §22.5), as the Tasks screen shows it.
@@ -479,6 +481,10 @@ impl From<&Attempt> for AttemptDto {
                 FailureClass::UserActionRequired => "user_action_required",
             }),
             routing: attempt.routing().map(RoutingDecisionDto::from),
+            verification: attempt
+                .verification()
+                .and_then(|record| serde_json::to_value(record).ok())
+                .map(with_rfc3339_timestamps),
         }
     }
 }
@@ -490,6 +496,8 @@ pub struct TaskResultDto {
     pub execution_id: String,
     pub text: Option<String>,
     pub truncated: bool,
+    /// Why it is complete (ADR 0020); `null` only before verification existed.
+    pub evidence: Option<serde_json::Value>,
 }
 
 impl From<&TaskResult> for TaskResultDto {
@@ -498,6 +506,11 @@ impl From<&TaskResult> for TaskResultDto {
             execution_id: result.execution_id.to_string(),
             text: result.text.clone(),
             truncated: result.truncated,
+            evidence: result
+                .evidence
+                .as_ref()
+                .and_then(|evidence| serde_json::to_value(evidence).ok())
+                .map(with_rfc3339_timestamps),
         }
     }
 }
@@ -540,6 +553,8 @@ pub struct TaskDto {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// What people decided about it while `BLOCKED` (ADR 0020).
+    pub decisions: serde_json::Value,
 }
 
 impl From<&TaskView> for TaskDto {
@@ -567,6 +582,9 @@ impl From<&TaskView> for TaskDto {
             cause: task.cause().map(CauseDto::from),
             not_before: task.not_before().map(|at| at.to_rfc3339()),
             created_at: task.created_at().to_rfc3339(),
+            decisions: with_rfc3339_timestamps(
+                serde_json::to_value(task.decisions()).unwrap_or_default(),
+            ),
             started_at: task.started_at().map(|at| at.to_rfc3339()),
             finished_at: task.finished_at().map(|at| at.to_rfc3339()),
         }

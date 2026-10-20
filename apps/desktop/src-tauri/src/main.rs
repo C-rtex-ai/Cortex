@@ -91,6 +91,8 @@ fn main() -> ExitCode {
                 commands::list_objectives,
                 commands::create_objective,
                 commands::cancel_task,
+                commands::approve_task,
+                commands::retry_task,
                 commands::cancel_objective,
                 commands::send_to_agent,
                 commands::agent_output,

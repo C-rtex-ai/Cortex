@@ -1372,14 +1372,90 @@ impl FakeRuntimeSession {
     }
 }
 
-/// A [`ProcessPort`] that launches nothing: it lists the snapshots it is given
-/// and reconciles the orphans it is told about.
+/// A [`ProcessPort`] that lists the snapshots it is given and reconciles the
+/// orphans it is told about. What it "launches" (a verification, ADR 0020)
+/// prints the lines it is given and ends as [`FakeExit`] says, at once or
+/// when stopped; no OS process exists.
 #[derive(Default)]
 pub struct FakeProcessPort {
     snapshots: Mutex<Vec<ProcessSnapshot>>,
     orphans: Mutex<OrphanReconciliation>,
     fail_reconcile: AtomicBool,
     reconciliations: AtomicUsize,
+    launches: Mutex<Vec<ProcessSpec>>,
+    exit: Mutex<FakeExit>,
+    output: Mutex<Vec<(OutputStream, String)>>,
+    /// Launched and neither exited nor stopped.
+    alive: Arc<AtomicUsize>,
+}
+
+/// How a process the [`FakeProcessPort`] launches ends; by default at once,
+/// with code 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeExit {
+    /// At once, with this code.
+    Code(i32),
+    /// Not until it is stopped (or its handle dropped): `KILLED`.
+    Hang,
+}
+
+impl Default for FakeExit {
+    fn default() -> Self {
+        Self::Code(0)
+    }
+}
+
+/// Prepares a verification as it is written: the first element as the
+/// executable, the rest as its arguments, no environment; or refuses with
+/// `verification.not_run` while told to.
+#[derive(Default)]
+pub struct FakeVerificationCommands {
+    refusal: Mutex<Option<String>>,
+    secrets: Mutex<Vec<String>>,
+}
+
+impl FakeVerificationCommands {
+    /// While `Some`, `prepare` refuses with that reason.
+    pub fn refuse(&self, reason: Option<&str>) {
+        *lock(&self.refusal) = reason.map(str::to_owned);
+    }
+
+    /// The values `secret_values` reports.
+    pub fn set_secrets(&self, secrets: &[&str]) {
+        *lock(&self.secrets) = secrets.iter().map(|secret| (*secret).to_owned()).collect();
+    }
+}
+
+impl crate::ports::VerificationCommandPort for FakeVerificationCommands {
+    fn prepare(
+        &self,
+        spec: &crate::verification::VerificationSpec,
+        _working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::ports::PreparedCommand, CortexError> {
+        if let Some(reason) = lock(&self.refusal).clone() {
+            return Err(CortexError::new(
+                "verification.not_run",
+                ErrorCategory::User,
+                reason,
+                correlation_id,
+            ));
+        }
+        Ok(crate::ports::PreparedCommand {
+            executable: PathBuf::from(&spec.command[0]),
+            args: spec.command[1..].to_vec(),
+            raw_arguments: None,
+            environment: Vec::new(),
+        })
+    }
+
+    fn secret_values(&self) -> Vec<crate::secret::Secret> {
+        lock(&self.secrets)
+            .iter()
+            .cloned()
+            .map(crate::secret::Secret::new)
+            .collect()
+    }
 }
 
 impl FakeProcessPort {
@@ -1405,16 +1481,134 @@ impl FakeProcessPort {
     pub fn reconciliations(&self) -> usize {
         self.reconciliations.load(Ordering::SeqCst)
     }
+
+    /// How the next launched processes end.
+    pub fn set_exit(&self, exit: FakeExit) {
+        *lock(&self.exit) = exit;
+    }
+
+    /// What the next launched processes print before they end.
+    pub fn set_output(&self, output: Vec<(OutputStream, String)>) {
+        *lock(&self.output) = output;
+    }
+
+    /// Every spec launched so far, oldest first.
+    pub fn launches(&self) -> Vec<ProcessSpec> {
+        lock(&self.launches).clone()
+    }
+
+    /// Launched processes that neither exited nor were stopped.
+    pub fn alive(&self) -> usize {
+        self.alive.load(Ordering::SeqCst)
+    }
+}
+
+/// The handle of a process the [`FakeProcessPort`] launched.
+struct FakeLaunched {
+    process_id: ProcessId,
+    observer: Arc<dyn ProcessObserver>,
+    ended: Mutex<Option<ProcessExit>>,
+    alive: Arc<AtomicUsize>,
+}
+
+impl FakeLaunched {
+    fn end(&self, exit: ProcessExit) -> ProcessExit {
+        let mut ended = lock(&self.ended);
+        if let Some(exit) = *ended {
+            return exit;
+        }
+        *ended = Some(exit);
+        drop(ended);
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+        self.observer.on_exit(&exit);
+        exit
+    }
+}
+
+impl ProcessHandle for FakeLaunched {
+    fn process_id(&self) -> &ProcessId {
+        &self.process_id
+    }
+
+    fn write_stdin(
+        &self,
+        _data: &[u8],
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Ok(())
+    }
+
+    fn close_stdin(&self, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        Ok(())
+    }
+
+    fn resize_terminal(
+        &self,
+        _size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Err(CortexError::new(
+            "process.not_a_terminal",
+            ErrorCategory::Internal,
+            "a fake process has no console",
+            correlation_id,
+        ))
+    }
+
+    fn stop(
+        &self,
+        _grace: Duration,
+        _correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError> {
+        Ok(self.end(ProcessExit {
+            state: ProcessState::Killed,
+            exit_code: Some(1),
+        }))
+    }
+}
+
+impl Drop for FakeLaunched {
+    fn drop(&mut self) {
+        self.end(ProcessExit {
+            state: ProcessState::Killed,
+            exit_code: Some(1),
+        });
+    }
 }
 
 impl ProcessPort for FakeProcessPort {
     fn spawn(
         &self,
-        _spec: ProcessSpec,
-        _observer: Arc<dyn ProcessObserver>,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
         _correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
-        unimplemented!("FakeProcessPort launches nothing")
+        let number = {
+            let mut launches = lock(&self.launches);
+            launches.push(spec);
+            launches.len()
+        };
+        for (stream, line) in lock(&self.output).iter() {
+            observer.on_output(*stream, line);
+        }
+        self.alive.fetch_add(1, Ordering::SeqCst);
+        let process = FakeLaunched {
+            process_id: ProcessId::from_string(format!("fake-process-{number}")),
+            observer,
+            ended: Mutex::new(None),
+            alive: Arc::clone(&self.alive),
+        };
+        if let FakeExit::Code(code) = *lock(&self.exit) {
+            process.end(ProcessExit {
+                state: if code == 0 {
+                    ProcessState::Exited
+                } else {
+                    ProcessState::Crashed
+                },
+                exit_code: Some(code),
+            });
+        }
+        Ok(Box::new(process))
     }
 
     fn processes(&self) -> Vec<ProcessSnapshot> {

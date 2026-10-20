@@ -2,7 +2,12 @@ import type { AgentDto, AttemptDto, RoutingDecisionDto, TaskDto } from "./api/ty
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
 export function isOpenTask(task: TaskDto): boolean {
-  return task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING";
+  return task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING" || task.status === "BLOCKED";
+}
+
+/** A `BLOCKED` Task a person may approve: its verification, not something else, holds it (ADR 0020). */
+export function isApprovable(task: TaskDto): boolean {
+  return task.status === "BLOCKED" && (task.cause?.code.startsWith("verification.") ?? false);
 }
 
 /** The attempt with the highest number, or `null` before the first one starts. */
@@ -55,6 +60,15 @@ export interface TaskDetail {
 export function taskDetail(task: TaskDto): TaskDetail | null {
   if ((task.status === "CREATED" || task.status === "READY") && task.waiting) {
     return { kind: "waiting", text: task.waiting.message, code: task.waiting.code };
+  }
+  if (task.status === "RUNNING") {
+    const verification = lastAttempt(task)?.verification;
+    if (verification && (verification.status === "PENDING" || verification.status === "RUNNING")) {
+      return { kind: "waiting", text: "Turn completed — verifying" };
+    }
+  }
+  if (task.status === "BLOCKED" && task.cause) {
+    return { kind: "cause", text: task.cause.message, code: task.cause.code };
   }
   if (task.status === "COMPLETED") {
     return task.result?.text

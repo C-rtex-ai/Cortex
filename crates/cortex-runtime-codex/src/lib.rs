@@ -75,10 +75,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
-    turn_in_progress,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
+    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    capability_missing, turn_in_progress,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -623,6 +623,7 @@ impl Launch {
             working_dir: self.working_dir.clone(),
             environment: self.environment.clone(),
             owner: self.owner.clone(),
+            options: Default::default(),
             io: ProcessIo::Pipes,
         }
     }

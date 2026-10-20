@@ -248,6 +248,7 @@ impl Fixture {
                 session_id: SessionId::from_string("session-1"),
                 agent_id: AgentId::from_string("agent-1"),
             },
+            options: Default::default(),
             io: ProcessIo::Pipes,
         }
     }

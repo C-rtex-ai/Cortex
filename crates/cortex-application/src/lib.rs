@@ -1,6 +1,7 @@
 //! Cortex Application layer (Plan §6.2): the Cortex API, single entry point of
 //! every surface (desktop UI, CLI, MCP). It depends only on the Domain.
 
+use std::collections::HashMap;
 use std::error::Error as _;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -17,10 +18,11 @@ use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
     ObjectiveRepository, ProcessPort, ProjectRepository, RuntimeRegistryPort, SecretPort,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
 };
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
+use cortex_domain::verification::VerificationSpec;
 use serde_json::{Value, json};
 
 use crate::credentials::{LogThrottle, SessionCredentials};
@@ -32,6 +34,7 @@ use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
 use crate::setup::RuntimeSetupBoard;
 use crate::threads::{Spawn, os_thread};
+use crate::verification::Verifications;
 
 mod agent;
 mod behaviors;
@@ -52,6 +55,7 @@ mod setup;
 mod skills;
 mod terminal;
 mod threads;
+mod verification;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
@@ -87,6 +91,10 @@ pub use cortex_domain::task::{
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
+pub use cortex_domain::verification::{
+    Approver, DecisionKind, Evidence, HumanDecision, MAX_NOTE_CHARS, VerificationRecord,
+    VerificationStatus, with_rfc3339_timestamps,
+};
 pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
@@ -160,6 +168,11 @@ pub struct ApiDependencies {
     pub hooks: HookCatalog,
     /// The behaviors of `behaviors.json` (TODO 11.3), valid or not.
     pub behaviors: BehaviorCatalog,
+    /// Each project's verification, from `config.json` (ADR 0020); a project
+    /// without one has its Tasks wait for a person's approval.
+    pub verification: HashMap<ProjectId, VerificationSpec>,
+    /// Resolves and prepares those commands.
+    pub verification_commands: Arc<dyn VerificationCommandPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -216,6 +229,9 @@ pub struct CortexApi {
     _idle_wake: Subscription,
     /// Releases idle `READY` Agents while the Core is `READY` (TODO 11.5).
     idle_monitor: IdleMonitor,
+    /// The verifications of attempts (ADR 0020), shared with the facts.
+    verifications: Arc<Verifications>,
+    verification_commands: Arc<dyn VerificationCommandPort>,
 }
 
 impl CortexApi {
@@ -248,6 +264,7 @@ impl CortexApi {
             deps.clock.clone(),
             deps.ids.clone(),
         ));
+        let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
@@ -260,6 +277,7 @@ impl CortexApi {
             signal: Arc::new(Signal::new()),
             behaviors: Arc::clone(&behaviors),
             health: Arc::clone(&runtime_health),
+            verifications: Arc::clone(&verifications),
         });
         let task_facts = deps
             .events
@@ -329,6 +347,8 @@ impl CortexApi {
             hooks,
             _idle_wake: idle_wake,
             idle_monitor,
+            verifications,
+            verification_commands: deps.verification_commands,
         }
     }
 
@@ -356,6 +376,9 @@ impl CortexApi {
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
         if next == CorePhase::Stopped && self.phase() == CorePhase::Draining {
+            // The stops of the drain cancelled them; what is left dies with
+            // the Job when Cortex exits (ADR 0020).
+            self.verifications.wait_empty(SETUP_SHUTDOWN_GRACE);
             self.dispatcher.stop();
             self.hooks.stop();
             self.idle_monitor.stop();
@@ -391,6 +414,7 @@ impl CortexApi {
                 self.idle_monitor.resume();
             }
             CorePhase::Draining => {
+                self.verifications.stop_accepting();
                 self.dispatcher.pause();
                 self.hooks.pause();
                 self.idle_monitor.pause();

@@ -691,3 +691,40 @@ describe("Tasks screen: routing decisions", () => {
     expect(decision.getAllByText("None")).toHaveLength(3);
   });
 });
+
+describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
+  function blocked(code: string, message: string) {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
+    core.objectives = [
+      makeObjective([{ title: "Fix the slug", status: "BLOCKED", cause: { code, message } }], { title: "Slug" }),
+    ];
+    return core;
+  }
+
+  it("shows why it is blocked and lets a person approve it through the Core", async () => {
+    const core = blocked("verification.failed", "`npm test` exited with 1 (expected 0)");
+    const { user } = await openTasks(core);
+    const cells = within(await waitFor(() => row("Fix the slug")));
+    expect(cells.getByText("BLOCKED")).toBeInTheDocument();
+    expect(cells.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
+    expect(cells.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
+    expect(cells.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
+
+    await user.click(cells.getByRole("button", { name: "Approve task Fix the slug" }));
+
+    expect(core.callsTo("approveTask")).toHaveLength(1);
+    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+  });
+
+  it("offers only a retry when something other than the verification blocks it", async () => {
+    const core = blocked("runtime.turn_failed", "The runtime said no");
+    const { user } = await openTasks(core);
+    const cells = within(await waitFor(() => row("Fix the slug")));
+    expect(cells.queryByRole("button", { name: "Approve task Fix the slug" })).toBeNull();
+
+    await user.click(cells.getByRole("button", { name: "Retry task Fix the slug" }));
+
+    expect(core.callsTo("retryTask")).toHaveLength(1);
+    await waitFor(() => expect(within(row("Fix the slug")).getByText("READY")).toBeInTheDocument());
+  });
+});

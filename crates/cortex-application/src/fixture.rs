@@ -27,7 +27,9 @@ use cortex_domain::testing::{
 
 use serde_json::Value;
 
-use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig};
+use crate::{
+    ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig, Project,
+};
 
 /// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
@@ -205,13 +207,29 @@ impl Fixture {
         fixture
     }
 
-    /// A new structured Agent of `runtime_id`, in the fixture's Project
-    /// (created on first use).
+    /// The fixture's Project, created on first use with a verification that
+    /// passes (the fake process exits 0), so its Tasks complete on evidence
+    /// (ADR 0020).
+    pub(crate) fn project(&self) -> Project {
+        if let Some(project) = self.api.list_projects().unwrap().into_iter().next() {
+            return project;
+        }
+        let project = self.api.create_project("Cortex", &self.root).unwrap();
+        self.api.verifications.set_spec(
+            project.project_id().clone(),
+            Some(cortex_domain::verification::VerificationSpec {
+                command: vec!["check".to_owned(), "all".to_owned()],
+                expected_exit_code: 0,
+                timeout_secs: 60,
+                env_allow: Vec::new(),
+            }),
+        );
+        project
+    }
+
+    /// A new structured Agent of `runtime_id`, in the fixture's Project.
     pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent {
-        let project = match self.api.list_projects().unwrap().into_iter().next() {
-            Some(project) => project,
-            None => self.api.create_project("Cortex", &self.root).unwrap(),
-        };
+        let project = self.project();
         self.api
             .create_agent(CreateAgentRequest {
                 display_name: format!("Agent on {runtime_id}"),
@@ -313,6 +331,10 @@ impl Fixture {
             setup_record: setup_record.clone(),
             hooks: policies.hooks,
             behaviors: policies.behaviors,
+            verification: std::collections::HashMap::new(),
+            verification_commands: Arc::new(
+                cortex_domain::testing::FakeVerificationCommands::default(),
+            ),
         });
         Self {
             api,

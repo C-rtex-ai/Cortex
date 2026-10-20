@@ -28,6 +28,16 @@ use crate::task::{
     ObjectiveDraft, REQUIRED_CAPABILITY, ResultText, Task, TaskResult, TaskState,
 };
 use crate::time::Timestamp;
+use crate::verification::{
+    Approver, DecisionKind, Evidence, HumanDecision, OutputTail, SpecSnapshot, VerificationOutcome,
+    VerificationRecord, VerificationStatus,
+};
+
+/// The cause of a Task whose turn ended in a project without verification.
+pub const NOT_CONFIGURED: &str = "verification.not_configured";
+/// The prefix of every cause a verification gives; only such a `BLOCKED`
+/// Task may be approved.
+pub const VERIFICATION_CAUSE_PREFIX: &str = "verification.";
 
 const SOURCE: &str = "Orchestrator";
 
@@ -232,67 +242,379 @@ impl Orchestrator {
             };
             let now = self.clock.now();
             let mut changes = Vec::new();
-            let task = objective
-                .task_mut(&task_id)
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            let attempt = task
-                .running_attempt_mut(execution_id)
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            attempt.finish(&end, now);
-            let attempt_number = attempt.attempt_number();
-            let (next, cause, reason) = next_after(task, &end);
-            if next == TaskState::Completed {
-                let result = end.result.clone().unwrap_or(ResultText {
-                    text: None,
-                    truncated: false,
-                });
-                task.set_result(TaskResult {
-                    execution_id: execution_id.clone(),
-                    text: result.text,
-                    truncated: result.truncated,
-                });
-            }
-            let from = task
-                .move_to(next, cause, now)
-                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
-            if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
-                let delay = task.retry_policy().delay_after(task.failures());
-                task.set_not_before(Some(Timestamp::from_unix_millis(
-                    now.as_unix_millis()
-                        .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)),
-                )));
-            }
-            let mut change = Change::moved(task, from, reason);
-            change.payload["execution_id"] = json!(execution_id.as_str());
-            change.payload["attempt_number"] = json!(attempt_number);
-            change.payload["attempt_outcome"] = json!(end.outcome.as_str());
-            if let Some(not_before) = task.not_before() {
-                change.payload["not_before"] = json!(not_before.to_rfc3339());
-            }
-            changes.push(change);
-            match next {
-                TaskState::Completed => {
-                    promote_ready(&mut objective, now, &mut changes, correlation_id)?;
-                }
-                TaskState::Failed => {
-                    end_dependents(
-                        &mut objective,
-                        &task_id,
-                        TaskState::Failed,
-                        &Cause::new("task.dependency_failed", "A task it depends on failed"),
-                        now,
-                        &mut changes,
-                        correlation_id,
-                    )?;
-                }
-                _ => {}
-            }
+            end_attempt(
+                &mut objective,
+                &task_id,
+                execution_id,
+                &end,
+                None,
+                now,
+                &mut changes,
+                correlation_id,
+            )?;
             self.objectives.update(&objective, correlation_id)?;
             self.enqueue(changes, now, correlation_id);
             objective
         };
         self.flush();
         Ok(Some(updated))
+    }
+
+    /// The turn of the running attempt `execution_id` ended well in a project
+    /// with a verification (ADR 0020): the attempt keeps running, now in its
+    /// verification (`PENDING`), with the spec it will run and the turn's
+    /// result as the candidate. Publishes `verification.started`. `false`
+    /// when the attempt is not running any more or already verifies (a late
+    /// or repeated fact): nothing changes.
+    pub fn begin_verification(
+        &self,
+        execution_id: &ExecutionId,
+        spec: SpecSnapshot,
+        candidate_result: ResultText,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        {
+            let _guard = lock(&self.mutation);
+            let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+                return Ok(false);
+            };
+            let now = self.clock.now();
+            let task = objective
+                .task_mut(&task_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            let attempt = task
+                .running_attempt_mut(execution_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            if attempt.verification().is_some() {
+                return Ok(false);
+            }
+            attempt.set_verification(VerificationRecord::pending(spec, candidate_result));
+            let task: &Task = task;
+            let change =
+                Change::verification(task, execution_id, event_types::VERIFICATION_STARTED);
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+        }
+        self.flush();
+        Ok(true)
+    }
+
+    /// The Verifier took the verification of `execution_id`: `PENDING →
+    /// RUNNING`. `false` when it is not pending any more (the attempt ended:
+    /// it must not launch anything). Publishes nothing.
+    pub fn mark_verification_running(
+        &self,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        let _guard = lock(&self.mutation);
+        let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+            return Ok(false);
+        };
+        let now = self.clock.now();
+        let Some(record) = objective
+            .task_mut(&task_id)
+            .and_then(|task| task.running_attempt_mut(execution_id))
+            .and_then(Attempt::verification_mut)
+            .filter(|record| record.status == VerificationStatus::Pending)
+        else {
+            return Ok(false);
+        };
+        record.status = VerificationStatus::Running;
+        record.started_at = Some(now);
+        self.objectives.update(&objective, correlation_id)?;
+        Ok(true)
+    }
+
+    /// The verification of `execution_id` ended on its own (ADR 0020 §2.2):
+    /// it passed, and the Task is `COMPLETED` with the candidate result and
+    /// the evidence; it failed or timed out, a retryable failure the retry
+    /// policy decides on (past it, `BLOCKED`); it could not run, `BLOCKED`
+    /// at once. Publishes `verification.finished`, then the Task's event.
+    /// `Ok(None)` when the attempt already ended (cancelled, its Agent
+    /// stopped or crashed): the earlier decision stands.
+    pub fn finish_verification(
+        &self,
+        execution_id: &ExecutionId,
+        outcome: VerificationOutcome,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        if !outcome.status.is_natural_end() {
+            return Err(CortexError::new(
+                "verification.invalid_outcome",
+                ErrorCategory::Internal,
+                format!(
+                    "A verification cannot end {} by itself",
+                    outcome.status.as_str()
+                ),
+                correlation_id,
+            ));
+        }
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+                return Ok(None);
+            };
+            let now = self.clock.now();
+            let task = objective
+                .task_mut(&task_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            let Some(record) = task
+                .running_attempt_mut(execution_id)
+                .and_then(Attempt::verification_mut)
+                .filter(|record| record.status.is_open())
+            else {
+                return Ok(None);
+            };
+            let spec = record.spec.clone();
+            let cause = match outcome.status {
+                VerificationStatus::Passed => None,
+                _ => Some(outcome.cause.clone().unwrap_or_else(|| {
+                    verification_cause(outcome.status, spec.as_ref(), &outcome)
+                })),
+            };
+            record.status = outcome.status;
+            record.exit_code = outcome.exit_code;
+            record.duration_ms = outcome.duration_ms;
+            record.process_id.clone_from(&outcome.process_id);
+            record.stdout.clone_from(&outcome.stdout);
+            record.stderr.clone_from(&outcome.stderr);
+            record.cause.clone_from(&cause);
+            record.finished_at = Some(now);
+            let candidate = record.candidate_result.clone();
+            let task: &Task = task;
+            let finished =
+                Change::verification(task, execution_id, event_types::VERIFICATION_FINISHED);
+            let (end, evidence) = match outcome.status {
+                VerificationStatus::Passed => (
+                    AttemptEnd {
+                        outcome: AttemptOutcome::Completed,
+                        cause: None,
+                        failure_class: None,
+                        result: candidate,
+                    },
+                    Some(Evidence::Verification {
+                        execution_id: execution_id.clone(),
+                        fingerprint: spec
+                            .as_ref()
+                            .map(|spec| spec.fingerprint.clone())
+                            .unwrap_or_default(),
+                        exit_code: outcome
+                            .exit_code
+                            .or(spec.as_ref().map(|spec| spec.expected_exit_code))
+                            .unwrap_or_default(),
+                    }),
+                ),
+                VerificationStatus::NotRun => (
+                    AttemptEnd {
+                        outcome: AttemptOutcome::Failed,
+                        cause,
+                        failure_class: Some(FailureClass::UserActionRequired),
+                        result: None,
+                    },
+                    None,
+                ),
+                _ => (
+                    AttemptEnd {
+                        outcome: AttemptOutcome::Failed,
+                        cause,
+                        failure_class: Some(FailureClass::Retryable),
+                        result: None,
+                    },
+                    None,
+                ),
+            };
+            let mut changes = vec![finished];
+            end_attempt(
+                &mut objective,
+                &task_id,
+                execution_id,
+                &end,
+                evidence,
+                now,
+                &mut changes,
+                correlation_id,
+            )?;
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(Some(updated))
+    }
+
+    /// The turn of the running attempt `execution_id` ended well in a project
+    /// without verification (ADR 0020 §2.4, strict): the attempt is
+    /// `COMPLETED`, its result kept as the candidate, and the Task `BLOCKED`
+    /// until a person decides. `Ok(None)` for a late fact.
+    pub fn complete_without_verification(
+        &self,
+        execution_id: &ExecutionId,
+        candidate_result: ResultText,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+                return Ok(None);
+            };
+            let now = self.clock.now();
+            let attempt = objective
+                .task_mut(&task_id)
+                .and_then(|task| task.running_attempt_mut(execution_id))
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
+            if attempt.verification().is_some() {
+                return Ok(None);
+            }
+            attempt.set_verification(VerificationRecord::not_configured(
+                candidate_result.clone(),
+                now,
+            ));
+            let mut changes = Vec::new();
+            end_attempt(
+                &mut objective,
+                &task_id,
+                execution_id,
+                &AttemptEnd {
+                    outcome: AttemptOutcome::Completed,
+                    cause: None,
+                    failure_class: None,
+                    result: Some(candidate_result),
+                },
+                None,
+                now,
+                &mut changes,
+                correlation_id,
+            )?;
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(Some(updated))
+    }
+
+    /// A person approves the `BLOCKED` Task (ADR 0020 §2.5): `COMPLETED`,
+    /// with the candidate result of its last attempt and the approval as its
+    /// evidence, and the decision recorded. Only a Task blocked by its
+    /// verification may be approved; `task.state_conflict` otherwise.
+    pub fn approve_task(
+        &self,
+        task_id: &TaskId,
+        approver: &Approver,
+        note: Option<String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let now = self.clock.now();
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let blocked_cause = blocked_cause_of(task, "approved", correlation_id)?;
+            if !blocked_cause.starts_with(VERIFICATION_CAUSE_PREFIX) {
+                return Err(CortexError::new(
+                    "task.state_conflict",
+                    ErrorCategory::User,
+                    format!(
+                        "Task \"{}\" ({}) is BLOCKED by {blocked_cause}, which an approval does not resolve",
+                        task.title(),
+                        task.task_id()
+                    ),
+                    correlation_id,
+                )
+                .with_remediation("Retry the task or cancel it."));
+            }
+            let last = task
+                .last_attempt()
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let execution_id = last.execution_id().clone();
+            let candidate = last
+                .verification()
+                .and_then(|record| record.candidate_result.clone())
+                .unwrap_or(ResultText {
+                    text: None,
+                    truncated: false,
+                });
+            task.push_decision(decision(
+                DecisionKind::Approve,
+                task,
+                &blocked_cause,
+                approver,
+                note,
+                now,
+            ));
+            task.set_result(TaskResult {
+                execution_id,
+                text: candidate.text,
+                truncated: candidate.truncated,
+                evidence: Some(Evidence::HumanApproval {
+                    approver: approver.clone(),
+                    decided_at: now,
+                }),
+            });
+            let from = task
+                .move_to(TaskState::Completed, None, now)
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            let mut change = Change::moved(task, from, "approved by a person");
+            change.payload["evidence"] = json!("human_approval");
+            change.payload["decision"] = json!(DecisionKind::Approve.as_str());
+            let mut changes = vec![change];
+            promote_ready(&mut objective, now, &mut changes, correlation_id)?;
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(updated)
+    }
+
+    /// A person asks for a new attempt of the `BLOCKED` Task (ADR 0020
+    /// §2.5): `READY` at once, the decision recorded. The retry policy no
+    /// longer protects it: a failure of what follows blocks it again.
+    /// `task.state_conflict` unless it is `BLOCKED`.
+    pub fn retry_task(
+        &self,
+        task_id: &TaskId,
+        approver: &Approver,
+        note: Option<String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let now = self.clock.now();
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let blocked_cause = blocked_cause_of(task, "retried", correlation_id)?;
+            task.push_decision(decision(
+                DecisionKind::Retry,
+                task,
+                &blocked_cause,
+                approver,
+                note,
+                now,
+            ));
+            let from = task
+                .move_to(
+                    TaskState::Ready,
+                    Some(Cause::new(
+                        "task.retried_by_user",
+                        "A person asked for a new attempt",
+                    )),
+                    now,
+                )
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            let mut change = Change::moved(task, from, "retried by a person");
+            change.payload["decision"] = json!(DecisionKind::Retry.as_str());
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(updated)
     }
 
     /// The user cancels a Task (TODO 8.8): its running attempt, if any, ends
@@ -305,6 +627,7 @@ impl Orchestrator {
         &self,
         task_id: &TaskId,
         reason: &str,
+        approver: Option<&Approver>,
         correlation_id: &CorrelationId,
     ) -> Result<Cancellation, CortexError> {
         let cancellation = {
@@ -323,7 +646,8 @@ impl Orchestrator {
                 TaskState::Completed | TaskState::Failed => {
                     return Err(already_ended(task, correlation_id));
                 }
-                TaskState::Created | TaskState::Ready | TaskState::Running => {}
+                TaskState::Created | TaskState::Ready | TaskState::Running | TaskState::Blocked => {
+                }
             }
             let now = self.clock.now();
             let mut changes = Vec::new();
@@ -332,6 +656,7 @@ impl Orchestrator {
                 &mut objective,
                 task_id,
                 Cause::new("task.cancelled", reason),
+                approver,
                 now,
                 &mut changes,
                 &mut interrupted,
@@ -367,6 +692,7 @@ impl Orchestrator {
         &self,
         objective_id: &ObjectiveId,
         reason: &str,
+        approver: Option<&Approver>,
         correlation_id: &CorrelationId,
     ) -> Result<Cancellation, CortexError> {
         let cancellation = {
@@ -386,6 +712,7 @@ impl Orchestrator {
                     &mut objective,
                     task_id,
                     Cause::new("task.cancelled", reason),
+                    approver,
                     now,
                     &mut changes,
                     &mut interrupted,
@@ -591,6 +918,32 @@ impl Change {
         }
     }
 
+    /// `verification.started` or `verification.finished` for the attempt
+    /// `execution_id` of `task` (ADR 0020): its status, exit code, duration
+    /// and fingerprint; never its output nor its command line.
+    fn verification(task: &Task, execution_id: &ExecutionId, event_type: &'static str) -> Self {
+        let record = task
+            .attempts()
+            .iter()
+            .find(|attempt| attempt.execution_id() == execution_id)
+            .and_then(Attempt::verification);
+        Self {
+            event_type,
+            payload: with_origin(
+                task,
+                json!({
+                    "task_id": task.task_id().as_str(),
+                    "objective_id": task.objective_id().as_str(),
+                    "execution_id": execution_id.as_str(),
+                    "status": record.map(|record| record.status.as_str()),
+                    "exit_code": record.and_then(|record| record.exit_code),
+                    "duration_ms": record.and_then(|record| record.duration_ms),
+                    "fingerprint": record.and_then(VerificationRecord::fingerprint),
+                }),
+            ),
+        }
+    }
+
     /// The event of `task`, which just moved from `from`.
     fn moved(task: &Task, from: TaskState, reason: &str) -> Self {
         let to = task.status();
@@ -626,6 +979,7 @@ pub fn task_state_event_type(state: TaskState) -> &'static str {
         TaskState::Created => event_types::TASK_CREATED,
         TaskState::Ready => event_types::TASK_READY,
         TaskState::Running => event_types::TASK_STARTED,
+        TaskState::Blocked => event_types::TASK_BLOCKED,
         TaskState::Completed => event_types::TASK_COMPLETED,
         TaskState::Failed => event_types::TASK_FAILED,
         TaskState::Cancelled => event_types::TASK_CANCELLED,
@@ -633,8 +987,62 @@ pub fn task_state_event_type(state: TaskState) -> &'static str {
 }
 
 /// The Task's next state after its running attempt ended with `end`, the
-/// cause it keeps, and the reason of the event.
-fn next_after(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'static str) {
+/// cause it keeps, and the reason of the event (ADR 0020). A completed
+/// attempt completes the Task only with `evidence`; without it the Task is
+/// `BLOCKED` until a person decides. A failure the retry policy would end in
+/// `FAILED` blocks the Task instead when a verification caused it or a
+/// person asked for the attempt: a person can still decide.
+fn next_after(
+    task: &Task,
+    end: &AttemptEnd,
+    has_evidence: bool,
+) -> (TaskState, Option<Cause>, &'static str) {
+    if end.outcome == AttemptOutcome::Completed {
+        return if has_evidence {
+            (
+                TaskState::Completed,
+                None,
+                "attempt completed with evidence",
+            )
+        } else {
+            (
+                TaskState::Blocked,
+                Some(Cause::new(
+                    NOT_CONFIGURED,
+                    "The project has no verification configured, so the result is not \
+                     verified: approve it, retry the task or cancel it",
+                )),
+                "turn completed without verification",
+            )
+        };
+    }
+    let (next, cause, reason) = retry_decision(task, end);
+    if next != TaskState::Failed {
+        return (next, cause, reason);
+    }
+    let by_verification = end
+        .cause
+        .as_ref()
+        .is_some_and(|cause| cause.code.starts_with(VERIFICATION_CAUSE_PREFIX));
+    if by_verification {
+        (
+            TaskState::Blocked,
+            end.cause.clone().or(cause),
+            "the verification did not pass and is not retried",
+        )
+    } else if task.was_retried_by_a_person() {
+        (
+            TaskState::Blocked,
+            end.cause.clone().or(cause),
+            "the attempt a person asked for did not succeed",
+        )
+    } else {
+        (next, cause, reason)
+    }
+}
+
+/// What the retry policy alone decides after `end` (Plan §15.3, I-T12).
+fn retry_decision(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'static str) {
     match end.outcome {
         AttemptOutcome::Completed => (TaskState::Completed, None, "attempt completed"),
         AttemptOutcome::Cancelled => (
@@ -682,6 +1090,177 @@ fn next_after(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'sta
                 )
             }
         }
+    }
+}
+
+/// Ends the running attempt `execution_id` of `task_id` with `end` and moves
+/// the Task as [`next_after`] decides (`evidence` is what completes it), with
+/// the effects on its dependents: `READY` after a completion, `FAILED` after
+/// a failure. The caller holds `mutation` and writes the Objective.
+#[allow(clippy::too_many_arguments)]
+fn end_attempt(
+    objective: &mut Objective,
+    task_id: &TaskId,
+    execution_id: &ExecutionId,
+    end: &AttemptEnd,
+    evidence: Option<Evidence>,
+    now: Timestamp,
+    changes: &mut Vec<Change>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let task = objective
+        .task_mut(task_id)
+        .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+    let attempt = task
+        .running_attempt_mut(execution_id)
+        .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+    attempt.finish(end, now);
+    let attempt_number = attempt.attempt_number();
+    let (next, cause, reason) = next_after(task, end, evidence.is_some());
+    if next == TaskState::Completed {
+        let result = end.result.clone().unwrap_or(ResultText {
+            text: None,
+            truncated: false,
+        });
+        task.set_result(TaskResult {
+            execution_id: execution_id.clone(),
+            text: result.text,
+            truncated: result.truncated,
+            evidence: evidence.clone(),
+        });
+    }
+    let from = task
+        .move_to(next, cause, now)
+        .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+    if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
+        let delay = task.retry_policy().delay_after(task.failures());
+        task.set_not_before(Some(Timestamp::from_unix_millis(
+            now.as_unix_millis()
+                .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)),
+        )));
+    }
+    let mut change = Change::moved(task, from, reason);
+    change.payload["execution_id"] = json!(execution_id.as_str());
+    change.payload["attempt_number"] = json!(attempt_number);
+    change.payload["attempt_outcome"] = json!(end.outcome.as_str());
+    if let Some(evidence) = &evidence {
+        change.payload["evidence"] = json!(evidence.kind());
+    }
+    if let Some(not_before) = task.not_before() {
+        change.payload["not_before"] = json!(not_before.to_rfc3339());
+    }
+    changes.push(change);
+    match next {
+        TaskState::Completed => {
+            promote_ready(objective, now, changes, correlation_id)?;
+        }
+        TaskState::Failed => {
+            end_dependents(
+                objective,
+                task_id,
+                TaskState::Failed,
+                &Cause::new("task.dependency_failed", "A task it depends on failed"),
+                now,
+                changes,
+                correlation_id,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The cause of a verification that did not pass, for people (ADR 0020
+/// §2.2): the command, what it did against what was expected and, when it
+/// printed something, its last line (stderr first), already redacted.
+fn verification_cause(
+    status: VerificationStatus,
+    spec: Option<&SpecSnapshot>,
+    outcome: &VerificationOutcome,
+) -> Cause {
+    let command = spec.map_or_else(|| "the verification".to_owned(), SpecSnapshot::display);
+    let last = [outcome.stderr.as_ref(), outcome.stdout.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(last_line)
+        .map(|line| format!(": {line}"))
+        .unwrap_or_default();
+    match status {
+        VerificationStatus::TimedOut => Cause::new(
+            "verification.timed_out",
+            format!(
+                "`{command}` did not finish within {} s{last}",
+                spec.map_or(0, |spec| spec.timeout_secs)
+            ),
+        ),
+        VerificationStatus::NotRun => Cause::new(
+            "verification.not_run",
+            format!("`{command}` could not run{last}"),
+        ),
+        _ => Cause::new(
+            "verification.failed",
+            format!(
+                "`{command}` exited with {} (expected {}){last}",
+                outcome
+                    .exit_code
+                    .map_or_else(|| "no exit code".to_owned(), |code| code.to_string()),
+                spec.map_or(0, |spec| spec.expected_exit_code)
+            ),
+        ),
+    }
+}
+
+fn last_line(tail: &OutputTail) -> Option<String> {
+    tail.text
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.chars().take(400).collect())
+}
+
+/// The cause that holds the `BLOCKED` Task; `task.state_conflict` when it is
+/// not `BLOCKED` (`action` says what was asked).
+fn blocked_cause_of(
+    task: &Task,
+    action: &str,
+    correlation_id: &CorrelationId,
+) -> Result<String, CortexError> {
+    if task.status() != TaskState::Blocked {
+        return Err(CortexError::new(
+            "task.state_conflict",
+            ErrorCategory::User,
+            format!(
+                "Task \"{}\" ({}) is {}: only a BLOCKED task can be {action}",
+                task.title(),
+                task.task_id(),
+                task.status().as_str()
+            ),
+            correlation_id,
+        )
+        .with_remediation("Refresh the task list."));
+    }
+    Ok(task
+        .cause()
+        .map(|cause| cause.code.clone())
+        .unwrap_or_default())
+}
+
+fn decision(
+    kind: DecisionKind,
+    task: &Task,
+    blocked_cause: &str,
+    approver: &Approver,
+    note: Option<String>,
+    now: Timestamp,
+) -> HumanDecision {
+    HumanDecision {
+        decision: kind,
+        task_id: task.task_id().clone(),
+        objective_id: task.objective_id().clone(),
+        blocked_cause: blocked_cause.to_owned(),
+        approver: approver.clone(),
+        decided_at: now,
+        note,
     }
 }
 
@@ -745,10 +1324,12 @@ fn end_dependents(
 }
 
 /// `CANCELLED` for one Task that has not ended, and its running attempt.
+#[allow(clippy::too_many_arguments)]
 fn cancel_one(
     objective: &mut Objective,
     task_id: &TaskId,
     cause: Cause,
+    approver: Option<&Approver>,
     now: Timestamp,
     changes: &mut Vec<Change>,
     interrupted: &mut Vec<InterruptedAttempt>,
@@ -759,6 +1340,23 @@ fn cancel_one(
     };
     if task.status().is_terminal() {
         return Ok(());
+    }
+    if task.status() == TaskState::Blocked
+        && let Some(approver) = approver
+    {
+        let blocked_cause = task
+            .cause()
+            .map(|cause| cause.code.clone())
+            .unwrap_or_default();
+        let record = decision(
+            DecisionKind::Cancel,
+            task,
+            &blocked_cause,
+            approver,
+            None,
+            now,
+        );
+        task.push_decision(record);
     }
     if let Some(execution_id) = task
         .running_attempt()
@@ -951,6 +1549,8 @@ pub enum WaitReason {
     /// `deny` rule, an unavailable runtime, manual routing without an
     /// assigned Agent): its explanation.
     NotRoutable { reason: String },
+    /// `BLOCKED` (ADR 0020): a person must approve, retry or cancel it.
+    Blocked { cause: Cause },
 }
 
 impl WaitReason {
@@ -965,6 +1565,7 @@ impl WaitReason {
             Self::NoEligibleAgent => "waiting.no_eligible_agent",
             Self::NoAvailableAgent => "waiting.no_available_agent",
             Self::NotRoutable { .. } => "waiting.not_routable",
+            Self::Blocked { .. } => "waiting.blocked",
         }
     }
 
@@ -993,12 +1594,21 @@ impl WaitReason {
             Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn".to_owned(),
             Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
             Self::NotRoutable { reason } => format!("The router finds no agent for it: {reason}"),
+            Self::Blocked { cause } => {
+                let options = if cause.code.starts_with(VERIFICATION_CAUSE_PREFIX) {
+                    "approve it, retry it or cancel it"
+                } else {
+                    "retry it or cancel it"
+                };
+                format!("Blocked ({}): {}. A person must decide: {options}", cause.code, cause.message)
+            }
         }
     }
 }
 
 /// Why `task` (of `objective`) waits; `None` when it is not waiting
-/// (running, ended, or about to be dispatched). The Agent part is the
+/// (running, ended, or about to be dispatched). A `BLOCKED` Task waits for a
+/// person. The Agent part is the
 /// Router's own decision for it, so the reason always agrees with the
 /// dispatch.
 pub fn wait_reason(
@@ -1024,6 +1634,14 @@ pub fn wait_reason(
             return Some(WaitReason::Dependencies { pending });
         }
         TaskState::Ready => {}
+        TaskState::Blocked => {
+            return Some(WaitReason::Blocked {
+                cause: task
+                    .cause()
+                    .cloned()
+                    .unwrap_or_else(|| Cause::new("task.blocked", "The task is blocked")),
+            });
+        }
         _ => return None,
     }
     if let Some(until) = task.not_before().filter(|until| *until > now) {
@@ -1187,6 +1805,29 @@ mod tests {
                 .unwrap()
         }
 
+        /// The turn of the attempt ended with `text` and the project's
+        /// verification passed: the only way a Task completes on its own.
+        fn complete(&self, execution_id: &ExecutionId, text: &str) -> Option<Objective> {
+            self.verify(execution_id, text);
+            self.orchestrator
+                .finish_verification(execution_id, passed(), &cid())
+                .unwrap()
+        }
+
+        /// The turn ended with `text`; the verification is `RUNNING`.
+        fn verify(&self, execution_id: &ExecutionId, text: &str) {
+            assert!(
+                self.orchestrator
+                    .begin_verification(execution_id, spec(), result(text), &cid())
+                    .unwrap()
+            );
+            assert!(
+                self.orchestrator
+                    .mark_verification_running(execution_id, &cid())
+                    .unwrap()
+            );
+        }
+
         fn types(&self) -> Vec<String> {
             self.bus
                 .published()
@@ -1222,6 +1863,62 @@ mod tests {
             session_id: SessionId::from_string("session-1"),
             process_refs: vec![ProcessId::from_string("process-1")],
             routing: None,
+        }
+    }
+
+    fn spec() -> SpecSnapshot {
+        SpecSnapshot {
+            command: vec!["npm".to_owned(), "test".to_owned()],
+            expected_exit_code: 0,
+            timeout_secs: 600,
+            env_allow: Vec::new(),
+            fingerprint: "sha256:spec".to_owned(),
+        }
+    }
+
+    fn result(text: &str) -> ResultText {
+        ResultText {
+            text: Some(text.to_owned()),
+            truncated: false,
+        }
+    }
+
+    fn passed() -> VerificationOutcome {
+        VerificationOutcome {
+            status: VerificationStatus::Passed,
+            exit_code: Some(0),
+            duration_ms: Some(1_200),
+            process_id: Some(ProcessId::from_string("verify-1")),
+            stdout: Some(OutputTail {
+                text: "ok".to_owned(),
+                truncated: false,
+                total_bytes: 2,
+            }),
+            stderr: None,
+            cause: None,
+        }
+    }
+
+    fn ended(status: VerificationStatus, exit_code: Option<i32>) -> VerificationOutcome {
+        VerificationOutcome {
+            status,
+            exit_code,
+            duration_ms: Some(900),
+            process_id: Some(ProcessId::from_string("verify-1")),
+            stdout: None,
+            stderr: Some(OutputTail {
+                text: "1 failing\nAssertionError: 'a' == 'b'\n".to_owned(),
+                truncated: false,
+                total_bytes: 36,
+            }),
+            cause: None,
+        }
+    }
+
+    fn person() -> Approver {
+        Approver {
+            origin: "desktop".to_owned(),
+            caller: "user".to_owned(),
         }
     }
 
@@ -1298,24 +1995,37 @@ mod tests {
         assert_eq!(fixture.task(&objective, 0).status(), TaskState::Running);
         fixture.bus.clear();
 
-        let updated = fixture.finish(&execution, completed("done")).unwrap();
+        let updated = fixture.complete(&execution, "done").unwrap();
 
         let a = &updated.tasks()[0];
         assert_eq!(a.status(), TaskState::Completed);
         let result = a.result().unwrap();
         assert_eq!(result.text.as_deref(), Some("done"));
         assert_eq!(result.execution_id, execution);
+        assert_eq!(
+            result.evidence,
+            Some(Evidence::Verification {
+                execution_id: execution.clone(),
+                fingerprint: "sha256:spec".to_owned(),
+                exit_code: 0,
+            })
+        );
         assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Completed));
         assert_eq!(updated.tasks()[1].status(), TaskState::Ready);
         assert_eq!(updated.tasks()[2].status(), TaskState::Ready);
         assert_eq!(
             fixture.types(),
-            ["task.completed", "task.ready", "task.ready"]
+            [
+                "verification.started",
+                "verification.finished",
+                "task.completed",
+                "task.ready",
+                "task.ready"
+            ]
         );
-        assert_eq!(
-            fixture.bus.published()[0].payload["execution_id"],
-            execution.as_str()
-        );
+        let completed = &fixture.bus.published()[2];
+        assert_eq!(completed.payload["execution_id"], execution.as_str());
+        assert_eq!(completed.payload["evidence"], "verification");
     }
 
     #[test]
@@ -1354,7 +2064,7 @@ mod tests {
 
         fixture.clock.set(6_000);
         let second = fixture.start(&fixture.task(&objective, 0), "agent-2");
-        let done = fixture.finish(&second, completed("ok")).unwrap();
+        let done = fixture.complete(&second, "ok").unwrap();
 
         let task = &done.tasks()[0];
         assert_eq!(task.status(), TaskState::Completed);
@@ -1445,7 +2155,7 @@ mod tests {
         let fixture = Fixture::new();
         let objective = fixture.create(vec![draft("a", &[])]);
         let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
-        fixture.finish(&execution, completed("first"));
+        fixture.complete(&execution, "first");
         let before = fixture.task(&objective, 0);
         fixture.bus.clear();
 
@@ -1469,7 +2179,7 @@ mod tests {
 
         let cancellation = fixture
             .orchestrator
-            .cancel_task(a.task_id(), "cancelled by the user", &cid())
+            .cancel_task(a.task_id(), "cancelled by the user", None, &cid())
             .unwrap();
 
         assert_eq!(
@@ -1497,7 +2207,7 @@ mod tests {
         fixture.bus.clear();
         let again = fixture
             .orchestrator
-            .cancel_task(a.task_id(), "again", &cid())
+            .cancel_task(a.task_id(), "again", None, &cid())
             .unwrap();
         assert!(again.interrupted.is_empty());
         assert!(fixture.bus.published().is_empty());
@@ -1514,18 +2224,18 @@ mod tests {
         let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
         let a = fixture.task(&objective, 0);
         let execution = fixture.start(&a, "agent-1");
-        fixture.finish(&execution, completed("done"));
+        fixture.complete(&execution, "done");
 
         let error = fixture
             .orchestrator
-            .cancel_task(a.task_id(), "no", &cid())
+            .cancel_task(a.task_id(), "no", None, &cid())
             .unwrap_err();
         assert_eq!(error.code(), "task.state_conflict");
         assert_eq!(error.category(), ErrorCategory::User);
 
         let cancelled = fixture
             .orchestrator
-            .cancel_objective(objective.objective_id(), "stop it all", &cid())
+            .cancel_objective(objective.objective_id(), "stop it all", None, &cid())
             .unwrap();
         let states: Vec<_> = cancelled
             .objective
@@ -1854,7 +2564,7 @@ mod tests {
             )
             .unwrap();
         let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
-        fixture.finish(&execution, completed("ok"));
+        fixture.complete(&execution, "ok");
 
         let events = fixture.bus.published();
         assert_eq!(
@@ -1863,6 +2573,8 @@ mod tests {
                 "task.created",
                 "task.ready",
                 "task.started",
+                "verification.started",
+                "verification.finished",
                 "task.completed"
             ]
         );
@@ -1922,5 +2634,475 @@ mod tests {
             "a preference never excludes"
         );
         assert_eq!(none[0].agent_id.as_str(), "a1");
+    }
+
+    #[test]
+    fn a_turn_without_evidence_never_completes_the_task() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let ended = fixture.finish(&execution, completed("trust me")).unwrap();
+
+        let a = &ended.tasks()[0];
+        assert_eq!(a.status(), TaskState::Blocked);
+        assert_eq!(a.cause().unwrap().code, NOT_CONFIGURED);
+        assert_eq!(a.result(), None, "BLOCKED has no result (I-T2)");
+        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Completed));
+        assert_eq!(ended.tasks()[1].status(), TaskState::Created, "b waits");
+        assert_eq!(ended.status(), ObjectiveStatus::Blocked);
+        assert_eq!(
+            fixture.types().last().map(String::as_str),
+            Some("task.blocked")
+        );
+    }
+
+    #[test]
+    fn a_project_without_verification_keeps_the_candidate_and_blocks_the_task() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let ended = fixture
+            .orchestrator
+            .complete_without_verification(&execution, result("my answer"), &cid())
+            .unwrap()
+            .unwrap();
+
+        let a = &ended.tasks()[0];
+        assert_eq!(a.status(), TaskState::Blocked);
+        let record = a.attempts()[0].verification().unwrap();
+        assert_eq!(record.status, VerificationStatus::NotConfigured);
+        assert_eq!(record.candidate_result, Some(result("my answer")));
+        let reason = wait_reason(
+            &ended,
+            a,
+            &[],
+            &RoutingPolicy::default(),
+            0,
+            2,
+            Timestamp::from_unix_millis(1_000),
+        )
+        .unwrap();
+        assert_eq!(reason.code(), "waiting.blocked");
+        assert!(
+            reason.message().contains("approve it"),
+            "{}",
+            reason.message()
+        );
+    }
+
+    #[test]
+    fn a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.verify(&first, "fixed");
+
+        let after = fixture
+            .orchestrator
+            .finish_verification(&first, ended(VerificationStatus::Failed, Some(1)), &cid())
+            .unwrap()
+            .unwrap();
+
+        let a = &after.tasks()[0];
+        assert_eq!(
+            a.status(),
+            TaskState::Ready,
+            "the retry policy allows one more"
+        );
+        assert!(a.not_before().is_some(), "after the backoff");
+        let attempt = &a.attempts()[0];
+        assert_eq!(attempt.outcome(), Some(AttemptOutcome::Failed));
+        assert_eq!(attempt.failure_class(), Some(FailureClass::Retryable));
+        let cause = attempt.cause().unwrap();
+        assert_eq!(cause.code, "verification.failed");
+        assert!(
+            cause
+                .message
+                .contains("`npm test` exited with 1 (expected 0): AssertionError"),
+            "the root cause names the command and the last line: {}",
+            cause.message
+        );
+        let record = attempt.verification().unwrap();
+        assert_eq!(record.status, VerificationStatus::Failed);
+        assert_eq!(record.exit_code, Some(1));
+        let input = after.instruction_for(a.task_id()).unwrap();
+        assert!(
+            input.contains("did not pass the project's verification"),
+            "{input}"
+        );
+
+        fixture.clock.advance(120_000);
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.verify(&second, "fixed again");
+        let blocked = fixture
+            .orchestrator
+            .finish_verification(&second, ended(VerificationStatus::Failed, Some(1)), &cid())
+            .unwrap()
+            .unwrap();
+
+        let a = &blocked.tasks()[0];
+        assert_eq!(
+            a.status(),
+            TaskState::Blocked,
+            "not FAILED: a person can still decide"
+        );
+        assert_eq!(a.cause().unwrap().code, "verification.failed");
+        assert_eq!(
+            blocked.tasks()[1].status(),
+            TaskState::Created,
+            "no cascade"
+        );
+        assert_eq!(blocked.status(), ObjectiveStatus::Blocked);
+        assert!(
+            blocked
+                .tasks()
+                .iter()
+                .all(|task| task.status() != TaskState::Completed)
+        );
+    }
+
+    #[test]
+    fn a_verification_that_cannot_run_blocks_at_once_without_a_retry() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.verify(&execution, "done");
+
+        let ended = fixture
+            .orchestrator
+            .finish_verification(
+                &execution,
+                VerificationOutcome {
+                    cause: Some(Cause::new(
+                        "verification.not_run",
+                        "npm was not found in PATH",
+                    )),
+                    ..super::tests::ended(VerificationStatus::NotRun, None)
+                },
+                &cid(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let a = &ended.tasks()[0];
+        assert_eq!(a.status(), TaskState::Blocked);
+        assert_eq!(a.attempts().len(), 1, "a permanent failure is not retried");
+        assert_eq!(
+            a.attempts()[0].failure_class(),
+            Some(FailureClass::UserActionRequired)
+        );
+        assert_eq!(a.cause().unwrap().message, "npm was not found in PATH");
+    }
+
+    #[test]
+    fn a_timeout_is_a_transient_failure_of_its_own() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.verify(&execution, "done");
+
+        let ended = fixture
+            .orchestrator
+            .finish_verification(
+                &execution,
+                ended(VerificationStatus::TimedOut, None),
+                &cid(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let attempt = &ended.tasks()[0].attempts()[0];
+        assert_eq!(attempt.cause().unwrap().code, "verification.timed_out");
+        assert_eq!(
+            attempt.verification().unwrap().status,
+            VerificationStatus::TimedOut
+        );
+        assert_eq!(ended.tasks()[0].status(), TaskState::Ready);
+    }
+
+    #[test]
+    fn cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture.verify(&execution, "done");
+
+        let cancellation = fixture
+            .orchestrator
+            .cancel_task(
+                a.task_id(),
+                "cancelled by the user",
+                Some(&person()),
+                &cid(),
+            )
+            .unwrap();
+
+        let task = &cancellation.objective.tasks()[0];
+        assert_eq!(task.status(), TaskState::Cancelled);
+        assert_eq!(
+            task.attempts()[0].verification().unwrap().status,
+            VerificationStatus::Cancelled
+        );
+        assert_eq!(
+            cancellation.interrupted.len(),
+            1,
+            "its Agent is still to release"
+        );
+        assert!(
+            task.decisions().is_empty(),
+            "it was not BLOCKED: no decision about a block"
+        );
+        fixture.bus.clear();
+        let late = fixture
+            .orchestrator
+            .finish_verification(&execution, passed(), &cid())
+            .unwrap();
+        assert_eq!(late, None);
+        assert!(fixture.bus.published().is_empty());
+        assert!(
+            !fixture
+                .orchestrator
+                .mark_verification_running(&execution, &cid())
+                .unwrap(),
+            "nothing may launch for an ended attempt"
+        );
+    }
+
+    #[test]
+    fn an_attempt_that_ends_another_way_ends_its_verification_as_it_says() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[]), draft("c", &[])]);
+        let stopped_run = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let crashed_run = fixture.start(&fixture.task(&objective, 1), "agent-2");
+        let restarted_run = fixture.start(&fixture.task(&objective, 2), "agent-3");
+        for execution in [&stopped_run, &crashed_run, &restarted_run] {
+            fixture.verify(execution, "done");
+        }
+
+        fixture.finish(&stopped_run, stopped());
+        fixture.finish(
+            &crashed_run,
+            AttemptEnd {
+                outcome: AttemptOutcome::Crashed,
+                cause: Some(Cause::new("agent.crashed", "the runtime died")),
+                failure_class: Some(FailureClass::Retryable),
+                result: None,
+            },
+        );
+        fixture
+            .orchestrator
+            .reconcile_after_restart(&cid())
+            .unwrap();
+
+        let status = |index: usize| {
+            fixture.task(&objective, index).attempts()[0]
+                .verification()
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(0), VerificationStatus::Cancelled);
+        assert_eq!(status(1), VerificationStatus::Aborted);
+        assert_eq!(status(2), VerificationStatus::Interrupted);
+        for index in 0..3 {
+            let task = fixture.task(&objective, index);
+            assert_eq!(
+                task.status(),
+                TaskState::Ready,
+                "no restart or stop completes it"
+            );
+            assert_eq!(task.result(), None);
+        }
+    }
+
+    #[test]
+    fn a_person_approves_a_blocked_task_and_the_decision_is_recorded() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&execution, result("my answer"), &cid())
+            .unwrap();
+        fixture.clock.set(7_000);
+        fixture.bus.clear();
+
+        let approved = fixture
+            .orchestrator
+            .approve_task(
+                a.task_id(),
+                &person(),
+                Some("checked by hand".to_owned()),
+                &cid(),
+            )
+            .unwrap();
+
+        let a = &approved.tasks()[0];
+        assert_eq!(a.status(), TaskState::Completed);
+        let result = a.result().unwrap();
+        assert_eq!(result.text.as_deref(), Some("my answer"));
+        assert_eq!(result.execution_id, execution);
+        assert_eq!(
+            result.evidence,
+            Some(Evidence::HumanApproval {
+                approver: person(),
+                decided_at: Timestamp::from_unix_millis(7_000),
+            })
+        );
+        let decision = &a.decisions()[0];
+        assert_eq!(decision.decision, DecisionKind::Approve);
+        assert_eq!(decision.blocked_cause, NOT_CONFIGURED);
+        assert_eq!(decision.objective_id, *objective.objective_id());
+        assert_eq!(decision.approver, person());
+        assert_eq!(decision.decided_at, Timestamp::from_unix_millis(7_000));
+        assert_eq!(decision.note.as_deref(), Some("checked by hand"));
+        assert_eq!(
+            approved.tasks()[1].status(),
+            TaskState::Ready,
+            "b may start now"
+        );
+        assert_eq!(fixture.types(), ["task.completed", "task.ready"]);
+        assert_eq!(
+            fixture.bus.published()[0].payload["evidence"],
+            "human_approval"
+        );
+
+        let again = fixture
+            .orchestrator
+            .approve_task(a.task_id(), &person(), None, &cid())
+            .unwrap_err();
+        assert_eq!(
+            again.code(),
+            "task.state_conflict",
+            "only a BLOCKED task is approved"
+        );
+    }
+
+    #[test]
+    fn a_retry_a_person_asks_for_blocks_again_on_any_failure() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture.finish(&execution, completed("unverified"));
+
+        let retried = fixture
+            .orchestrator
+            .retry_task(a.task_id(), &person(), None, &cid())
+            .unwrap();
+        let task = &retried.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(
+            task.not_before(),
+            None,
+            "a person's retry waits for no backoff"
+        );
+        assert_eq!(task.cause().unwrap().code, "task.retried_by_user");
+        assert_eq!(task.decisions()[0].decision, DecisionKind::Retry);
+
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let blocked = fixture
+            .finish(&second, failed(FailureClass::Fatal))
+            .unwrap();
+
+        let task = &blocked.tasks()[0];
+        assert_eq!(
+            task.status(),
+            TaskState::Blocked,
+            "not FAILED with a cascade"
+        );
+        assert_eq!(task.cause().unwrap().code, "runtime.turn_failed");
+        assert_eq!(blocked.tasks()[1].status(), TaskState::Created);
+        let refused = fixture
+            .orchestrator
+            .approve_task(task.task_id(), &person(), None, &cid())
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "task.state_conflict",
+            "a block a verification did not cause is not approved"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_blocked_task_records_the_decision_and_cancels_its_dependents() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture.finish(&execution, completed("unverified"));
+
+        let cancellation = fixture
+            .orchestrator
+            .cancel_task(
+                a.task_id(),
+                "cancelled by the user",
+                Some(&person()),
+                &cid(),
+            )
+            .unwrap();
+
+        let tasks = cancellation.objective.tasks();
+        assert_eq!(tasks[0].status(), TaskState::Cancelled);
+        assert_eq!(tasks[0].decisions()[0].decision, DecisionKind::Cancel);
+        assert_eq!(tasks[0].decisions()[0].blocked_cause, NOT_CONFIGURED);
+        assert_eq!(tasks[1].status(), TaskState::Cancelled);
+        assert!(
+            cancellation.interrupted.is_empty(),
+            "a BLOCKED task runs nothing"
+        );
+    }
+
+    #[test]
+    fn a_verification_begins_once_and_only_on_a_running_attempt() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        assert!(
+            fixture
+                .orchestrator
+                .begin_verification(&execution, spec(), result("one"), &cid())
+                .unwrap()
+        );
+        assert!(
+            !fixture
+                .orchestrator
+                .begin_verification(&execution, spec(), result("two"), &cid())
+                .unwrap(),
+            "a repeated turn end does not restart it"
+        );
+        let record = fixture.task(&objective, 0).attempts()[0]
+            .verification()
+            .unwrap()
+            .clone();
+        assert_eq!(record.status, VerificationStatus::Pending);
+        assert_eq!(record.candidate_result, Some(result("one")));
+        assert!(
+            !fixture
+                .orchestrator
+                .begin_verification(
+                    &ExecutionId::from_string("nobody"),
+                    spec(),
+                    result("x"),
+                    &cid()
+                )
+                .unwrap()
+        );
+        let refused = fixture
+            .orchestrator
+            .finish_verification(
+                &execution,
+                ended(VerificationStatus::Cancelled, None),
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            refused.category(),
+            ErrorCategory::Internal,
+            "only natural ends"
+        );
     }
 }

@@ -500,6 +500,7 @@ mod real_processes {
                         session_id: request.session_id,
                         agent_id: request.agent_id,
                     },
+                    options: Default::default(),
                     io: ProcessIo::Pipes,
                 },
                 Arc::new(ForwardExit(events)),
@@ -688,6 +689,7 @@ mod real_processes {
                         session_id: request.session_id,
                         agent_id: request.agent_id,
                     },
+                    options: Default::default(),
                     io: ProcessIo::PseudoConsole(request.terminal_size),
                 },
                 Arc::new(ConsoleObserver {

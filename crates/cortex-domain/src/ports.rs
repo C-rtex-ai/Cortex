@@ -1,7 +1,7 @@
 //! Ports the Core requires from infrastructure (Plan §7.4). Only ports with a
 //! consumer in the current version are defined here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
 use crate::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
+    EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
 use crate::runtime::AgentRuntime;
@@ -22,6 +22,41 @@ use crate::skill::{SkillApproval, SkillCatalog};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
+use crate::verification::VerificationSpec;
+
+/// What the Process Manager launches for a project's verification (ADR
+/// 0020): the resolved executable and its arguments, or the line of the
+/// batch-file layer, and the whole environment of the allow-list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedCommand {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    /// Set only by the Windows layer for `.cmd` and `.bat` files; `args` is
+    /// then empty.
+    pub raw_arguments: Option<String>,
+    /// Everything the process gets: nothing is inherited.
+    pub environment: Vec<EnvVar>,
+}
+
+/// Turns a project's verification into a command the Process Manager can
+/// launch (ADR 0020): the executable found through `PATH` and `PATHEXT`, the
+/// explicit layer for batch files, and the environment allow-list. It
+/// launches nothing.
+pub trait VerificationCommandPort: Send + Sync {
+    /// `Err` (`verification.not_run`) when the command cannot be prepared:
+    /// not found, a path the batch layer refuses, or a kind of file Cortex
+    /// does not run.
+    fn prepare(
+        &self,
+        spec: &VerificationSpec,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<PreparedCommand, CortexError>;
+
+    /// The values of the Cortex environment's variables whose names look
+    /// secret, for the exact redaction of the output. Never logged.
+    fn secret_values(&self) -> Vec<Secret>;
+}
 
 /// Source of wall-clock time, injected so the Core is deterministic in tests.
 pub trait ClockPort: Send + Sync {

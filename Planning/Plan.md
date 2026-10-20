@@ -77,7 +77,7 @@ Cada invariante deve ter, quando aplicável, verificação em código, teste e r
 - **I2.** Agent não tem `COMPLETED`. Estados: `CREATED, STARTING, READY, BUSY, STOPPING, STOPPED, FAILED, CRASHED, BLOCKED`. `BUSY` ⇔ `current_execution_id` preenchido.
 - **I3.** Cada máquina de estados tem um único dono. Toda transição passa por ele, gera evento, e transição inválida é erro de domínio testado.
 - **I4.** Execution terminal é imutável. Retry cria nova Execution, ou `resume` explícito com `resumed_from_execution_id`.
-- **I5.** Task `RUNNING` ⇔ existe Execution não terminal. Task não inicia antes de suas dependências estarem `COMPLETED`. `COMPLETED` exige resultado registrado. O grafo é acíclico e validado antes de executar.
+- **I5.** Task `RUNNING` ⇔ existe Execution não terminal; a verificação de conclusão faz parte da Execution. Task não inicia antes de suas dependências estarem `COMPLETED`. `COMPLETED` exige resultado registrado e evidência registrada: a verificação configurada do projeto passou (comando, código de saída e saída redigida gravados na Execution) ou um humano aprovou explicitamente. O fim de turno sozinho não conclui. Tasks concluídas antes do `schema_version 2` de `objectives.json` ficam como estão, marcadas sem evidência. Task `BLOCKED` não tem Execution não terminal e só sai por ação humana (aprovar, tentar de novo, cancelar). O grafo é acíclico e validado antes de executar. (ADR 0020; implementação no WP-07.)
 - **I6.** Falha de Execution não falha a Task automaticamente. Quem decide é o Orchestrator, pela política de retry, com teto.
 
 **Processos e recuperação**
@@ -128,13 +128,15 @@ O contrato é `AgentRuntime`, com capabilities declaradas (`interactive_input`, 
 
 ### 4.2 Estados (resumo; a definição vive no código)
 
-- **Task:** a implementação atual segue o ADR 0011 (`CREATED, READY, RUNNING, COMPLETED, FAILED, CANCELLED`). `WAITING, REVIEWING, BLOCKED` são planejados.
+- **Task:** a implementação atual segue o ADR 0011 (`CREATED, READY, RUNNING, COMPLETED, FAILED, CANCELLED`). O ADR 0020 (aceito; implementação no WP-07) acrescenta `BLOCKED`: não terminal, sem Execution, com a causa registrada, e só sai por ação humana (`READY`, `COMPLETED` com aprovação, `CANCELLED`). `RUNNING` passa a incluir a verificação de conclusão. O status derivado do Objective ganha `BLOCKED` e nunca é `COMPLETED` com Task não concluída. `WAITING` e `REVIEWING` continuam planejados.
 - **Execution:** ainda não é entidade própria. Hoje a tentativa é um registro dentro da Task (`attempts[]`). O Execution Manager é candidato (§5.1, S19).
 - **Process:** `CREATED, STARTING, RUNNING, STOPPING, EXITED, CRASHED, KILLED, LOST`. `LOST` é resolvido pelo recovery para um estado final.
 
 ### 4.3 Recuperação no boot (contrato)
 
-Ordem: (1) validar o estado persistido (versão e integridade); (2) Process → Session → Agent: um processo registrado como ativo só é mantido se PID, `start_time` e marcador do Cortex confirmarem a identidade; caso contrário, Process vai a estado final, Session é `LOST` e Agent vai a `CRASHED`; (3) Execution não terminal sem processo confirmado vai a `CRASHED(cortex_restart | process_lost)`; (4) Task `RUNNING` sem Execution viva vai a `READY` (retry seguro) ou `BLOCKED` (retry potencialmente destrutivo ou sem política); (5) reservas e locks órfãos são liberados; (6) processo com marcador do Cortex sem dono válido é encerrado após validar identidade (`process.orphan_detected`); (7) emite `core.recovery_completed`.
+Ordem: (1) validar o estado persistido (versão e integridade) e migrar `objectives.json` da versão 1 para a 2, com cópia de segurança (ADR 0020); (2) Process → Session → Agent: um processo registrado como ativo só é mantido se PID, `start_time` e marcador do Cortex confirmarem a identidade; caso contrário, Process vai a estado final, Session é `LOST` e Agent vai a `CRASHED`; (3) Execution não terminal sem processo confirmado vai a `CRASHED(cortex_restart | process_lost)`; (4) Task `RUNNING` sem Execution viva vai a `READY` (retry seguro) ou `BLOCKED` (retry potencialmente destrutivo ou sem política); (5) reservas e locks órfãos são liberados; (6) processo com marcador do Cortex sem dono válido é encerrado após validar identidade (`process.orphan_detected`); (7) emite `core.recovery_completed`.
+
+Uma Execution em verificação é uma Execution não terminal: sem processo confirmado, vai a `CRASHED(cortex_restart)` e nunca a `COMPLETED`. Task `BLOCKED` não é tocada pelo recovery (ADR 0020).
 
 **Implementado na V1.0:** agentes ativos viram `CRASHED`; tarefas `RUNNING` passam pela política de retry; processos órfãos são encerrados por identidade; registros de processo sem processo real são descartados. **Não existe reanexação** na V1.0, porque sessões não sobrevivem ao reinício.
 
@@ -149,6 +151,7 @@ Ordem: (1) validar o estado persistido (versão e integridade); (2) Process → 
 | Worktree registrada e ausente | Execution `CRASHED(workspace_lost)`; Task `BLOCKED` |
 | Lock sem dono vivo | Liberar |
 | Agent `BUSY` sem `current_execution_id` | Agent `READY`, ou `CRASHED` se não houver Session |
+| Execution em verificação, com processo de verificação registrado | Processo encerrado por identidade; Execution `CRASHED(cortex_restart)`, verificação `INTERRUPTED`; Task `READY` ou `FAILED` pela política (ADR 0020) |
 
 **Regra de ouro:** a realidade vence o registro, e o recovery só encerra o que consegue provar que pertence ao Cortex.
 

@@ -715,9 +715,18 @@ impl SessionRegistry {
         turns_done(&self.lock(), agent_id, execution_id)
     }
 
-    /// Drops the binding of `execution_id`, whatever the session's state.
+    /// Drops the binding of `execution_id`, whatever the session's state. The
+    /// session was in use until now: an Agent released after a long
+    /// verification is not idle since its turn ended (ADR 0020).
     pub fn unbind(&self, agent_id: &AgentId, execution_id: &ExecutionId) {
-        unbind(&mut self.lock(), agent_id, execution_id);
+        let now = self.clock.now();
+        let mut registry = self.lock();
+        if let Some(entry) = registry.sessions.get_mut(agent_id)
+            && entry.execution.as_ref() == Some(execution_id)
+        {
+            entry.last_activity = now;
+        }
+        unbind(&mut registry, agent_id, execution_id);
     }
 
     /// The runtime of the Agent's `ACTIVE` session while no attempt is bound

@@ -64,9 +64,9 @@ use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities,
-    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
-    RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
+    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
+    RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome,
+    unsupported_in_terminal_mode,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -288,6 +288,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
                 },
+                options: Default::default(),
                 io: if terminal {
                     ProcessIo::PseudoConsole(request.terminal_size)
                 } else {

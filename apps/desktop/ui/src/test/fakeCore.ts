@@ -128,6 +128,7 @@ export function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     created_at: tick(),
     started_at: null,
     finished_at: null,
+    decisions: [],
     ...overrides,
   };
 }
@@ -147,6 +148,7 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     cause: null,
     failure_class: null,
     routing: null,
+    verification: null,
     ...overrides,
   };
 }
@@ -160,6 +162,8 @@ const CANCELLED: Partial<TaskDto> = {
 
 /** The Objective's status as the Core derives it from its Tasks. */
 export function objectiveStatus(tasks: TaskDto[]): ObjectiveStatus {
+  const moving = tasks.some((task) => task.status === "READY" || task.status === "RUNNING");
+  if (!moving && tasks.some((task) => task.status === "BLOCKED")) return "BLOCKED";
   if (tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING")) {
     return "RUNNING";
   }
@@ -684,6 +688,28 @@ export class FakeCore implements CortexClient {
       });
     }
     if (task.status !== "CANCELLED") this.updateTask(taskId, CANCELLED);
+    return structuredClone(this.findTask(taskId));
+  }
+
+  /** Approves a `BLOCKED` Task (only one blocked by its verification, as in the Core). */
+  async approveTask(taskId: string) {
+    this.record("approveTask", taskId);
+    const task = this.findTask(taskId);
+    if (task.status !== "BLOCKED" || !task.cause?.code.startsWith("verification.")) {
+      throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
+    }
+    this.updateTask(taskId, { status: "COMPLETED", cause: null, waiting: null });
+    return structuredClone(this.findTask(taskId));
+  }
+
+  /** Asks for a new attempt of a `BLOCKED` Task. */
+  async retryTask(taskId: string) {
+    this.record("retryTask", taskId);
+    const task = this.findTask(taskId);
+    if (task.status !== "BLOCKED") {
+      throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
+    }
+    this.updateTask(taskId, { status: "READY", cause: { code: "task.retried_by_user", message: "Retried" } });
     return structuredClone(this.findTask(taskId));
   }
 

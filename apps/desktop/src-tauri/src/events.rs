@@ -37,6 +37,9 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "task.completed"
             | "task.failed"
             | "task.cancelled"
+            | "task.blocked"
+            | "verification.started"
+            | "verification.finished"
             | "mcp.authorization_requested"
             | "mcp.authorization_decided"
             | "mcp.client_revoked"
@@ -99,6 +102,9 @@ mod tests {
             "task.completed",
             "task.failed",
             "task.cancelled",
+            "task.blocked",
+            "verification.started",
+            "verification.finished",
             "mcp.authorization_requested",
             "mcp.authorization_decided",
             "mcp.client_revoked",

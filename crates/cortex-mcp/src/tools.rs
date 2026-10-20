@@ -10,7 +10,7 @@ use cortex_application::{
     CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project,
     ProjectId, RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
-    TaskPriority, TaskType, TaskView,
+    TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -188,6 +188,24 @@ pub(crate) fn catalog() -> Value {
             Hints::Control,
         ),
         tool(
+            "approve_task",
+            "Approve a BLOCKED task whose result has no evidence: its project has no              verification, or the verification did not pass or could not run. It becomes              COMPLETED with the result of its last attempt, and the decision is recorded with              who made it. Agents cannot approve. A task blocked for another cause can only be              retried or cancelled.",
+            schema(
+                json!({ "task_id": task_id(), "note": note_schema() }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
+            "retry_task",
+            "Ask for a new attempt of a BLOCKED task: it becomes READY at once and the decision              is recorded. After a retry a person asked for, a failure blocks the task again              instead of failing it.",
+            schema(
+                json!({ "task_id": task_id(), "note": note_schema() }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
             "list_skills",
             "List the skills Cortex found (global ones and each project's .cortex/skills): \
              each with its scope, version and state (enabled, disabled, or changed since it \
@@ -224,6 +242,14 @@ fn tool(name: &str, description: &str, input_schema: Value, hints: Hints) -> Val
         "description": description,
         "inputSchema": input_schema,
         "annotations": annotations,
+    })
+}
+
+fn note_schema() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": cortex_application::MAX_NOTE_CHARS,
+        "description": "Why it was decided; kept with the decision.",
     })
 }
 
@@ -350,6 +376,13 @@ struct SkillsArguments {
 #[serde(deny_unknown_fields)]
 struct TaskArguments {
     task_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionArguments {
+    task_id: Id,
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -552,6 +585,26 @@ pub(crate) fn call(
                 .cancel_task_as(context, &TaskId::from_string(input.task_id.0))
                 .map_err(Failure::core)?;
             Ok(json!({ "task": task(&cancelled) }))
+        }),
+        "approve_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let approved = api
+                .approve_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&approved) }))
+        }),
+        "retry_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let retried = api
+                .retry_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&retried) }))
         }),
         "list_skills" => parse::<SkillsArguments>(name, arguments).and_then(|input| {
             let agent_id = input.agent_id.map(|id| AgentId::from_string(id.0));
@@ -802,7 +855,11 @@ fn task(view: &TaskView) -> Value {
             "execution_id": result.execution_id.as_str(),
             "text": result.text,
             "truncated": result.truncated,
+            // Why it is COMPLETED (ADR 0020): `null` only for a task completed
+            // before verification existed.
+            "evidence": result.evidence.as_ref().and_then(|evidence| serde_json::to_value(evidence).ok()).map(with_rfc3339_timestamps),
         })),
+        "decisions": with_rfc3339_timestamps(serde_json::to_value(task.decisions()).unwrap_or_default()),
         "waiting": view.waiting.as_ref().map(|waiting| json!({
             "code": waiting.code,
             "message": waiting.message,
@@ -834,6 +891,8 @@ fn attempt(attempt: &Attempt) -> Value {
         }),
         // The Router's recorded decision (TODO 12.5), as it is stored.
         "routing": attempt.routing().and_then(|decision| serde_json::to_value(decision).ok()),
+        // Its verification (ADR 0020), as it is stored: output redacted and bounded.
+        "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
     })
 }
 
@@ -936,6 +995,8 @@ mod tests {
                 "list_tasks",
                 "get_task_status",
                 "cancel_task",
+                "approve_task",
+                "retry_task",
                 "list_skills",
             ]
         );

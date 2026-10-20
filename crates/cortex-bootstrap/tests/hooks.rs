@@ -3,6 +3,8 @@
 //! Orchestrator's retry policy and dispatcher, the file log, and the
 //! shutdown, with the fake runtime that reports the end of each turn.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -144,12 +146,10 @@ fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core() {
     let setup = Setup::new(HOOKS, BEHAVIORS);
     let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
     fake.set_turns(FakeTurns::Complete);
+    common::seed_verified_project(&setup.data_dir(), &setup.project_dir());
     let core = setup.boot(&fake);
     let (seen, _watching) = watch_hooks(&core);
-    let project = core
-        .api()
-        .create_project("My Project", &setup.project_dir())
-        .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
     let agent = core
         .api()
         .create_agent(CreateAgentRequest {
@@ -294,6 +294,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
             "resources": {"max_active_processes": 1}}"#,
     )
     .unwrap();
+    common::seed_verified_project(&setup.data_dir(), &setup.project_dir());
     let core = cortex_bootstrap::start(BootOptions {
         data_dir: Some(setup.data_dir()),
     })
@@ -305,10 +306,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
         sink.lock().unwrap().push(event.clone());
         Ok(())
     }));
-    let project = core
-        .api()
-        .create_project("Demo", &setup.project_dir())
-        .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
     let create = |name: &str| {
         core.api()
             .create_agent(CreateAgentRequest {

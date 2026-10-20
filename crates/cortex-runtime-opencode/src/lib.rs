@@ -66,9 +66,9 @@ use cortex_domain::process::{
 };
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities,
-    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
-    TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
+    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
+    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
+    turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -280,6 +280,7 @@ impl AgentRuntime for OpenCodeRuntime {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
                 },
+                options: Default::default(),
                 io: ProcessIo::Pipes,
             },
             protocol.clone(),

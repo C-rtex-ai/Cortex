@@ -185,6 +185,7 @@ Cada pacote traz: objetivo, motivo, escopo (dentro e fora), aceite, validação,
 - **Aceite:** ADR aprovado. Em projeto de teste, uma Task cuja verificação falha não vira `COMPLETED`; uma cuja verificação passa vira, com resultado registrado; cancelamento durante a verificação não deixa processo.
 - **Validação:** testes focados de domínio e aplicação; uma execução real (repetição de WP-06) com verificação.
 - **Dependências:** WP-01 (ciclo de processo confiável); WP-06 (linha de base real); D-02 aprovada.
+- **Desenho (2026-10-19):** [ADR 0020](../docs/adr/0020-verificacao-por-evidencia.md), aceito com as decisões do usuário. A fase de implementação depende dele e segue as suas decisões: configuração em `config.json`, estado `BLOCKED` com aprovação humana pelo desktop e pelo MCP, verificação dentro da Execution e sob a Session, allow-list revisada e redação. Implementação não iniciada.
 - **Config:** **Model:** Opus 5.5 · **Effort:** high · **Reason:** muda o contrato de conclusão (I5) e exige decisões de estado e de segurança. A implementação, depois do ADR, pode ser Sonnet 5.5 high.
 
 ### WP-08 — Fluxo do Stage B com dez execuções reais

@@ -94,6 +94,13 @@ pub mod event_types {
     pub const TASK_COMPLETED: &str = "task.completed";
     pub const TASK_FAILED: &str = "task.failed";
     pub const TASK_CANCELLED: &str = "task.cancelled";
+    /// The Task cannot go on without a person (ADR 0020): its turn ended
+    /// without evidence, or its verification failed past the retry policy.
+    pub const TASK_BLOCKED: &str = "task.blocked";
+    /// The verification of an attempt began (`PENDING`) or ended on its own
+    /// (ADR 0020); the payload never carries its output nor its command line.
+    pub const VERIFICATION_STARTED: &str = "verification.started";
+    pub const VERIFICATION_FINISHED: &str = "verification.finished";
     /// The Router chose who runs an attempt of a Task (TODO 12.5), published
     /// just before the `task.started` of that attempt.
     pub const ROUTING_DECISION: &str = "routing.decision";
