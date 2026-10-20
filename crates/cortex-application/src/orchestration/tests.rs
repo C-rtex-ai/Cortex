@@ -1150,9 +1150,10 @@ mod verification {
     //! The verification of a Task's completion (ADR 0020) through the real
     //! Core components; the fake Process Manager plays the command.
 
+    use cortex_domain::ports::LogValue;
     use cortex_domain::process::OutputStream;
     use cortex_domain::testing::FakeExit;
-    use cortex_domain::verification::{Evidence, VerificationStatus};
+    use cortex_domain::verification::{Evidence, TIMEOUT_SECS_RANGE, VerificationStatus};
 
     use super::*;
     use crate::context::{CallContext, Caller, Origin};
@@ -1195,6 +1196,55 @@ mod verification {
             .api
             .verifications
             .set_spec(project.project_id().clone(), None);
+    }
+
+    /// The fixture's verification, ending after `timeout_secs`: the Verifier
+    /// measures it with the real clock, not the fake one.
+    fn verified_within(fixture: &Fixture, timeout_secs: u32) {
+        let project_id = project(fixture).project_id().clone();
+        let mut spec = fixture.api.verifications.spec_for(&project_id).unwrap();
+        spec.timeout_secs = timeout_secs;
+        fixture.api.verifications.set_spec(project_id, Some(spec));
+    }
+
+    /// Like `releases`, for an Agent that is released again: waits for `count`
+    /// releases and returns how many were published by then.
+    fn releases_reaching(fixture: &Fixture, agent: &Agent, count: usize) -> usize {
+        let deadline = Instant::now() + PATIENCE;
+        while published_releases(fixture, agent) < count && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        published_releases(fixture, agent)
+    }
+
+    /// Waits for the Verifier to be done with `task_id`, tree and release
+    /// included (it leaves its table last).
+    fn wait_verifier_done(fixture: &Fixture, task_id: &TaskId) {
+        let deadline = Instant::now() + PATIENCE;
+        while fixture.api.verifications.runs_for(task_id) {
+            assert!(
+                Instant::now() < deadline,
+                "the verification never left the Verifier"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The `code` field of every record of `event` the Core logged.
+    fn logged_codes(fixture: &Fixture, event: &str) -> Vec<LogValue> {
+        fixture
+            .log
+            .records()
+            .iter()
+            .filter(|record| record.event == event)
+            .flat_map(|record| {
+                record
+                    .fields
+                    .iter()
+                    .filter(|(name, _)| *name == "code")
+                    .map(|(_, value)| value.clone())
+            })
+            .collect()
     }
 
     #[test]
@@ -1365,6 +1415,213 @@ mod verification {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        verified_within(&fixture, TIMEOUT_SECS_RANGE.0);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+
+        let retried = wait_for(&fixture, &a, |view| {
+            view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        });
+
+        assert_eq!(
+            attempt_verification(&retried, 0),
+            Some(VerificationStatus::TimedOut)
+        );
+        assert_eq!(
+            retried.task.attempts()[0].cause().unwrap().code,
+            "verification.timed_out"
+        );
+        assert!(retried.task.result().is_none(), "it never completes");
+        assert_eq!(
+            fixture.process_faults.stops(),
+            1,
+            "the tree was ended, once"
+        );
+        assert_eq!(fixture.processes.alive(), 0);
+        assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
+
+        skip_backoff(&fixture);
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+
+        assert_eq!(
+            blocked.task.attempts().len(),
+            2,
+            "one retry, then a person decides"
+        );
+        assert_eq!(
+            attempt_verification(&blocked, 1),
+            Some(VerificationStatus::TimedOut)
+        );
+        assert_eq!(blocked.task.cause().unwrap().code, "verification.timed_out");
+        assert!(blocked.task.result().is_none());
+        let inputs = session_of(&fixture, TURN_RUNTIME, 0).inputs();
+        assert!(
+            inputs[1].contains("did not pass the project's verification"),
+            "{}",
+            inputs[1]
+        );
+        assert_eq!(fixture.process_faults.stops(), 2);
+        assert_eq!(fixture.processes.alive(), 0);
+        assert_eq!(releases_reaching(&fixture, &agent, 2), 2);
+        assert_eq!(
+            fixture.api.list_objectives().unwrap()[0].status,
+            ObjectiveStatus::Blocked
+        );
+    }
+
+    #[test]
+    fn a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once() {
+        let fixture = Fixture::new();
+        fixture.process_faults.refuse_spawn(true);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+
+        assert_eq!(
+            blocked.task.attempts().len(),
+            1,
+            "a command that cannot run is not retried"
+        );
+        assert_eq!(
+            attempt_verification(&blocked, 0),
+            Some(VerificationStatus::NotRun)
+        );
+        assert_eq!(blocked.task.cause().unwrap().code, "verification.not_run");
+        assert!(blocked.task.result().is_none(), "it never completes");
+        assert!(fixture.processes.launches().is_empty(), "no process");
+        assert_eq!(fixture.processes.alive(), 0);
+        assert_eq!(fixture.process_faults.stops(), 0);
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
+        assert_eq!(
+            fixture.api.list_objectives().unwrap()[0].status,
+            ObjectiveStatus::Blocked
+        );
+        wait_verifier_done(&fixture, &a);
+    }
+
+    #[test]
+    fn a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        fixture.process_faults.fail_stop(true);
+        verified_within(&fixture, TIMEOUT_SECS_RANGE.0);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+
+        wait_agent(&fixture, &agent, AgentState::Stopped);
+        wait_verifier_done(&fixture, &a);
+
+        let view = fixture.api.get_task(&a).unwrap();
+        assert_eq!(
+            logged_codes(&fixture, "verification.stop_failed"),
+            [LogValue::Text("process.kill_failed".to_owned())]
+        );
+        assert_eq!(fixture.process_faults.stops(), 1);
+        assert_eq!(
+            view.task.status(),
+            TaskState::Ready,
+            "the Agent's stop ended the attempt; a person or an Agent runs it again"
+        );
+        assert_eq!(view.task.attempts().len(), 1, "no second attempt started");
+        assert_eq!(
+            attempt_verification(&view, 0),
+            Some(VerificationStatus::Cancelled),
+            "the stop of the Agent was recorded, not the timeout"
+        );
+        assert!(view.task.result().is_none(), "it never completes");
+        assert_eq!(fixture.processes.launches().len(), 1);
+        assert_eq!(
+            published_releases(&fixture, &agent),
+            0,
+            "a stopped Agent is not released"
+        );
+        assert_eq!(
+            fixture.processes.alive(),
+            0,
+            "the Verifier let go of the handle, which ends the tree"
+        );
+    }
+
+    #[test]
+    fn a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        fixture.process_faults.fail_stop(true);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.processes.alive() == 1
+        });
+
+        fixture.api.cancel_task(&a).unwrap();
+
+        wait_agent(&fixture, &agent, AgentState::Stopped);
+        wait_verifier_done(&fixture, &a);
+        let view = fixture.api.get_task(&a).unwrap();
+        assert_eq!(view.task.status(), TaskState::Cancelled);
+        assert_eq!(
+            attempt_verification(&view, 0),
+            Some(VerificationStatus::Cancelled)
+        );
+        assert_eq!(
+            logged_codes(&fixture, "verification.stop_failed"),
+            [LogValue::Text("process.kill_failed".to_owned())]
+        );
+        assert_eq!(fixture.process_faults.stops(), 1);
+        assert_eq!(published_releases(&fixture, &agent), 0);
+        assert_eq!(fixture.processes.alive(), 0);
+    }
+
+    #[test]
+    fn a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once() {
+        let fixture = Fixture::new();
+        fixture.verification_gate.close();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        // `RUNNING` is recorded, and the Verifier waits before its spawn.
+        wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.verification_gate.held() == 1
+        });
+
+        let cancelled = fixture.api.cancel_task(&a).unwrap();
+
+        assert_eq!(cancelled.task.status(), TaskState::Cancelled);
+        assert_eq!(
+            attempt_verification(&cancelled, 0),
+            Some(VerificationStatus::Cancelled)
+        );
+        assert_eq!(
+            agent_state(&fixture, &agent),
+            AgentState::Busy,
+            "the Verifier still owns the release"
+        );
+
+        fixture.verification_gate.open();
+
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        wait_verifier_done(&fixture, &a);
+        assert!(fixture.processes.launches().is_empty(), "no process");
+        assert_eq!(fixture.process_faults.stops(), 0);
+        assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
+        assert_eq!(
+            fixture.api.get_task(&a).unwrap().task.status(),
+            TaskState::Cancelled
+        );
     }
 
     #[test]
