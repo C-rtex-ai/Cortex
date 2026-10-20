@@ -354,7 +354,7 @@ Um script em lote só roda por `cmd.exe`, porque o Windows não executa um `.cmd
 - Passo (5): as vagas estão em memória e não há nada a liberar. Passo (7): `core.recovery_completed`.
 - **Nenhum caminho do recovery leva a `COMPLETED`.** O resultado candidato da tentativa interrompida não é usado. O trabalho do agente continua em disco, e a próxima tentativa verifica de novo.
 - Custo aceito: uma morte durante a verificação gasta um retry, porque `CRASHED` conta como falha, como hoje.
-- Uma morte entre o registro `PENDING` e o spawn segue o mesmo caminho (tentativa aberta sem processo). Uma morte entre o spawn e o registro do processo não acontece, porque o registro vem antes da retomada.
+- Uma morte entre o registro `PENDING` e o spawn segue o mesmo caminho (tentativa aberta sem processo). Uma morte entre o spawn e o registro do processo não acontece, porque o registro em `processes.json` vem antes da retomada (nota DA-1, em [Implementação](#implementação-2026-10-20)).
 - O recovery é idempotente: o segundo boot não muda nada (I10).
 
 **Regra única para todo fim de tentativa durante a verificação.** Toda mutação que encerra uma tentativa com verificação `PENDING` ou `RUNNING` faz duas coisas:
@@ -760,3 +760,9 @@ O desenho acima foi implementado como está, com os desvios abaixo. Onde o texto
   - `approve_task` e `retry_task` pelo MCP de ponta a ponta. A autorização por `Origin::Mcp` tem teste na aplicação.
 
 **Achado durante a implementação (corrigido).** No Windows, `TcpStream::try_clone` devolve um handle herdável. O servidor MCP guardava esse clone de cada conexão para o shutdown. Assim, todo processo iniciado durante uma chamada (runtime ou verificação) herdava o socket e segurava a conexão aberta até sair; quando saía, a conexão era resetada (10054). O problema já existia, mas a verificação tornou os spawns concorrentes comuns. Agora o servidor compartilha o único socket por `Arc` (`crates/cortex-mcp/src/server.rs`). O teste de regressão é `a_process_started_during_a_request_does_not_hold_its_connection_open` (`crates/cortex-bootstrap/tests/mcp.rs`): ele falha com o clone e passa sem ele.
+
+**Nota DA-1 (2026-10-20): falha de `add_process_ref` na verificação.** O usuário decidiu manter o comportamento: o Verifier registra `verification.not_recorded` e a verificação segue (`crates/cortex-application/src/verification.rs`, `execute`).
+
+- O registro de que fala o Passo (2) e a linha "Uma morte entre o spawn e o registro" é o `ProcessRecord` em `processes.json`. Ele é gravado com o processo suspenso, antes do `resume` (`LocalProcesses::run`). O recovery encerra o processo por identidade a partir dele (`reconcile_orphans`).
+- `Attempt.process_refs`, em `objectives.json`, serve à rastreabilidade (UI e MCP). Recovery, cancelamento e sweep não o leem, então a falha ao gravá-lo não enfraquece a proteção.
+- Teste: `a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on` (`orchestration/tests.rs`). Investigação: `Planning/p4-add-process-ref.md`.

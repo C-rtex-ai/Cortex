@@ -312,6 +312,8 @@ impl Verifications {
             Err(error) => return Some(not_run(error.message().to_owned())),
         };
         let process_id = handle.process_id().clone();
+        // Only logged (ADR 0020, DA-1): the reference is traceability; the boot
+        // recovery ends this process from its `processes.json` record.
         if let Err(error) =
             api.orchestrator
                 .add_process_ref(&run.execution_id, process_id.clone(), cid)

@@ -1624,6 +1624,78 @@ mod verification {
         );
     }
 
+    /// The policy of ADR 0020, DA-1 (`Planning/p4-add-process-ref.md`): a
+    /// process reference that cannot be stored is only logged, and the check
+    /// goes on without it. The boot recovery does not read it: it ends
+    /// survivors from `processes.json`.
+    #[test]
+    fn a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        fixture.verification_gate.close();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        let held = wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.verification_gate.held() == 1
+        });
+        let refs = held.task.attempts()[0].process_refs().to_vec();
+
+        // `RUNNING` is stored; the next write is the reference, and the hanging
+        // check makes no other until it ends.
+        fixture.objectives.fail_writes(true);
+        fixture.verification_gate.open();
+        let deadline = Instant::now() + PATIENCE;
+        while logged_codes(&fixture, "verification.not_recorded").is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the failed write was never logged"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        fixture.objectives.fail_writes(false);
+
+        let running = fixture.api.get_task(&a).unwrap();
+        assert_eq!(fixture.processes.alive(), 1, "the check still runs");
+        assert!(fixture.api.verifications.runs_for(&a));
+        assert_eq!(
+            attempt_verification(&running, 0),
+            Some(VerificationStatus::Running)
+        );
+        assert_eq!(
+            running.task.attempts()[0].process_refs(),
+            refs.as_slice(),
+            "the attempt does not name the check's process"
+        );
+
+        let cancelled = fixture.api.cancel_task(&a).unwrap();
+
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        wait_verifier_done(&fixture, &a);
+        assert_eq!(
+            fixture.processes.alive(),
+            0,
+            "its handle still ends the tree"
+        );
+        assert_eq!(
+            attempt_verification(&cancelled, 0),
+            Some(VerificationStatus::Cancelled)
+        );
+        let attempt = &cancelled.task.attempts()[0];
+        assert_eq!(attempt.process_refs(), refs.as_slice());
+        assert_eq!(
+            attempt.verification().unwrap().process_id,
+            None,
+            "only a natural end stores the check's process"
+        );
+        assert_eq!(
+            logged_codes(&fixture, "verification.not_recorded"),
+            [LogValue::Text("storage.write_failed".to_owned())]
+        );
+        assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
+    }
+
     #[test]
     fn approving_follows_the_permissions_of_the_caller_and_is_recorded() {
         let fixture = Fixture::new();
