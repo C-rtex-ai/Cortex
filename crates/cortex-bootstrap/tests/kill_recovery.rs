@@ -17,6 +17,8 @@
 
 #![cfg(windows)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cortex_application::{
     Agent, AgentId, AgentState, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
-    InteractionMode, Project, TaskState, TerminalSize,
+    InteractionMode, Project, TaskId, TaskState, TerminalSize, VerificationStatus,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start_with};
 use cortex_domain::error::{CortexError, ErrorCategory};
@@ -39,7 +41,7 @@ use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner,
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent,
     RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest, RuntimeTerminal,
-    unsupported_in_terminal_mode,
+    TurnOutcome, unsupported_in_terminal_mode,
 };
 use cortex_infrastructure::processes;
 use serde_json::{Value, json};
@@ -49,6 +51,10 @@ const RUNTIME: &str = "stub-runtime";
 const HOST_SCENARIO: &str = "CORTEX_KILL_HOST_SCENARIO";
 /// Set in the child: the directory holding its data directory and project.
 const HOST_ROOT: &str = "CORTEX_KILL_HOST_ROOT";
+/// Set only in the host of `Scenario::Verifying`: the verification command
+/// (`verification_command_entry`) hangs when it finds it. Not `CORTEX_`: a
+/// project's `env_allow` refuses those names.
+const HOLD_VERIFICATION: &str = "KILL_RECOVERY_HOLD_VERIFICATION";
 /// Written by the child once it is at the kill point.
 const KILL_POINT_FILE: &str = "kill_point.json";
 /// Written by the churn child: how many starts it completed.
@@ -88,6 +94,9 @@ enum Scenario {
     ReadyTree,
     Busy,
     BusyAndReady,
+    /// The turn of the Task ended and its verification command is running
+    /// (ADR 0020, Plan §4.3): the Agent is still `BUSY`.
+    Verifying,
     Stopping,
     Console,
     TreeKilledToo,
@@ -120,7 +129,7 @@ enum Shape {
 }
 
 impl Scenario {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Idle,
         Self::Starting,
         Self::Ready,
@@ -128,6 +137,7 @@ impl Scenario {
         Self::ReadyTree,
         Self::Busy,
         Self::BusyAndReady,
+        Self::Verifying,
         Self::Stopping,
         Self::Console,
         Self::TreeKilledToo,
@@ -148,6 +158,7 @@ impl Scenario {
             Self::ReadyTree => "ready_tree",
             Self::Busy => "busy",
             Self::BusyAndReady => "busy_and_ready",
+            Self::Verifying => "verifying",
             Self::Stopping => "stopping",
             Self::Console => "console",
             Self::TreeKilledToo => "tree_killed_too",
@@ -177,6 +188,9 @@ impl Scenario {
             Self::ReadyTree => "Agent READY whose runtime process has descendants",
             Self::Busy => "Agent BUSY: Task RUNNING with an open attempt",
             Self::BusyAndReady => "one Agent BUSY with a RUNNING Task, one Agent READY",
+            Self::Verifying => {
+                "Agent BUSY: Task RUNNING, its turn ended, the verification command live and recorded"
+            }
             Self::Stopping => {
                 "Agent STOPPING: stop requested, the process ignores the cooperative stop"
             }
@@ -226,6 +240,9 @@ impl Scenario {
             Self::ReadyTree => at(&["READY"], 1, 0, 4),
             Self::Busy => at(&["BUSY"], 1, 1, 3),
             Self::BusyAndReady => at(&["BUSY", "READY"], 2, 1, 6),
+            // The runtime's process (cmd, conhost, ping) and the verification
+            // command's (this binary, conhost).
+            Self::Verifying => at(&["BUSY"], 2, 1, 5),
             Self::Stopping => at(&["STOPPING"], 1, 0, 3),
             Self::Console => at(&["READY"], 1, 0, 2),
             // The tree is dead and its record gone, the Agent still READY.
@@ -261,6 +278,8 @@ struct StubRuntime {
     /// The exit of the process is never reported to the Core: the Core stays
     /// unaware of a tree that is already dead.
     hold_exit: bool,
+    /// `send` ends the turn at once, so the Task goes to its verification.
+    ends_turns: bool,
     stop_grace: Duration,
 }
 
@@ -344,7 +363,7 @@ impl AgentRuntime for StubRuntime {
                 io,
             },
             Arc::new(StubObserver {
-                events,
+                events: Arc::clone(&events),
                 drawn: Arc::clone(&drawn),
                 hold_exit: self.hold_exit,
             }),
@@ -352,9 +371,11 @@ impl AgentRuntime for StubRuntime {
         )?;
         Ok(Box::new(StubSession {
             process,
+            events,
             drawn,
             shape: self.shape,
             hold_ready: self.hold_ready,
+            ends_turns: self.ends_turns,
             stop_grace: self.stop_grace,
         }))
     }
@@ -398,9 +419,11 @@ impl ProcessObserver for StubObserver {
 
 struct StubSession {
     process: Box<dyn ProcessHandle>,
+    events: Arc<dyn RuntimeEventSink>,
     drawn: Arc<Drawn>,
     shape: Shape,
     hold_ready: bool,
+    ends_turns: bool,
     stop_grace: Duration,
 }
 
@@ -446,10 +469,17 @@ impl RuntimeSession for StubSession {
         }
     }
 
-    /// Takes the input and never ends the turn: the Agent stays `BUSY`.
+    /// Takes the input and never ends the turn: the Agent stays `BUSY`. With
+    /// `ends_turns` it ends it at once, and the Task is then verified.
     fn send(&self, _input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         if self.shape == Shape::Console {
             return Err(unsupported_in_terminal_mode(correlation_id));
+        }
+        if self.ends_turns {
+            self.events
+                .on_event(RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+                    result: Some("done".to_owned()),
+                }));
         }
         Ok(())
     }
@@ -546,8 +576,8 @@ fn state_of(core: &RunningCore, agent: &AgentId) -> AgentState {
 }
 
 /// A Task for `agent` that never completes: the stub takes its input and
-/// never ends the turn.
-fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) {
+/// never ends the turn (unless it `ends_turns`: then the Task is verified).
+fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) -> TaskId {
     let created = core
         .api()
         .create_objective(CreateObjectiveRequest {
@@ -573,6 +603,7 @@ fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) {
     wait_until("the Agent is BUSY", || {
         state_of(core, agent) == AgentState::Busy
     });
+    task
 }
 
 /// The child of the two `Suspended*` scenarios: no Core, only a process that
@@ -639,6 +670,20 @@ fn host(scenario: Scenario, root: &Path) {
         Scenario::Churn => CHURN_GRACE,
         _ => GRACE,
     };
+    let verifying = scenario == Scenario::Verifying;
+    if verifying {
+        // `config.json` is read at boot: the project and its verification (this
+        // very test binary, in the mode that never ends; no shell) come first.
+        common::seed_project(
+            &layout.data_dir(),
+            &layout.project_dir(),
+            json!({
+                "command": [std::env::current_exe().unwrap(), "verification_command_entry", "--exact"],
+                "timeout_secs": 120,
+                "env_allow": [HOLD_VERIFICATION],
+            }),
+        );
+    }
     let core = start_with(layout.options(), |context| {
         vec![Arc::new(StubRuntime {
             runtime_id: RuntimeId::try_from(RUNTIME.to_owned()).unwrap(),
@@ -646,14 +691,18 @@ fn host(scenario: Scenario, root: &Path) {
             shape,
             hold_ready,
             hold_exit,
+            ends_turns: verifying,
             stop_grace,
         }) as Arc<dyn AgentRuntime>]
     })
     .expect("the child Core boots");
-    let project = core
-        .api()
-        .create_project("Demo", &layout.project_dir())
-        .unwrap();
+    let project = if verifying {
+        core.api().list_projects().unwrap().remove(0)
+    } else {
+        core.api()
+            .create_project("Demo", &layout.project_dir())
+            .unwrap()
+    };
     let core = &core;
     thread::scope(|scope| {
         match scenario {
@@ -681,6 +730,24 @@ fn host(scenario: Scenario, root: &Path) {
                 core.api().start_agent(busy.agent_id()).unwrap();
                 core.api().start_agent(ready.agent_id()).unwrap();
                 give_task(core, &project, busy.agent_id());
+            }
+            Scenario::Verifying => {
+                let agent = new_agent(core, &project, "Verifying", shape);
+                core.api().start_agent(agent.agent_id()).unwrap();
+                let task = give_task(core, &project, agent.agent_id());
+                wait_until("the verification is RUNNING on a live process", || {
+                    let running = core
+                        .api()
+                        .get_task(&task)
+                        .unwrap()
+                        .task
+                        .attempts()
+                        .last()
+                        .and_then(|attempt| attempt.verification())
+                        .is_some_and(|record| record.status == VerificationStatus::Running);
+                    // The runtime's process and the verification's.
+                    running && core.api().list_processes().unwrap().len() == 2
+                });
             }
             Scenario::Starting => {
                 let agent = new_agent(core, &project, "Starting", shape);
@@ -767,6 +834,16 @@ fn kill_host_entry() {
     };
     let root = PathBuf::from(std::env::var_os(HOST_ROOT).expect("the child has a root"));
     host(Scenario::parse(&name).expect("a known scenario"), &root);
+}
+
+/// The verification command of `Scenario::Verifying`: in a normal run this
+/// returns at once; with `HOLD_VERIFICATION` (the only variable the project
+/// lets through) it lives until the Cortex that launched it dies.
+#[test]
+fn verification_command_entry() {
+    if std::env::var_os(HOLD_VERIFICATION).is_some() {
+        thread::sleep(HOST_LIFETIME);
+    }
 }
 
 // ---- The process table, asked of the OS -------------------------------------
@@ -913,6 +990,15 @@ fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// The status of the verification of the last attempt of a `Persisted` task.
+fn verification_of(task: &Value) -> String {
+    task["executions"]
+        .as_array()
+        .and_then(|all| all.last())
+        .map(|attempt| text(attempt, "verification"))
+        .unwrap_or_default()
+}
+
 /// What the files hold, in the terms of Plan §4.3.
 #[derive(Debug, Clone, PartialEq)]
 struct Persisted {
@@ -956,6 +1042,7 @@ impl Persisted {
                             "execution_id": attempt["execution_id"],
                             "outcome": attempt["outcome"],
                             "cause": attempt["cause"]["code"],
+                            "verification": attempt["verification"]["status"],
                         }))
                         .collect::<Vec<_>>(),
                 })
@@ -1071,16 +1158,19 @@ fn host_failed(root: &Path, child: &mut Child) -> String {
 fn spawn_host(scenario: Scenario, root: &Path) -> Child {
     let out = fs::File::create(root.join("host.out")).unwrap();
     let err = fs::File::create(root.join("host.err")).unwrap();
-    Command::new(std::env::current_exe().unwrap())
-        .args([
-            "kill_host_entry",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(HOST_SCENARIO, scenario.name())
-        .env(HOST_ROOT, root)
-        .stdin(Stdio::null())
+    let mut host = Command::new(std::env::current_exe().unwrap());
+    host.args([
+        "kill_host_entry",
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(HOST_SCENARIO, scenario.name())
+    .env(HOST_ROOT, root);
+    if scenario == Scenario::Verifying {
+        host.env(HOLD_VERIFICATION, "1");
+    }
+    host.stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()
@@ -1416,6 +1506,28 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
             ));
         }
     }
+    if scenario == Scenario::Verifying {
+        // Without these the scenario could degrade to a Task whose verification
+        // never started, and the checks on its end below would pass vacuously.
+        if !before
+            .tasks
+            .iter()
+            .any(|task| verification_of(task) == "RUNNING")
+        {
+            violations.push("precondition: no task has its verification RUNNING".to_owned());
+        }
+        let binary = std::env::current_exe().unwrap();
+        if !known.iter().any(|process| {
+            process
+                .executable
+                .eq_ignore_ascii_case(&binary.to_string_lossy())
+        }) {
+            violations.push(
+                "precondition: the verification command is not among the child's processes"
+                    .to_owned(),
+            );
+        }
+    }
     // The OS ends every tree of a killed Cortex by itself (kill-on-close). A
     // process still alive after the settle time means that failed, and a
     // recovery that then ends it would hide the failure.
@@ -1537,6 +1649,14 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
                 let last = executions.last().cloned().unwrap_or(Value::Null);
                 if last["outcome"] != "CRASHED" || last["cause"] != "recovery.cortex_restart" {
                     violations.push(format!("I5: the open attempt of task {id} ended as {last}"));
+                }
+                // ADR 0020 §4.3: the verification that was running is never
+                // resumed nor passed on; it is recorded as interrupted.
+                if verification_of(task) == "RUNNING" && last["verification"] != "INTERRUPTED" {
+                    violations.push(format!(
+                        "I5: the verification of task {id} ended as {}, not INTERRUPTED",
+                        last["verification"]
+                    ));
                 }
             } else if now != task {
                 violations.push(format!("task {id} was not running and changed"));
@@ -1802,6 +1922,11 @@ fn killed_with_an_agent_busy_on_a_running_task() {
 #[test]
 fn killed_with_one_agent_busy_and_one_ready() {
     kill_trials(Scenario::BusyAndReady);
+}
+
+#[test]
+fn killed_while_verifying() {
+    kill_trials(Scenario::Verifying);
 }
 
 #[test]
