@@ -1417,6 +1417,99 @@ mod verification {
         }
     }
 
+    /// ADR 0020, the single rule for an attempt that ends during its check: a
+    /// crash of the Agent records `ABORTED` (not a verification result), and
+    /// the Verifier ends the tree.
+    #[test]
+    fn a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Hang);
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.processes.alive() == 1
+        });
+
+        session_of(&fixture, TURN_RUNTIME, 0).exit_by_itself(1);
+
+        let view = wait_status(&fixture, &a, TaskState::Ready);
+        assert_eq!(
+            view.task.attempts()[0].outcome(),
+            Some(AttemptOutcome::Crashed)
+        );
+        assert_eq!(
+            attempt_verification(&view, 0),
+            Some(VerificationStatus::Aborted)
+        );
+        assert!(view.task.result().is_none(), "it never completes");
+        wait_agent(&fixture, &agent, AgentState::Crashed);
+        wait_verifier_done(&fixture, &a);
+        assert_eq!(
+            fixture.process_faults.stops(),
+            1,
+            "the tree was ended, once"
+        );
+        assert_eq!(fixture.processes.alive(), 0);
+        assert_eq!(
+            published_releases(&fixture, &agent),
+            0,
+            "a crashed Agent is not released"
+        );
+        let after = fixture.api.get_task(&a).unwrap();
+        assert_eq!(after.task.status(), TaskState::Ready);
+        assert_eq!(after.task.attempts().len(), 1, "no Agent runs it again");
+    }
+
+    /// ADR 0020 §2.2: a check longer than `idle.release_after_secs` keeps the
+    /// Agent `BUSY` and its Task `RUNNING`; the Agent's idle time starts when
+    /// the check ends, not when its turn did.
+    #[test]
+    fn a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time() {
+        const LIMIT_MS: i64 = 600_000;
+        let fixture = with_behaviors(serde_json::json!([
+            { "name": "idle", "scope": "global", "idle": { "release_after_secs": 600 } }
+        ]));
+        fixture.verification_gate.close();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        // The turn is over; the check holds before its spawn.
+        wait_for(&fixture, &a, |view| {
+            attempt_verification(view, 0) == Some(VerificationStatus::Running)
+                && fixture.verification_gate.held() == 1
+        });
+
+        fixture.clock.advance(LIMIT_MS * 3);
+        fixture.api.release_idle_agents();
+
+        assert_eq!(
+            agent_state(&fixture, &agent),
+            AgentState::Busy,
+            "not released while it verifies"
+        );
+        assert_eq!(
+            fixture.api.get_task(&a).unwrap().task.status(),
+            TaskState::Running
+        );
+
+        fixture.verification_gate.open();
+        wait_status(&fixture, &a, TaskState::Completed);
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        fixture.api.idle_monitor.wait_quiet();
+        fixture.api.release_idle_agents();
+
+        assert_eq!(
+            agent_state(&fixture, &agent),
+            AgentState::Ready,
+            "its idle time starts at the end of the check"
+        );
+        fixture.clock.advance(LIMIT_MS);
+        fixture.api.release_idle_agents();
+        assert_eq!(agent_state(&fixture, &agent), AgentState::Stopped);
+    }
+
     #[test]
     fn a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing() {
         let fixture = Fixture::new();

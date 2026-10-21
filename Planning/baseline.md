@@ -68,3 +68,51 @@ Observações: o painel direito volta sozinho para a aba Orchestrator depois de 
 - Nenhum teste com CLI real de modelo foi executado (sem gasto de tokens).
 - Sem CI: execução apenas local, em uma máquina.
 - Tempos incluem compilação incremental; o primeiro comando cargo após um `clean` será mais lento.
+
+## Execução do WP-07 (2026-10-21, sessão 04 da sprint)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-21, das 14:46 às 15:50 (UTC-03:00) |
+| HEAD | `2cab57b9dd88b064efb37369f451b2a7c2238aae` (`feat/wp07-verificacao-evidencia`) |
+| Árvore | execução 1 sobre o HEAD sem alteração de código; execuções 2 a 6 com as alterações desta sessão (abaixo) |
+| SO | Windows 11 Pro 10.0.26300 |
+| cargo / rustc | 1.98.1 (797e8a9bc 2026-08-05) / 1.98.1 (48a229cea 2026-09-01) |
+| node / npm | v24.20.0 / 11.19.0 |
+
+| # | Comando | Saída | Tempo | Contagens |
+| --- | --- | --- | --- | --- |
+| 1 | `cargo test --workspace --no-fail-fast` (HEAD, sem alteração) | **101** | 243 s | 36 suítes: 1061 passaram, **1 falhou**, 8 ignorados |
+| 2 | `cargo test --workspace --no-fail-fast` (com as alterações) | 0 | 169 s | 36 suítes: 1066 passaram, 0 falharam, 8 ignorados |
+| 3 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 21 s | 0 diagnósticos |
+| 4 | `rustfmt --check --edition 2024` nos 5 arquivos de `git diff --name-only 7db5b94..2cab57b -- '*.rs'` e nos 2 alterados fora dessa lista (`orphans.rs`, `tests/verification.rs`) | 0 | < 1 s | sem diferença |
+| 5 | `npm run typecheck` (`apps/desktop/ui`) | 0 | 2 s | sem erros |
+| 6 | `npm test` (`apps/desktop/ui`) | 0 | 26 s | 28 arquivos, 495 testes passaram |
+
+- `cargo test --workspace` inclui o `cortex-desktop` (49 + 1 testes). Os tempos incluem compilação incremental (a execução 2 recompilou 9 crates).
+- Os 8 ignorados são os testes com CLI real (Claude Code, Codex, OpenCode), já `#[ignore]` com motivo. Nenhum `#[ignore]` foi acrescentado.
+- Os testes do WP-07 pedidos (os cinco de `48694fa`, `an_agent_busy_with_a_task_is_not_released` de `4976afc`, `killed_while_verifying` de `6340c4e` e `a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on` de `2cab57b`) passaram nas execuções 1 e 2.
+- O comando 6 imprime "Not implemented: HTMLCanvasElement's getContext()" (aviso do jsdom, não falha), como na linha de base.
+
+**A falha da execução 1.** `orphans::os::tests::a_descendant_the_os_lets_cortex_read_but_not_end_is_reported_not_skipped` (`cortex-infrastructure`, "the descendant was not touched"). Intermitente: o módulo `orphans::os::tests`, rodado 5 vezes sozinho, falhou 3. Fora do código do WP-07.
+
+- **Causa (corrida no teste, não no código).** O teste acha o `ping` filho do `cmd.exe` e encerra o `cmd.exe` em seguida. O `end_tree` não toca no `ping`, como o teste espera. Mas um processo ainda em inicialização morre com o pai encerrado debaixo dele, com o código `0xC000010A` (`STATUS_PROCESS_IS_TERMINATING`), lido do `ping` nas execuções que falharam. Com testes em paralelo, a inicialização demora mais e a janela cresce.
+- **Prova do mecanismo, fora da suíte.** Um script inicia `cmd /c ping` e encerra o `cmd.exe` assim que o filho aparece na lista de processos. O `ping` morreu com `0xC000010A` em 17 de 20 vezes. Com 300 ms para ele terminar de iniciar, em 0 de 20.
+- **Correção (`orphans.rs`, só no teste).** Um helper novo, `cmd_with_a_started_child`, lê o primeiro byte da saída do `ping` antes de devolver o PID: o processo já executa o próprio código. A saída fica aberta até o fim do teste. Nenhum assert mudou.
+- **Depois da correção.** O módulo passou 6 de 6 vezes no modo que falhava (saída por pipe para o PowerShell) e 20 de 20 vezes pelo binário direto, durante a execução 2. A execução 2 passou.
+
+**Lacunas do ADR 0020 fechadas nesta sessão.** Quatro testes novos, sem `#[ignore]`:
+
+| Lacuna | Teste | Onde |
+| --- | --- | --- |
+| Verificação mais longa que a liberação por ociosidade | `a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time` | `crates/cortex-application/src/orchestration/tests.rs` |
+| Crash do Agent durante a verificação (`ABORTED`) | `a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree` | `crates/cortex-application/src/orchestration/tests.rs` |
+| `npm test` de ponta a ponta | `npm_test_passing_completes_the_task` e `npm_test_failing_blocks_the_task` | `crates/cortex-bootstrap/tests/verification.rs` |
+
+As três lacunas eram só de cobertura: os testes passaram sem mudança de código. Para provar que cada um protege a sua regra, o código foi quebrado temporariamente e depois restaurado byte a byte:
+
+- sem a renovação de `last_activity` em `SessionRegistry::unbind`, o teste de ociosidade falha (o Agent é parado logo que volta a `READY`);
+- sem `verifications.cancel` em `left_busy`, o teste de crash falha ("the verification never left the Verifier");
+- sem `cmd` nas extensões do resolvedor, `npm_test_passing_completes_the_task` falha (`NotRun`).
+
+**Não executado nesta sessão:** a validação no app (roteiro do Plan §7 com verificação) e a repetição real do WP-06 (D-09; DA-2 não autorizado).

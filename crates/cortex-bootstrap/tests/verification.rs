@@ -267,6 +267,69 @@ fn the_command_inherits_nothing_of_the_cortex_environment() {
     core.shutdown().unwrap();
 }
 
+/// A project verified by `["npm", "test"]`, whose test prints and exits with
+/// `code`. `npm` resolves to `npm.cmd` (PATHEXT) and runs through the `.cmd`
+/// layer; Node must be installed.
+fn npm_project(code: i32) -> Setup {
+    let setup = Setup::new(json!({ "command": ["npm", "test"] }));
+    fs::write(
+        setup.project_dir().join("package.json"),
+        r#"{"name": "fixture", "version": "1.0.0", "private": true, "scripts": {"test": "node test.js"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        setup.project_dir().join("test.js"),
+        format!("console.log('tests ran'); process.exit({code});\n"),
+    )
+    .unwrap();
+    setup
+}
+
+#[test]
+fn npm_test_passing_completes_the_task() {
+    let setup = npm_project(0);
+    let (core, _agent) = setup.boot();
+    let id = task_of(&core, Some(0));
+
+    let done = wait_for(&core, &id, |view| {
+        view.task.status() == TaskState::Completed || view.task.status() == TaskState::Blocked
+    });
+
+    let record = verification_of(&done).unwrap();
+    assert_eq!(record.status, VerificationStatus::Passed, "{record:?}");
+    assert_eq!(record.exit_code, Some(0));
+    let stdout = record.stdout.unwrap().text;
+    assert!(stdout.contains("tests ran"), "npm ran the test: {stdout}");
+    assert!(matches!(
+        done.task.result().unwrap().evidence,
+        Some(Evidence::Verification { exit_code: 0, .. })
+    ));
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn npm_test_failing_blocks_the_task() {
+    let setup = npm_project(1);
+    let (core, _agent) = setup.boot();
+    let id = task_of(&core, Some(0));
+
+    let blocked = wait_for(&core, &id, |view| {
+        view.task.status() == TaskState::Completed || view.task.status() == TaskState::Blocked
+    });
+
+    assert_eq!(blocked.task.status(), TaskState::Blocked);
+    assert_eq!(blocked.task.result(), None);
+    assert_eq!(blocked.task.cause().unwrap().code, "verification.failed");
+    let record = verification_of(&blocked).unwrap();
+    assert_eq!(record.status, VerificationStatus::Failed, "{record:?}");
+    assert_eq!(record.exit_code, Some(1));
+    assert!(
+        record.stdout.unwrap().text.contains("tests ran"),
+        "the test ran and failed"
+    );
+    core.shutdown().unwrap();
+}
+
 fn hanging(marker: &str) -> Value {
     json!({ "command": ["cmd", "/d", "/c", "ping", "-n", "60", marker] })
 }

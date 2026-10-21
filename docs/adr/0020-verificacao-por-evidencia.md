@@ -597,15 +597,15 @@ Além de `RUNNING`, o Verifier grava só `PASSED`, `FAILED`, `TIMED_OUT` e `NOT_
 
 **Base deste ADR.** Leitura do código no commit `67d0273` (Achados, com arquivo e linha) e o registro do WP-06 (`Planning/wp06-run.md`). Nenhum teste foi executado e nenhum código foi alterado.
 
-**Plano de testes**, a evidência exigida na implementação, ligada ao aceite do TODO e à resposta 12:
+**Plano de testes**, a evidência exigida na implementação, ligada ao aceite do TODO e à resposta 12. Os nomes são os do código (conferidos e executados em 2026-10-21, sessão 04 da sprint):
 
 | Aceite do WP-07 | Testes | Onde |
 | --- | --- | --- |
-| A Task cuja verificação falha não vira `COMPLETED` | `a_failed_verification_never_completes_the_task`: código diferente → tentativa `FAILED(verification.failed)` → `READY` com a seção de verificação na próxima entrada → `BLOCKED` quando esgota. A cada passo, nem a Task nem o Objective aparecem `COMPLETED`. Variações com timeout, `not_run` (sem retry, direto a `BLOCKED`) e projeto sem verificação. | domínio (`orchestrator.rs`); `crates/cortex-bootstrap/tests/verification.rs` |
-| A Task cuja verificação passa vira `COMPLETED`, com o resultado registrado | `a_passed_verification_completes_the_task_with_its_evidence`: teste de integração determinístico, com Core real, `ProcessPort` real e runtime stub que termina o turno `Completed`. A Task parte de `RUNNING`, e a verificação executa um comando real (o binário de teste reexecutado, sem shell) que sai com 0. Confere: código 0 gravado; `Attempt.verification` `PASSED`, com duração e caudas; `evidence.kind = verification` com o fingerprint; os eventos na ordem `task.started → verification.started → verification.finished(PASSED) → task.completed`; e a transição `RUNNING → COMPLETED`. | domínio; `crates/cortex-bootstrap/tests/verification.rs` |
-| O mesmo caso numa execução controlada de ponta a ponta | `npm_test_passing_completes_the_task` (`#[ignore]`, precisa de Node): projeto de fixture num diretório temporário, com `npm test` verde e comando `["npm", "test"]`. Exercita a resolução por `PATHEXT` e a camada `.cmd`. Uma variante com o teste vermelho termina em `BLOCKED`. | `crates/cortex-bootstrap/tests/verification.rs` |
-| O cancelamento durante a verificação não deixa processo | `cancelling_during_verification_leaves_no_process`: verificação que dorme 60 s e cria um neto, depois `cancel_task`. Confere: tentativa e Task `CANCELLED`; `ProcessPort::processes()` vazio; nenhum PID vivo com a mesma criação (filho e neto, conferidos pelo SO); `processes.json` sem registro; Agent `READY` uma única vez; vaga contada como antes; tudo dentro de `VERIFY_STOP_GRACE + KILL_TIMEOUT`. | `crates/cortex-bootstrap/tests/verification.rs` |
-| Reinício do Cortex durante a verificação (§4.3) | Novo ponto de morte `busy_verifying` no harness do WP-01: Task `READY` ou `FAILED`, nunca `COMPLETED`; tentativa `CRASHED` com verificação `INTERRUPTED`; zero processos; segundo boot sem mudança. | `crates/cortex-bootstrap/tests/kill_recovery.rs` (existente) |
+| A Task cuja verificação falha não vira `COMPLETED` | Domínio: `a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing` (código diferente → tentativa `FAILED(verification.failed)` → `READY` com a saída na próxima entrada → `BLOCKED` quando esgota, nunca `COMPLETED`), `a_verification_that_cannot_run_blocks_at_once_without_a_retry` e `a_project_without_verification_keeps_the_candidate_and_blocks_the_task`. Aplicação: `a_failing_verification_is_retried_with_its_output_then_blocks`, `a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing`, `a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once` e `without_a_verification_the_task_waits_for_a_person`. Comando real: `a_failing_command_never_completes_the_task_and_a_person_approves_it` (`cmd /d /c exit 3`). | `crates/cortex-domain/src/orchestrator.rs`; `crates/cortex-application/src/orchestration/tests.rs` (`mod verification`); `crates/cortex-bootstrap/tests/verification.rs` |
+| A Task cuja verificação passa vira `COMPLETED`, com o resultado registrado | Aplicação: `a_passing_verification_completes_the_task_with_its_evidence` (evidência `Verification` com código 0, `PASSED`, comando no `root_path`, ambiente limpo, owner da Session, Agent liberado uma vez). Comando real: `a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process` (`hostname`: código 0, fingerprint `sha256:`, duração e saída gravadas, Agent `READY`, `processes.json` vazio). A ordem dos eventos não tem teste (ver "Não feito"). | `crates/cortex-application/src/orchestration/tests.rs`; `crates/cortex-bootstrap/tests/verification.rs` |
+| O mesmo caso numa execução controlada de ponta a ponta | `npm_test_passing_completes_the_task` e a variante vermelha `npm_test_failing_blocks_the_task`, sem `#[ignore]`. Precisam de Node, que o CI instala antes do `cargo test`. Um `package.json` e um `test.js` num diretório temporário com espaço no caminho; comando `["npm", "test"]`, resolvido para `npm.cmd` por `PATHEXT` e executado pela camada `.cmd`. Verde: `COMPLETED`, código 0 e a saída do teste. Vermelho: `BLOCKED(verification.failed)`, código 1. | `crates/cortex-bootstrap/tests/verification.rs` |
+| O cancelamento durante a verificação não deixa processo | Comando real: `cancelling_during_the_verification_leaves_no_process` (`cmd /c ping`: Task e verificação `CANCELLED`, `cmd.exe` e o `ping` neto somem, conferidos pelo SO, e o Agent volta a `READY`) e `a_shutdown_during_the_verification_cancels_it_and_leaves_no_process`. Aplicação: `cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once`, `a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once` e `a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands`. Domínio: `cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing`. | `crates/cortex-bootstrap/tests/verification.rs`; `crates/cortex-application/src/orchestration/tests.rs`; `crates/cortex-domain/src/orchestrator.rs` |
+| Reinício do Cortex durante a verificação (§4.3) | `killed_while_verifying` (`Scenario::Verifying` no harness do WP-01; o plano o chamava `busy_verifying`): o Cortex morre com o Agent `BUSY` e a verificação `RUNNING` num processo vivo e registrado. Depois do boot: Task `READY`, nunca `COMPLETED`; tentativa `CRASHED(recovery.cortex_restart)` com verificação `INTERRUPTED`; nenhum registro de processo; segundo boot sem mudança. | `crates/cortex-bootstrap/tests/kill_recovery.rs` |
 
 **Arquivos novos** (não escritos):
 
@@ -744,20 +744,22 @@ O desenho acima foi implementado como está, com os desvios abaixo. Onde o texto
   - O teste da migração v1 → v2 está em `repositories.rs`, não em `tests/objectives_migration.rs`.
   - Os testes da camada `.cmd` estão no módulo `windows_cmd.rs` e no teste real acima, não em `tests/windows_cmd.rs`.
 
-**Não feito** (o plano de testes pedia):
+**Não feito** (o plano de testes pedia). Atualizado em 2026-10-21: os itens fechados dizem o teste que os cobre.
 
-- o ponto de morte `busy_verifying` no `kill_recovery.rs`. O recovery de uma verificação aberta (`INTERRUPTED`) só tem teste no domínio;
-- `npm_test_passing_completes_the_task` (`#[ignore]`, com Node) e a repetição real do WP-06, que gasta tokens (D-09);
+- ~~o ponto de morte `busy_verifying` no `kill_recovery.rs`~~. **Fechado** por `killed_while_verifying` (`6340c4e`).
+- ~~`npm_test_passing_completes_the_task` (`#[ignore]`, com Node)~~. **Fechado** sem `#[ignore]`, com a variante `npm_test_failing_blocks_the_task` (sessão 04). A repetição real do WP-06 continua não feita: gasta tokens (D-09).
 - nos testes de aplicação ou de integração:
-  - timeout;
-  - crash do runtime durante a verificação (`ABORTED`);
-  - causa no `DRAINING`;
-  - ociosidade depois de uma verificação longa;
+  - ~~timeout~~. **Fechado** por `a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing` e `a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again` (`48694fa`);
+  - ~~crash do runtime durante a verificação (`ABORTED`)~~. **Fechado** por `a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree` (sessão 04). `ABORTED` é o `VerificationStatus::Aborted` que já existe: a tentativa fica `CRASHED`, a Task volta a `READY`, o Verifier encerra a árvore e o Agent `CRASHED` não é liberado;
+  - causa no `DRAINING`. O `CANCELLED` e a árvore encerrada têm teste (`a_shutdown_during_the_verification_cancels_it_and_leaves_no_process`); a causa `agent.stopped` e o `core.stopped`, não;
+  - ~~ociosidade depois de uma verificação longa~~. **Fechado** por `a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time` (sessão 04): Agent `BUSY` e Task `RUNNING` além do limite, e o tempo ocioso contado a partir do fim da verificação;
   - ordem dos eventos;
   - hook em `task.blocked`;
   - 10 MiB de saída;
   - avisos de boot (`config.verification_unknown_project` e `config.verification_unresolved`);
   - `approve_task` e `retry_task` pelo MCP de ponta a ponta. A autorização por `Origin::Mcp` tem teste na aplicação.
+
+As três lacunas fechadas na sessão 04 eram só de cobertura: os testes passaram no código de `2cab57b`, sem correção. Cada um falha quando o código que ele protege é removido (mutação temporária, revertida): a renovação da atividade em `SessionRegistry::unbind`, o `verifications.cancel` de `left_busy` e a extensão `cmd` do resolvedor.
 
 **Achado durante a implementação (corrigido).** No Windows, `TcpStream::try_clone` devolve um handle herdável. O servidor MCP guardava esse clone de cada conexão para o shutdown. Assim, todo processo iniciado durante uma chamada (runtime ou verificação) herdava o socket e segurava a conexão aberta até sair; quando saía, a conexão era resetada (10054). O problema já existia, mas a verificação tornou os spawns concorrentes comuns. Agora o servidor compartilha o único socket por `Arc` (`crates/cortex-mcp/src/server.rs`). O teste de regressão é `a_process_started_during_a_request_does_not_hold_its_connection_open` (`crates/cortex-bootstrap/tests/mcp.rs`): ele falha com o clone e passa sem ele.
 
