@@ -45,10 +45,23 @@
 //!   `instructions` (one that is not a JSON object is left alone and gets no
 //!   skills); nothing else is added, so no permission changes.
 //!
+//! OpenCode 2 (npm package `@opencode/cli`), verified against 2.0.31, answers
+//! the same handshake, prompt and cancellation, with two differences: its
+//! `acp` refuses `--cwd` (the process already runs in the Project root, and
+//! `session/new` names it), and it ignores `OPENCODE_PERMISSION`, so the same
+//! rules go into `OPENCODE_CONFIG_CONTENT` under `permission`, which it reads
+//! as edits, commands and web fetches that ask: an edit was then asked over
+//! ACP, rejected, and nothing was written. A config that cannot carry them
+//! stops the start. After a rejection it ends the turn itself as `cancelled`. Which of the two a launch is prepared for comes from
+//! where the executable is (OpenCode 2 is recognised in its npm layout only),
+//! and a handshake that reports the other one is refused: its permission
+//! rules would not have been read.
+//!
 //! Executable: a configured path, else `opencode.exe` in `PATH`, else the
 //! native binary of an npm global install, which only puts a `opencode.cmd`
 //! shim in `PATH` (a `.cmd` needs a shell, Plan §47.5, so it is never run): the
-//! `node_modules\opencode-ai\bin\opencode.exe` next to that shim.
+//! `node_modules\opencode-ai\bin\opencode.exe` next to that shim, or OpenCode
+//! 2's `node_modules\@opencode\cli\bin\opencode.exe`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -83,15 +96,14 @@ pub const RUNTIME_ID: &str = "opencode";
 const EXECUTABLE: &str = "opencode.exe";
 /// What an npm global install puts in `PATH`.
 const NPM_SHIM: &str = "opencode.cmd";
-/// Where an npm global install keeps the native binary, relative to its shim:
-/// OpenCode 1 (`opencode-ai`) first, then OpenCode 2 (`@opencode/cli`), which
-/// takes over the same `opencode` command.
-const NPM_NATIVE_LAYOUTS: &[&[&str]] = &[
-    &["node_modules", "opencode-ai", "bin"],
-    &["node_modules", "@opencode", "cli", "bin"],
-];
+/// Where that install keeps the native binary, relative to the shim.
+const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
+/// Where OpenCode 2 (npm package `@opencode/cli`) keeps it. It takes over the
+/// same `opencode` command and replaces OpenCode 1.
+const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
 /// The npm package Cortex installs (ADR 0015): `npm install -g opencode-ai`,
 /// the method OpenCode's docs list, which this adapter was verified against.
+/// OpenCode 2 is used when it is there, never installed by Cortex.
 const NPM_PACKAGE: &str = "opencode-ai";
 /// OpenCode exits within a second of its stdin closing.
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -159,8 +171,8 @@ impl OpenCodeRuntime {
             )
             .with_remediation(format!(
                 "Install OpenCode, or set `runtimes.{RUNTIME_ID}.executable` in Cortex's config.json \
-                 to the full path of {EXECUTABLE} (with npm, it is node_modules\\opencode-ai\\bin\\{EXECUTABLE} \
-                 next to the {NPM_SHIM} shim)."
+                 to the full path of {EXECUTABLE} (with npm, it is node_modules\\opencode-ai\\bin\\{EXECUTABLE}, \
+                 or node_modules\\@opencode\\cli\\bin\\{EXECUTABLE} for OpenCode 2, next to the {NPM_SHIM} shim)."
             ))
         })
     }
@@ -220,6 +232,19 @@ impl AgentRuntime for OpenCodeRuntime {
     }
 
     fn setup(&self) -> Option<RuntimeSetup> {
+        // OpenCode 2 has no `providers` command. Its `auth list` is asked on a
+        // private server: without `--standalone` it starts the background
+        // server, which outlives the check.
+        let sign_in = match locate(self.executable.as_deref(), self.locator.as_ref()) {
+            Ok(executable) if Generation::of(&executable) == Generation::Two => SignInProbe {
+                args: &["auth", "list", "--standalone", "--format", "json"],
+                read: read_v2_sign_in,
+            },
+            _ => SignInProbe {
+                args: &["providers", "list"],
+                read: read_sign_in,
+            },
+        };
         Some(RuntimeSetup {
             install: InstallMethod::NpmGlobal {
                 package: NPM_PACKAGE,
@@ -228,10 +253,7 @@ impl AgentRuntime for OpenCodeRuntime {
             docs_url: "https://opencode.ai/docs/",
             version_args: &["--version"],
             probe_environment: &[("OPENCODE_DISABLE_AUTOUPDATE", "1")],
-            sign_in: SignInProbe {
-                args: &["providers", "list"],
-                read: read_sign_in,
-            },
+            sign_in,
             sign_in_command: "opencode auth login",
             sign_in_required: false,
             configured_executable: self.executable.clone(),
@@ -253,29 +275,50 @@ impl AgentRuntime for OpenCodeRuntime {
         }
         let model = model_setting(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
+        let generation = Generation::of(&executable);
         let cwd = request.working_dir.to_string_lossy().into_owned();
+        let inherited = env::var(CONFIG_VARIABLE).ok();
+        let (args, environment) = match generation {
+            Generation::One => (
+                vec!["acp".to_owned(), "--cwd".to_owned(), cwd.clone()],
+                with_skill_instructions(
+                    with_permission_policy(request.environment),
+                    &request.skills,
+                    inherited.as_deref(),
+                ),
+            ),
+            Generation::Two => (
+                vec!["acp".to_owned()],
+                with_permission_config(request.environment, &request.skills, inherited.as_deref())
+                    .ok_or_else(|| {
+                        CortexError::new(
+                            "runtime.invalid_config",
+                            ErrorCategory::User,
+                            format!(
+                                "{CONFIG_VARIABLE} is not a JSON object, so it cannot carry the permission rules OpenCode 2 needs"
+                            ),
+                            correlation_id,
+                        )
+                        .with_remediation(format!(
+                            "Make {CONFIG_VARIABLE} in Cortex's environment a JSON object, or remove it, then restart Cortex."
+                        ))
+                    })?,
+            ),
+        };
         let protocol = Arc::new(Protocol::new(
             events,
             model,
-            cwd.clone(),
+            cwd,
+            generation,
             Arc::clone(&self.cli_version),
             correlation_id.clone(),
         ));
-        // OpenCode 2's `acp` has no `--cwd`: its process runs in the project folder and its session takes the cwd.
-        let mut args = vec!["acp".to_owned()];
-        if !is_opencode_2(&executable) {
-            args.extend(["--cwd".to_owned(), cwd]);
-        }
         let process: Arc<dyn ProcessHandle> = Arc::from(self.processes.spawn(
             ProcessSpec {
                 executable,
                 args,
                 working_dir: request.working_dir,
-                environment: with_skill_instructions(
-                    with_permission_policy(request.environment),
-                    &request.skills,
-                    env::var(CONFIG_VARIABLE).ok().as_deref(),
-                ),
+                environment,
                 owner: ProcessOwner {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
@@ -354,26 +397,115 @@ fn with_skill_instructions(
     if skills.is_empty() || taken {
         return environment;
     }
-    let mut config = match inherited.map(serde_json::from_str::<Value>) {
-        None => json!({}),
-        Some(Ok(config @ Value::Object(_))) => config,
-        Some(_) => return environment,
+    let Some(config) = extended_config(inherited, skills, false) else {
+        return environment;
     };
-    let mut instructions = match config.get("instructions") {
-        Some(Value::Array(existing)) => existing.clone(),
-        _ => Vec::new(),
-    };
-    instructions.extend(
-        skills
-            .iter()
-            .map(|skill| Value::from(skill.content_path.display().to_string())),
-    );
-    config["instructions"] = Value::Array(instructions);
     environment.push(EnvVar {
         name: CONFIG_VARIABLE.to_owned(),
         value: Secret::new(config.to_string()),
     });
     environment
+}
+
+/// OpenCode 2's variables: the request's, with the adapter's permission rules
+/// in the config, since it reads no `OPENCODE_PERMISSION`. The config is the
+/// request's own if it brings one (then without skills, as for OpenCode 1),
+/// else the one `inherited` from Cortex's own environment, with the skills.
+/// `None` when that config is not a JSON object: without the rules, nothing
+/// is launched.
+fn with_permission_config(
+    mut environment: Vec<EnvVar>,
+    skills: &[SkillRef],
+    inherited: Option<&str>,
+) -> Option<Vec<EnvVar>> {
+    let own = environment
+        .iter()
+        .position(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE))
+        .map(|at| environment.remove(at));
+    let config = match &own {
+        Some(var) => extended_config(Some(var.value.expose()), &[], true)?,
+        None => extended_config(inherited, skills, true)?,
+    };
+    environment.push(EnvVar {
+        name: own.map_or_else(|| CONFIG_VARIABLE.to_owned(), |var| var.name),
+        value: Secret::new(config.to_string()),
+    });
+    Some(environment)
+}
+
+/// `base` (an OpenCode config as JSON, or none) with the content files of
+/// `skills` added to its `instructions` and, with `permissions`, the adapter's
+/// rules over its `permission`, as `OPENCODE_PERMISSION` would merge them.
+/// `None` when `base` is not a JSON object.
+fn extended_config(base: Option<&str>, skills: &[SkillRef], permissions: bool) -> Option<Value> {
+    let mut config = match base.map(serde_json::from_str::<Value>) {
+        None => json!({}),
+        Some(Ok(config @ Value::Object(_))) => config,
+        Some(_) => return None,
+    };
+    if !skills.is_empty() {
+        let mut instructions = match config.get("instructions") {
+            Some(Value::Array(existing)) => existing.clone(),
+            _ => Vec::new(),
+        };
+        instructions.extend(
+            skills
+                .iter()
+                .map(|skill| Value::from(skill.content_path.display().to_string())),
+        );
+        config["instructions"] = Value::Array(instructions);
+    }
+    if permissions {
+        let mut permission = match config.get("permission") {
+            Some(Value::Object(existing)) => existing.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Ok(Value::Object(policy)) = serde_json::from_str::<Value>(PERMISSION_POLICY) {
+            permission.extend(policy);
+        }
+        config["permission"] = Value::Object(permission);
+    }
+    Some(config)
+}
+
+/// The OpenCode a launch is prepared for. OpenCode 2 is recognised by its npm
+/// layout; any other executable is launched as OpenCode 1, which an OpenCode 2
+/// refuses at once (`--cwd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Generation {
+    One,
+    Two,
+}
+
+impl Generation {
+    fn of(executable: &Path) -> Self {
+        let layout: PathBuf = NPM_V2_NATIVE.iter().collect();
+        if executable
+            .parent()
+            .is_some_and(|dir| dir.ends_with(&layout))
+        {
+            Self::Two
+        } else {
+            Self::One
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::One => "OpenCode 1",
+            Self::Two => "OpenCode 2",
+        }
+    }
+
+    /// The generation a CLI version (`agentInfo.version`) belongs to, when
+    /// it is one of the two.
+    fn of_version(version: &str) -> Option<Self> {
+        match version.split('.').next() {
+            Some("1") => Some(Self::One),
+            Some("2") => Some(Self::Two),
+            _ => None,
+        }
+    }
 }
 
 /// The request's variables, unchanged, plus the adapter's permission rules
@@ -416,11 +548,47 @@ fn locate(configured: Option<&Path>, locator: &dyn ExecutableLocator) -> Result<
         .or_else(|| {
             // npm's default global prefix, when its folder is not in PATH.
             in_known_folder(locator, KnownFolder::RoamingAppData, &["npm"])
-                .and_then(|npm| npm_native_candidates(&npm).find(|candidate| candidate.is_file()))
+                .and_then(|npm| npm_natives(&npm).find(|candidate| candidate.is_file()))
         })
         .ok_or_else(|| {
             format!("OpenCode ({EXECUTABLE}) was not found in PATH or in npm's global folder")
         })
+}
+
+/// Where an npm global install in `prefix` keeps the native binary: OpenCode
+/// 1's package first, then OpenCode 2's.
+fn npm_natives(prefix: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    [NPM_NATIVE.as_slice(), NPM_V2_NATIVE.as_slice()]
+        .into_iter()
+        .map(move |layout| {
+            layout
+                .iter()
+                .fold(prefix.to_path_buf(), |dir, part| dir.join(part))
+                .join(EXECUTABLE)
+        })
+}
+
+/// `opencode auth list --format json` (OpenCode 2) lists every stored
+/// integration: model providers, but also MCP servers (ids `mcp_…`) and tools
+/// such as web search, which an entry does not tell from a provider. Nothing
+/// but MCP servers is no provider signed in; anything else cannot be read as
+/// either. Names are not read.
+fn read_v2_sign_in(outcome: &CommandOutcome) -> SignIn {
+    if outcome.exit_code != Some(0) {
+        return SignIn::Unknown;
+    }
+    match serde_json::from_str::<Value>(outcome.stdout.trim()) {
+        Ok(Value::Array(integrations))
+            if integrations.iter().all(|integration| {
+                integration["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("mcp_"))
+            }) =>
+        {
+            SignIn::SignedOut
+        }
+        _ => SignIn::Unknown,
+    }
 }
 
 /// `opencode providers list` exits 0 either way and ends with `N credentials`
@@ -476,29 +644,9 @@ fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf> {
         .or_else(|| {
             dirs.iter()
                 .filter(|dir| dir.join(NPM_SHIM).is_file())
-                .flat_map(|dir| npm_native_candidates(dir))
+                .flat_map(|dir| npm_natives(dir))
                 .find(|candidate| candidate.is_file())
         })
-}
-
-/// Whether `executable` is OpenCode 2: the native binary of an npm install of
-/// `@opencode/cli`, which the locator finds under npm's `node_modules`.
-fn is_opencode_2(executable: &Path) -> bool {
-    executable
-        .to_string_lossy()
-        .replace('\\', "/")
-        .contains("/@opencode/cli/")
-}
-
-/// The native binaries an npm global install keeps beside `npm_dir`, in the
-/// order of [`NPM_NATIVE_LAYOUTS`].
-fn npm_native_candidates(npm_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    NPM_NATIVE_LAYOUTS.iter().map(move |layout| {
-        layout
-            .iter()
-            .fold(npm_dir.to_path_buf(), |dir, part| dir.join(part))
-            .join(EXECUTABLE)
-    })
 }
 
 fn json_line(value: &Value) -> Vec<u8> {
@@ -745,7 +893,11 @@ fn agent_text(params: &Value) -> Incoming {
 
 /// How the response to a prompt ends its turn, and the line to show for a
 /// failure the CLI reported. `text` is everything the agent said in the turn.
-fn turn_outcome(text: String, response: Result<Value, RpcError>) -> (Option<String>, TurnOutcome) {
+fn turn_outcome(
+    text: String,
+    response: Result<Value, RpcError>,
+    interrupted: bool,
+) -> (Option<String>, TurnOutcome) {
     let failed = |kind, message: String| TurnOutcome::Failed {
         cause: TurnFailure { kind, message },
     };
@@ -757,11 +909,19 @@ fn turn_outcome(text: String, response: Result<Value, RpcError>) -> (Option<Stri
                     result: (!text.is_empty()).then_some(text),
                 },
             ),
+            // OpenCode 2 also cancels the turn itself once a permission
+            // request is rejected. Like an interrupt, that needs the user
+            // (not a retry), so it is reported as one, saying who ended it.
             Some("cancelled") => (
                 None,
                 failed(
                     TurnFailureKind::Interrupted,
-                    "The turn was interrupted".to_owned(),
+                    if interrupted {
+                        "The turn was interrupted"
+                    } else {
+                        "OpenCode cancelled the turn itself"
+                    }
+                    .to_owned(),
                 ),
             ),
             reason => (
@@ -897,6 +1057,8 @@ struct Protocol {
     /// The model to select once the session exists.
     model: Option<String>,
     cwd: String,
+    /// The OpenCode the launch was prepared for (arguments, permission rules).
+    generation: Generation,
     cli_version: Arc<Mutex<Option<String>>>,
     /// The correlation of the start, for what the observer writes by itself.
     correlation_id: CorrelationId,
@@ -912,6 +1074,7 @@ impl Protocol {
         events: Arc<dyn RuntimeEventSink>,
         model: Option<String>,
         cwd: String,
+        generation: Generation,
         cli_version: Arc<Mutex<Option<String>>>,
         correlation_id: CorrelationId,
     ) -> Self {
@@ -919,6 +1082,7 @@ impl Protocol {
             events,
             model,
             cwd,
+            generation,
             cli_version,
             correlation_id,
             process: OnceLock::new(),
@@ -1076,6 +1240,12 @@ impl Protocol {
         }
         if let Some(version) = result["agentInfo"]["version"].as_str() {
             *lock(&self.cli_version) = Some(version.to_owned());
+            if Generation::of_version(version).is_some_and(|reported| reported != self.generation) {
+                return self.settle(Readiness::Refused(format!(
+                    "OpenCode {version} was launched as {}, whose permission rules it does not read",
+                    self.generation.name()
+                )));
+            }
         }
         self.advance(
             Call::NewSession,
@@ -1143,7 +1313,7 @@ impl Protocol {
         if !turn.line.is_empty() {
             self.output(OutputStream::Stdout, turn.line);
         }
-        let (failure, outcome) = turn_outcome(turn.text, outcome);
+        let (failure, outcome) = turn_outcome(turn.text, outcome, turn.interrupted);
         if let Some(line) = failure {
             self.output(OutputStream::Stdout, line);
         }

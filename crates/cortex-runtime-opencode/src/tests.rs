@@ -699,18 +699,31 @@ fn outside_path_the_npm_global_folder_is_found() {
     assert_eq!(locate(None, &locator), Ok(native.join("opencode.exe")));
 }
 
-/// OpenCode 2 (`@opencode/cli`) takes over the `opencode` command: its npm
-/// install is found the way OpenCode 1's is, in PATH and in npm's global folder.
-#[test]
-fn an_npm_install_of_opencode_2_is_found_like_opencode_1() {
-    let npm = tempfile::tempdir().unwrap();
-    fs::write(npm.path().join("opencode.cmd"), b"").unwrap();
-    let v2 = npm
-        .path()
+/// `prefix\node_modules\@opencode\cli\bin`: where OpenCode 2's npm package
+/// keeps its native binary.
+fn v2_bin(prefix: &Path) -> PathBuf {
+    prefix
         .join("node_modules")
         .join("@opencode")
         .join("cli")
-        .join("bin");
+        .join("bin")
+}
+
+/// A fixture whose configured executable is in OpenCode 2's npm layout.
+fn v2_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    let bin = v2_bin(fixture.dir.path());
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join(EXECUTABLE), b"").unwrap();
+    fixture.runtime = OpenCodeRuntime::new(fixture.processes.clone(), Some(bin.join(EXECUTABLE)));
+    fixture
+}
+
+#[test]
+fn opencode_2_from_npm_is_found_beside_the_shim_and_in_npms_global_folder() {
+    let npm = tempfile::tempdir().unwrap();
+    fs::write(npm.path().join("opencode.cmd"), b"").unwrap();
+    let v2 = v2_bin(npm.path());
     fs::create_dir_all(&v2).unwrap();
     fs::write(v2.join("opencode.exe"), b"").unwrap();
     assert_eq!(
@@ -718,18 +731,256 @@ fn an_npm_install_of_opencode_2_is_found_like_opencode_1() {
         Some(v2.join("opencode.exe"))
     );
 
-    let roaming = tempfile::tempdir().unwrap();
-    let global = roaming
+    // OpenCode 1 beside the same shim is taken first.
+    let v1 = npm
         .path()
-        .join("npm")
         .join("node_modules")
-        .join("@opencode")
-        .join("cli")
+        .join("opencode-ai")
         .join("bin");
+    fs::create_dir_all(&v1).unwrap();
+    fs::write(v1.join("opencode.exe"), b"").unwrap();
+    assert_eq!(
+        find_in_path(&dirs([npm.path()])),
+        Some(v1.join("opencode.exe"))
+    );
+
+    // The same through npm's global folder when it is not in PATH.
+    let roaming = tempfile::tempdir().unwrap();
+    let global = v2_bin(&roaming.path().join("npm"));
     fs::create_dir_all(&global).unwrap();
     fs::write(global.join("opencode.exe"), b"").unwrap();
     let folder = FixedLocator::default().with_folder(KnownFolder::RoamingAppData, roaming.path());
     assert_eq!(locate(None, &folder), Ok(global.join("opencode.exe")));
+
+    let fixture = Fixture::new();
+    let runtime =
+        OpenCodeRuntime::new(fixture.processes.clone(), None).with_locator(Arc::new(folder));
+    assert_eq!(
+        runtime.health(&cid()).unwrap().executable,
+        Some(global.join("opencode.exe"))
+    );
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn only_the_npm_layout_of_opencode_2_is_launched_as_opencode_2() {
+    let npm = PathBuf::from("C:").join("npm");
+    assert_eq!(
+        Generation::of(&v2_bin(&npm).join(EXECUTABLE)),
+        Generation::Two
+    );
+    for other in [
+        npm.join("node_modules")
+            .join("opencode-ai")
+            .join("bin")
+            .join(EXECUTABLE),
+        npm.join("cli").join("bin").join(EXECUTABLE),
+        npm.join(EXECUTABLE),
+    ] {
+        assert_eq!(
+            Generation::of(&other),
+            Generation::One,
+            "{}",
+            other.display()
+        );
+    }
+
+    assert_eq!(Generation::of_version("2.0.31"), Some(Generation::Two));
+    assert_eq!(Generation::of_version("1.18.33"), Some(Generation::One));
+    assert_eq!(Generation::of_version("9.9.9"), None);
+    assert_eq!(Generation::of_version("12.0.0"), None);
+}
+
+#[test]
+fn opencode_2_is_launched_without_cwd_and_gets_the_permission_rules_in_its_config() {
+    let fixture = v2_fixture();
+    let mut request = fixture.request(&[]);
+    request.environment = vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new("probe=1"),
+    }];
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: fixture.dir.path().join("review").join("SKILL.md"),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    let spec = &launched[0].spec;
+    assert_eq!(spec.args, ["acp"], "OpenCode 2 refuses --cwd");
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    let names: Vec<_> = spec
+        .environment
+        .iter()
+        .map(|var| var.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["CORTEX_PROBE", "OPENCODE_CONFIG_CONTENT"],
+        "OpenCode 2 reads no OPENCODE_PERMISSION"
+    );
+    let config: Value = serde_json::from_str(spec.environment[1].value.expose()).unwrap();
+    assert_eq!(
+        config,
+        json!({
+            "instructions": [fixture.dir.path().join("review").join("SKILL.md").display().to_string()],
+            "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"},
+        })
+    );
+}
+
+#[test]
+fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched() {
+    let skills = [SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: PathBuf::from("review").join("SKILL.md"),
+    }];
+    let skill_path = skills[0].content_path.display().to_string();
+    let config = |environment: Vec<EnvVar>| -> Value {
+        let var = environment
+            .iter()
+            .find(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE))
+            .unwrap();
+        serde_json::from_str(var.value.expose()).unwrap()
+    };
+
+    // Cortex's own config is extended: the rules win over its permissions,
+    // the rest stays.
+    let inherited = r#"{"model":"a/b","instructions":["mine.md"],"permission":{"edit":"allow","skill":"allow"}}"#;
+    assert_eq!(
+        config(with_permission_config(Vec::new(), &skills, Some(inherited)).unwrap()),
+        json!({
+            "model": "a/b",
+            "instructions": ["mine.md", skill_path],
+            "permission": {"edit": "ask", "skill": "allow", "bash": "ask", "webfetch": "ask"},
+        })
+    );
+    assert_eq!(
+        config(with_permission_config(Vec::new(), &[], Some(r#"{"permission":"allow"}"#)).unwrap()),
+        json!({"permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"}})
+    );
+
+    // A config the request brings is extended with the rules only, under its own name.
+    let own = vec![EnvVar {
+        name: "opencode_config_content".to_owned(),
+        value: Secret::new(r#"{"theme":"x"}"#),
+    }];
+    let environment = with_permission_config(own, &skills, Some(inherited)).unwrap();
+    assert_eq!(environment.len(), 1);
+    assert_eq!(environment[0].name, "opencode_config_content");
+    assert_eq!(
+        config(environment),
+        json!({"theme": "x", "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"}})
+    );
+
+    // A config that cannot carry the rules: nothing to launch.
+    assert!(with_permission_config(Vec::new(), &skills, Some("[1]")).is_none());
+    assert!(with_permission_config(Vec::new(), &[], Some("not json")).is_none());
+}
+
+#[test]
+fn opencode_2_with_a_config_that_cannot_carry_the_rules_is_not_launched() {
+    let fixture = v2_fixture();
+    let mut request = fixture.request(&[]);
+    request.environment = vec![EnvVar {
+        name: CONFIG_VARIABLE.to_owned(),
+        value: Secret::new("[]"),
+    }];
+
+    let error = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(error.message().contains("permission rules"));
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn a_handshake_from_the_other_opencode_is_refused_since_its_rules_were_not_read() {
+    // Launched as OpenCode 1 (rules in OPENCODE_PERMISSION), answered by an OpenCode 2.
+    let fixture = Fixture::new();
+    let live = fixture.live(&[]);
+    live.reply(result(
+        1,
+        json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "2.0.31"}}),
+    ));
+    let error = live
+        .session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert!(
+        error
+            .message()
+            .contains("OpenCode 2.0.31 was launched as OpenCode 1"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(live.stdin().len(), 1, "no session is opened");
+
+    // Launched as OpenCode 2, an OpenCode 2 is ready.
+    let fixture = v2_fixture();
+    let live = fixture.live(&[]);
+    live.reply(result(
+        1,
+        json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "2.0.31"}}),
+    ));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+    live.session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap();
+    assert_eq!(
+        fixture.runtime.identity().cli_version.as_deref(),
+        Some("2.0.31")
+    );
+}
+
+#[test]
+fn setup_of_opencode_2_lists_its_integrations_on_a_private_server() {
+    let fixture = v2_fixture();
+    let setup = fixture.runtime.setup().unwrap();
+    assert_eq!(
+        setup.install,
+        InstallMethod::NpmGlobal {
+            package: "opencode-ai"
+        },
+        "Cortex installs OpenCode 1 only"
+    );
+    assert_eq!(
+        setup.sign_in.args,
+        ["auth", "list", "--standalone", "--format", "json"]
+    );
+    assert_eq!(setup.sign_in_command, "opencode auth login");
+
+    let answer = |exit_code: Option<i32>, stdout: &str| {
+        (setup.sign_in.read)(&CommandOutcome {
+            exit_code,
+            stdout: stdout.to_owned(),
+            ..CommandOutcome::default()
+        })
+    };
+    let mcp_only = r#"[{"id":"mcp_0123456789abcdef","name":"docs","connections":[{"type":"credential","id":"cred_1","label":"docs","method":"oauth"}]}]"#;
+    let tool = r#"[{"id":"exa","name":"Exa","connections":[{"type":"credential","id":"cred_2"}]}]"#;
+    assert_eq!(answer(Some(0), "[]\n"), SignIn::SignedOut);
+    assert_eq!(answer(Some(0), mcp_only), SignIn::SignedOut);
+    assert_eq!(
+        answer(Some(0), tool),
+        SignIn::Unknown,
+        "a provider and a tool look alike"
+    );
+    assert_eq!(answer(Some(0), "docs  docs  stored"), SignIn::Unknown);
+    assert_eq!(answer(Some(1), "[]"), SignIn::Unknown);
 }
 
 #[test]
@@ -1064,7 +1315,10 @@ fn the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends() {
     assert_eq!(
         fixture.sink.turns(),
         [
-            failed(TurnFailureKind::Interrupted, "The turn was interrupted"),
+            failed(
+                TurnFailureKind::Interrupted,
+                "OpenCode cancelled the turn itself"
+            ),
             failed(
                 TurnFailureKind::RuntimeError,
                 "OpenCode stopped the turn: max_tokens"
@@ -1666,6 +1920,51 @@ fn a_permission_request_is_rejected_at_once_and_the_user_is_told() {
         fixture.sink.turns().as_slice(),
         [TurnOutcome::Completed { .. }]
     ));
+}
+
+#[test]
+fn opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it() {
+    // What OpenCode 2.0.31 did: an edit asked over ACP, the rejection, then
+    // `cancelled` with no interrupt from Cortex.
+    let fixture = v2_fixture();
+    let live = fixture.live(&[]);
+    live.reply(result(
+        1,
+        json!({"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "2.0.31"}}),
+    ));
+    live.reply(result(2, json!({"sessionId": SESSION})));
+    live.session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap();
+    live.session.send("make a file", &cid()).unwrap();
+
+    live.text("I'll create the file as requested.\n");
+    live.reply(permission_request(json!(0), all_options()));
+    live.reply(result(
+        live.prompt_id(),
+        json!({"stopReason": "cancelled", "usage": {}}),
+    ));
+
+    assert_eq!(
+        live.stdin().last().unwrap(),
+        &json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+    );
+    assert_eq!(
+        fixture.sink.stdout(),
+        [
+            "I'll create the file as requested.",
+            "Denied edit: C:\\project\\hello.txt"
+        ]
+    );
+    assert_eq!(
+        fixture.sink.turns(),
+        [TurnOutcome::Failed {
+            cause: TurnFailure {
+                kind: TurnFailureKind::Interrupted,
+                message: "OpenCode cancelled the turn itself".to_owned(),
+            },
+        }]
+    );
 }
 
 #[test]
