@@ -462,7 +462,8 @@ mod os {
 
     #[cfg(test)]
     mod tests {
-        use std::process::{Child, Command, Stdio};
+        use std::io::Read;
+        use std::process::{Child, ChildStdout, Command, Stdio};
 
         use super::*;
 
@@ -496,6 +497,24 @@ mod os {
                     .spawn()
                     .expect("cmd starts"),
             )
+        }
+
+        /// Like `cmd_with_a_child`, once the `ping` has printed: the PID of the
+        /// `ping`, and its output, to keep open while it must run. A child
+        /// still starting dies with a parent ended under it (exit code
+        /// `STATUS_PROCESS_IS_TERMINATING`), which a busy machine makes likely.
+        fn cmd_with_a_started_child() -> (Guard, u32, ChildStdout) {
+            let mut root = Guard(
+                Command::new("cmd.exe")
+                    .args(["/d", "/c", "ping -n 120 127.0.0.1"])
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("cmd starts"),
+            );
+            let mut output = root.0.stdout.take().expect("the output is piped");
+            output.read_exact(&mut [0]).expect("ping prints");
+            let child = wait_for_a_child_of(root.0.id());
+            (root, child, output)
         }
 
         fn member(pid: u32) -> Member {
@@ -612,8 +631,7 @@ mod os {
 
         #[test]
         fn a_descendant_the_os_lets_cortex_read_but_not_end_is_reported_not_skipped() {
-            let root = cmd_with_a_child();
-            let child = wait_for_a_child_of(root.0.id());
+            let (root, child, _output) = cmd_with_a_started_child();
             // The OS gives a read-only handle for every descendant, as it does
             // for a process of a higher integrity level.
             let mut read_only = |pid| {
