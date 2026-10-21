@@ -1853,3 +1853,138 @@ mod verification {
         );
     }
 }
+
+const PLAN: &str = r#"{
+  "title": "Login",
+  "tasks": [
+    {"key": "page", "title": "Add the page", "description": "A login form.", "priority": "high"},
+    {"key": "tests", "title": "Test the page", "type": "test", "depends_on": ["page"]}
+  ]
+}"#;
+
+/// What `create_objective` gets when a client passes the draft unchanged.
+fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
+    CreateObjectiveRequest {
+        project_id: draft.project_id,
+        title: draft.title,
+        tasks: draft
+            .tasks
+            .into_iter()
+            .map(|task| CreateTaskRequest {
+                key: task.key,
+                title: task.title,
+                description: task.description,
+                task_type: Some(task.task_type.as_str().to_owned()),
+                priority: Some(task.priority.as_str().to_owned()),
+                depends_on: task.depends_on,
+                assigned_agent_id: task.assigned_agent_id,
+                requirements: task.requirements,
+                max_retries: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_planned_draft_stores_nothing_until_create_objective_gets_it() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    fixture.planner.answer(Ok(PLAN));
+
+    let draft = fixture
+        .api
+        .plan_objective(&project_id, "  Add a login page.\n")
+        .unwrap();
+
+    assert_eq!(fixture.planner.goals(), ["Add a login page."]);
+    assert_eq!(draft.project_id, project_id);
+    assert_eq!(draft.title, "Login");
+    assert_eq!(draft.tasks.len(), 2);
+    assert_eq!(draft.tasks[1].depends_on, ["page"]);
+    assert!(fixture.objectives.list(&cid()).unwrap().is_empty());
+
+    let created = fixture.api.create_objective(request_of(draft)).unwrap();
+
+    assert_eq!(created.objective.title(), "Login");
+    let statuses: Vec<_> = created
+        .tasks
+        .iter()
+        .map(|view| view.task.status())
+        .collect();
+    assert_eq!(statuses, [TaskState::Ready, TaskState::Created]);
+    assert_eq!(created.tasks[1].task.dependencies(), [task_id(&created, 0)]);
+    assert_eq!(fixture.objectives.list(&cid()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    let cycle = r#"{"title": "T", "tasks": [
+        {"key": "a", "title": "A", "depends_on": ["b"]},
+        {"key": "b", "title": "B", "depends_on": ["a"]}]}"#;
+    let extra = format!("Here is the plan:\n{PLAN}");
+    let cases = [
+        (Err("planner.timed_out"), "planner.timed_out"),
+        (Ok(extra.as_str()), "planner.invalid_plan"),
+        (Ok(cycle), "task.dependency_cycle"),
+    ];
+
+    for (outcome, code) in cases {
+        fixture.planner.answer(outcome);
+        let error = fixture
+            .api
+            .plan_objective(&project_id, "Add a login page.")
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+    let asked = fixture.planner.goals().len();
+    let blank = fixture.api.plan_objective(&project_id, " \n ").unwrap_err();
+    assert_eq!(blank.code(), "validation.invalid_objective");
+    let unknown = fixture
+        .api
+        .plan_objective(&ProjectId::from_string("nope"), "Add a login page.")
+        .unwrap_err();
+    assert_eq!(unknown.code(), "project.not_found");
+
+    assert_eq!(fixture.planner.goals().len(), asked, "never asked");
+    assert!(fixture.objectives.list(&cid()).unwrap().is_empty());
+}
+
+#[test]
+fn only_the_user_may_plan_and_the_shutdown_stops_the_planner() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    fixture.planner.answer(Ok(PLAN));
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let callers = [
+        CallContext::new(
+            crate::Origin::Mcp,
+            crate::Caller::Agent {
+                agent_id: agent.agent_id().clone(),
+                session_id: cortex_domain::ids::SessionId::from_string("session"),
+            },
+        ),
+        CallContext::hook(cortex_domain::hook::HookOrigin::new(vec!["h".to_owned()])),
+    ];
+    for caller in callers {
+        let denied = fixture
+            .api
+            .plan_objective_as(&caller, &project_id, "Add a login page.")
+            .unwrap_err();
+        assert_eq!(denied.code(), "permission.denied");
+    }
+    assert!(fixture.planner.goals().is_empty());
+
+    let shutdown = cid();
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Draining, &shutdown)
+        .unwrap();
+    assert!(!fixture.planner.stopped());
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Stopped, &shutdown)
+        .unwrap();
+    assert!(fixture.planner.stopped());
+}

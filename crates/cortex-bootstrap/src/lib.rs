@@ -11,12 +11,12 @@ use std::time::Duration;
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
-use cortex_domain::ids::{CorrelationId, ProjectId};
+use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    VerificationCommandPort,
+    RuntimeRegistryPort, VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
@@ -33,6 +33,7 @@ use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
+use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
@@ -320,7 +321,15 @@ pub fn start_with(
         }
         supported
     });
-    let runtimes = StaticRuntimeRegistry::new(adapters);
+    let runtimes: Arc<dyn RuntimeRegistryPort> = Arc::new(StaticRuntimeRegistry::new(adapters));
+    // Claude Code is the reference runtime (Plan D-01).
+    let planner = RuntimePlanner::new(
+        Arc::clone(&runtimes),
+        RuntimeId::try_from(cortex_runtime_claude_code::RUNTIME_ID.to_owned())
+            .expect("the runtime id is a valid slug"),
+        ids.clone(),
+        PLAN_TIMEOUT,
+    );
     // Read once at boot; a bad file never stops the Core (I-L5).
     let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
@@ -341,7 +350,7 @@ pub fn start_with(
         projects: Arc::new(FileProjectRepository::new(storage)),
         agents,
         sessions,
-        runtimes: Arc::new(runtimes),
+        runtimes,
         processes,
         events,
         secrets,
@@ -357,6 +366,7 @@ pub fn start_with(
             .map(|(id, entry)| (ProjectId::from_string(id.clone()), entry.spec()))
             .collect(),
         verification_commands: Arc::clone(&verification_commands),
+        planner: Arc::new(planner),
     });
     warn_about_verifications(
         &api,

@@ -17,8 +17,9 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
-    ObjectiveRepository, ProcessPort, ProjectRepository, RuntimeRegistryPort, SecretPort,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
+    ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository, RuntimeRegistryPort,
+    SecretPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    VerificationCommandPort,
 };
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
@@ -87,7 +88,8 @@ pub use cortex_domain::skill::{
 };
 pub use cortex_domain::task::{
     Attempt, AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
-    ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult, TaskState, TaskType,
+    ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
+    TaskState, TaskType,
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
@@ -173,6 +175,8 @@ pub struct ApiDependencies {
     pub verification: HashMap<ProjectId, VerificationSpec>,
     /// Resolves and prepares those commands.
     pub verification_commands: Arc<dyn VerificationCommandPort>,
+    /// Turns a goal into a draft of Tasks (F14, ADR 0021).
+    pub planner: Arc<dyn PlannerPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -232,6 +236,7 @@ pub struct CortexApi {
     /// The verifications of attempts (ADR 0020), shared with the facts.
     verifications: Arc<Verifications>,
     verification_commands: Arc<dyn VerificationCommandPort>,
+    planner: Arc<dyn PlannerPort>,
 }
 
 impl CortexApi {
@@ -349,6 +354,7 @@ impl CortexApi {
             idle_monitor,
             verifications,
             verification_commands: deps.verification_commands,
+            planner: deps.planner,
         }
     }
 
@@ -379,6 +385,8 @@ impl CortexApi {
             // The stops of the drain cancelled them; what is left dies with
             // the Job when Cortex exits (ADR 0020).
             self.verifications.wait_empty(SETUP_SHUTDOWN_GRACE);
+            // A planning in flight would hold the wait below for minutes.
+            self.planner.stop();
             self.dispatcher.stop();
             self.hooks.stop();
             self.idle_monitor.stop();

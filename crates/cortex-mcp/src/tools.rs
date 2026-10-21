@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, Attempt, CallContext,
     CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
-    FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project,
-    ProjectId, RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
-    TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveDraft,
+    ObjectiveView, Project, ProjectId, RuntimeView, SkillId, SkillScope, SkillSource, SkillState,
+    SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -159,6 +159,23 @@ pub(crate) fn catalog() -> Value {
                     },
                 }),
                 &["project_id", "title", "tasks"],
+            ),
+            Hints::Write,
+        ),
+        tool(
+            "plan_objective",
+            "Ask Cortex's planner to split a goal into 1 to 10 tasks: one turn of Claude Code in \
+             the project, which may read it but not change it, and cannot call these tools. \
+             Nothing is created. Returns `draft`: the arguments of create_objective, already \
+             checked by its rules (keys, dependencies inside the draft, no cycles). Review it, \
+             change it if needed, and pass it to create_objective to create the objective. A \
+             planning takes up to 5 minutes.",
+            schema(
+                json!({
+                    "project_id": id_schema("Project the objective is for (see list_projects)."),
+                    "goal": { "type": "string", "description": "What the objective must achieve, in plain words." },
+                }),
+                &["project_id", "goal"],
             ),
             Hints::Write,
         ),
@@ -395,6 +412,13 @@ struct CreateObjectiveArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PlanArguments {
+    project_id: Id,
+    goal: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewTask {
     key: String,
     title: String,
@@ -570,6 +594,16 @@ pub(crate) fn call(
                 Ok(json!({ "objective": objective(&created) }))
             })
         }
+        "plan_objective" => parse::<PlanArguments>(name, arguments).and_then(|input| {
+            let draft = api
+                .plan_objective_as(
+                    context,
+                    &ProjectId::from_string(input.project_id.0),
+                    &input.goal,
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "draft": objective_draft(&draft) }))
+        }),
         "list_tasks" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let objectives = api.list_objectives_as(context).map_err(Failure::core)?;
             Ok(json!({ "objectives": objectives.iter().map(objective).collect::<Vec<_>>() }))
@@ -823,6 +857,24 @@ fn runtime(view: &RuntimeView) -> Value {
 }
 
 /// An Objective with its Tasks, as the UI shows it.
+/// A planner's draft as the arguments of `create_objective`, so that a client
+/// can pass it back unchanged.
+fn objective_draft(draft: &ObjectiveDraft) -> Value {
+    json!({
+        "project_id": draft.project_id.as_str(),
+        "title": draft.title,
+        "tasks": draft.tasks.iter().map(|task| json!({
+            "key": task.key,
+            "title": task.title,
+            "description": task.description,
+            "type": task.task_type.as_str(),
+            "priority": task.priority.as_str(),
+            "depends_on": task.depends_on,
+            "requirements": task.requirements,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 fn objective(view: &ObjectiveView) -> Value {
     json!({
         "objective_id": view.objective.objective_id().as_str(),
@@ -992,6 +1044,7 @@ mod tests {
                 "stop_agent",
                 "poll_agent_events",
                 "create_objective",
+                "plan_objective",
                 "list_tasks",
                 "get_task_status",
                 "cancel_task",
@@ -1117,7 +1170,12 @@ mod tests {
                 "{read}"
             );
         }
-        for write in ["create_agent", "send_message", "create_objective"] {
+        for write in [
+            "create_agent",
+            "send_message",
+            "create_objective",
+            "plan_objective",
+        ] {
             assert_eq!(
                 hints(write),
                 json!({"readOnlyHint": false, "destructiveHint": false}),
@@ -1257,6 +1315,30 @@ mod tests {
         assert_eq!(tasks[1].depends_on, ["a"]);
         assert_eq!(tasks[1].assigned_agent_id.as_ref().unwrap().as_str(), "ag");
         assert_eq!(tasks[1].max_retries, Some(3));
+    }
+
+    #[test]
+    fn plan_objective_takes_a_project_and_a_goal_only() {
+        let input: PlanArguments = parse(
+            "plan_objective",
+            json!({"project_id": "p", "goal": "Add a login page."}),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            (input.project_id.0.as_str(), input.goal.as_str()),
+            ("p", "Add a login page.")
+        );
+        let message = failure_message(parse::<PlanArguments>(
+            "plan_objective",
+            json!({"project_id": "p", "goal": "g", "tasks": []}),
+        ));
+        assert!(message.contains("unknown field `tasks`"), "{message}");
+        let message = failure_message(parse::<PlanArguments>(
+            "plan_objective",
+            json!({"project_id": "p"}),
+        ));
+        assert!(message.contains("missing field `goal`"), "{message}");
     }
 
     #[test]

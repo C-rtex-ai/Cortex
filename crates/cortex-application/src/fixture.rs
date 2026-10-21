@@ -17,8 +17,8 @@ use cortex_domain::ids::{CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    LogPort, LogRecord, PreparedCommand, ProcessHandle, ProcessObserver, ProcessPort, SecretPort,
-    VerificationCommandPort,
+    LogPort, LogRecord, PlannerPort, PreparedCommand, ProcessHandle, ProcessObserver, ProcessPort,
+    SecretPort, VerificationCommandPort,
 };
 use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
@@ -216,6 +216,67 @@ impl ProcessHandle for FaultyHandle {
     }
 }
 
+/// The fixture's planner: it answers what the test set, or fails with the
+/// code the test set (`planner.unavailable` until then), and records what
+/// it was asked.
+#[derive(Default)]
+pub(crate) struct FakePlanner {
+    outcome: Mutex<Option<Result<String, &'static str>>>,
+    goals: Mutex<Vec<String>>,
+    stopped: AtomicBool,
+}
+
+impl FakePlanner {
+    pub(crate) fn answer(&self, outcome: Result<&str, &'static str>) {
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(outcome.map(str::to_owned));
+    }
+
+    /// The goals `propose` got, oldest first.
+    pub(crate) fn goals(&self) -> Vec<String> {
+        self.goals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+impl PlannerPort for FakePlanner {
+    fn propose(
+        &self,
+        goal: &str,
+        _project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.goals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(goal.to_owned());
+        let outcome = self
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err("planner.unavailable"));
+        outcome.map_err(|code| {
+            CortexError::new(
+                code,
+                ErrorCategory::Integration,
+                "The fake planner failed",
+                correlation_id,
+            )
+        })
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The fixture's verification commands: the fake ones, which wait inside
 /// `prepare` while the gate is closed. A Verifier held there has marked its
 /// verification `RUNNING` and not yet checked for a cancellation.
@@ -282,6 +343,7 @@ pub(crate) struct Fixture {
     /// Faults for the Core's view of `processes`, and the `stop`s it saw.
     pub(crate) process_faults: Arc<ProcessFaults>,
     pub(crate) verification_gate: Arc<VerificationGate>,
+    pub(crate) planner: Arc<FakePlanner>,
     pub(crate) slots: Arc<ProcessSlots>,
     pub(crate) clock: Arc<FakeClock>,
     pub(crate) oauth: Arc<InMemoryOAuthStore>,
@@ -471,6 +533,7 @@ impl Fixture {
         let processes = Arc::new(FakeProcessPort::new());
         let process_faults = Arc::new(ProcessFaults::default());
         let verification_gate = Arc::new(VerificationGate::default());
+        let planner = Arc::new(FakePlanner::default());
         let objectives = Arc::new(InMemoryObjectiveRepository::new());
         let skill_source = Arc::new(FakeSkillSource::default());
         let commands = Arc::new(FakeCommands::default());
@@ -514,6 +577,7 @@ impl Fixture {
             behaviors: policies.behaviors,
             verification: std::collections::HashMap::new(),
             verification_commands: verification_gate.clone(),
+            planner: planner.clone(),
         });
         Self {
             api,
@@ -525,6 +589,7 @@ impl Fixture {
             processes,
             process_faults,
             verification_gate,
+            planner,
             slots,
             clock,
             oauth,

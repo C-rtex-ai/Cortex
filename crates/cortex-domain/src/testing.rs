@@ -639,6 +639,9 @@ pub enum FakeTurns {
     Complete,
     /// Each turn fails with this message right after its echo.
     Fail(String),
+    /// Each turn completes right after its echo, with this text as its
+    /// result, like a planner's answer.
+    Answer(String),
     /// Each turn keeps running until [`FakeRuntimeSession::complete_turn`],
     /// `interrupt`, a crash or `stop` ends it.
     Hold,
@@ -1263,6 +1266,7 @@ impl RuntimeSession for FakeRuntimeSession {
             let turns = lock(&self.turns).clone();
             match &turns {
                 FakeTurns::Complete => self.complete_turn(&echo),
+                FakeTurns::Answer(result) => self.complete_turn(result),
                 FakeTurns::Fail(message) => {
                     if lock(&self.state).turn.take().is_some() {
                         self.end_turn(TurnOutcome::Failed {

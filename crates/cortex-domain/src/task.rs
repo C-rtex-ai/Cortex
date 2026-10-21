@@ -1,6 +1,7 @@
 //! Tasks and Objectives (TODO S8; Plan §15, §16, §55.2). An Objective is the
-//! user's goal and the small set of Tasks it was turned into, without a
-//! Planner: the user gives the Tasks and their dependencies. A Task is *what*
+//! user's goal and the small set of Tasks it was turned into: the user gives
+//! the Tasks and their dependencies, or creates a planner's draft of them,
+//! checked by the same rules (F14, ADR 0021). A Task is *what*
 //! must be done; each try is an attempt that carries the fields of an
 //! Execution (Plan §15.2) until S19 makes Execution an entity of its own. A
 //! Task never holds the state of an Agent, a Session or a Process.
@@ -767,6 +768,127 @@ pub struct ObjectiveDraft {
     pub origin: Option<HookOrigin>,
 }
 
+/// The answer a planner must give (ADR 0021): the fields of
+/// `create_objective` a planner may choose, and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlannedObjective {
+    title: String,
+    tasks: Vec<PlannedTask>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlannedTask {
+    key: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "type")]
+    task_type: Option<String>,
+    priority: Option<String>,
+    #[serde(default)]
+    depends_on: Vec<String>,
+    #[serde(default)]
+    requirements: Vec<String>,
+}
+
+impl ObjectiveDraft {
+    /// Reads a planner's raw answer (F14, ADR 0021) as a draft of
+    /// `project_id`, checked by every rule of [`Objective::plan`]. The answer
+    /// must be one JSON object and nothing else, whitespace aside: text
+    /// around it, a field it does not know or a wrong type is
+    /// `planner.invalid_plan`. The draft names no Agent and no hook, and has
+    /// the default retry policy; `create_objective` applies the behaviors when
+    /// the draft is created.
+    pub fn from_plan(
+        raw: &str,
+        project_id: ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        let planned: PlannedObjective = serde_json::from_str(raw).map_err(|error| {
+            CortexError::new(
+                "planner.invalid_plan",
+                ErrorCategory::Integration,
+                format!("The planner's answer is not a plan: {error}"),
+                correlation_id,
+            )
+            .with_remediation("Plan again, or list the tasks yourself in create_objective.")
+        })?;
+        let mut tasks = Vec::with_capacity(planned.tasks.len());
+        for task in planned.tasks {
+            tasks.push(TaskDraft {
+                task_type: task
+                    .task_type
+                    .as_deref()
+                    .map(|raw| TaskType::parse(raw, correlation_id))
+                    .transpose()?
+                    .unwrap_or_default(),
+                priority: task
+                    .priority
+                    .as_deref()
+                    .map(|raw| TaskPriority::parse(raw, correlation_id))
+                    .transpose()?
+                    .unwrap_or_default(),
+                key: task.key,
+                title: task.title,
+                description: task.description,
+                depends_on: task.depends_on,
+                assigned_agent_id: None,
+                requirements: task.requirements,
+                retry_policy: RetryPolicy::default(),
+            });
+        }
+        let draft = Self {
+            project_id,
+            title: planned.title,
+            tasks,
+            origin: None,
+        };
+        draft.validate(correlation_id)?;
+        Ok(draft)
+    }
+
+    /// Checks the draft by every rule of [`Objective::plan`] without keeping
+    /// anything it builds.
+    pub fn validate(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        // The ids of a discarded Objective: nothing is generated for real.
+        struct Discarded;
+        impl IdPort for Discarded {
+            fn new_id(&self) -> String {
+                "discarded".to_owned()
+            }
+        }
+        Objective::plan(
+            self.clone(),
+            &Discarded,
+            Timestamp::from_unix_millis(0),
+            correlation_id,
+        )
+        .map(drop)
+    }
+}
+
+/// The goal a planner is asked to split (ADR 0021), trimmed: 1 to
+/// [`MAX_DESCRIPTION_CHARS`] characters, at least one visible, no control
+/// characters other than line breaks and tabs.
+pub fn parse_goal<'a>(
+    raw: &'a str,
+    correlation_id: &CorrelationId,
+) -> Result<&'a str, CortexError> {
+    let goal = raw.trim();
+    if goal.is_empty() || goal.chars().count() > MAX_DESCRIPTION_CHARS || has_control(goal, true) {
+        return Err(invalid_objective(
+            format!(
+                "the goal must have 1 to {MAX_DESCRIPTION_CHARS} characters, at least one \
+                 visible, and no control characters other than line breaks and tabs"
+            ),
+            correlation_id,
+        ));
+    }
+    Ok(goal)
+}
+
 /// Derived state of an Objective; it is not a state machine of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -1484,6 +1606,128 @@ mod tests {
             assert_eq!(error.code(), "validation.invalid_objective");
             assert_eq!(error.category(), ErrorCategory::User);
         }
+    }
+
+    fn from_plan(raw: &str) -> Result<ObjectiveDraft, CortexError> {
+        ObjectiveDraft::from_plan(raw, ProjectId::from_string("project-1"), &cid())
+    }
+
+    fn planned(tasks: serde_json::Value) -> String {
+        serde_json::json!({ "title": "Ship the feature", "tasks": tasks }).to_string()
+    }
+
+    #[test]
+    fn a_planner_answer_becomes_a_draft_the_creation_rules_accept() {
+        let raw = planned(serde_json::json!([
+            {
+                "key": "api",
+                "title": "Write the API",
+                "description": "Add the endpoint.\nKeep the old one.",
+                "type": "implementation",
+                "priority": "high",
+                "requirements": ["interrupt"],
+            },
+            { "key": "tests", "title": "Test the API", "type": "test", "depends_on": ["api"] },
+        ]));
+
+        let draft = from_plan(&format!("\n  {raw}\n")).unwrap();
+
+        let mut api = task_draft("api", &[]);
+        api.title = "Write the API".to_owned();
+        api.description = "Add the endpoint.\nKeep the old one.".to_owned();
+        api.priority = TaskPriority::High;
+        api.requirements = vec!["interrupt".to_owned()];
+        let mut tests = task_draft("tests", &["api"]);
+        tests.title = "Test the API".to_owned();
+        tests.description = String::new();
+        tests.task_type = TaskType::Test;
+        assert_eq!(draft, self::draft(vec![api, tests]));
+        assert!(
+            Objective::plan(
+                draft,
+                &SequentialIds::new("id"),
+                Timestamp::from_unix_millis(1),
+                &cid()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_planner_answer_that_is_not_exactly_one_known_object_is_refused() {
+        let valid = planned(serde_json::json!([{ "key": "a", "title": "A" }]));
+        assert!(from_plan(&valid).is_ok());
+        let answers = [
+            String::new(),
+            "not json".to_owned(),
+            "[]".to_owned(),
+            format!("Here is the plan: {valid}"),
+            format!("```json\n{valid}\n```"),
+            format!("{valid}\nDone."),
+            format!("{valid}{valid}"),
+            serde_json::json!({ "title": "T", "tasks": [], "notes": "x" }).to_string(),
+            planned(serde_json::json!([{ "key": "a", "title": "A", "assigned_agent_id": "x" }])),
+            planned(serde_json::json!([{ "key": "a", "title": 3 }])),
+            planned(serde_json::json!([{ "key": "a" }])),
+        ];
+        for raw in answers {
+            let error = from_plan(&raw).unwrap_err();
+            assert_eq!(error.code(), "planner.invalid_plan", "{raw}");
+            assert_eq!(error.category(), ErrorCategory::Integration);
+        }
+    }
+
+    #[test]
+    fn a_planner_draft_obeys_every_rule_of_creation() {
+        let task = |key: &str, depends_on: &[&str]| serde_json::json!({ "key": key, "title": format!("Task {key}"), "depends_on": depends_on });
+        let refused = |tasks: Vec<serde_json::Value>| {
+            from_plan(&planned(serde_json::Value::Array(tasks)))
+                .unwrap_err()
+                .code()
+                .to_owned()
+        };
+
+        assert_eq!(
+            refused(vec![task("a", &["b"]), task("b", &["a"])]),
+            "task.dependency_cycle"
+        );
+        assert_eq!(refused(vec![task("a", &["z"])]), "task.unknown_dependency");
+        let eleven = (0..=MAX_TASKS_PER_OBJECTIVE)
+            .map(|n| task(&n.to_string(), &[]))
+            .collect();
+        assert_eq!(refused(eleven), "validation.invalid_objective");
+        assert_eq!(refused(Vec::new()), "validation.invalid_objective");
+        assert_eq!(
+            refused(vec![task("a", &[]), task("a", &[])]),
+            "validation.invalid_objective"
+        );
+        let mut requirement = task("a", &[]);
+        requirement["requirements"] = serde_json::json!(["telepathy"]);
+        assert_eq!(refused(vec![requirement]), "validation.invalid_objective");
+        let mut kind = task("a", &[]);
+        kind["type"] = serde_json::json!("dance");
+        assert_eq!(refused(vec![kind]), "validation.invalid_objective");
+        let blank = serde_json::json!({ "title": " ", "tasks": [task("a", &[])] }).to_string();
+        assert_eq!(
+            from_plan(&blank).unwrap_err().code(),
+            "validation.invalid_objective"
+        );
+    }
+
+    #[test]
+    fn a_goal_is_trimmed_and_must_say_something() {
+        assert_eq!(
+            parse_goal("  Add a login page.\n", &cid()).unwrap(),
+            "Add a login page."
+        );
+        for goal in ["", "   \n", "ring \u{7}"] {
+            assert_eq!(
+                parse_goal(goal, &cid()).unwrap_err().code(),
+                "validation.invalid_objective"
+            );
+        }
+        let long = "x".repeat(MAX_DESCRIPTION_CHARS + 1);
+        assert!(parse_goal(&long, &cid()).is_err());
     }
 
     #[test]

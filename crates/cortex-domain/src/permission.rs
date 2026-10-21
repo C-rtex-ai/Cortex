@@ -27,10 +27,11 @@ pub enum Action {
     ListSkills,
     ApproveTask,
     RetryTask,
+    PlanObjective,
 }
 
 impl Action {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -49,6 +50,7 @@ impl Action {
         Self::ListSkills,
         Self::ApproveTask,
         Self::RetryTask,
+        Self::PlanObjective,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -71,6 +73,7 @@ impl Action {
             Self::ListSkills => "list_skills",
             Self::ApproveTask => "approve_task",
             Self::RetryTask => "retry_task",
+            Self::PlanObjective => "plan_objective",
         }
     }
 
@@ -98,6 +101,9 @@ impl Action {
             // the Task or starts a runtime turn again. Agents and hooks never
             // take it (I17).
             Self::ApproveTask | Self::RetryTask => ActionClass::Control,
+            // The planner (F14, ADR 0021) starts a runtime session; it stores
+            // nothing, but each call spends a turn of the reference runtime.
+            Self::PlanObjective => ActionClass::Control,
         }
     }
 }
@@ -219,6 +225,11 @@ mod tests {
             (Action::ListSkills, "list_skills", ActionClass::Read),
             (Action::ApproveTask, "approve_task", ActionClass::Control),
             (Action::RetryTask, "retry_task", ActionClass::Control),
+            (
+                Action::PlanObjective,
+                "plan_objective",
+                ActionClass::Control,
+            ),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -292,6 +303,7 @@ mod tests {
             Action::ApproveTask,
             Action::RetryTask,
             Action::CancelObjective,
+            Action::PlanObjective,
         ] {
             assert_eq!(
                 BasicPermissions.check(CallerKind::Hook, denied),

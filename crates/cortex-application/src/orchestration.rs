@@ -37,6 +37,7 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
     ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
+    parse_goal,
 };
 use cortex_domain::time::Timestamp;
 use cortex_domain::verification::{Approver, parse_note};
@@ -195,6 +196,52 @@ impl CortexApi {
                 ),
             );
             self.view(objective, correlation_id)
+        })
+    }
+
+    /// Asks the planner to split `goal` into the Tasks of an Objective of the
+    /// project (F14, ADR 0021) and returns its draft, checked by every rule
+    /// of `create_objective`. Nothing is stored: the Objective exists only
+    /// once `create_objective` gets the draft. No lock of the Core is held
+    /// while the planner runs, which may take minutes.
+    pub fn plan_objective(
+        &self,
+        project_id: &ProjectId,
+        goal: &str,
+    ) -> Result<ObjectiveDraft, CortexError> {
+        self.plan_objective_as(&CallContext::DESKTOP, project_id, goal)
+    }
+
+    /// `plan_objective` for `context`, a control action: it starts a runtime
+    /// session.
+    pub fn plan_objective_as(
+        &self,
+        context: &CallContext,
+        project_id: &ProjectId,
+        goal: &str,
+    ) -> Result<ObjectiveDraft, CortexError> {
+        self.run_use_case_as(context, Action::PlanObjective, |correlation_id| {
+            let goal = parse_goal(goal, correlation_id)?;
+            let project = self
+                .projects
+                .get(project_id, correlation_id)?
+                .ok_or_else(|| project_not_found(project_id, correlation_id))?;
+            let answer = self.planner.propose(goal, &project, correlation_id)?;
+            let draft = ObjectiveDraft::from_plan(&answer, project_id.clone(), correlation_id)?;
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "orchestrator.objective_planned",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str())
+                .field(
+                    "tasks",
+                    u32::try_from(draft.tasks.len()).unwrap_or(u32::MAX),
+                ),
+            );
+            Ok(draft)
         })
     }
 

@@ -9,6 +9,7 @@ mod common;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,13 +21,20 @@ use cortex_domain::testing::{FakeRuntime, FakeTurns};
 use serde_json::{Value, json};
 
 const RUNTIME: &str = "turn-runtime";
+/// What the fake reference runtime answers to a planning turn.
+const PLAN: &str = r#"{"title": "Login", "tasks": [
+    {"key": "page", "title": "Add the page", "description": "A login form."},
+    {"key": "tests", "title": "Test the page", "type": "test", "depends_on": ["page"]}]}"#;
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A Core with the MCP server on an ephemeral port and one project.
 struct Harness {
     _root: tempfile::TempDir,
+    data_dir: PathBuf,
     core: RunningCore,
     runtime: Arc<FakeRuntime>,
+    /// The reference runtime the planner runs on (ADR 0021).
+    planner: Arc<FakeRuntime>,
     port: u16,
     token: String,
     project: Project,
@@ -47,7 +55,10 @@ impl Harness {
         common::seed_verified_project(&data_dir, &project_dir);
 
         let runtime = Arc::new(FakeRuntime::with_turns(RUNTIME));
-        let runtimes: Vec<Arc<dyn AgentRuntime>> = vec![Arc::clone(&runtime) as _];
+        let planner = Arc::new(FakeRuntime::with_turns("claude-code"));
+        planner.set_turns(FakeTurns::Answer(PLAN.to_owned()));
+        let runtimes: Vec<Arc<dyn AgentRuntime>> =
+            vec![Arc::clone(&runtime) as _, Arc::clone(&planner) as _];
         let core = start_with(
             BootOptions {
                 data_dir: Some(data_dir.clone()),
@@ -68,8 +79,10 @@ impl Harness {
         let project = core.api().list_projects().unwrap().remove(0);
         Self {
             _root: root,
+            data_dir,
             core,
             runtime,
+            planner,
             port,
             token,
             project,
@@ -669,4 +682,58 @@ fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind() {
         harness.ok("list_tasks", json!({})),
         json!({"objectives": []})
     );
+}
+
+#[test]
+fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged() {
+    let harness = Harness::start();
+    let objectives = harness.data_dir.join("objectives.json");
+    let before = fs::read(&objectives).ok();
+    let goal = json!({"project_id": harness.project_id(), "goal": "Add a login page."});
+
+    let planned = harness.ok("plan_objective", goal.clone());
+
+    assert_eq!(
+        fs::read(&objectives).ok(),
+        before,
+        "objectives.json is untouched"
+    );
+    assert_eq!(harness.ok("list_tasks", json!({}))["objectives"], json!([]));
+    let sessions = harness.planner.sessions();
+    assert_eq!(sessions.len(), 1, "one planning session");
+    assert!(sessions[0].inputs()[0].ends_with("Goal:\nAdd a login page."));
+    assert_eq!(harness.planner.running(), 0, "the planning session ended");
+    let draft = planned["draft"].clone();
+    assert_eq!(draft["project_id"], harness.project_id());
+    assert_eq!(draft["tasks"][1]["depends_on"], json!(["page"]));
+
+    harness
+        .planner
+        .set_turns(FakeTurns::Answer(format!("Here is the plan:\n{PLAN}")));
+    let error = harness.fails("plan_objective", goal);
+    assert_eq!(error["code"], "planner.invalid_plan");
+    assert_eq!(error["kind"], "runtime_error");
+    assert_eq!(fs::read(&objectives).ok(), before, "still untouched");
+
+    let created = harness.ok("create_objective", draft);
+
+    let objective = &created["objective"];
+    assert_eq!(objective["title"], "Login");
+    let statuses: Vec<&Value> = objective["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| &task["status"])
+        .collect();
+    assert_eq!(statuses, [&json!("READY"), &json!("CREATED")]);
+    assert_eq!(
+        objective["tasks"][1]["dependencies"],
+        json!([objective["tasks"][0]["task_id"]])
+    );
+    assert_ne!(
+        fs::read(&objectives).ok(),
+        before,
+        "create_objective stored it"
+    );
+    assert_eq!(harness.core.api().list_objectives().unwrap().len(), 1);
 }
