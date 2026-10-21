@@ -1001,13 +1001,16 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
         }
     );
     assert_eq!(fixture.runtime.contract_version(), RUNTIME_CONTRACT_VERSION);
+    let models = fixture.runtime.models();
+    assert!(models.selectable);
     assert_eq!(
-        fixture.runtime.models(),
-        ModelSupport {
-            selectable: true,
-            hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
-        }
+        models.hint.as_deref(),
+        Some("Model name or alias passed to Claude Code, e.g. sonnet")
     );
+    let ModelOptions::Fixed(names) = models.options else {
+        panic!("Claude Code declares its model aliases");
+    };
+    assert_eq!(names, &["sonnet", "opus", "haiku"]);
 }
 
 #[test]
@@ -1408,6 +1411,278 @@ fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask() {
             RuntimeEvent::TurnEnded(failed(TurnFailureKind::Interrupted, "Turn interrupted.")),
         ]
     );
+}
+
+fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
+    RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    }
+}
+
+fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
+    RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    }
+}
+
+fn execute(command: Option<&str>) -> ToolKind {
+    ToolKind::Execute {
+        command: command.map(str::to_owned),
+    }
+}
+
+/// The activity one stdout line reports, in block order.
+fn activities(line: &str) -> Vec<RuntimeActivity> {
+    match translate(line) {
+        Translated::Content(blocks) => blocks
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Activity(activity) => Some(activity),
+                Block::Text(_) => None,
+            })
+            .collect(),
+        other => panic!("a message with content: {other:?}"),
+    }
+}
+
+/// An `assistant` message with one `tool_use` block.
+fn tool_use_line(name: &str, input: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_1","name":"{name}","input":{input},"caller":{{"type":"direct"}}}}]}}}}"#
+    )
+}
+
+#[test]
+fn a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    for line in [
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"Reading\nthe file"},{"type":"tool_use","id":"toolu_read","name":"Read","input":{"file_path":"src/lib.rs"}},{"type":"tool_use","id":"toolu_test","name":"Bash","input":{"command":"cargo test","description":"Run tests"}},{"type":"text","text":"Waiting"}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_read","type":"tool_result","content":"1\tfn main() {}"}]},"tool_use_result":{"type":"text"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"2 failed","is_error":true,"tool_use_id":"toolu_test"}]}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Waiting"}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    let output = |text: &str| RuntimeEvent::Output {
+        stream: OutputStream::Stdout,
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            output("Reading"),
+            output("the file"),
+            RuntimeEvent::Activity(tool_started("toolu_read", ToolKind::Read)),
+            RuntimeEvent::Activity(tool_started("toolu_test", execute(Some("cargo test")))),
+            output("Waiting"),
+            RuntimeEvent::Activity(tool_finished("toolu_read", true)),
+            RuntimeEvent::Activity(tool_finished("toolu_test", false)),
+            RuntimeEvent::TurnEnded(completed(Some("Waiting"))),
+        ]
+    );
+}
+
+#[test]
+fn every_tool_is_reported_as_the_kind_of_work_it_does() {
+    let kinds = [
+        ("Read", Some(ToolKind::Read)),
+        ("NotebookRead", Some(ToolKind::Read)),
+        ("LS", Some(ToolKind::Read)),
+        ("Grep", Some(ToolKind::Search)),
+        ("Glob", Some(ToolKind::Search)),
+        ("WebFetch", Some(ToolKind::Fetch)),
+        ("WebSearch", Some(ToolKind::Fetch)),
+        ("Edit", Some(ToolKind::Edit)),
+        ("MultiEdit", Some(ToolKind::Edit)),
+        ("Write", Some(ToolKind::Edit)),
+        ("NotebookEdit", Some(ToolKind::Edit)),
+        ("Bash", Some(execute(None))),
+        ("PowerShell", Some(execute(None))),
+        ("ExitPlanMode", Some(ToolKind::Plan)),
+        // Following a background command is not new work.
+        ("BashOutput", None),
+        ("KillShell", None),
+        ("KillBash", None),
+        // Everything else is some other tool, not a guess at its kind.
+        ("Task", Some(ToolKind::Other)),
+        ("Agent", Some(ToolKind::Other)),
+        ("mcp__github__create_issue", Some(ToolKind::Other)),
+        ("SomeFutureTool", Some(ToolKind::Other)),
+    ];
+    for (name, kind) in kinds {
+        let expected: Vec<_> = kind
+            .into_iter()
+            .map(|kind| tool_started("toolu_1", kind))
+            .collect();
+        assert_eq!(activities(&tool_use_line(name, "{}")), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text() {
+    for name in ["Bash", "PowerShell"] {
+        assert_eq!(
+            activities(&tool_use_line(name, r#"{"command":"cargo test -p core"}"#)),
+            [tool_started("toolu_1", execute(Some("cargo test -p core")))]
+        );
+        for input in ["{}", r#"{"command":7}"#, r#"{"command":null}"#, "null"] {
+            assert_eq!(
+                activities(&tool_use_line(name, input)),
+                [tool_started("toolu_1", execute(None))],
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn todo_write_is_the_plan_not_a_tool_call() {
+    let todos = |statuses: &str| {
+        let todos: Vec<String> = statuses
+            .split(',')
+            .filter(|status| !status.is_empty())
+            .map(|status| {
+                format!(r#"{{"content":"Step","status":"{status}","activeForm":"Stepping"}}"#)
+            })
+            .collect();
+        tool_use_line(
+            "TodoWrite",
+            &format!(r#"{{"todos":[{}]}}"#, todos.join(",")),
+        )
+    };
+    assert_eq!(
+        activities(&todos("completed,in_progress,pending")),
+        [RuntimeActivity::PlanUpdated {
+            steps: vec![
+                PlanStepStatus::Completed,
+                PlanStepStatus::InProgress,
+                PlanStepStatus::Pending
+            ]
+        }]
+    );
+    // Emptying the plan is also what the CLI wrote.
+    assert_eq!(
+        activities(&todos("")),
+        [RuntimeActivity::PlanUpdated { steps: Vec::new() }]
+    );
+    // A plan is reported whole or not at all.
+    assert!(activities(&todos("completed,someday")).is_empty());
+    for input in [
+        r#"{}"#,
+        r#"{"todos":"none"}"#,
+        r#"{"todos":[{"content":"Step"}]}"#,
+    ] {
+        assert!(
+            activities(&tool_use_line("TodoWrite", input)).is_empty(),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_block_reports_nothing_and_never_costs_the_text_around_it() {
+    // Neither a call without an id nor a result without the call it ends can
+    // be matched by the Core.
+    let no_id = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Before"},{"type":"tool_use","name":"Read","input":{}},{"type":"tool_use","id":"toolu_1","input":{}},{"type":"tool_use","id":7,"name":"Read"},{"type":"text","text":"After"}]}}"#;
+    let Translated::Content(blocks) = translate(no_id) else {
+        panic!("a message with content");
+    };
+    assert_eq!(
+        blocks,
+        [
+            Block::Text("Before".to_owned()),
+            Block::Text("After".to_owned())
+        ]
+    );
+    for line in [
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"x","is_error":true}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":4}]}}"#,
+        r#"{"type":"user","message":{"content":"plain text of the user"}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"text","text":"hello"}]}}"#,
+        r#"{"type":"user"}"#,
+        r#"{"type":"assistant","message":{"content":"text"}}"#,
+    ] {
+        assert!(activities(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_tool_result_ends_its_call_and_only_is_error_says_it_failed() {
+    let result = |fields: &str| {
+        format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9"{fields}}}]}}}}"#
+        )
+    };
+    for (fields, succeeded) in [
+        ("", true),
+        (r#","is_error":false"#, true),
+        (r#","is_error":true"#, false),
+        // Text that sounds like a failure is not the field.
+        (r#","content":"Error: exit code 1""#, true),
+    ] {
+        assert_eq!(
+            activities(&result(fields)),
+            [tool_finished("toolu_9", succeeded)],
+            "{fields}"
+        );
+    }
+}
+
+#[test]
+fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_text() {
+    // As 2.1.301 wrote it under `--permission-prompts none`: the message, then
+    // the failed result of the tool call that needed the approval.
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+    for line in [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"out.txt","content":"x"}}]}}"#,
+        r#"{"type":"system","subtype":"permission_denied","tool_name":"Write","tool_use_id":"toolu_w","decision_reason_type":"asyncAgent","decision_reason":"no approval surface in this session; permission request denied automatically","message":"Permission for this tool use was denied.","uuid":"u","session_id":"s"}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Permission for this tool use was denied.","is_error":true,"tool_use_id":"toolu_w"}]}}"#,
+        // The same facts, summed up at the end of the turn: not reported again.
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Blocked","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":{}}]}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Activity(tool_started("toolu_w", ToolKind::Edit)),
+            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                call_id: Some("toolu_w".to_owned())
+            }),
+            RuntimeEvent::Activity(tool_finished("toolu_w", false)),
+            RuntimeEvent::TurnEnded(completed(Some("Blocked"))),
+        ]
+    );
+
+    // Words about permissions, wherever they are, prove nothing.
+    for line in [
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Permission denied, I could not write."}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"permission denied"}]}}"#,
+        r#"{"type":"system","subtype":"status","message":"permission denied"}"#,
+    ] {
+        assert!(
+            !activities_of(line)
+                .iter()
+                .any(|activity| matches!(activity, RuntimeActivity::PermissionDenied { .. })),
+            "{line}"
+        );
+    }
+}
+
+/// The activity a line reports, whatever kind of message it is.
+fn activities_of(line: &str) -> Vec<RuntimeActivity> {
+    match translate(line) {
+        Translated::Content(_) => activities(line),
+        _ => Vec::new(),
+    }
 }
 
 /// The launched process of a [`Fixture`] seen from the CLI's side.

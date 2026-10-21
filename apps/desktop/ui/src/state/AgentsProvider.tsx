@@ -20,6 +20,7 @@ import type {
   ProjectDto,
   UpdateAgentRequest,
 } from "../api/types";
+import { WORK_EVENTS, workFromEvent } from "./agentWork";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
 interface AgentsApi {
@@ -28,6 +29,10 @@ interface AgentsApi {
   startAgent(agentId: string): Promise<void>;
   stopAgent(agentId: string): Promise<void>;
   restartAgent(agentId: string): Promise<void>;
+  /** Drops the Agent's card once the Core has removed it; a refusal stays on the card as its command error. */
+  removeAgent(agentId: string): Promise<void>;
+  /** The model names a runtime offers in the New agent dialog. Rejects with an `ErrorDto`. */
+  listRuntimeModels(runtimeId: string): Promise<string[]>;
   /** Resolves `true` once the Core accepted the instruction. */
   sendInstruction(agentId: string, input: string): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
@@ -108,6 +113,11 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
         dispatch({ type: "agentRemoved", agentId });
       } else if (event.event_type === "agent.created" || event.event_type === "agent.state_changed") {
         void refreshAgent(agentId);
+      } else if (WORK_EVENTS.has(event.event_type)) {
+        // The event carries the whole work snapshot, so it is applied as is; only a malformed one reads the Agent.
+        const reported = workFromEvent(event);
+        if (reported) dispatch({ type: "workChanged", ...reported });
+        else void refreshAgent(agentId);
       }
     };
     client.onEvent(handle).then(
@@ -171,6 +181,18 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       },
       restartAgent: async (agentId) => {
         await runCommand(agentId, "restart", () => client.restartAgent(agentId), (agent) => agent);
+      },
+      removeAgent: async (agentId) => {
+        // The `agent.removed` event normally drops the card first; this also covers an event that never arrives.
+        const removed = await runCommand(agentId, "remove", () => client.removeAgent(agentId), () => undefined);
+        if (removed) dispatch({ type: "agentRemoved", agentId });
+      },
+      listRuntimeModels: async (runtimeId) => {
+        try {
+          return await client.listRuntimeModels(runtimeId);
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
       },
       sendInstruction: (agentId, input) =>
         runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),

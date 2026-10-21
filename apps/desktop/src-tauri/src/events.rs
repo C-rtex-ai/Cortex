@@ -17,12 +17,16 @@ pub const EVENT_NAME: &str = "cortex://event";
 /// events say when the Processes view and an Agent's pid are stale. The MCP
 /// events say when the authorization requests or the connected clients are
 /// (ADR 0010). The task events say when the Objectives are stale (ADR 0011).
+/// The hook events say when the latest runs of the Hooks screen are (ADR
+/// 0016). The work events carry an Agent's phase and progress (ADR 0018).
 pub fn is_forwarded(event_type: &str) -> bool {
     matches!(
         event_type,
         "agent.created"
             | "agent.state_changed"
             | "agent.removed"
+            | "agent.phase_changed"
+            | "agent.progress_changed"
             | "process.started"
             | "process.exited"
             | "process.crashed"
@@ -33,9 +37,14 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "task.completed"
             | "task.failed"
             | "task.cancelled"
+            | "task.blocked"
+            | "verification.started"
+            | "verification.finished"
             | "mcp.authorization_requested"
             | "mcp.authorization_decided"
             | "mcp.client_revoked"
+            | "hook.executed"
+            | "hook.failed"
     )
 }
 
@@ -81,6 +90,8 @@ mod tests {
             "agent.created",
             "agent.state_changed",
             "agent.removed",
+            "agent.phase_changed",
+            "agent.progress_changed",
             "process.started",
             "process.exited",
             "process.crashed",
@@ -91,6 +102,9 @@ mod tests {
             "task.completed",
             "task.failed",
             "task.cancelled",
+            "task.blocked",
+            "verification.started",
+            "verification.finished",
             "mcp.authorization_requested",
             "mcp.authorization_decided",
             "mcp.client_revoked",

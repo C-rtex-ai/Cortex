@@ -11,6 +11,7 @@ use cortex_domain::time::Timestamp;
 use super::*;
 use crate::CreateAgentRequest;
 use crate::fixture::{Fixture, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
+use crate::threads::refused_thread;
 
 /// The events published before a test starts its own: the `agent.created` of
 /// its Agent.
@@ -533,6 +534,119 @@ fn events_of_an_earlier_session_never_reach_the_current_one() {
 }
 
 #[test]
+fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session() {
+    use cortex_domain::work::{
+        AgentWork, PlanStepStatus, RuntimeActivity, StepProgress, ToolKind, WorkPhase, WorkTurn,
+    };
+
+    let fixture = Fixture::new();
+    let project = fixture.api.create_project("Cortex", &fixture.root).unwrap();
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Hold);
+    let agent = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Coder".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: TURN_RUNTIME.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+        })
+        .unwrap();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    assert_eq!(
+        fixture.api.agent_work(id),
+        AgentWork::default(),
+        "no phase before the first turn"
+    );
+    let published = fixture.bus.published().len();
+
+    fixture.api.send_to_agent(id, "fix the tests").unwrap();
+    let work = fixture.api.agent_work(id);
+    assert_eq!(work.snapshot.turn, WorkTurn::Running);
+    assert_eq!(work.snapshot.phase, Some(WorkPhase::Unclassified));
+    let session = fixture.runtimes.fake(TURN_RUNTIME).sessions()[0].clone();
+    session.emit_activity(RuntimeActivity::ToolStarted {
+        call_id: "t1".to_owned(),
+        tool: ToolKind::Execute {
+            command: Some("cargo test".to_owned()),
+        },
+    });
+    assert_eq!(
+        fixture.api.agent_work(id).snapshot.phase,
+        Some(WorkPhase::RunningTests)
+    );
+    session.emit_activity(RuntimeActivity::ToolFinished {
+        call_id: "t1".to_owned(),
+        succeeded: false,
+    });
+    session.emit_activity(RuntimeActivity::ToolStarted {
+        call_id: "e1".to_owned(),
+        tool: ToolKind::Edit,
+    });
+    session.emit_activity(RuntimeActivity::PlanUpdated {
+        steps: vec![PlanStepStatus::Completed, PlanStepStatus::InProgress],
+    });
+    let work = fixture.api.agent_work(id);
+    assert_eq!(work.snapshot.phase, Some(WorkPhase::Fixing));
+    assert_eq!(
+        work.snapshot.progress,
+        Some(StepProgress {
+            completed: 1,
+            total: 2
+        })
+    );
+    session.complete_turn("done");
+    assert_eq!(
+        fixture.api.agent_work(id).snapshot.phase,
+        Some(WorkPhase::Finished)
+    );
+    fixture.api.stop_agent(id).unwrap();
+    let work = fixture.api.agent_work(id);
+    assert_eq!(work.snapshot.phase, None, "a stopped agent shows no phase");
+    assert_eq!(work.snapshot.progress, None);
+
+    let changes: Vec<(&str, serde_json::Value)> = fixture.bus.published()[published..]
+        .iter()
+        .filter(|event| {
+            event.event_type == event_types::AGENT_PHASE_CHANGED
+                || event.event_type == event_types::AGENT_PROGRESS_CHANGED
+        })
+        .map(|event| (event.event_type, event.payload["to"].clone()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (
+                event_types::AGENT_PHASE_CHANGED,
+                serde_json::json!("unclassified")
+            ),
+            (
+                event_types::AGENT_PHASE_CHANGED,
+                serde_json::json!("running_tests")
+            ),
+            (
+                event_types::AGENT_PHASE_CHANGED,
+                serde_json::json!("fixing")
+            ),
+            (
+                event_types::AGENT_PROGRESS_CHANGED,
+                serde_json::json!({ "completed": 1, "total": 2 })
+            ),
+            (
+                event_types::AGENT_PHASE_CHANGED,
+                serde_json::json!("finished")
+            ),
+            (event_types::AGENT_PHASE_CHANGED, serde_json::Value::Null),
+            (event_types::AGENT_PROGRESS_CHANGED, serde_json::Value::Null),
+        ]
+    );
+}
+
+#[test]
 fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor() {
     let (fixture, agent) = fixture_with_agent();
     let id = agent.agent_id();
@@ -632,6 +746,32 @@ fn the_shutdown_stops_run_in_parallel() {
     }
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(fixture.slots.in_use(), 0);
+}
+
+/// A thread the OS refuses must not leave a runtime process running: its stop
+/// runs on the shutdown's own thread instead, and the shutdown says so.
+#[test]
+fn the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones() {
+    let (fixture, agents) = fixture_with_agents(Fixture::new(), 2);
+    for agent in &agents {
+        fixture.api.start_agent(agent.agent_id()).unwrap();
+    }
+    *fixture.api.stop_spawn.lock().unwrap() = refused_thread;
+
+    fixture.api.stop_running_agents(&correlation());
+
+    for agent in &agents {
+        assert_eq!(state(&fixture, agent), AgentState::Stopped);
+    }
+    assert_eq!(runtime(&fixture).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0);
+    let refusals = fixture
+        .log
+        .records()
+        .into_iter()
+        .filter(|record| record.event == "runtime.stop_thread_not_started")
+        .count();
+    assert_eq!(refusals, 2);
 }
 
 #[test]

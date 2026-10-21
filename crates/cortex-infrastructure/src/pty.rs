@@ -8,10 +8,15 @@
 //! invalid, so that a Cortex whose own standard handles are redirected (a test
 //! runner, a service) never leaks them into the CLI.
 
-use std::ffi::c_void;
+/// The handle of a process, borrowed for one call: whoever passes it keeps the
+/// process open meanwhile, which the type states instead of a raw handle's
+/// convention. It cannot outlive the `Process` it came from.
+#[cfg(windows)]
+pub(crate) type Handle<'a> = std::os::windows::io::BorrowedHandle<'a>;
 
-/// A raw OS handle, as the job and the identity check take it.
-pub(crate) type Handle = *mut c_void;
+/// There is no process handle outside Windows (no `Process` exists there).
+#[cfg(not(windows))]
+pub(crate) type Handle<'a> = std::marker::PhantomData<&'a ()>;
 
 #[cfg(windows)]
 pub(crate) use os::{Console, Process};
@@ -26,7 +31,7 @@ mod os {
     use std::io;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::ptr;
     use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -134,7 +139,10 @@ mod os {
             // SAFETY: every pointer is valid for the call; the strings and the
             // environment block are NUL-terminated as the call requires; the
             // attribute list holds the console, which the lock keeps open;
-            // handles are not inherited.
+            // handles are not inherited. The standard handles are
+            // `INVALID_HANDLE_VALUE` with `STARTF_USESTDHANDLES` and no
+            // inheritance on purpose (module docs): the child gets the
+            // pseudoconsole and none of Cortex's handles.
             let ok = unsafe {
                 CreateProcessW(
                     application.as_ptr(),
@@ -216,8 +224,8 @@ mod os {
             self.pid
         }
 
-        pub(crate) fn handle(&self) -> Handle {
-            self.process.as_raw_handle()
+        pub(crate) fn handle(&self) -> Handle<'_> {
+            self.process.as_handle()
         }
 
         /// Lets the suspended process run.
@@ -243,7 +251,10 @@ mod os {
 
         /// Ends a process that never became a managed one, and waits for it.
         pub(crate) fn discard(&self) {
-            // SAFETY: the process handle is valid and has terminate access.
+            // SAFETY: the process handle is valid and has terminate access (it
+            // is the handle `CreateProcessW` returned). The result is not read:
+            // a failure means the process is already ending, which is what
+            // `wait` below waits for.
             unsafe { TerminateProcess(self.process.as_raw_handle(), DISCARDED_EXIT_CODE) };
             self.wait();
         }
@@ -306,7 +317,20 @@ mod os {
         }
     }
 
+    // The console takes 16-bit coordinates. This keeps the bounds of
+    // `TerminalSize` inside them, so `coord` below cannot fail: raising a bound
+    // past `i16::MAX` stops the build instead of a console.
+    const _: () = assert!(
+        TerminalSize::MAX_COLS <= i16::MAX.unsigned_abs()
+            && TerminalSize::MAX_ROWS <= i16::MAX.unsigned_abs()
+    );
+
     fn coord(size: TerminalSize) -> COORD {
+        // INVARIANT: `TerminalSize::parse` and `Default` are the only ways to
+        // build a size (its fields are private) and both stay within
+        // `MAX_COLS` x `MAX_ROWS` (400 x 200), which the assertion above fits
+        // in `i16`. Neither conversion can fail; a size never comes from the
+        // OS or a file without passing through `parse`.
         COORD {
             X: i16::try_from(size.cols()).expect("a terminal is at most 400 columns wide"),
             Y: i16::try_from(size.rows()).expect("a terminal is at most 200 rows high"),
@@ -465,7 +489,41 @@ mod os {
 
     #[cfg(test)]
     mod tests {
+        use cortex_domain::ids::CorrelationId;
+        use cortex_domain::ports::IdPort;
+
         use super::*;
+
+        struct FixedId;
+
+        impl IdPort for FixedId {
+            fn new_id(&self) -> String {
+                "corr-pty".to_owned()
+            }
+        }
+
+        #[test]
+        fn the_console_takes_every_size_a_terminal_can_have() {
+            let correlation_id = CorrelationId::generate(&FixedId);
+            let smallest = TerminalSize::parse(
+                TerminalSize::MIN_COLS,
+                TerminalSize::MIN_ROWS,
+                &correlation_id,
+            )
+            .unwrap();
+            let largest = TerminalSize::parse(
+                TerminalSize::MAX_COLS,
+                TerminalSize::MAX_ROWS,
+                &correlation_id,
+            )
+            .unwrap();
+
+            for size in [smallest, largest, TerminalSize::default()] {
+                let coord = coord(size);
+                assert_eq!(i32::from(coord.X), i32::from(size.cols()));
+                assert_eq!(i32::from(coord.Y), i32::from(size.rows()));
+            }
+        }
 
         fn variables(block: &[u16]) -> Vec<String> {
             assert_eq!(&block[block.len() - 2..], [0, 0], "double-NUL terminated");
@@ -583,6 +641,11 @@ mod os {
 mod stub {
     //! Pseudoconsoles only exist on Windows for now (ADR 0006): nothing here
     //! can be created, so the Process Manager refuses the launch.
+    //!
+    //! INVARIANT: no `Console` or `Process` exists here. `Console::create`
+    //! always fails (the only place a `Console` is built), and a `Process` is
+    //! only returned by `Console::spawn_suspended`, so the `unreachable!` in
+    //! the other methods can never run.
 
     use std::fs::File;
     use std::io;
@@ -628,7 +691,7 @@ mod stub {
             unreachable!("no console exists outside Windows")
         }
 
-        pub(crate) fn handle(&self) -> Handle {
+        pub(crate) fn handle(&self) -> Handle<'_> {
             unreachable!("no console exists outside Windows")
         }
 

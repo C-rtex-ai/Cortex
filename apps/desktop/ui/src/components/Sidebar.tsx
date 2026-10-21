@@ -29,7 +29,7 @@ const SECTIONS: { label: string; items: string[] }[] = [
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills";
+export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills" | "hooks" | "behaviours";
 
 /** Only these items have a screen; the others are placeholders until their Core part exists. */
 const SCREENS: Record<string, Screen> = {
@@ -39,6 +39,8 @@ const SCREENS: Record<string, Screen> = {
   Runtimes: "runtimes",
   MCP: "mcp",
   Skills: "skills",
+  Hooks: "hooks",
+  Behaviours: "behaviours",
 };
 
 interface SidebarProps {
@@ -47,9 +49,11 @@ interface SidebarProps {
   onNavigate: (screen: Screen) => void;
   /** Remote MCP authorization requests waiting for the user; the MCP item shows the count while it is not zero. */
   pendingAuthorizations?: number;
+  /** Opens the workspace switch (ADR 0017); without it the WORKSPACE has no button. */
+  onSwitchWorkspace?: () => void;
 }
 
-export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0 }: SidebarProps) {
+export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, onSwitchWorkspace }: SidebarProps) {
   const ready = core.phase === "READY";
   return (
     <nav className={styles.sidebar} aria-label="Primary">
@@ -119,9 +123,37 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0 }:
               <span className={styles.version}>v{core.version}</span>
             </span>
           </div>
-          <span className={styles.path} title={core.data_dir ?? undefined}>
-            {core.data_dir_display ?? "—"}
-          </span>
+          {onSwitchWorkspace ? (
+            // The whole row opens the switch, so the path keeps the width of the sidebar.
+            <button
+              type="button"
+              className={styles.workspaceSwitch}
+              aria-label={`Switch workspace: ${core.data_dir_display ?? "—"}`}
+              onClick={onSwitchWorkspace}
+            >
+              <span className={styles.path} title={core.data_dir ?? undefined}>
+                {core.data_dir_display ?? "—"}
+              </span>
+              <svg
+                className={styles.selector}
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5 6l3-3l3 3M5 10l3 3l3-3" />
+              </svg>
+            </button>
+          ) : (
+            <span className={styles.path} title={core.data_dir ?? undefined}>
+              {core.data_dir_display ?? "—"}
+            </span>
+          )}
         </div>
         <AccountMenu />
       </div>

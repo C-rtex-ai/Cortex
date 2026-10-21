@@ -2,6 +2,8 @@
 //! persistence, the dispatcher thread, the event bus and the boot recovery,
 //! with the fake runtime that reports the end of each turn.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -46,6 +48,7 @@ impl Setup {
             )
             .unwrap();
         }
+        common::seed_verified_project(&dir, &self.project_dir());
         dir
     }
 
@@ -140,10 +143,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
     let setup = Setup::new();
     let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
     let core = setup.boot(&fake);
-    let project = core
-        .api()
-        .create_project("Demo", &setup.project_dir())
-        .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
     let first = agent(&core, &project, "First");
     let second = agent(&core, &project, "Second");
     core.api().start_agent(first.agent_id()).unwrap();
@@ -246,10 +246,7 @@ fn a_restart_requeues_a_running_task_without_duplicating_its_attempt() {
     let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
     fake.set_turns(FakeTurns::Hold);
     let core = setup.boot(&fake);
-    let project = core
-        .api()
-        .create_project("Demo", &setup.project_dir())
-        .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
     let worker = agent(&core, &project, "Worker");
     core.api().start_agent(worker.agent_id()).unwrap();
     let created = core
@@ -308,10 +305,7 @@ fn a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run() {
     let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
     fake.set_turns(FakeTurns::Hold);
     let core = setup.boot(&fake);
-    let project = core
-        .api()
-        .create_project("Demo", &setup.project_dir())
-        .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
     let worker = agent(&core, &project, "Worker");
     core.api().start_agent(worker.agent_id()).unwrap();
     let created = core

@@ -2,15 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
+import { useBehaviours } from "../state/BehavioursProvider";
+import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
+import { useWorkspace } from "../state/WorkspaceProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { AgentGrid } from "./AgentGrid";
+import { BehavioursView } from "./BehavioursView";
 import { Button } from "./Button";
 import { Header } from "./Header";
+import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
@@ -18,6 +23,7 @@ import { SearchBar } from "./SearchBar";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
+import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
 import styles from "./Shell.module.css";
 
@@ -32,6 +38,8 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const mcp = useMcp();
   const tasks = useTasks();
   const skills = useSkills();
+  const hooks = useHooks();
+  const behaviours = useBehaviours();
   const runtimeSetup = useRuntimeSetup();
   const [screen, setScreen] = useState<Screen>("agents");
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
@@ -43,6 +51,10 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const [tab, setTab] = useState<PanelTab>("orchestrator");
   const [adding, setAdding] = useState(false);
   const closeDialog = useCallback(() => setAdding(false), []);
+  // A switch that did not reach its target reopens the dialog with why, once the views reloaded.
+  const workspace = useWorkspace();
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(() => workspace.failure !== null);
+  const closeSwitchDialog = useCallback(() => setSwitchingWorkspace(false), []);
 
   // Each screen filters its own list, so a filter does not follow the user to the other one.
   const navigate = (next: Screen) => {
@@ -74,6 +86,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
         screen={screen}
         onNavigate={navigate}
         pendingAuthorizations={mcp.pending?.length ?? 0}
+        onSwitchWorkspace={() => setSwitchingWorkspace(true)}
       />
       <main className={styles.main}>
         {screen === "agents" ? (
@@ -179,6 +192,40 @@ export function Shell({ core }: { core: CoreStatusDto }) {
             </Header>
             <SkillsView dataDir={core.data_dir_display} />
           </>
+        ) : screen === "hooks" ? (
+          <>
+            <Header
+              title="Hooks"
+              count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void hooks.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <HooksView dataDir={core.data_dir_display} />
+          </>
+        ) : screen === "behaviours" ? (
+          <>
+            <Header
+              title="Behaviours"
+              count={count(
+                behaviours.behaviours ? behaviours.behaviours.behaviors.length : null,
+                "behaviour",
+                "behaviours",
+              )}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              <Button variant="primary" onClick={() => void behaviours.refresh()}>
+                Refresh
+              </Button>
+            </Header>
+            <BehavioursView dataDir={core.data_dir_display} />
+          </>
         ) : (
           <>
             <Header
@@ -202,6 +249,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
       </main>
       {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
       {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
+      {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
     </div>
   );
 }

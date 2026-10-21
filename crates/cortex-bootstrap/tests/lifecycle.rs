@@ -95,6 +95,24 @@ fn starts_ready_then_drains_and_stops_in_order() {
 }
 
 #[test]
+fn a_window_that_cannot_open_is_logged_as_an_error_before_the_drain() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let core = boot(&data_dir).expect("core starts");
+
+    core.record_window_unavailable();
+    core.shutdown().unwrap();
+
+    let records = logged(&data_dir);
+    assert_eq!(
+        events(&records)[4..],
+        ["window.unavailable", "core.draining", "core.stopped"]
+    );
+    assert_eq!(records[4]["level"], "error");
+    assert!(records[4]["fields"]["remediation"].is_string());
+}
+
+#[test]
 fn shutdown_is_idempotent_even_when_called_concurrently() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = data_dir(&root);

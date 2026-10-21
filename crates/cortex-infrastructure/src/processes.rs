@@ -21,12 +21,15 @@
 //! its waiter once the tree is gone. After a crash of Cortex the records are
 //! what boot recovery uses to end the survivors safely (`orphans.rs`).
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -39,7 +42,7 @@ use cortex_domain::ports::{
 };
 use cortex_domain::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSnapshot,
-    ProcessSpec, ProcessState,
+    ProcessSpec, ProcessState, SpawnOptions,
 };
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::time::Timestamp;
@@ -154,6 +157,28 @@ impl LocalProcesses {
     }
 }
 
+/// Puts this process in a Job Object that ends every process in it when its
+/// last handle closes, which the OS does when this process ends, however it
+/// ends. A process created suspended belongs to no job of its own until
+/// `assign` runs, and a Cortex killed in between would leave it behind,
+/// suspended and unrecorded; created inside this job it cannot outlive Cortex.
+/// The jobs of the individual trees nest inside it. Once per process: later
+/// calls repeat the first outcome. A failure is the reason in words; the
+/// processes are then covered by their own jobs only.
+pub fn contain_this_process() -> Result<(), String> {
+    static CONTAINMENT: OnceLock<Result<job::Job, String>> = OnceLock::new();
+    CONTAINMENT
+        .get_or_init(|| {
+            let job = job::Job::new().map_err(|error| error.to_string())?;
+            job.assign_current_process()
+                .map_err(|error| error.to_string())?;
+            Ok(job)
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
+}
+
 impl ProcessPort for LocalProcesses {
     fn spawn(
         &self,
@@ -224,7 +249,10 @@ impl ProcessPort for LocalProcesses {
                             },
                         ));
                 }
-                // Kept: the next boot tries again, and Cortex still starts.
+                // Kept, and Cortex still starts. The next boot tries again while
+                // the root is alive (the tree could not be found). Once the root
+                // is ended, a member that would not end is reported here and
+                // then forgotten, because the record names only the root.
                 Err(error) => {
                     self.log.log(
                         report("process.orphan_not_ended", LogLevel::Error)
@@ -284,6 +312,14 @@ impl LocalProcesses {
             exited: Condvar::new(),
             waiter: OnceLock::new(),
         });
+        let observer = Observer {
+            inner: observer,
+            log: Arc::clone(&self.log),
+            process_id: process.process_id.clone(),
+            pid: process.pid,
+            correlation_id: correlation_id.clone(),
+            reported: Arc::default(),
+        };
         // Intent before effect: the record exists before the process runs, so
         // a crash of Cortex from here on leaves what recovery needs. The
         // suspended process is alone in its job: ending it leaves nothing.
@@ -450,7 +486,7 @@ impl Shared {
     /// close.
     fn close_stdin(&self, deadline: Instant) -> bool {
         loop {
-            if let Ok(mut stdin) = self.stdin.try_lock() {
+            if let Some(mut stdin) = try_lock(&self.stdin) {
                 stdin.take();
                 return true;
             }
@@ -602,6 +638,9 @@ impl ProcessHandle for LocalProcess {
                 tracking.stop = Some(correlation_id.clone());
             }
         }
+        // INVARIANT: `grace` is a fixed period of seconds (`STOP_GRACE`,
+        // `END_GRACE` of the adapters), never input, so the sum cannot overflow
+        // `Instant`. A caller that takes it from configuration bounds it first.
         let deadline = Instant::now() + grace;
         process.request_exit(deadline);
         if let Some(exit) = process.wait_exit(deadline.saturating_duration_since(Instant::now())) {
@@ -625,10 +664,80 @@ impl Drop for LocalProcess {
     }
 }
 
+/// The observer of one process, called on the threads that read and watch it.
+/// A panic in one of its callbacks is logged and ends only that call (I23): a
+/// reader that died would leave its pipe undrained, which blocks the child
+/// (Plan §47.7), and a waiter that died would never report the exit, so every
+/// later `stop` would wait out its timeout on a tree that is already gone.
+#[derive(Clone)]
+struct Observer {
+    inner: Arc<dyn ProcessObserver>,
+    log: Arc<dyn LogPort>,
+    process_id: ProcessId,
+    pid: u32,
+    correlation_id: CorrelationId,
+    /// The callbacks (`CALLBACK_*`) whose panic was already logged.
+    reported: Arc<AtomicU8>,
+}
+
+const CALLBACK_OUTPUT: (&str, u8) = ("on_output", 1);
+const CALLBACK_TERMINAL_OUTPUT: (&str, u8) = ("on_terminal_output", 2);
+const CALLBACK_EXIT: (&str, u8) = ("on_exit", 4);
+
+impl Observer {
+    fn on_output(&self, stream: OutputStream, line: &str) {
+        self.guard(CALLBACK_OUTPUT, || self.inner.on_output(stream, line));
+    }
+
+    fn on_terminal_output(&self, bytes: &[u8]) {
+        self.guard(CALLBACK_TERMINAL_OUTPUT, || {
+            self.inner.on_terminal_output(bytes);
+        });
+    }
+
+    fn on_exit(&self, exit: &ProcessExit) {
+        self.guard(CALLBACK_EXIT, || self.inner.on_exit(exit));
+    }
+
+    /// Runs `call`. A panic is logged once per callback and process: a
+    /// callback that panics on every line must not fill the log.
+    fn guard(&self, (callback, bit): (&'static str, u8), call: impl FnOnce()) {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(call)) else {
+            return;
+        };
+        if self.reported.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+            return;
+        }
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "process.observer_panicked",
+                &self.correlation_id,
+            )
+            .field("process_id", self.process_id.as_str())
+            .field("pid", self.pid)
+            .field("callback", callback)
+            .field("reason", panic_reason(panic.as_ref())),
+        );
+    }
+}
+
+/// Why a callback panicked, for the log. Only a literal message is kept: one
+/// built with `format!` (a failed `assert_eq!`, an `unwrap` on an error) can
+/// carry the output the callback was given, and the log holds no agent output
+/// (I19).
+fn panic_reason(panic: &(dyn Any + Send)) -> String {
+    match panic.downcast_ref::<&'static str>() {
+        Some(literal) => (*literal).to_owned(),
+        None => "the panic message is built from data, so it is not logged".to_owned(),
+    }
+}
+
 struct Waiter {
     manager: LocalProcesses,
     process: Arc<Shared>,
-    observer: Arc<dyn ProcessObserver>,
+    observer: Observer,
     spawned_by: CorrelationId,
 }
 
@@ -772,8 +881,18 @@ fn launch_piped(
     correlation_id: &CorrelationId,
 ) -> Result<Launched, CortexError> {
     let mut command = Command::new(&spec.executable);
+    match &spec.options.raw_arguments {
+        // The batch-file layer of a verification built this line from
+        // arguments it validated (ADR 0020); `args` is empty then.
+        Some(line) => job::raw_arguments(&mut command, line),
+        None => {
+            command.args(&spec.args);
+        }
+    }
+    if spec.options.clear_environment {
+        command.env_clear();
+    }
     command
-        .args(&spec.args)
         .current_dir(&spec.working_dir)
         .envs(
             spec.environment
@@ -827,6 +946,16 @@ fn launch_in_console(
     job: &job::Job,
     correlation_id: &CorrelationId,
 ) -> Result<Launched, CortexError> {
+    if spec.options != SpawnOptions::default() {
+        return Err(spawn_failed(
+            spec,
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a pseudoconsole process always inherits the environment and takes its arguments as a list",
+            ),
+            correlation_id,
+        ));
+    }
     let (console, input, output) =
         pty::Console::create(size).map_err(|error| spawn_failed(spec, error, correlation_id))?;
     let environment: Vec<(&str, &str)> = spec
@@ -866,9 +995,9 @@ fn spawn_reader(
     process: &Shared,
     source: impl Read + Send + 'static,
     stream: OutputStream,
-    observer: &Arc<dyn ProcessObserver>,
+    observer: &Observer,
 ) -> io::Result<JoinHandle<()>> {
-    let observer = Arc::clone(observer);
+    let observer = observer.clone();
     thread::Builder::new()
         .name(format!("process-{}-{}", stream.as_str(), process.pid))
         .spawn(move || {
@@ -887,9 +1016,9 @@ fn spawn_reader(
 fn spawn_terminal_reader(
     process: &Shared,
     mut output: File,
-    observer: &Arc<dyn ProcessObserver>,
+    observer: &Observer,
 ) -> io::Result<JoinHandle<()>> {
-    let observer = Arc::clone(observer);
+    let observer = observer.clone();
     thread::Builder::new()
         .name(format!("process-terminal-{}", process.pid))
         .spawn(move || {
@@ -933,8 +1062,17 @@ fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> 
     }
 }
 
-/// The transitions here follow from the order of the code; a refusal is a
-/// defect.
+/// Moves a process to its next state.
+///
+/// INVARIANT: every call is a transition `ProcessState::transition_to` allows,
+/// so it cannot fail. The calls are: `Created -> Starting -> Running` on a new
+/// process; `Running -> Stopping` in `stop`, after checking the state is
+/// `Running` under the same `tracking` lock; and, once per process, the waiter
+/// thread's move from `Running` or `Stopping` (nothing else writes the state)
+/// to `Exited`, `Crashed` or `Killed`. A refusal is a defect, not a runtime
+/// condition, and no OS or runtime output reaches it; the test
+/// `the_transitions_the_manager_makes_are_valid` pins these calls against the
+/// state machine.
 fn advance(from: ProcessState, to: ProcessState) -> ProcessState {
     from.transition_to(to)
         .expect("the Process Manager only makes valid process transitions")
@@ -950,6 +1088,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `lock` without waiting: `None` only while another thread holds the lock. A
+/// poisoned lock is taken, as `lock` does, instead of read as contention.
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The executable's file name and its arguments, as the Processes view shows.
 fn command_line(spec: &ProcessSpec) -> String {
     let name = spec
@@ -960,6 +1108,7 @@ fn command_line(spec: &ProcessSpec) -> String {
         .into_owned();
     std::iter::once(name)
         .chain(spec.args.iter().cloned())
+        .chain(spec.options.raw_arguments.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -1086,7 +1235,7 @@ pub(crate) mod job {
 
     use std::io;
     use std::mem::size_of;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command};
     use std::ptr;
@@ -1104,7 +1253,8 @@ pub(crate) mod job {
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenThread, ResumeThread,
+        THREAD_SUSPEND_RESUME,
     };
 
     /// How often `wait_empty` looks again; it only runs while a tree ends.
@@ -1142,13 +1292,23 @@ pub(crate) mod job {
 
         /// Puts the suspended `child` in the job.
         pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
-            self.assign_handle(child.as_raw_handle())
+            self.assign_handle(child.as_handle())
+        }
+
+        /// Puts the running process itself in the job.
+        pub(crate) fn assign_current_process(&self) -> io::Result<()> {
+            // SAFETY: `GetCurrentProcess` returns the pseudo handle of this
+            // process, `(HANDLE)-1`, which is valid in every thread for as long
+            // as the process runs, and `BorrowedHandle` accepts that value.
+            let current = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) };
+            self.assign_handle(current)
         }
 
         /// Puts the suspended process `process`, given by its handle, in the job.
-        pub(crate) fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
-            // SAFETY: both handles are valid for the duration of the call.
-            if unsafe { AssignProcessToJobObject(self.raw(), process) } == 0 {
+        pub(crate) fn assign_handle(&self, process: BorrowedHandle<'_>) -> io::Result<()> {
+            // SAFETY: the job handle is owned by `self`, and `process` is open
+            // for the call because it is borrowed.
+            if unsafe { AssignProcessToJobObject(self.raw(), process.as_raw_handle()) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -1205,11 +1365,19 @@ pub(crate) mod job {
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
+    /// Appends `line` to the command line exactly as it is, without the
+    /// quoting of `args` (which follows the C runtime, not `cmd.exe`).
+    pub(crate) fn raw_arguments(command: &mut Command, line: &str) {
+        command.raw_arg(line);
+    }
+
     /// Lets the process created suspended, which `assign` put in its job, run.
     /// It has one thread to resume.
     pub(crate) fn resume(child: &Child) -> io::Result<()> {
         let pid = child.id();
-        // SAFETY: plain call; the snapshot handle is owned below.
+        // SAFETY: no pointer is passed. A failure is `INVALID_HANDLE_VALUE`,
+        // returned as an error below; any other value is a handle that
+        // `OwnedHandle` takes over.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -1221,11 +1389,15 @@ pub(crate) mod job {
             ..THREADENTRY32::default()
         };
         let mut resumed = 0;
-        // SAFETY: `entry.dwSize` is set as the API requires.
+        // SAFETY: `snapshot` is an open snapshot handle, owned until the end of
+        // the function, and `entry` is valid for writes with `dwSize` set as
+        // the API requires.
         let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
         while found {
             if entry.th32OwnerProcessID == pid {
-                // SAFETY: plain call; the thread handle is owned below.
+                // SAFETY: no pointer is passed. A failure is a null handle,
+                // returned as an error below; any other value is a handle that
+                // `OwnedHandle` takes over.
                 let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
                 if thread.is_null() {
                     return Err(io::Error::last_os_error());
@@ -1238,7 +1410,8 @@ pub(crate) mod job {
                 }
                 resumed += 1;
             }
-            // SAFETY: as for `Thread32First`.
+            // SAFETY: `snapshot` is still open and `entry` is valid for writes,
+            // with `dwSize` set above.
             found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
         }
         if resumed == 0 {
@@ -1253,6 +1426,11 @@ pub(crate) mod job {
 #[cfg(not(windows))]
 pub(crate) mod job {
     //! Process trees are only controlled on Windows for now (Plan §47).
+    //!
+    //! INVARIANT: no `Job` exists here. `Job::new` always fails and nothing
+    //! else builds one, so the `unreachable!` in the other methods can never
+    //! run: the Process Manager gets the error from `new` and refuses the
+    //! launch before it holds a job.
 
     use std::io;
     use std::process::{Child, Command};
@@ -1274,7 +1452,11 @@ pub(crate) mod job {
             unreachable!("no job exists outside Windows")
         }
 
-        pub(crate) fn assign_handle(&self, _process: Handle) -> io::Result<()> {
+        pub(crate) fn assign_current_process(&self) -> io::Result<()> {
+            unreachable!("no job exists outside Windows")
+        }
+
+        pub(crate) fn assign_handle(&self, _process: Handle<'_>) -> io::Result<()> {
             unreachable!("no job exists outside Windows")
         }
 
@@ -1288,6 +1470,12 @@ pub(crate) mod job {
     }
 
     pub(crate) fn create_suspended(_command: &mut Command) {}
+
+    /// Outside Windows a raw line has no meaning; nothing launches anyway,
+    /// since `Job::new` refuses first.
+    pub(crate) fn raw_arguments(command: &mut Command, line: &str) {
+        command.arg(line);
+    }
 
     pub(crate) fn resume(_child: &Child) -> io::Result<()> {
         unreachable!("no job exists outside Windows")
@@ -1313,5 +1501,48 @@ mod tests {
         assert!(read_line(&mut reader, &mut line).unwrap());
         assert_eq!(line, b"last");
         assert!(!read_line(&mut reader, &mut line).unwrap());
+    }
+
+    #[test]
+    fn try_lock_takes_a_free_or_poisoned_lock_and_leaves_a_held_one() {
+        let free = Mutex::new(1);
+        assert_eq!(try_lock(&free).as_deref(), Some(&1));
+
+        let held = Mutex::new(2);
+        let guard = lock(&held);
+        assert!(try_lock(&held).is_none());
+        drop(guard);
+
+        let poisoned = Arc::new(Mutex::new(3));
+        let other = Arc::clone(&poisoned);
+        let panicked = thread::spawn(move || {
+            let _guard = lock(&other);
+            panic!("poisons the lock on purpose");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert!(poisoned.is_poisoned());
+        assert_eq!(try_lock(&poisoned).as_deref(), Some(&3));
+    }
+
+    #[test]
+    fn the_transitions_the_manager_makes_are_valid() {
+        // `advance` panics on a refusal, and these are all its call sites.
+        let running = advance(
+            advance(ProcessState::Created, ProcessState::Starting),
+            ProcessState::Running,
+        );
+        assert_eq!(running, ProcessState::Running);
+        let stopping = advance(running, ProcessState::Stopping);
+        assert_eq!(stopping, ProcessState::Stopping);
+        for from in [running, stopping] {
+            for to in [
+                ProcessState::Exited,
+                ProcessState::Crashed,
+                ProcessState::Killed,
+            ] {
+                assert_eq!(advance(from, to), to);
+            }
+        }
     }
 }

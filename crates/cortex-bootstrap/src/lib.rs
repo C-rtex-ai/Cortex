@@ -11,11 +11,12 @@ use std::time::Duration;
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
-use cortex_domain::ids::CorrelationId;
+use cortex_domain::ids::{CorrelationId, ProjectId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
+    VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
@@ -24,23 +25,27 @@ use cortex_domain::setup::ExecutableLocator;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
-use cortex_infrastructure::dirs::CortexDirs;
+use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
-use cortex_infrastructure::filesystem::LocalFilesystem;
+use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
-use cortex_infrastructure::processes::LocalProcesses;
+use cortex_infrastructure::policies;
+use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
-    FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
-    FileSkillApprovals,
+    self, FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
+    FileSkillApprovals, ObjectivesMigration,
 };
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::verification::SystemVerificationCommands;
+use cortex_infrastructure::workspaces;
+pub use cortex_infrastructure::workspaces::WorkspaceHistory;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
@@ -104,6 +109,52 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
     ]
 }
 
+/// Reports the configured verifications that cannot apply as they are (ADR
+/// 0020): a project that does not exist (removed, or a typo in its id), or a
+/// command not found now. Neither stops the start: a tool may be installed
+/// later, and the command is resolved again each time it runs.
+fn warn_about_verifications(
+    api: &CortexApi,
+    config: &CortexConfig,
+    commands: &dyn VerificationCommandPort,
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+) {
+    if config.verification.projects.is_empty() {
+        return;
+    }
+    let projects = api.list_projects().unwrap_or_default();
+    for (project_id, entry) in &config.verification.projects {
+        let Some(project) = projects
+            .iter()
+            .find(|project| project.project_id().as_str() == project_id)
+        else {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "config.verification_unknown_project",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str()),
+            );
+            continue;
+        };
+        if let Err(error) = commands.prepare(&entry.spec(), project.root_path(), correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "config.verification_unresolved",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str())
+                .field("reason", error.message()),
+            );
+        }
+    }
+}
+
 /// Starts the Core: resolves the data directory, takes the single-instance
 /// lock, loads and validates the configuration, opens the log, wires the
 /// Agent management stack with the adapters `runtimes` builds (only those that
@@ -149,12 +200,63 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "core.starting", &correlation_id)
             .field("version", VERSION)
             .field("pid", std::process::id())
-            .field("data_dir", dirs.data_dir().display().to_string()),
+            .field("data_dir", dirs.data_dir().display().to_string())
+            .field("data_dir_source", dirs.source().as_str()),
     );
+    // Before any process is created (none is, up to here): see
+    // `contain_this_process`.
+    if let Err(reason) = processes::contain_this_process() {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "process.containment_unavailable",
+                &correlation_id,
+            )
+            .field("reason", reason),
+        );
+    }
+    // The lock is held and no record of this run is being written: what writes
+    // cut short by a killed Cortex left in the directory is stale (I11). The
+    // workspace history is written to the default directory, which another
+    // instance may own, so its files are not touched.
+    let history_file = format!("{}.json", workspaces::WORKSPACES_RECORD);
+    log_partial_writes(
+        log.as_ref(),
+        &correlation_id,
+        remove_partial_writes(dirs.data_dir(), &[history_file.as_str()]),
+    );
+    if let Some(reason) = dirs.remembered_skipped() {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "workspace.remembered_skipped",
+                &correlation_id,
+            )
+            .field("reason", reason),
+        );
+    }
     log.log(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
     );
+    // Before anything reads the Objectives (ADR 0020): v1 becomes v2, with a
+    // copy of the v1 file kept.
+    if let ObjectivesMigration::Migrated { backup } =
+        repositories::migrate_objectives(storage.as_ref(), filesystem.as_ref(), &correlation_id)?
+    {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "storage.objectives_migrated",
+                &correlation_id,
+            )
+            .field("to_schema_version", repositories::OBJECTIVES_SCHEMA_VERSION)
+            .field("backup", backup.display().to_string()),
+        );
+    }
 
     let secrets = Arc::new(RandomSecrets);
     let mcp = prepare_mcp(
@@ -193,6 +295,8 @@ pub fn start_with(
         storage.clone(),
     ));
     let locator: Arc<dyn ExecutableLocator> = Arc::new(SystemLocator);
+    let verification_commands: Arc<dyn VerificationCommandPort> =
+        Arc::new(SystemVerificationCommands::new(Arc::clone(&locator)));
     let adapters = runtimes(&RuntimeContext {
         processes: Arc::clone(&processes),
         config: &loaded.config,
@@ -217,7 +321,10 @@ pub fn start_with(
         supported
     });
     let runtimes = StaticRuntimeRegistry::new(adapters);
-    let api = Arc::new(CortexApi::new(ApiDependencies {
+    // Read once at boot; a bad file never stops the Core (I-L5).
+    let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
+    let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
+    let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
         clock,
@@ -240,7 +347,24 @@ pub fn start_with(
         secrets,
         permissions: Arc::new(BasicPermissions),
         mcp: mcp_access,
-    }));
+        hooks,
+        behaviors,
+        verification: loaded
+            .config
+            .verification
+            .projects
+            .iter()
+            .map(|(id, entry)| (ProjectId::from_string(id.clone()), entry.spec()))
+            .collect(),
+        verification_commands: Arc::clone(&verification_commands),
+    });
+    warn_about_verifications(
+        &api,
+        &loaded.config,
+        verification_commands.as_ref(),
+        log.as_ref(),
+        &correlation_id,
+    );
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.
@@ -278,6 +402,173 @@ pub fn start_with(
         mcp,
         log,
     })
+}
+
+/// Where the desktop remembers the workspaces the user opened (ADR 0017):
+/// `workspaces.json` in the default data directory. `None` while
+/// `CORTEX_DATA_DIR` pins the data directory (a switch then lasts until the
+/// app closes) or when there is no default data directory.
+pub fn user_workspace_history() -> Option<WorkspaceHistory> {
+    if std::env::var_os(DATA_DIR_ENV).is_some() {
+        return None;
+    }
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let default_dir = CortexDirs::default_data_dir(&correlation_id).ok()?;
+    Some(workspace_history_in(default_dir))
+}
+
+/// A workspace history kept in `dir` instead of the default data directory.
+pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
+    WorkspaceHistory::new(dir, Arc::new(LocalFilesystem))
+}
+
+/// The workspaces of `history` other than `current`, most recent first: the
+/// ones a switch can go back to.
+pub fn recent_workspaces(
+    history: &WorkspaceHistory,
+    current: &Path,
+) -> Result<Vec<PathBuf>, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let mut recent = history.recent(&correlation_id)?;
+    recent.retain(|path| !workspaces::same_workspace(path, current));
+    Ok(recent)
+}
+
+/// How a workspace switch ended.
+pub enum WorkspaceSwitch {
+    /// The target was refused before anything stopped: the current Core
+    /// still runs.
+    Refused(CortexError),
+    /// The Core runs in the target workspace.
+    Switched(RunningCore),
+    /// The target did not start; the previous workspace runs again, with
+    /// its Agents stopped.
+    Restored {
+        core: RunningCore,
+        error: CortexError,
+    },
+    /// The current Core did not shut down cleanly: nothing was started.
+    NotStopped(CortexError),
+    /// Neither the target nor the previous workspace started: no Core runs.
+    Failed {
+        error: CortexError,
+        restore_error: CortexError,
+    },
+}
+
+/// [`switch_workspace_with`] with the production runtimes.
+pub fn switch_workspace(
+    current: &RunningCore,
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+) -> WorkspaceSwitch {
+    switch_workspace_with(current, target, history, production_runtimes)
+}
+
+/// Moves the Core to the workspace `target` (ADR 0017). The target is checked
+/// while `current` still runs; then `current` shuts down as it does on exit
+/// (its running Agents stop, its lock is released, I-L2) and a Core starts in
+/// `target`. If that start fails, the previous workspace starts again. Each
+/// workspace keeps its own records, so nothing is copied or moved. Only a
+/// switch that reached the target is remembered in `history`, the workspace it
+/// left first, so the history always offers the way back; a failure to write
+/// it is logged and the switch stands. Unless the switch is `Refused`,
+/// `current` is shut down and only good for dropping.
+pub fn switch_workspace_with(
+    current: &RunningCore,
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+    runtimes: impl Fn(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+) -> WorkspaceSwitch {
+    let correlation_id = CorrelationId::generate(current.ids.as_ref());
+    let previous = current.data_dir().to_path_buf();
+    if let Err(error) = workspaces::check_switch_target(&previous, &target, &correlation_id) {
+        current.log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "workspace.switch_refused",
+                &correlation_id,
+            )
+            .field("target", target.display().to_string())
+            .field("code", error.code()),
+        );
+        return WorkspaceSwitch::Refused(error);
+    }
+    current.log.log(
+        LogRecord::new(
+            LogLevel::Info,
+            MODULE,
+            "workspace.switching",
+            &correlation_id,
+        )
+        .field("target", target.display().to_string()),
+    );
+    if let Err(error) = current.shutdown() {
+        return WorkspaceSwitch::NotStopped(error);
+    }
+    let boot = |data_dir: &Path| {
+        start_with(
+            BootOptions {
+                data_dir: Some(data_dir.to_path_buf()),
+            },
+            &runtimes,
+        )
+    };
+    let error = match boot(&target) {
+        Ok(core) => {
+            core.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "workspace.switched",
+                    &correlation_id,
+                )
+                .field("previous", previous.display().to_string()),
+            );
+            if let Some(history) = history {
+                let remembered = history
+                    .remember(&previous, &correlation_id)
+                    .and_then(|()| history.remember(&target, &correlation_id));
+                if let Err(error) = remembered {
+                    core.log.log(
+                        LogRecord::new(
+                            LogLevel::Warn,
+                            MODULE,
+                            "workspace.remember_failed",
+                            &correlation_id,
+                        )
+                        .field("code", error.code())
+                        .field("cause", error.message()),
+                    );
+                }
+            }
+            return WorkspaceSwitch::Switched(core);
+        }
+        Err(error) => error,
+    };
+    match boot(&previous) {
+        Ok(core) => {
+            let mut record = LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "workspace.switch_failed",
+                &correlation_id,
+            )
+            .field("target", target.display().to_string())
+            .field("code", error.code())
+            .field("cause", error.message());
+            if let Some(remediation) = error.remediation() {
+                record = record.field("remediation", remediation);
+            }
+            core.log.log(record);
+            WorkspaceSwitch::Restored { core, error }
+        }
+        Err(restore_error) => WorkspaceSwitch::Failed {
+            error,
+            restore_error,
+        },
+    }
 }
 
 /// Binds the socket of the MCP server and reads the token of the user, or
@@ -336,6 +627,43 @@ fn prepare_mcp(
     Some((listener, access))
 }
 
+/// What the removal of the partial writes of an earlier run did. A failure
+/// never stops the start: a leftover file is litter, not state.
+fn log_partial_writes(
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+    outcome: std::io::Result<PartialWrites>,
+) {
+    let record =
+        |level: LogLevel, event: &'static str| LogRecord::new(level, MODULE, event, correlation_id);
+    match outcome {
+        Ok(outcome) => {
+            for file in outcome.removed {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_removed").field("file", file),
+                );
+            }
+            for (file, error) in outcome.failed {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_not_removed")
+                        .field("file", file)
+                        .field("reason", error.to_string()),
+                );
+            }
+            if let Some(error) = outcome.interrupted {
+                log.log(
+                    record(LogLevel::Warn, "storage.partial_write_scan_failed")
+                        .field("reason", error.to_string()),
+                );
+            }
+        }
+        Err(error) => log.log(
+            record(LogLevel::Warn, "storage.partial_write_scan_failed")
+                .field("reason", error.to_string()),
+        ),
+    }
+}
+
 /// `mcp.start_failed`: the operator's only sign that the MCP server is not
 /// running. It carries a code and a cause, never the token.
 fn log_mcp_start_failed(
@@ -389,6 +717,25 @@ impl RunningCore {
     /// or `None` when it is reachable only locally or not running.
     pub fn mcp_public_url(&self) -> Option<&str> {
         self.mcp.as_ref().and_then(McpServer::public_url)
+    }
+
+    /// The host could not open its window and is leaving (`window.unavailable`).
+    /// An installed build has no console, so this record is the only trace of
+    /// why Cortex closed by itself.
+    pub fn record_window_unavailable(&self) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "window.unavailable",
+                &correlation_id,
+            )
+            .field(
+                "remediation",
+                "Check that the WebView2 Runtime is installed and not in use by an app with other WebView2 settings.",
+            ),
+        );
     }
 
     /// Drains and stops the Core, then releases the data directory. The MCP

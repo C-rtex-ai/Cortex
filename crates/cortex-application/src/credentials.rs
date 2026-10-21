@@ -121,6 +121,16 @@ impl SessionCredentials {
         }
     }
 
+    /// Every credential issued, for the exact redaction of a verification's
+    /// output (ADR 0020): an Agent may have written its own into a file the
+    /// project's command prints.
+    pub(crate) fn values(&self) -> Vec<String> {
+        self.lock()
+            .iter()
+            .map(|issued| issued.credential.expose().to_owned())
+            .collect()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Vec<Issued>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

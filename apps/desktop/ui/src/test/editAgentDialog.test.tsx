@@ -74,7 +74,7 @@ describe("Edit agent dialog", () => {
     expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
 
     await user.selectOptions(interaction, "Terminal");
-    expect(dialog.getByText(/^The real Claude Code terminal in the agent's card/)).toBeInTheDocument();
+    expect(dialog.getByText(/^The runtime's own terminal in the agent's card/)).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
     await user.selectOptions(interaction, "Structured");
     expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();

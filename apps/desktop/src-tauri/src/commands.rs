@@ -3,7 +3,7 @@
 //! no logging either, since the API already logs a failure at its boundary.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
@@ -11,12 +11,12 @@ use cortex_application::{
     SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
 use serde::Deserialize;
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, ConnectedClientDto, CoreStatusDto, ErrorDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto, SkillsDto,
-    TaskDto, TerminalInfoDto, TerminalSliceDto,
+    AgentDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto, ObjectiveDto,
+    OutputSliceDto, PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto,
+    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -91,6 +91,22 @@ pub async fn core_status(state: State<'_, CoreState>) -> Result<CoreStatusDto, E
 }
 
 #[tauri::command]
+pub async fn list_workspaces(state: State<'_, CoreState>) -> Result<WorkspacesDto, ErrorDto> {
+    state.workspaces()
+}
+
+/// `path` as typed or pasted: Explorer's "Copy as path" quotes it.
+#[tauri::command]
+pub async fn switch_workspace<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, CoreState>,
+    path: String,
+) -> Result<WorkspaceSwitchDto, ErrorDto> {
+    let path = PathBuf::from(path.trim().trim_matches('"'));
+    state.switch_workspace(app, path).await
+}
+
+#[tauri::command]
 pub async fn list_projects(state: State<'_, CoreState>) -> Result<Vec<ProjectDto>, ErrorDto> {
     state
         .call(|api| {
@@ -129,7 +145,7 @@ pub async fn list_agents(state: State<'_, CoreState>) -> Result<Vec<AgentDto>, E
     state
         .call(|api| {
             api.list_agents()
-                .map(|agents| agents.iter().map(AgentDto::from).collect())
+                .map(|agents| agents.iter().map(|agent| agent_dto(api, agent)).collect())
         })
         .await
 }
@@ -156,7 +172,7 @@ pub async fn create_agent(
                 config: request.config,
                 interaction: request.interaction,
             })
-            .map(|agent| AgentDto::from(&agent))
+            .map(|agent| agent_dto(api, &agent))
         })
         .await
 }
@@ -181,7 +197,7 @@ pub async fn update_agent_config(
                     interaction: Some(request.interaction),
                 },
             )
-            .map(|agent| AgentDto::from(&agent))
+            .map(|agent| agent_dto(api, &agent))
         })
         .await
 }
@@ -211,6 +227,28 @@ pub async fn restart_agent(
     agent_id: String,
 ) -> Result<AgentDto, ErrorDto> {
     agent_call(&state, agent_id, CortexApi::restart_agent).await
+}
+
+/// Removes an Agent for good. The Core refuses it with `agent.state_conflict`
+/// while the Agent may have a live Session; on success the UI learns of it from
+/// the `agent.removed` event.
+#[tauri::command]
+pub async fn remove_agent(state: State<'_, CoreState>, agent_id: String) -> Result<(), ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    state.call(move |api| api.remove_agent(&agent_id)).await
+}
+
+/// The model names a runtime offers in the New agent dialog. Read from the
+/// runtime's own CLI when it lists them; `runtime.models_unavailable` when that
+/// CLI cannot answer.
+#[tauri::command]
+pub async fn list_runtime_models(
+    state: State<'_, CoreState>,
+    runtime_id: String,
+) -> Result<Vec<String>, ErrorDto> {
+    state
+        .call(move |api| api.list_runtime_models(&runtime_id))
+        .await
 }
 
 /// The runtime processes Cortex has alive, oldest first.
@@ -264,6 +302,39 @@ pub async fn cancel_task(
     let task_id = TaskId::from_string(task_id);
     state
         .call(move |api| api.cancel_task(&task_id).map(|task| TaskDto::from(&task)))
+        .await
+}
+
+/// A person approves a `BLOCKED` Task (ADR 0020): `COMPLETED` with its last
+/// result, the decision recorded.
+#[tauri::command]
+pub async fn approve_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    state
+        .call(move |api| {
+            api.approve_task(&task_id, note.as_deref())
+                .map(|task| TaskDto::from(&task))
+        })
+        .await
+}
+
+/// A person asks for a new attempt of a `BLOCKED` Task (ADR 0020).
+#[tauri::command]
+pub async fn retry_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    state
+        .call(move |api| {
+            api.retry_task(&task_id, note.as_deref())
+                .map(|task| TaskDto::from(&task))
+        })
         .await
 }
 
@@ -453,6 +524,32 @@ pub async fn list_skills(
         .await
 }
 
+/// The hooks of `hooks.json`, valid or not, and their latest runs, newest
+/// first (ADR 0016). Read only: the file is edited by hand and read at boot.
+#[tauri::command]
+pub async fn list_hooks(state: State<'_, CoreState>) -> Result<HooksDto, ErrorDto> {
+    state
+        .call(|api| api.list_hooks().map(|view| HooksDto::from(&view)))
+        .await
+}
+
+/// The behaviors of `behaviors.json`, valid or not, the ignored permission
+/// requests and the conflicts. With `agent_id` the answer also has what they
+/// decide for that Agent; `agent.not_found` when there is no such Agent.
+#[tauri::command]
+pub async fn list_behaviors(
+    state: State<'_, CoreState>,
+    agent_id: Option<String>,
+) -> Result<BehaviorsDto, ErrorDto> {
+    let agent_id = agent_id.map(AgentId::from_string);
+    state
+        .call(move |api| {
+            api.list_behaviors(agent_id.as_ref())
+                .map(|view| BehaviorsDto::from(&view))
+        })
+        .await
+}
+
 /// With `fingerprint` (the one the listing showed) enables the skill,
 /// approving that version and content, which also settles a `changed` skill;
 /// without it disables the skill. The folder is never touched.
@@ -525,8 +622,13 @@ async fn agent_call(
 ) -> Result<AgentDto, ErrorDto> {
     let agent_id = AgentId::from_string(agent_id);
     state
-        .call(move |api| call(api, &agent_id).map(|agent| AgentDto::from(&agent)))
+        .call(move |api| call(api, &agent_id).map(|agent| agent_dto(api, &agent)))
         .await
+}
+
+/// The Agent's snapshot with its current work phase and progress.
+fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto {
+    AgentDto::new(agent, &api.agent_work(agent.agent_id()))
 }
 
 #[cfg(test)]
@@ -643,6 +745,17 @@ mod tests {
             "created_at": agent.created_at,
             "updated_at": agent.updated_at,
             "last_failure": null,
+            // ADR 0018: no turn yet, so no phase and no progress.
+            "work": {
+                "revision": 0,
+                "turn": "idle",
+                "phase": null,
+                "progress": null,
+                "session_id": null,
+                "execution_id": null,
+                "task_id": null,
+                "updated_at": null,
+            },
         });
         assert_eq!(serde_json::to_value(&agent).unwrap(), expected);
         let listed = block_on(list_agents(harness.state())).unwrap();
@@ -887,6 +1000,24 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
+    /// A start that could not launch leaves the Agent `FAILED`, which the Core
+    /// lets go: after `remove_agent` its id is gone, and removing it again is
+    /// `agent.not_found`, not a second success.
+    #[test]
+    fn remove_agent_drops_a_failed_agent_for_good() {
+        let harness = without_claude_code();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        block_on(start_agent(harness.state(), agent.agent_id.clone())).unwrap_err();
+
+        block_on(remove_agent(harness.state(), agent.agent_id.clone())).unwrap();
+
+        let gone = block_on(get_agent(harness.state(), agent.agent_id.clone()));
+        assert_eq!(gone.unwrap_err().code, "agent.not_found");
+        let again = block_on(remove_agent(harness.state(), agent.agent_id));
+        assert_eq!(again.unwrap_err().code, "agent.not_found");
+    }
+
     fn new_task(key: &str) -> NewTask {
         NewTask {
             key: key.to_owned(),
@@ -955,6 +1086,7 @@ mod tests {
                     "created_at": task.created_at,
                     "started_at": null,
                     "finished_at": null,
+                    "decisions": [],
                 }],
             })
         );
@@ -1697,6 +1829,97 @@ mod tests {
         assert_eq!(events[2]["payload"]["client_id"], json!(client_id));
     }
 
+    #[test]
+    fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent() {
+        let harness = Harness::start_with_config(|root| {
+            let data = root.join("Cortex Data");
+            std::fs::create_dir_all(&data).unwrap();
+            let hooks = json!({"schema_version": 1, "hooks": [
+                {"name": "done", "scope": "global", "trigger": "task.completed",
+                 "filter": {"task_type": "test"},
+                 "action": {"type": "notify", "message": "A test passed"}},
+                {"name": "shell", "scope": "global", "trigger": "task.completed",
+                 "action": {"type": "run_command", "command": "x"}}
+            ]});
+            let behaviors = json!({"schema_version": 1, "behaviors": [
+                {"name": "patient", "scope": "global",
+                 "retry": {"max_retries": 3, "backoff_ms": 1000, "retry_on": ["crashed"]},
+                 "idle": {"release_after_secs": 600},
+                 "permissions": {"git.force_push": "allow"}}
+            ]});
+            std::fs::write(data.join("hooks.json"), hooks.to_string()).unwrap();
+            std::fs::write(data.join("behaviors.json"), behaviors.to_string()).unwrap();
+            None
+        });
+
+        let hooks = serde_json::to_value(block_on(list_hooks(harness.state())).unwrap()).unwrap();
+        assert_eq!(
+            hooks["hooks"],
+            json!([{
+                "name": "done", "scope": {"kind": "global", "target": null}, "enabled": true,
+                "trigger": "task.completed", "order": 0,
+                "filter": [{"field": "task_type", "value": "test"}],
+                "action": {"kind": "notify", "text": "A test passed", "agent_id": null,
+                           "task_type": null, "priority": null},
+                "timeout_ms": 10000
+            }])
+        );
+        assert_eq!(hooks["invalid"][0]["name"], "shell");
+        assert_eq!(hooks["runs"], json!([]));
+
+        let project = block_on(create_project(
+            harness.state(),
+            NewProject {
+                name: "Demo".to_owned(),
+                root_path: harness.project_dir().display().to_string(),
+            },
+        ))
+        .unwrap();
+        let agent = harness
+            .api()
+            .create_agent(CreateAgentRequest {
+                display_name: "Coder".to_owned(),
+                project_id: ProjectId::from_string(project.project_id.clone()),
+                runtime_id: "claude-code".to_owned(),
+                config: BTreeMap::new(),
+                interaction: InteractionMode::Structured,
+            })
+            .unwrap();
+        let behaviors = serde_json::to_value(
+            block_on(list_behaviors(
+                harness.state(),
+                Some(agent.agent_id().as_str().to_owned()),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            behaviors["behaviors"][0]["settings"],
+            json!([
+                {"field": "retry.max_retries", "value": "3"},
+                {"field": "retry.backoff_ms", "value": "1000 ms"},
+                {"field": "retry.retry_on", "value": "crashed"},
+                {"field": "idle.release_after_secs", "value": "600 s"}
+            ])
+        );
+        assert_eq!(
+            behaviors["ignored_permissions"][0]["critical"],
+            json!(["git.force_push"])
+        );
+        let effective = &behaviors["effective"];
+        assert_eq!(effective["review_enforced"], false);
+        assert_eq!(
+            effective["settings"][0],
+            json!({"field": "retry.max_retries", "value": "3", "level": "global", "behavior": "patient"})
+        );
+        assert_eq!(
+            effective["settings"][2],
+            json!({"field": "retry.max_backoff_ms", "value": "60000 ms", "level": "default", "behavior": null})
+        );
+        assert!(crate::events::is_forwarded("hook.executed"));
+        assert!(crate::events::is_forwarded("hook.failed"));
+    }
+
     /// A skill folder in the global skills directory of the Core's data directory.
     fn write_global_skill(harness: &Harness, folder: &str, manifest: &Value) {
         let dir = harness.data_dir().join("skills").join(folder);
@@ -1936,5 +2159,104 @@ mod tests {
             (Some("STARTING"), Some("FAILED"))
         );
         assert_eq!(failed["failure_code"], "runtime.not_installed");
+    }
+
+    fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto> {
+        block_on(switch_workspace(
+            harness.app.handle().clone(),
+            harness.state(),
+            path.to_string_lossy().into_owned(),
+        ))
+    }
+
+    fn agent_ids(harness: &Harness) -> Vec<String> {
+        block_on(list_agents(harness.state()))
+            .unwrap()
+            .into_iter()
+            .map(|agent| agent.agent_id)
+            .collect()
+    }
+
+    #[test]
+    fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents() {
+        let harness = Harness::start();
+        let (sender, receiver) = mpsc::channel();
+        harness.app.listen(EVENT_NAME, move |event| {
+            sender
+                .send(serde_json::from_str::<Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+        harness.state().forward_events(harness.app.handle().clone());
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let second = harness.other_workspace("Second");
+
+        // Quoted, as Explorer's "Copy as path" puts it on the clipboard.
+        let switched = block_on(switch_workspace(
+            harness.app.handle().clone(),
+            harness.state(),
+            format!(" \"{}\" ", second.display()),
+        ))
+        .unwrap();
+        assert!(switched.error.is_none());
+        assert_eq!(switched.status.phase, Some("READY"));
+        assert_eq!(
+            switched.status.data_dir.as_deref(),
+            second.to_str(),
+            "the status names the new workspace"
+        );
+        assert!(agent_ids(&harness).is_empty());
+        let workspaces = block_on(list_workspaces(harness.state())).unwrap();
+        assert!(workspaces.remembered);
+        let recent: Vec<_> = workspaces.recent.into_iter().map(|w| w.path).collect();
+        assert_eq!(recent, [harness.data_dir().to_string_lossy()]);
+
+        // The bridge now forwards the events of the new Core.
+        receiver.try_iter().for_each(drop);
+        let other = new_agent(&harness, &new_project(&harness), "claude-code", &[]).unwrap();
+        let created: Vec<Value> = receiver
+            .try_iter()
+            .filter(|event| event["event_type"] == "agent.created")
+            .collect();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["payload"]["agent_id"], json!(other.agent_id));
+
+        let back = switch(&harness, &harness.data_dir()).unwrap();
+        assert!(back.error.is_none());
+        assert_eq!(agent_ids(&harness), [agent.agent_id]);
+    }
+
+    #[test]
+    fn a_refused_switch_leaves_the_core_as_it_was() {
+        let harness = Harness::start();
+        let project_dir = harness.project_dir();
+        std::fs::write(project_dir.join("README.md"), "# Demo").unwrap();
+
+        let error = switch(&harness, &project_dir).unwrap_err();
+        assert_eq!(error.code, "workspace.not_a_workspace");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+        let status = harness.state().status();
+        assert_eq!(status.phase, Some("READY"));
+        assert_eq!(status.data_dir.as_deref(), harness.data_dir().to_str());
+        assert!(!project_dir.join("config.json").exists());
+    }
+
+    #[test]
+    fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it() {
+        let harness = Harness::start();
+        let second = harness.other_workspace("Second");
+        switch(&harness, &second).unwrap();
+
+        harness.state().shutdown().unwrap();
+        assert_eq!(harness.state().status().phase, Some("STOPPED"));
+        for data_dir in [harness.data_dir(), second] {
+            let core = cortex_bootstrap::start(BootOptions {
+                data_dir: Some(data_dir),
+            })
+            .expect("the workspace is free");
+            core.shutdown().unwrap();
+        }
+        let error = switch(&harness, &harness.data_dir()).unwrap_err();
+        assert_eq!(error.code, "workspace.closing");
     }
 }

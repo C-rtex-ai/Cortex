@@ -12,13 +12,13 @@
 //! `runtime.health_changed`.
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use cortex_domain::error::CortexError;
 use cortex_domain::event::{Event, event_types};
-use cortex_domain::ids::{CorrelationId, EventId};
+use cortex_domain::ids::{CorrelationId, EventId, RuntimeId};
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{ClockPort, EventBusPort, IdPort, LogLevel, LogPort, LogRecord};
 use cortex_domain::runtime::{AgentRuntime, HealthReport};
@@ -26,7 +26,9 @@ use cortex_domain::time::Timestamp;
 use serde_json::json;
 
 use crate::CortexApi;
+use crate::agent::runtime_not_registered;
 use crate::context::CallContext;
+use crate::threads::{Spawn, os_thread};
 
 const MODULE: &str = "application.runtimes";
 const SOURCE: &str = "RuntimeHealth";
@@ -99,6 +101,23 @@ impl RuntimeHealth {
         }
     }
 
+    fn not_started(at: Timestamp) -> Self {
+        Self {
+            state: HealthState::Unavailable,
+            checked_at: Some(at),
+            detail: None,
+            code: Some("runtime.health_check_not_started".to_owned()),
+            message: Some(
+                "The health check could not start: the system refused to create a thread"
+                    .to_owned(),
+            ),
+            remediation: Some(
+                "Close programs to free resources; Cortex checks again the next time the runtimes are listed."
+                    .to_owned(),
+            ),
+        }
+    }
+
     fn timed_out(at: Timestamp) -> Self {
         Self {
             state: HealthState::Unavailable,
@@ -144,6 +163,7 @@ pub struct RuntimeView {
 pub(crate) struct RuntimeHealthBoard {
     entries: Mutex<HashMap<String, Entry>>,
     timeout: Mutex<Duration>,
+    spawn: Mutex<Spawn>,
     events: Arc<dyn EventBusPort>,
     clock: Arc<dyn ClockPort>,
     ids: Arc<dyn IdPort>,
@@ -184,6 +204,7 @@ impl RuntimeHealthBoard {
         Self {
             entries: Mutex::default(),
             timeout: Mutex::new(HEALTH_TIMEOUT),
+            spawn: Mutex::new(os_thread),
             events,
             clock,
             ids,
@@ -194,6 +215,11 @@ impl RuntimeHealthBoard {
     #[cfg(test)]
     pub(crate) fn set_timeout(&self, timeout: Duration) {
         *lock(&self.timeout) = timeout;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_spawn(&self, spawn: Spawn) {
+        *lock(&self.spawn) = spawn;
     }
 
     pub(crate) fn health(&self, runtime_id: &str) -> RuntimeHealth {
@@ -235,16 +261,52 @@ impl RuntimeHealthBoard {
                 let _ = answered.send(());
             }
         };
-        let board = Arc::clone(self);
+        let spawn = *lock(&self.spawn);
         // The watcher bounds the check; the worker may outlive it.
-        thread::spawn(move || {
-            thread::spawn(worker);
-            if answer.recv_timeout(timeout).is_err() {
-                let correlation_id = CorrelationId::generate(board.ids.as_ref());
-                let health = RuntimeHealth::timed_out(board.clock.now());
-                board.record(&runtime_id, check, health, false, &correlation_id);
+        let watcher = {
+            let board = Arc::clone(self);
+            let runtime_id = runtime_id.clone();
+            move || {
+                if let Err(error) = spawn("cortex-health-check", Box::new(worker)) {
+                    board.not_started(&runtime_id, check, &error);
+                    return;
+                }
+                if answer.recv_timeout(timeout).is_err() {
+                    let correlation_id = CorrelationId::generate(board.ids.as_ref());
+                    let health = RuntimeHealth::timed_out(board.clock.now());
+                    board.record(&runtime_id, check, health, false, &correlation_id);
+                }
             }
-        });
+        };
+        if let Err(error) = spawn("cortex-health-watch", Box::new(watcher)) {
+            self.not_started(&runtime_id, check, &error);
+        }
+    }
+
+    /// The thread of check `check` could not be created, so nothing will
+    /// answer it: the runtime is recorded unavailable, and the check counts as
+    /// returned, so the next one is not held back by it.
+    fn not_started(&self, runtime_id: &str, check: u64, error: &io::Error) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "runtime.health_check_not_started",
+                &correlation_id,
+            )
+            .field("runtime_id", runtime_id)
+            .field("reason", error.to_string()),
+        );
+        let health = RuntimeHealth::not_started(self.clock.now());
+        self.record(runtime_id, check, health, true, &correlation_id);
+        // This says nothing about the runtime: the next listing checks again
+        // instead of trusting it for `HEALTH_MAX_AGE`.
+        if let Some(entry) = lock(&self.entries).get_mut(runtime_id)
+            && entry.check == check
+        {
+            entry.recorded = None;
+        }
     }
 
     /// Records the result of check `check` (`worker_returned`) or its
@@ -353,6 +415,19 @@ impl CortexApi {
         })
     }
 
+    /// The model names the New agent dialog offers for a runtime. The runtime
+    /// must be registered; how its names are found is `list_models`'s.
+    pub fn list_runtime_models(&self, runtime_id: &str) -> Result<Vec<String>, CortexError> {
+        self.run_use_case_as(&CallContext::DESKTOP, Action::ListRuntimes, |correlation_id| {
+            let runtime_id = RuntimeId::parse(runtime_id, correlation_id)?;
+            let runtime = self
+                .runtimes
+                .runtime(&runtime_id)
+                .ok_or_else(|| runtime_not_registered(&runtime_id, correlation_id))?;
+            self.runtime_setup.list_models(runtime.as_ref(), correlation_id)
+        })
+    }
+
     /// Checks every registered runtime again, in the background; returns at
     /// once. The composition root calls it when the Core is `READY`.
     pub fn refresh_runtime_health(&self) {
@@ -368,12 +443,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
     use std::time::Instant;
 
     use cortex_domain::lifecycle::CorePhase;
+    use cortex_domain::runtime::{ModelListing, ModelOptions};
+    use cortex_domain::setup::CommandOutcome;
+    use cortex_domain::testing::{FakeRuntime, FakeRuntimeRegistry};
 
     use super::*;
     use crate::fixture::{Fixture, PER_TURN_RUNTIME, RUNTIME, TERMINAL_RUNTIME, TURN_RUNTIME};
+    use crate::threads::refused_thread;
 
     /// Waits until `done` holds, failing after 10 s.
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -405,6 +485,52 @@ mod tests {
             .collect()
     }
 
+    /// Reads a CLI's output as one name per line, the way a runtime's own list prints them.
+    fn read_names(outcome: &CommandOutcome) -> Vec<String> {
+        outcome.stdout.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn offers_the_names_a_runtime_declares_or_its_cli_lists_and_fails_loudly_otherwise() {
+        let registry = FakeRuntimeRegistry::with(["none"])
+            .with_runtime(FakeRuntime::new("fixed").with_models(ModelOptions::Fixed(&["alpha", "beta"])))
+            .with_runtime(FakeRuntime::new("listed").with_models(ModelOptions::Listed(ModelListing {
+                args: &["models"],
+                read: read_names,
+            })));
+        let fixture = Fixture::with_runtimes(registry);
+        fixture.commands.respond(|_| {
+            (
+                Vec::new(),
+                Ok(CommandOutcome {
+                    exit_code: Some(0),
+                    stdout: "one/a\ntwo/b\n".to_owned(),
+                    ..CommandOutcome::default()
+                }),
+            )
+        });
+
+        assert!(fixture.api.list_runtime_models("none").unwrap().is_empty());
+        assert_eq!(fixture.api.list_runtime_models("fixed").unwrap(), ["alpha", "beta"]);
+        assert_eq!(fixture.api.list_runtime_models("listed").unwrap(), ["one/a", "two/b"]);
+
+        // A CLI that exits with an error, or does not answer, is an error, never an empty list.
+        fixture.commands.respond(|_| {
+            (Vec::new(), Ok(CommandOutcome { exit_code: Some(1), ..CommandOutcome::default() }))
+        });
+        let failed = fixture.api.list_runtime_models("listed").unwrap_err();
+        assert_eq!(failed.code(), "runtime.models_unavailable");
+        fixture.commands.respond(|_| {
+            (Vec::new(), Ok(CommandOutcome { timed_out: true, ..CommandOutcome::default() }))
+        });
+        let silent = fixture.api.list_runtime_models("listed").unwrap_err();
+        assert_eq!(silent.code(), "runtime.models_unavailable");
+        assert_eq!(
+            fixture.api.list_runtime_models("missing").unwrap_err().code(),
+            "agent.runtime_not_registered"
+        );
+    }
+
     #[test]
     fn lists_every_registered_runtime_with_what_it_declares() {
         let fixture = Fixture::new();
@@ -427,6 +553,43 @@ mod tests {
             ["interrupt", "streaming", "turn_completion"]
         );
         assert!(turns.model_selectable);
+    }
+
+    /// Refuses only the thread of the check itself, not the one that bounds it.
+    fn refuse_the_check_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        if name == "cortex-health-check" {
+            return refused_thread(name, work);
+        }
+        os_thread(name, work)
+    }
+
+    #[test]
+    fn a_check_whose_thread_cannot_start_is_recorded_unavailable_and_does_not_block_the_next() {
+        for spawn in [refused_thread as Spawn, refuse_the_check_thread as Spawn] {
+            let fixture = Fixture::new();
+            wait_until("the first check", || {
+                health_of(&fixture, RUNTIME).state == HealthState::Available
+            });
+
+            fixture.api.runtime_health.set_spawn(spawn);
+            fixture.api.refresh_runtime_health();
+            wait_until("the refused check", || {
+                health_of(&fixture, RUNTIME).state == HealthState::Unavailable
+            });
+            let refused = health_of(&fixture, RUNTIME);
+            assert_eq!(
+                refused.code.as_deref(),
+                Some("runtime.health_check_not_started")
+            );
+            assert!(refused.remediation.is_some());
+
+            // The refused check does not count as still running, and its
+            // answer is not trusted for a minute: the next listing checks again.
+            fixture.api.runtime_health.set_spawn(os_thread);
+            wait_until("the next check", || {
+                health_of(&fixture, RUNTIME).state == HealthState::Available
+            });
+        }
     }
 
     #[test]

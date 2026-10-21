@@ -349,6 +349,34 @@ fn all_options() -> Value {
 
 // ---- Launch and executable ----
 
+/// OpenCode 2 (`@opencode/cli`) has no `--cwd` flag: it is launched as `acp`
+/// alone, and the project folder comes from the process's working directory.
+#[test]
+fn opencode_2_is_launched_as_acp_alone_in_the_project() {
+    let fixture = Fixture::new();
+    let v2 = fixture
+        .dir
+        .path()
+        .join("node_modules")
+        .join("@opencode")
+        .join("cli")
+        .join("bin")
+        .join(EXECUTABLE);
+    fs::create_dir_all(v2.parent().unwrap()).unwrap();
+    fs::write(&v2, b"").unwrap();
+    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), Some(v2.clone()));
+
+    runtime
+        .start(fixture.request(&[]), fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].spec.executable, v2);
+    assert_eq!(launched[0].spec.args, ["acp"]);
+    assert_eq!(launched[0].spec.working_dir, fixture.dir.path());
+}
+
 #[test]
 fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first() {
     let fixture = Fixture::new();
@@ -1452,6 +1480,365 @@ fn what_is_not_the_answer_of_the_opened_session_is_not_output() {
     assert!(fixture.sink.turns().is_empty());
 }
 
+// ---- Activity ----
+
+fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
+    RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    }
+}
+
+fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
+    RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    }
+}
+
+fn execute(command: Option<&str>) -> ToolKind {
+    ToolKind::Execute {
+        command: command.map(str::to_owned),
+    }
+}
+
+/// What a `session/update` of the opened session reports, as `parse` reads it.
+fn activities_of(update_body: Value) -> Vec<RuntimeActivity> {
+    match parse(&update(SESSION, update_body).to_string()) {
+        Incoming::Activity {
+            session_id,
+            activities,
+            command: _,
+        } => {
+            assert_eq!(session_id.as_deref(), Some(SESSION));
+            activities
+        }
+        Incoming::Nothing => Vec::new(),
+        other => panic!("an activity or nothing: {other:?}"),
+    }
+}
+
+fn tool_call_update_body(call_id: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": status})
+}
+
+impl RecordingSink {
+    fn activities(&self) -> Vec<RuntimeActivity> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::Activity(activity) => Some(activity),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("run the tests", &cid()).unwrap();
+
+    live.text("Reading\n");
+    // As OpenCode 2 sends a call: announced, running with its input, ended.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "read",
+            "kind": "read", "status": "pending", "rawInput": {}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "in_progress",
+            "kind": "read", "rawInput": {"filePath": "src/lib.rs"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        tool_call_update_body("call_1", "completed"),
+    ));
+    live.text("Testing\n");
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "bash",
+            "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test"}}),
+    ));
+    live.reply(update(SESSION, tool_call_update_body("call_2", "failed")));
+    live.end_turn();
+
+    let output = |text: &str| RuntimeEvent::Output {
+        stream: OutputStream::Stdout,
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            output("Reading"),
+            RuntimeEvent::Activity(tool_started("call_1", ToolKind::Read)),
+            RuntimeEvent::Activity(tool_finished("call_1", true)),
+            output("Testing"),
+            RuntimeEvent::Activity(tool_started("call_2", execute(Some("cargo test")))),
+            RuntimeEvent::Activity(tool_finished("call_2", false)),
+            RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+                result: Some("Reading\nTesting\n".to_owned())
+            }),
+        ]
+    );
+}
+
+#[test]
+fn every_kind_of_tool_call_is_the_kind_of_work_it_does() {
+    let kinds = [
+        (Some("read"), Some(ToolKind::Read)),
+        (Some("search"), Some(ToolKind::Search)),
+        (Some("fetch"), Some(ToolKind::Fetch)),
+        (Some("edit"), Some(ToolKind::Edit)),
+        (Some("delete"), Some(ToolKind::Edit)),
+        (Some("move"), Some(ToolKind::Edit)),
+        (Some("execute"), Some(execute(None))),
+        // The agent thinking is not a tool.
+        (Some("think"), None),
+        (Some("switch_mode"), Some(ToolKind::Other)),
+        (Some("other"), Some(ToolKind::Other)),
+        (Some("some_future_kind"), Some(ToolKind::Other)),
+        (None, Some(ToolKind::Other)),
+    ];
+    for (kind, tool) in kinds {
+        let mut body =
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
+        if let Some(kind) = kind {
+            body["kind"] = json!(kind);
+        }
+        let expected: Vec<_> = tool
+            .map(|tool| tool_started("call_1", tool))
+            .into_iter()
+            .collect();
+        assert_eq!(activities_of(body), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_command_is_known_only_when_the_tool_call_carries_it_as_text() {
+    let call = |raw_input: Value| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "kind": "execute",
+            "status": "pending", "rawInput": raw_input})
+    };
+    assert_eq!(
+        activities_of(call(
+            json!({"command": "npm test", "description": "Run tests"})
+        )),
+        [tool_started("call_1", execute(Some("npm test")))]
+    );
+    for raw_input in [
+        json!({}),
+        json!({"command": 3}),
+        json!(null),
+        json!("npm test"),
+    ] {
+        assert_eq!(
+            activities_of(call(raw_input.clone())),
+            [tool_started("call_1", execute(None))],
+            "{raw_input}"
+        );
+    }
+    let mut no_input = call(json!({}));
+    no_input.as_object_mut().unwrap().remove("rawInput");
+    assert_eq!(
+        activities_of(no_input),
+        [tool_started("call_1", execute(None))]
+    );
+    // The input that comes with `in_progress` starts nothing new here: only
+    // the session knows whether that call lacked its command.
+    assert!(
+        activities_of(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+            "status": "in_progress", "kind": "execute", "rawInput": {"command": "npm test"}})
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_shell_call_announced_without_its_command_is_started_again_once_with_it() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("run the tests", &cid()).unwrap();
+
+    // OpenCode 2: announced with an empty input, the command comes after.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "bash",
+            "kind": "execute", "status": "pending", "rawInput": {}}),
+    ));
+    let running = json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+        "status": "in_progress", "rawInput": {"command": "cargo test", "description": "Test"}});
+    live.reply(update(SESSION, running.clone()));
+    live.reply(update(SESSION, running));
+    live.reply(update(
+        SESSION,
+        tool_call_update_body("call_1", "completed"),
+    ));
+    // A call announced with its command, and an update for a call never
+    // announced, are not reported again.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "kind": "execute",
+            "status": "pending", "rawInput": {"command": "ls"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_2",
+            "status": "in_progress", "rawInput": {"command": "ls"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_9",
+            "status": "in_progress", "rawInput": {"command": "npm test"}}),
+    ));
+    live.end_turn();
+
+    assert_eq!(
+        fixture.sink.activities(),
+        [
+            tool_started("call_1", execute(None)),
+            tool_started("call_1", execute(Some("cargo test"))),
+            tool_finished("call_1", true),
+            tool_started("call_2", execute(Some("ls"))),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_already_ended_when_announced_is_started_and_ended() {
+    for (status, succeeded) in [("completed", true), ("failed", false)] {
+        assert_eq!(
+            activities_of(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1",
+                "kind": "edit", "status": status})),
+            [
+                tool_started("call_1", ToolKind::Edit),
+                tool_finished("call_1", succeeded)
+            ]
+        );
+    }
+    for status in ["pending", "in_progress", "something_else"] {
+        assert!(
+            activities_of(tool_call_update_body("call_1", status)).is_empty(),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_plan_is_reported_whole_or_not_at_all() {
+    use PlanStepStatus::{Completed, InProgress, Pending};
+    let plan_body = |statuses: &[&str]| {
+        let entries: Vec<Value> = statuses
+            .iter()
+            .map(|status| json!({"content": "Step", "priority": "medium", "status": status}))
+            .collect();
+        json!({"sessionUpdate": "plan", "entries": entries})
+    };
+    assert_eq!(
+        activities_of(plan_body(&["completed", "in_progress", "pending"])),
+        [RuntimeActivity::PlanUpdated {
+            steps: vec![Completed, InProgress, Pending]
+        }]
+    );
+    assert_eq!(
+        activities_of(plan_body(&[])),
+        [RuntimeActivity::PlanUpdated { steps: Vec::new() }]
+    );
+    assert!(activities_of(plan_body(&["completed", "someday"])).is_empty());
+    for body in [
+        json!({"sessionUpdate": "plan"}),
+        json!({"sessionUpdate": "plan", "entries": "none"}),
+        json!({"sessionUpdate": "plan", "entries": [{"content": "Step"}]}),
+    ] {
+        assert!(activities_of(body.clone()).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_malformed_update_reports_nothing_and_never_costs_the_output() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("work", &cid()).unwrap();
+
+    live.text("before\n");
+    for body in [
+        json!({"sessionUpdate": "tool_call", "kind": "read"}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": 7, "kind": "read"}),
+        json!({"sessionUpdate": "tool_call_update", "status": "completed"}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1"}),
+        json!({"sessionUpdate": "tool_call"}),
+        json!({"sessionUpdate": "plan", "entries": [{"status": 4}]}),
+        json!("tool_call"),
+    ] {
+        live.reply(update(SESSION, body));
+    }
+    // Another session's calls, and a notification with no session, are not ours.
+    live.reply(update(
+        "ses_other",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_9", "kind": "read"}),
+    ));
+    live.reply(
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update":
+        {"sessionUpdate": "tool_call", "toolCallId": "call_9", "kind": "read"}}}),
+    );
+    live.text("after\n");
+
+    assert_eq!(fixture.sink.stdout(), ["before", "after"]);
+    assert!(fixture.sink.activities().is_empty());
+}
+
+#[test]
+fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("make a file", &cid()).unwrap();
+
+    live.reply(permission_request(json!(0), all_options()));
+
+    assert_eq!(live.stdin().last().unwrap()["id"], 0);
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Denied edit: C:\\project\\hello.txt".to_owned()
+            },
+            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }),
+        ]
+    );
+
+    // With no reject option it is cancelled, which is a denial all the same.
+    live.reply(permission_request(
+        json!(1),
+        json!([{"optionId": "once", "kind": "allow_once", "name": "Allow"}]),
+    ));
+    assert_eq!(
+        fixture.sink.activities(),
+        [
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            },
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }
+        ]
+    );
+
+    // Other requests are refused as unsupported: no permission was denied.
+    live.reply(json!({"jsonrpc": "2.0", "id": 5, "method": "fs/read_text_file", "params": {}}));
+    assert_eq!(fixture.sink.activities().len(), 2);
+
+    // After an interrupt the outcome is ACP's cancellation, not a denial.
+    live.session.interrupt(&cid()).unwrap();
+    live.reply(permission_request(json!(2), all_options()));
+    assert_eq!(fixture.sink.activities().len(), 2);
+}
+
 // ---- Interrupt ----
 
 #[test]
@@ -2108,4 +2495,20 @@ fn a_truncated_permission_request_is_still_answered_with_a_refusal() {
         Incoming::Unparsed
     ));
     assert!(matches!(parse("not json at all"), Incoming::Unparsed));
+}
+
+/// The output of `opencode models` as the CLI prints it, with a warning line
+/// that is not a model name.
+#[test]
+fn the_model_list_keeps_only_the_provider_model_names() {
+    let outcome = CommandOutcome {
+        exit_code: Some(0),
+        stdout: "opencode/beam-free\nopencode/big-pickle\n\nWarning: update check failed\nopencode/space-bunny-free\n".to_owned(),
+        ..CommandOutcome::default()
+    };
+
+    assert_eq!(
+        read_models(&outcome),
+        ["opencode/beam-free", "opencode/big-pickle", "opencode/space-bunny-free"]
+    );
 }

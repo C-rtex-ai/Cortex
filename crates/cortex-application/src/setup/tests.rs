@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
+use std::thread;
 use std::time::Instant;
 
 use cortex_domain::lifecycle::CorePhase;
@@ -12,6 +13,7 @@ use cortex_domain::testing::{FakeAnswer, FakeRuntime, FakeRuntimeRegistry, Seque
 
 use super::*;
 use crate::fixture::Fixture;
+use crate::threads::{os_thread, refused_thread};
 
 const TOOL: &str = "tool-a";
 const OTHER: &str = "tool-b";
@@ -596,6 +598,81 @@ fn a_cancel_while_verifying_ends_the_task_cancelled_and_records_nothing() {
     assert!(task.message.unwrap().contains("after its installer ended"));
     // The check before the install stays: the cancelled one taught nothing.
     assert_eq!(item_of(&fixture, TOOL).status, SetupStatus::NotInstalled);
+}
+
+#[test]
+fn a_check_whose_thread_the_os_refuses_leaves_the_runtime_free_for_the_next_check() {
+    let fixture = fixture();
+    respond(&fixture, 0, 0);
+    fixture.api.runtime_setup.set_spawn(refused_thread);
+
+    let item = item_of(&fixture, TOOL);
+
+    assert!(!item.checking, "a check that never started is not running");
+    assert_eq!(item.status, SetupStatus::Unavailable);
+    assert!(item.message.unwrap().contains("refused to create a thread"));
+    assert!(item.remediation.is_some());
+    let refusals: Vec<_> = fixture
+        .log
+        .records()
+        .into_iter()
+        .filter(|record| record.event == "setup.check_not_started")
+        .collect();
+    assert_eq!(refusals.len(), 3, "one per registered runtime");
+    item_of(&fixture, TOOL);
+    assert_eq!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .filter(|record| record.event == "setup.check_not_started")
+            .count(),
+        3,
+        "looking again does not ask the OS for another thread"
+    );
+
+    fixture.api.runtime_setup.set_spawn(os_thread);
+    fixture.api.check_runtime_setup().unwrap();
+    assert_eq!(checked(&fixture, TOOL).status, SetupStatus::Ready);
+}
+
+#[test]
+fn an_install_whose_thread_the_os_refuses_fails_its_tasks_and_frees_the_job() {
+    let fixture = fixture();
+    respond(&fixture, 0, 0);
+    checked(&fixture, TOOL);
+    fixture
+        .runtimes
+        .fake(TOOL)
+        .set_unavailable(Some("not found"));
+    fixture.api.runtime_setup.set_spawn(refused_thread);
+
+    let error = fixture
+        .api
+        .install_runtimes(&[TOOL.to_owned()])
+        .unwrap_err();
+
+    assert_eq!(error.code(), "setup.thread_not_started");
+    assert!(error.remediation().is_some());
+    assert!(
+        !view(&fixture).installing,
+        "no job is left holding the board"
+    );
+    let task = item_of(&fixture, TOOL).task.expect("an install task");
+    assert_eq!(task.state, InstallState::Failed);
+    assert!(fixture.commands.installs().is_empty());
+    assert!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "setup.install_not_started")
+    );
+
+    // The board accepts the next job.
+    fixture.api.runtime_setup.set_spawn(os_thread);
+    fixture.api.install_runtimes(&[TOOL.to_owned()]).unwrap();
+    assert_eq!(task_ended(&fixture, TOOL).state, InstallState::Installed);
 }
 
 #[test]

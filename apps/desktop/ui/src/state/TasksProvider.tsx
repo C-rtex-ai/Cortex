@@ -24,6 +24,8 @@ const REFRESH_EVENTS = new Set([
   "task.completed",
   "task.failed",
   "task.cancelled",
+  "task.blocked",
+  "verification.finished",
   "agent.created",
   "agent.state_changed",
   "agent.removed",
@@ -42,6 +44,8 @@ interface TasksApi {
   createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
   cancelTask(taskId: string): Promise<void>;
   cancelObjective(objectiveId: string): Promise<void>;
+  approveTask(taskId: string): Promise<void>;
+  retryTask(taskId: string): Promise<void>;
 }
 
 const TasksContext = createContext<TasksApi | null>(null);
@@ -153,6 +157,8 @@ export function TasksProvider({ client, children }: { client: CortexClient; chil
       },
       cancelTask: (taskId) => cancel(taskId, () => client.cancelTask(taskId)),
       cancelObjective: (objectiveId) => cancel(objectiveId, () => client.cancelObjective(objectiveId)),
+      approveTask: (taskId) => cancel(taskId, () => client.approveTask(taskId)),
+      retryTask: (taskId) => cancel(taskId, () => client.retryTask(taskId)),
     };
   }, [client, refresh]);
 

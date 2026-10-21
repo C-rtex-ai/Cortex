@@ -83,6 +83,20 @@ impl CortexApi {
                 .with_remediation("Send smaller pieces of input."));
             }
             let active = self.owned_terminal(agent_id, session_id, correlation_id)?;
+            // Typing is activity, counted before it reaches the process: an
+            // idle release either sees it, or already claimed the session and
+            // the input is refused (TODO 11.5).
+            if !self.sessions.record_terminal_input(agent_id, session_id) {
+                return Err(CortexError::new(
+                    "agent.state_conflict",
+                    ErrorCategory::User,
+                    format!(
+                        "Agent {agent_id} is being stopped after staying idle and takes no input"
+                    ),
+                    correlation_id,
+                )
+                .with_remediation("Start the agent again once it is STOPPED."));
+            }
             terminal_of(&active, correlation_id)?.write(input.as_bytes(), correlation_id)
         })
     }
@@ -251,10 +265,7 @@ mod tests {
         runtime: &str,
         interaction: InteractionMode,
     ) -> Result<Agent, CortexError> {
-        let project = match fixture.api.list_projects().unwrap().into_iter().next() {
-            Some(project) => project,
-            None => fixture.api.create_project("Cortex", &fixture.root).unwrap(),
-        };
+        let project = fixture.project();
         fixture.api.create_agent(CreateAgentRequest {
             display_name: name.to_owned(),
             project_id: project.project_id().clone(),

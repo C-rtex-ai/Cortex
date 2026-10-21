@@ -4,6 +4,8 @@
 //! interface. The tools and the UI are two views of the same Core, so what
 //! `list_tasks` says must be what `CortexApi::list_objectives` says.
 
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -42,6 +44,7 @@ impl Harness {
         .unwrap();
         let project_dir = root.path().join("My Project");
         fs::create_dir_all(&project_dir).unwrap();
+        common::seed_verified_project(&data_dir, &project_dir);
 
         let runtime = Arc::new(FakeRuntime::with_turns(RUNTIME));
         let runtimes: Vec<Arc<dyn AgentRuntime>> = vec![Arc::clone(&runtime) as _];
@@ -62,7 +65,7 @@ impl Harness {
         let record: Value =
             serde_json::from_str(&fs::read_to_string(data_dir.join("mcp.json")).unwrap()).unwrap();
         let token = record["user_token"].as_str().unwrap().to_owned();
-        let project = core.api().create_project("Demo", &project_dir).unwrap();
+        let project = core.api().list_projects().unwrap().remove(0);
         Self {
             _root: root,
             core,

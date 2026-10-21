@@ -23,8 +23,14 @@
 //!   argument and is ignored;
 //! - output: JSON lines on stdout. `item.completed` with an `agent_message` item
 //!   is the output for the user (one `Output` per line of its `text`); with an
-//!   `error` item it is a notice of the CLI, shown as `Error: <message>`; the
-//!   other items (reasoning, commands, file changes, ...) are not needed yet.
+//!   `error` item it is a notice of the CLI, shown as `Error: <message>`;
+//! - activity (ADR 0018), reported in stream order: `item.started`,
+//!   `item.updated` and `item.completed` of `command_execution` (`command`,
+//!   `status`, `exit_code`), `file_change` and `mcp_tool_call` (`status`),
+//!   `web_search` are tool calls, each started once per turn and ended by
+//!   `item.completed` when its `status` (and `exit_code`) say how; `todo_list`
+//!   (`items[].completed`) is the plan. Reasoning and the other items are not
+//!   needed;
 //!   `turn.completed` ends a turn well, `turn.failed` (and an `error` event
 //!   before it) reports a failed one, whose message may itself be a JSON error
 //!   body. A stdout line that is not protocol JSON and every stderr line pass
@@ -55,6 +61,7 @@
 //! Codex's JSONL stream carries no version, so `identity().cli_version` stays
 //! `None`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -68,16 +75,17 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, ProcessStrategy, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
-    turn_in_progress,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
+    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    capability_missing, turn_in_progress,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder,
 };
 use cortex_domain::skill::{SkillRef, skill_index};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
@@ -117,6 +125,9 @@ const MODEL_KEY: &str = "model";
 /// Characters of the last line kept to explain a failure.
 const MAX_LINE_CHARS: usize = 300;
 const MAX_THREAD_ID_CHARS: usize = 128;
+/// Tool calls of one turn whose start is remembered, to report each once. A
+/// turn past it stops reporting new calls instead of repeating known ones.
+const MAX_TRACKED_CALLS: usize = 1024;
 const LOGIN_REMEDIATION: &str = "Run `codex login` in a terminal, then start the agent again.";
 const RESTART_REMEDIATION: &str = "Start the agent again.";
 const UNRESPONSIVE_REMEDIATION: &str = "Run `codex login status` in a terminal to check that Codex answers, then start the agent again.";
@@ -245,6 +256,8 @@ impl AgentRuntime for CodexRuntime {
                 "A model name Codex accepts for your account; leave it out for Codex's default"
                     .to_owned(),
             ),
+            // Codex's CLI has no command that lists its models, so only the default is offered.
+            options: ModelOptions::None,
         }
     }
 
@@ -431,6 +444,16 @@ enum Translated {
     Message(String),
     /// An `error` item: a notice of the CLI, not the end of the turn.
     Notice(String),
+    /// A tool call item, at the point of its life the event is at.
+    Tool {
+        call_id: String,
+        tool: ToolKind,
+        /// `Some(succeeded)` once the call ended (`item.completed`) and the
+        /// item says how.
+        finished: Option<bool>,
+    },
+    /// A `todo_list` item: the plan as Codex last wrote it.
+    Plan(Vec<PlanStepStatus>),
     TurnCompleted,
     /// `turn.failed`, with what Codex said.
     TurnFailed(String),
@@ -456,17 +479,21 @@ fn translate(line: &str) -> Translated {
         Some("thread.started") => message["thread_id"]
             .as_str()
             .map_or(Translated::Nothing, |id| Translated::Thread(id.to_owned())),
-        Some("item.completed") => {
+        Some(event @ ("item.started" | "item.updated" | "item.completed")) => {
             let item = &message["item"];
+            let completed = event == "item.completed";
             match (item["type"].as_str(), item["text"].as_str()) {
-                (Some("agent_message"), Some(text)) => Translated::Message(text.to_owned()),
-                (Some("error"), _) => Translated::Notice(
+                (Some("agent_message"), Some(text)) if completed => {
+                    Translated::Message(text.to_owned())
+                }
+                (Some("error"), _) if completed => Translated::Notice(
                     item["message"]
                         .as_str()
                         .unwrap_or("unknown error")
                         .to_owned(),
                 ),
-                _ => Translated::Nothing,
+                (Some("todo_list"), _) => plan_item(item),
+                _ => tool_item(item, completed),
             }
         }
         Some("turn.completed") => Translated::TurnCompleted,
@@ -475,6 +502,72 @@ fn translate(line: &str) -> Translated {
         }
         Some("error") => Translated::Error(failure_message(message["message"].as_str())),
         _ => Translated::Nothing,
+    }
+}
+
+/// The steps of a `todo_list` item; a step is done only when Codex says so.
+fn plan_item(item: &Value) -> Translated {
+    item["items"]
+        .as_array()
+        .map_or(Translated::Nothing, |steps| {
+            Translated::Plan(
+                steps
+                    .iter()
+                    .map(|step| {
+                        if step["completed"] == true {
+                            PlanStepStatus::Completed
+                        } else {
+                            PlanStepStatus::Pending
+                        }
+                    })
+                    .collect(),
+            )
+        })
+}
+
+/// A tool call item: a command, a file change, a web search or an MCP call.
+/// Reasoning, messages and anything this adapter does not know report nothing.
+fn tool_item(item: &Value, completed: bool) -> Translated {
+    let (tool, outcome) = match item["type"].as_str() {
+        Some("command_execution") => (
+            ToolKind::Execute {
+                command: item["command"].as_str().map(str::to_owned),
+            },
+            command_outcome(item),
+        ),
+        Some("file_change") => (ToolKind::Edit, status_outcome(item)),
+        // A search has no status: how it ended is not said.
+        Some("web_search") => (ToolKind::Fetch, None),
+        Some("mcp_tool_call") => (ToolKind::Other, status_outcome(item)),
+        _ => return Translated::Nothing,
+    };
+    item["id"]
+        .as_str()
+        .map_or(Translated::Nothing, |call_id| Translated::Tool {
+            call_id: call_id.to_owned(),
+            tool,
+            finished: outcome.filter(|_| completed),
+        })
+}
+
+/// Whether an item ended well, by its `status`; `None` while it has not ended
+/// or when the status is missing or unknown.
+fn status_outcome(item: &Value) -> Option<bool> {
+    match item["status"].as_str() {
+        Some("completed") => Some(true),
+        Some("failed") => Some(false),
+        _ => None,
+    }
+}
+
+/// A command ended well when its status is `completed` and its exit code 0;
+/// a `completed` one with no exit code does not say. A `declined` one never
+/// ran, so it says nothing either: its end is not a result.
+fn command_outcome(item: &Value) -> Option<bool> {
+    match item["status"].as_str() {
+        Some("completed") => item["exit_code"].as_i64().map(|code| code == 0),
+        Some("failed") => Some(false),
+        _ => None,
     }
 }
 
@@ -530,6 +623,7 @@ impl Launch {
             working_dir: self.working_dir.clone(),
             environment: self.environment.clone(),
             owner: self.owner.clone(),
+            options: Default::default(),
             io: ProcessIo::Pipes,
         }
     }
@@ -586,6 +680,8 @@ struct Run {
     failed: Option<String>,
     /// What an `error` event said.
     error: Option<String>,
+    /// The tool calls whose start was reported this turn.
+    started_calls: HashSet<String>,
     /// The watchdog was armed.
     watched: bool,
     /// `interrupt` ended it.
@@ -608,6 +704,7 @@ impl Run {
             completed: false,
             failed: None,
             error: None,
+            started_calls: HashSet::new(),
             watched: false,
             interrupted: false,
             stopped: false,
@@ -622,6 +719,33 @@ impl Run {
     /// Codex said how the turn ended; only its process is left to end.
     fn finished(&self) -> bool {
         self.completed || self.failed.is_some()
+    }
+
+    /// What a tool call item reports: its start the first time the call is
+    /// seen (`item.started`, `item.updated` or `item.completed`, whichever
+    /// comes first), then its end if the item says it ended.
+    fn tool_activity(
+        &mut self,
+        call_id: String,
+        tool: ToolKind,
+        finished: Option<bool>,
+    ) -> Vec<RuntimeActivity> {
+        let mut activities = Vec::new();
+        let known = self.started_calls.contains(&call_id);
+        if !known {
+            if self.started_calls.len() >= MAX_TRACKED_CALLS {
+                return activities;
+            }
+            self.started_calls.insert(call_id.clone());
+            activities.push(RuntimeActivity::ToolStarted {
+                call_id: call_id.clone(),
+                tool,
+            });
+        }
+        if let Some(succeeded) = finished {
+            activities.push(RuntimeActivity::ToolFinished { call_id, succeeded });
+        }
+        activities
     }
 }
 
@@ -791,6 +915,7 @@ impl Shared {
             return;
         }
         let mut outputs = Vec::new();
+        let mut activities = Vec::new();
         let mut watch = false;
         {
             let mut state = lock(&self.state);
@@ -809,6 +934,14 @@ impl Shared {
                     run.last_message = Some(text);
                 }
                 Translated::Notice(message) => outputs = prefixed_lines("Error: ", &message),
+                Translated::Tool {
+                    call_id,
+                    tool,
+                    finished,
+                } => activities = run.tool_activity(call_id, tool, finished),
+                Translated::Plan(steps) => {
+                    activities.push(RuntimeActivity::PlanUpdated { steps });
+                }
                 Translated::TurnCompleted => {
                     run.completed = true;
                     watch = true;
@@ -830,6 +963,9 @@ impl Shared {
         }
         for text in outputs {
             self.output(stream, text);
+        }
+        for activity in activities {
+            self.events.on_event(RuntimeEvent::Activity(activity));
         }
         if watch {
             self.arm_watchdog(run_id);

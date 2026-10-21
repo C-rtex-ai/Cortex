@@ -5,6 +5,8 @@ const DOT_CLASS: Record<TaskStatusValue | ObjectiveStatus, string> = {
   CREATED: styles.pending,
   READY: styles.waiting,
   RUNNING: styles.running,
+  // Stopped until a person decides; the label says it.
+  BLOCKED: styles.pending,
   COMPLETED: styles.healthy,
   FAILED: styles.failure,
   CANCELLED: styles.idle,

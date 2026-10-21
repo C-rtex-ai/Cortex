@@ -1,0 +1,65 @@
+.recent {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.workspace:hover:not(:disabled) {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.workspace[aria-pressed="true"] {
+  background: var(--elevated);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--primary-hover);
+}
+
+.workspace:disabled {
+  cursor: default;
+}
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note,
+.attention {
+  margin: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  color: var(--text-secondary);
+}
+
+/* The consequence of the primary button, in the primary text: no colour of its own. */
+.attention {
+  color: var(--text);
+}
+
+.path {
+  font-family: var(--font-mono);
+}

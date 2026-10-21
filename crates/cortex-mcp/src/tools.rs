@@ -6,11 +6,11 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
-    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, Attempt, CallContext, CortexApi,
-    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, FailureClass,
-    InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project, ProjectId,
-    RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
-    TaskPriority, TaskType, TaskView,
+    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, Attempt, CallContext,
+    CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
+    FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project,
+    ProjectId, RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
+    TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -53,7 +53,9 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "get_agent_status",
-            "Get one agent: its state, configuration and the reason of its last failure, if any.",
+            "Get one agent: its state, configuration, the reason of its last failure, if any, and \
+             `work`: the phase and plan progress its runtime reported in its latest turn \
+             (`phase` null: none known; `progress` null: the runtime wrote no plan).",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
             Hints::Read,
         ),
@@ -186,6 +188,24 @@ pub(crate) fn catalog() -> Value {
             Hints::Control,
         ),
         tool(
+            "approve_task",
+            "Approve a BLOCKED task whose result has no evidence: its project has no              verification, or the verification did not pass or could not run. It becomes              COMPLETED with the result of its last attempt, and the decision is recorded with              who made it. Agents cannot approve. A task blocked for another cause can only be              retried or cancelled.",
+            schema(
+                json!({ "task_id": task_id(), "note": note_schema() }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
+            "retry_task",
+            "Ask for a new attempt of a BLOCKED task: it becomes READY at once and the decision              is recorded. After a retry a person asked for, a failure blocks the task again              instead of failing it.",
+            schema(
+                json!({ "task_id": task_id(), "note": note_schema() }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
             "list_skills",
             "List the skills Cortex found (global ones and each project's .cortex/skills): \
              each with its scope, version and state (enabled, disabled, or changed since it \
@@ -222,6 +242,14 @@ fn tool(name: &str, description: &str, input_schema: Value, hints: Hints) -> Val
         "description": description,
         "inputSchema": input_schema,
         "annotations": annotations,
+    })
+}
+
+fn note_schema() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": cortex_application::MAX_NOTE_CHARS,
+        "description": "Why it was decided; kept with the decision.",
     })
 }
 
@@ -279,7 +307,7 @@ fn new_task_schema() -> Value {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": MAX_RETRIES,
-                "description": "New attempts after a retryable failure. Default 1.",
+                "description": "New attempts after a retryable failure. Default: the retry behavior of the project or of the assigned agent, else 1.",
             },
         }),
         &["key", "title"],
@@ -348,6 +376,13 @@ struct SkillsArguments {
 #[serde(deny_unknown_fields)]
 struct TaskArguments {
     task_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionArguments {
+    task_id: Id,
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -463,14 +498,14 @@ pub(crate) fn call(
         }),
         "list_agents" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let agents = api.list_agents_as(context).map_err(Failure::core)?;
-            Ok(json!({ "agents": agents.iter().map(agent).collect::<Vec<_>>() }))
+            Ok(json!({ "agents": agents.iter().map(|found| agent(api, found)).collect::<Vec<_>>() }))
         }),
         "get_agent_status" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let found = api
                 .get_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&found) }))
+            Ok(json!({ "agent": agent(api, &found) }))
         }),
         "create_agent" => parse::<CreateArguments>(name, arguments).and_then(|input| {
             let created = api
@@ -485,14 +520,14 @@ pub(crate) fn call(
                     },
                 )
                 .map_err(Failure::core)?;
-            Ok(json!({ "agent": agent(&created) }))
+            Ok(json!({ "agent": agent(api, &created) }))
         }),
         "start_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let started = api
                 .start_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&started) }))
+            Ok(json!({ "agent": agent(api, &started) }))
         }),
         "send_message" => parse::<SendArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
@@ -505,14 +540,14 @@ pub(crate) fn call(
             let interrupted = api
                 .interrupt_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&interrupted), "interrupted": true }))
+            Ok(json!({ "agent": agent(api, &interrupted), "interrupted": true }))
         }),
         "stop_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let stopped = api
                 .stop_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&stopped) }))
+            Ok(json!({ "agent": agent(api, &stopped) }))
         }),
         "poll_agent_events" => parse::<PollArguments>(name, arguments).and_then(|input| {
             let slice = api
@@ -550,6 +585,26 @@ pub(crate) fn call(
                 .cancel_task_as(context, &TaskId::from_string(input.task_id.0))
                 .map_err(Failure::core)?;
             Ok(json!({ "task": task(&cancelled) }))
+        }),
+        "approve_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let approved = api
+                .approve_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&approved) }))
+        }),
+        "retry_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let retried = api
+                .retry_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&retried) }))
         }),
         "list_skills" => parse::<SkillsArguments>(name, arguments).and_then(|input| {
             let agent_id = input.agent_id.map(|id| AgentId::from_string(id.0));
@@ -668,8 +723,8 @@ fn skills(view: &SkillsView) -> Value {
 }
 
 /// The Agent as clients see it, built from its accessors: never the shape it
-/// is persisted in.
-fn agent(agent: &Agent) -> Value {
+/// is persisted in. Every snapshot carries its `work` (ADR 0018).
+fn agent(api: &CortexApi, agent: &Agent) -> Value {
     let config: Map<String, Value> = agent
         .config()
         .iter()
@@ -696,6 +751,37 @@ fn agent(agent: &Agent) -> Value {
     // shows it.
     if let Some(execution_id) = agent.current_execution_id() {
         dto["current_execution_id"] = json!(execution_id.as_str());
+    }
+    dto["work"] = work(&api.agent_work(agent.agent_id()));
+    dto
+}
+
+/// An Agent's work phase and progress (ADR 0018), as the desktop shows it.
+fn work(work: &AgentWork) -> Value {
+    let snapshot = &work.snapshot;
+    let mut dto = json!({
+        "revision": snapshot.revision,
+        "turn": snapshot.turn.as_str(),
+        "phase": snapshot.phase.map(|phase| phase.as_str()),
+        "progress": snapshot.progress.map(|progress| {
+            json!({ "completed": progress.completed, "total": progress.total })
+        }),
+    });
+    for (field, value) in [
+        (
+            "session_id",
+            work.session_id.as_ref().map(ToString::to_string),
+        ),
+        (
+            "execution_id",
+            work.execution_id.as_ref().map(ToString::to_string),
+        ),
+        ("task_id", work.task_id.as_ref().map(ToString::to_string)),
+        ("updated_at", snapshot.updated_at.map(|at| at.to_rfc3339())),
+    ] {
+        if let Some(value) = value {
+            dto[field] = json!(value);
+        }
     }
     dto
 }
@@ -769,7 +855,11 @@ fn task(view: &TaskView) -> Value {
             "execution_id": result.execution_id.as_str(),
             "text": result.text,
             "truncated": result.truncated,
+            // Why it is COMPLETED (ADR 0020): `null` only for a task completed
+            // before verification existed.
+            "evidence": result.evidence.as_ref().and_then(|evidence| serde_json::to_value(evidence).ok()).map(with_rfc3339_timestamps),
         })),
+        "decisions": with_rfc3339_timestamps(serde_json::to_value(task.decisions()).unwrap_or_default()),
         "waiting": view.waiting.as_ref().map(|waiting| json!({
             "code": waiting.code,
             "message": waiting.message,
@@ -799,6 +889,10 @@ fn attempt(attempt: &Attempt) -> Value {
             FailureClass::Fatal => "fatal",
             FailureClass::UserActionRequired => "user_action_required",
         }),
+        // The Router's recorded decision (TODO 12.5), as it is stored.
+        "routing": attempt.routing().and_then(|decision| serde_json::to_value(decision).ok()),
+        // Its verification (ADR 0020), as it is stored: output redacted and bounded.
+        "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
     })
 }
 
@@ -901,6 +995,8 @@ mod tests {
                 "list_tasks",
                 "get_task_status",
                 "cancel_task",
+                "approve_task",
+                "retry_task",
                 "list_skills",
             ]
         );
