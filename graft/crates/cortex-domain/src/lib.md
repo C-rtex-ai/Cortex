@@ -27,7 +27,8 @@
 - skill · module · L29-L29 — pub mod skill;
 - task · module · L30-L30 — pub mod task;
 - terminal · module · L31-L31 — pub mod terminal;
-- testing · module · L33-L33 — pub mod testing;
-- time · module · L34-L34 — pub mod time;
-- verification · module · L35-L35 — pub mod verification;
-- work · module · L36-L36 — pub mod work;
+- terminal_session · module · L32-L32 — pub mod terminal_session;
+- testing · module · L34-L34 — pub mod testing;
+- time · module · L35-L35 — pub mod time;
+- verification · module · L36-L36 — pub mod verification;
+- work · module · L37-L37 — pub mod work;

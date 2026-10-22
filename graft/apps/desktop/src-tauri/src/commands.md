@@ -49,7 +49,7 @@
 - finish_runtime_setup · function · L617-L619 — pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto>
 - agent_call · function · L622-L631 — async fn agent_call(
 - agent_dto · function · L634-L636 — fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto
-- tests · module · L639-L2266 — mod tests
+- tests · module · L639-L2275 — mod tests
 - without_claude_code · function · L653-L661 — fn without_claude_code() -> Harness
 - new_project · function · L663-L669 — fn new_project(harness: &Harness) -> ProjectDto
 - new_agent · function · L671-L684 — fn new_agent(
@@ -72,28 +72,28 @@
 - an_agent_without_a_session_has_no_output · function · L1176-L1191 — fn an_agent_without_a_session_has_no_output()
 - create_agent_takes_the_interaction_mode_and_defaults_to_structured · function · L1195-L1237 — fn create_agent_takes_the_interaction_mode_and_defaults_to_structured()
 - update_agent_config_switches_the_mode_of_a_created_agent_and_back · function · L1241-L1284 — fn update_agent_config_switches_the_mode_of_a_created_agent_and_back()
-- update_agent_config_refuses_terminal_on_a_runtime_without_one · function · L1288-L1306 — fn update_agent_config_refuses_terminal_on_a_runtime_without_one()
-- the_terminal_commands_refuse_an_agent_without_a_live_terminal_session · function · L1311-L1379 — fn the_terminal_commands_refuse_an_agent_without_a_live_terminal_session()
-- a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers · function · L1386-L1466 — fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers()
-- core_status_reports_the_phase_and_the_data_dir_of_a_running_core · function · L1469-L1495 — fn core_status_reports_the_phase_and_the_data_dir_of_a_running_core()
-- core_status_reports_the_mcp_endpoint_and_the_public_url · function · L1501-L1528 — fn core_status_reports_the_mcp_endpoint_and_the_public_url()
-- request_authorization · function · L1532-L1555 — fn request_authorization(harness: &Harness, client_name: &str) -> String
-- wait_page_code · function · L1559-L1568 — fn wait_page_code(harness: &Harness, request_id: &str) -> String
-- only_pending_request_id · function · L1571-L1578 — fn only_pending_request_id(harness: &Harness) -> String
-- a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients · function · L1581-L1594 — fn a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients()
-- deciding_or_revoking_an_unknown_id_returns_the_structured_error · function · L1597-L1620 — fn deciding_or_revoking_an_unknown_id_returns_the_structured_error()
-- an_authorization_request_is_listed_decided_and_its_client_revoked · function · L1626-L1710 — fn an_authorization_request_is_listed_decided_and_its_client_revoked()
-- approving_with_a_wrong_or_missing_code_changes_nothing · function · L1716-L1765 — fn approving_with_a_wrong_or_missing_code_changes_nothing()
-- denying_a_request_connects_nobody · function · L1768-L1791 — fn denying_a_request_connects_nobody()
-- the_bridge_forwards_the_three_mcp_events · function · L1796-L1834 — fn the_bridge_forwards_the_three_mcp_events()
-- hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent · function · L1837-L1925 — fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent()
-- write_global_skill · function · L1928-L1933 — fn write_global_skill(harness: &Harness, folder: &str, manifest: &Value)
-- skills_are_listed_enabled_and_resolved_for_an_agent · function · L1936-L1996 — fn skills_are_listed_enabled_and_resolved_for_an_agent()
-- skill_commands_reject_unknown_ids_with_the_core_error · function · L1999-L2027 — fn skill_commands_reject_unknown_ids_with_the_core_error()
-- without_a_core_every_command_but_core_status_rejects_with_the_startup_error · function · L2032-L2115 — fn without_a_core_every_command_but_core_status_rejects_with_the_startup_error()
-- the_bridge_emits_only_the_agent_events_of_the_adr · function · L2121-L2166 — fn the_bridge_emits_only_the_agent_events_of_the_adr()
-- switch · function · L2168-L2174 — fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto>
-- agent_ids · function · L2176-L2182 — fn agent_ids(harness: &Harness) -> Vec<String>
-- a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents · function · L2185-L2231 — fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents()
-- a_refused_switch_leaves_the_core_as_it_was · function · L2234-L2246 — fn a_refused_switch_leaves_the_core_as_it_was()
-- the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it · function · L2249-L2265 — fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it()
+- every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update · function · L1291-L1315 — fn every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update()
+- the_terminal_commands_refuse_an_agent_without_a_live_terminal_session · function · L1320-L1388 — fn the_terminal_commands_refuse_an_agent_without_a_live_terminal_session()
+- a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers · function · L1395-L1475 — fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers()
+- core_status_reports_the_phase_and_the_data_dir_of_a_running_core · function · L1478-L1504 — fn core_status_reports_the_phase_and_the_data_dir_of_a_running_core()
+- core_status_reports_the_mcp_endpoint_and_the_public_url · function · L1510-L1537 — fn core_status_reports_the_mcp_endpoint_and_the_public_url()
+- request_authorization · function · L1541-L1564 — fn request_authorization(harness: &Harness, client_name: &str) -> String
+- wait_page_code · function · L1568-L1577 — fn wait_page_code(harness: &Harness, request_id: &str) -> String
+- only_pending_request_id · function · L1580-L1587 — fn only_pending_request_id(harness: &Harness) -> String
+- a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients · function · L1590-L1603 — fn a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients()
+- deciding_or_revoking_an_unknown_id_returns_the_structured_error · function · L1606-L1629 — fn deciding_or_revoking_an_unknown_id_returns_the_structured_error()
+- an_authorization_request_is_listed_decided_and_its_client_revoked · function · L1635-L1719 — fn an_authorization_request_is_listed_decided_and_its_client_revoked()
+- approving_with_a_wrong_or_missing_code_changes_nothing · function · L1725-L1774 — fn approving_with_a_wrong_or_missing_code_changes_nothing()
+- denying_a_request_connects_nobody · function · L1777-L1800 — fn denying_a_request_connects_nobody()
+- the_bridge_forwards_the_three_mcp_events · function · L1805-L1843 — fn the_bridge_forwards_the_three_mcp_events()
+- hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent · function · L1846-L1934 — fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent()
+- write_global_skill · function · L1937-L1942 — fn write_global_skill(harness: &Harness, folder: &str, manifest: &Value)
+- skills_are_listed_enabled_and_resolved_for_an_agent · function · L1945-L2005 — fn skills_are_listed_enabled_and_resolved_for_an_agent()
+- skill_commands_reject_unknown_ids_with_the_core_error · function · L2008-L2036 — fn skill_commands_reject_unknown_ids_with_the_core_error()
+- without_a_core_every_command_but_core_status_rejects_with_the_startup_error · function · L2041-L2124 — fn without_a_core_every_command_but_core_status_rejects_with_the_startup_error()
+- the_bridge_emits_only_the_agent_events_of_the_adr · function · L2130-L2175 — fn the_bridge_emits_only_the_agent_events_of_the_adr()
+- switch · function · L2177-L2183 — fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto>
+- agent_ids · function · L2185-L2191 — fn agent_ids(harness: &Harness) -> Vec<String>
+- a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents · function · L2194-L2240 — fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents()
+- a_refused_switch_leaves_the_core_as_it_was · function · L2243-L2255 — fn a_refused_switch_leaves_the_core_as_it_was()
+- the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it · function · L2258-L2274 — fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it()

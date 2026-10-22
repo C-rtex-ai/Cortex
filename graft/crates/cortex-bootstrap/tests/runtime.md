@@ -23,5 +23,8 @@
 - real_claude_code_starts_answers_one_input_and_stops_without_leftovers · function · L376-L410 — fn real_claude_code_starts_answers_one_input_and_stops_without_leftovers()
 - real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause · function · L416-L453 — fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause()
 - real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L461-L507 — fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
-- completed_turn_result · function · L510-L516 — fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String>
-- real_claude_code_completes_a_turn_and_reports_its_result · function · L523-L564 — fn real_claude_code_completes_a_turn_and_reports_its_result()
+- real_terminal_comes_up_resizes_and_stops · function · L513-L553 — fn real_terminal_comes_up_resizes_and_stops(runtime_id: &str, drawn: impl Fn(&[u8]) -> bool)
+- real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L561-L565 — fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
+- real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L572-L574 — fn real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
+- completed_turn_result · function · L577-L583 — fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String>
+- real_claude_code_completes_a_turn_and_reports_its_result · function · L590-L631 — fn real_claude_code_completes_a_turn_and_reports_its_result()
