@@ -29,6 +29,7 @@ pub mod setup;
 pub mod skill;
 pub mod task;
 pub mod terminal;
+pub mod terminal_session;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;

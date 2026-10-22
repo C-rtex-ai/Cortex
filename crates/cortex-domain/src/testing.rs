@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -19,7 +19,8 @@ use crate::ports::{
     SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec, ProcessState,
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
+    ProcessState,
 };
 use crate::project::Project;
 use crate::runtime::{
@@ -1379,7 +1380,10 @@ impl FakeRuntimeSession {
 /// A [`ProcessPort`] that lists the snapshots it is given and reconciles the
 /// orphans it is told about. What it "launches" (a verification, ADR 0020)
 /// prints the lines it is given and ends as [`FakeExit`] says, at once or
-/// when stopped; no OS process exists.
+/// when stopped; no OS process exists. One launched in a pseudoconsole
+/// ([`ProcessIo::PseudoConsole`]) that does not end at once draws a first
+/// screen, shows back what is written to it and remembers its size, like a CLI
+/// in a console; one that ends at once ends before drawing anything.
 #[derive(Default)]
 pub struct FakeProcessPort {
     snapshots: Mutex<Vec<ProcessSnapshot>>,
@@ -1389,6 +1393,9 @@ pub struct FakeProcessPort {
     launches: Mutex<Vec<ProcessSpec>>,
     exit: Mutex<FakeExit>,
     output: Mutex<Vec<(OutputStream, String)>>,
+    /// Every process launched so far, oldest first, for the tests that act on
+    /// one (a console's size, a crash).
+    processes: Mutex<Vec<Weak<FakeLaunched>>>,
     /// Launched and neither exited nor stopped.
     alive: Arc<AtomicUsize>,
 }
@@ -1505,7 +1512,28 @@ impl FakeProcessPort {
     pub fn alive(&self) -> usize {
         self.alive.load(Ordering::SeqCst)
     }
+
+    /// The size of the console of the latest process launched in one.
+    pub fn console_size(&self) -> Option<TerminalSize> {
+        let process = lock(&self.processes).last()?.upgrade()?;
+        let size = *lock(process.console.as_ref()?);
+        Some(size)
+    }
+
+    /// Ends the latest process launched, as if it crashed with `exit_code`.
+    pub fn crash_latest(&self, exit_code: i32) {
+        let process = lock(&self.processes).last().and_then(Weak::upgrade);
+        if let Some(process) = process {
+            process.end(ProcessExit {
+                state: ProcessState::Crashed,
+                exit_code: Some(exit_code),
+            });
+        }
+    }
 }
+
+/// What a process in a console of the [`FakeProcessPort`] draws when it is up.
+const CONSOLE_SCREEN: &[u8] = b"\x1b[2J> ";
 
 /// The handle of a process the [`FakeProcessPort`] launched.
 struct FakeLaunched {
@@ -1513,6 +1541,8 @@ struct FakeLaunched {
     observer: Arc<dyn ProcessObserver>,
     ended: Mutex<Option<ProcessExit>>,
     alive: Arc<AtomicUsize>,
+    /// The size of the console of a `PseudoConsole` process.
+    console: Option<Mutex<TerminalSize>>,
 }
 
 impl FakeLaunched {
@@ -1529,16 +1559,25 @@ impl FakeLaunched {
     }
 }
 
-impl ProcessHandle for FakeLaunched {
+impl ProcessHandle for Arc<FakeLaunched> {
     fn process_id(&self) -> &ProcessId {
         &self.process_id
     }
 
-    fn write_stdin(
-        &self,
-        _data: &[u8],
-        _correlation_id: &CorrelationId,
-    ) -> Result<(), CortexError> {
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.console.is_none() {
+            return Ok(());
+        }
+        if lock(&self.ended).is_some() {
+            return Err(CortexError::new(
+                "process.write_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        // A console shows what is typed.
+        self.observer.on_terminal_output(data);
         Ok(())
     }
 
@@ -1548,15 +1587,27 @@ impl ProcessHandle for FakeLaunched {
 
     fn resize_terminal(
         &self,
-        _size: TerminalSize,
+        size: TerminalSize,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
-        Err(CortexError::new(
-            "process.not_a_terminal",
-            ErrorCategory::Internal,
-            "a fake process has no console",
-            correlation_id,
-        ))
+        let Some(console) = &self.console else {
+            return Err(CortexError::new(
+                "process.not_a_terminal",
+                ErrorCategory::Internal,
+                "a fake process has no console",
+                correlation_id,
+            ));
+        };
+        if lock(&self.ended).is_some() {
+            return Err(CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        *lock(console) = size;
+        Ok(())
     }
 
     fn stop(
@@ -1587,6 +1638,10 @@ impl ProcessPort for FakeProcessPort {
         observer: Arc<dyn ProcessObserver>,
         _correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        let console = match spec.io {
+            ProcessIo::Pipes => None,
+            ProcessIo::PseudoConsole(size) => Some(Mutex::new(size)),
+        };
         let number = {
             let mut launches = lock(&self.launches);
             launches.push(spec);
@@ -1596,21 +1651,29 @@ impl ProcessPort for FakeProcessPort {
             observer.on_output(*stream, line);
         }
         self.alive.fetch_add(1, Ordering::SeqCst);
-        let process = FakeLaunched {
+        let drawn = console.is_some();
+        let process = Arc::new(FakeLaunched {
             process_id: ProcessId::from_string(format!("fake-process-{number}")),
             observer,
             ended: Mutex::new(None),
             alive: Arc::clone(&self.alive),
-        };
-        if let FakeExit::Code(code) = *lock(&self.exit) {
-            process.end(ProcessExit {
-                state: if code == 0 {
-                    ProcessState::Exited
-                } else {
-                    ProcessState::Crashed
-                },
-                exit_code: Some(code),
-            });
+            console,
+        });
+        lock(&self.processes).push(Arc::downgrade(&process));
+        match *lock(&self.exit) {
+            FakeExit::Code(code) => {
+                process.end(ProcessExit {
+                    state: if code == 0 {
+                        ProcessState::Exited
+                    } else {
+                        ProcessState::Crashed
+                    },
+                    exit_code: Some(code),
+                });
+            }
+            // A CLI in a console draws its interface as soon as it is up.
+            FakeExit::Hang if drawn => process.observer.on_terminal_output(CONSOLE_SCREEN),
+            FakeExit::Hang => {}
         }
         Ok(Box::new(process))
     }
