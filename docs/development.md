@@ -127,8 +127,8 @@ its output continuously and a waiter observes the exit. Runtimes inherit Cortex'
 | Runtime id | Process strategy | Interaction | Notes |
 |---|---|---|---|
 | `claude-code` | persistent, `claude.exe -p` over stream-json pipes | `structured` or `terminal` | Structured mode denies anything that would need approval. Terminal mode runs the CLI's own TUI in a ConPTY; it has no `send`, interrupt or Tasks. |
-| `codex` | per turn: one `codex exec` per input | `structured` | Readiness is `codex login status`; runs with a read-only sandbox. |
-| `opencode` | persistent, `opencode acp` | `structured` | The adapter denies anything that would need approval. |
+| `codex` | per turn: one `codex exec` per input | `structured` or `terminal` | Readiness is `codex login status`; runs with a read-only sandbox. Terminal mode runs `codex --no-daemon` in a ConPTY, under the user's own Codex config. |
+| `opencode` | persistent, `opencode acp` | `structured` or `terminal` | The adapter denies anything that would need approval. Terminal mode (OpenCode 2 only) runs `opencode --standalone` in a ConPTY, asking before edits, commands and web fetches. |
 
 For all three, the only Agent config key is `model`. The desktop "New agent" dialog always creates
 `claude-code` Agents (`DEFAULT_RUNTIME_ID` in `apps/desktop/ui/src/runtimes.ts`); `codex` and

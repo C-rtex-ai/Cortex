@@ -544,7 +544,7 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Field or action | Effect |
 | --- | --- |
 | Name | Read-only |
-| Interaction | Structured or Terminal; Terminal is disabled for runtimes without an interactive terminal (Codex, OpenCode) |
+| Interaction | Structured or Terminal; Terminal is disabled for runtimes without an interactive terminal (Claude Code, Codex and OpenCode have one) |
 | Save | Applies the new interaction mode; enabled only when it changed. The Core refuses it while the agent has a live session and the dialog shows its error |
 | Cancel, Escape | Closes the dialog |
 

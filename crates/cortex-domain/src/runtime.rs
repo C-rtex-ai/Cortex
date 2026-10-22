@@ -86,6 +86,9 @@
 //! - readiness, `stop` and the single final `Exited` are those of the contract
 //!   above.
 //!
+//! [`terminal_session::start_terminal`] is that session for any CLI: an
+//! adapter gives it the command line and what it must know of the CLI.
+//!
 //! A version change is a change of this contract: the composition root
 //! registers only adapters that declare the version the Core implements.
 //! Version 2 (ADR 0009) added identity, models, health, interrupt, turn
@@ -104,6 +107,8 @@ use crate::setup::{CommandOutcome, RuntimeSetup};
 use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
 use crate::work::RuntimeActivity;
+
+pub mod terminal_session;
 
 /// The version of the `AgentRuntime` contract this Core implements.
 pub const RUNTIME_CONTRACT_VERSION: u32 = 2;

@@ -57,6 +57,19 @@
 //! and a handshake that reports the other one is refused: its permission
 //! rules would not have been read.
 //!
+//! Terminal mode (ADR 0006), OpenCode 2 only, verified against 2.0.31:
+//! `opencode --standalone`, in the Project root, in a pseudoconsole, is its own
+//! interactive interface, run by the shared terminal session
+//! (`runtime::terminal_session`). `--standalone` gives it a private server, a
+//! child of the session's process: without it the interface attaches to the
+//! background service, which outlives the session. The interface has no model
+//! flag, so the Agent's model goes into `OPENCODE_CONFIG_CONTENT` (`model`),
+//! with the skills and the same permission rules as an ACP session: edits,
+//! commands and web fetches ask, and the user answers in the terminal. Closing
+//! the console ends it with exit code 0. OpenCode 1 was not verified in a
+//! console (it is not on the machine this was built on), so a terminal start
+//! on it is refused with `runtime.unsupported_version`.
+//!
 //! Executable: a configured path, else `opencode.exe` in `PATH`, else the
 //! native binary of an npm global install, which only puts a `opencode.cmd`
 //! shim in `PATH` (a `.cmd` needs a shell, Plan §47.5, so it is never run): the
@@ -77,11 +90,11 @@ use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
+use cortex_domain::runtime::terminal_session::{TerminalCli, start_terminal};
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
-    turn_in_progress,
+    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -107,6 +120,14 @@ const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
 const NPM_PACKAGE: &str = "opencode-ai";
 /// OpenCode exits within a second of its stdin closing.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// The terminal mode: closing the console ends OpenCode 2.
+const TERMINAL: TerminalCli = TerminalCli {
+    name: "OpenCode",
+    remediation: START_REMEDIATION,
+    quit: b"",
+    grace: STOP_GRACE,
+};
+const START_REMEDIATION: &str = "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.";
 /// The only Agent config key this runtime understands.
 const MODEL_KEY: &str = "model";
 /// The ACP version the adapter speaks.
@@ -196,11 +217,12 @@ impl AgentRuntime for OpenCodeRuntime {
         }
     }
 
-    /// One prompt at a time (no `interactive_input`) and no terminal mode: what
-    /// it can do is stream its answer, end a turn on request, and say when a
-    /// turn is over.
+    /// One prompt at a time (no `interactive_input`): what it can do is stream
+    /// its answer, end a turn on request, and say when a turn is over. The
+    /// terminal mode is OpenCode 2's own interface.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -266,16 +288,21 @@ impl AgentRuntime for OpenCodeRuntime {
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
-        if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
-        }
+        let terminal = request.interaction == InteractionMode::Terminal;
         let model = model_setting(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
         let generation = Generation::of(&executable);
+        if terminal && generation == Generation::One {
+            return Err(CortexError::new(
+                "runtime.unsupported_version",
+                ErrorCategory::User,
+                "OpenCode 1 cannot run in terminal mode; only OpenCode 2 was verified there",
+                correlation_id,
+            )
+            .with_remediation(
+                "Install OpenCode 2 (`npm install -g @opencode/cli`), or switch this agent to the structured interaction mode.",
+            ));
+        }
         let cwd = request.working_dir.to_string_lossy().into_owned();
         let inherited = env::var(CONFIG_VARIABLE).ok();
         let (args, environment) = match generation {
@@ -288,9 +315,16 @@ impl AgentRuntime for OpenCodeRuntime {
                 ),
             ),
             Generation::Two => (
-                vec!["acp".to_owned()],
-                with_permission_config(request.environment, &request.skills, inherited.as_deref())
-                    .ok_or_else(|| {
+                vec![if terminal { "--standalone" } else { "acp" }.to_owned()],
+                with_permission_config(
+                    request.environment,
+                    &request.skills,
+                    // Over ACP the model is a session option; the interface
+                    // has no other way to take it.
+                    model.as_deref().filter(|_| terminal),
+                    inherited.as_deref(),
+                )
+                .ok_or_else(|| {
                         CortexError::new(
                             "runtime.invalid_config",
                             ErrorCategory::User,
@@ -305,6 +339,31 @@ impl AgentRuntime for OpenCodeRuntime {
                     })?,
             ),
         };
+        let spec = ProcessSpec {
+            executable,
+            args,
+            working_dir: request.working_dir,
+            environment,
+            owner: ProcessOwner {
+                session_id: request.session_id,
+                agent_id: request.agent_id,
+            },
+            options: Default::default(),
+            io: if terminal {
+                ProcessIo::PseudoConsole(request.terminal_size)
+            } else {
+                ProcessIo::Pipes
+            },
+        };
+        if terminal {
+            return start_terminal(
+                self.processes.as_ref(),
+                spec,
+                TERMINAL,
+                events,
+                correlation_id,
+            );
+        }
         let protocol = Arc::new(Protocol::new(
             events,
             model,
@@ -314,18 +373,7 @@ impl AgentRuntime for OpenCodeRuntime {
             correlation_id.clone(),
         ));
         let process: Arc<dyn ProcessHandle> = Arc::from(self.processes.spawn(
-            ProcessSpec {
-                executable,
-                args,
-                working_dir: request.working_dir,
-                environment,
-                owner: ProcessOwner {
-                    session_id: request.session_id,
-                    agent_id: request.agent_id,
-                },
-                options: Default::default(),
-                io: ProcessIo::Pipes,
-            },
+            spec,
             protocol.clone(),
             correlation_id,
         )?);
@@ -397,7 +445,7 @@ fn with_skill_instructions(
     if skills.is_empty() || taken {
         return environment;
     }
-    let Some(config) = extended_config(inherited, skills, false) else {
+    let Some(config) = extended_config(inherited, skills, None, false) else {
         return environment;
     };
     environment.push(EnvVar {
@@ -408,14 +456,15 @@ fn with_skill_instructions(
 }
 
 /// OpenCode 2's variables: the request's, with the adapter's permission rules
-/// in the config, since it reads no `OPENCODE_PERMISSION`. The config is the
-/// request's own if it brings one (then without skills, as for OpenCode 1),
-/// else the one `inherited` from Cortex's own environment, with the skills.
-/// `None` when that config is not a JSON object: without the rules, nothing
-/// is launched.
+/// and `model`, if any, in the config, since it reads no
+/// `OPENCODE_PERMISSION`. The config is the request's own if it brings one
+/// (then without skills, as for OpenCode 1), else the one `inherited` from
+/// Cortex's own environment, with the skills. `None` when that config is not a
+/// JSON object: without the rules, nothing is launched.
 fn with_permission_config(
     mut environment: Vec<EnvVar>,
     skills: &[SkillRef],
+    model: Option<&str>,
     inherited: Option<&str>,
 ) -> Option<Vec<EnvVar>> {
     let own = environment
@@ -423,8 +472,8 @@ fn with_permission_config(
         .position(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE))
         .map(|at| environment.remove(at));
     let config = match &own {
-        Some(var) => extended_config(Some(var.value.expose()), &[], true)?,
-        None => extended_config(inherited, skills, true)?,
+        Some(var) => extended_config(Some(var.value.expose()), &[], model, true)?,
+        None => extended_config(inherited, skills, model, true)?,
     };
     environment.push(EnvVar {
         name: own.map_or_else(|| CONFIG_VARIABLE.to_owned(), |var| var.name),
@@ -434,15 +483,24 @@ fn with_permission_config(
 }
 
 /// `base` (an OpenCode config as JSON, or none) with the content files of
-/// `skills` added to its `instructions` and, with `permissions`, the adapter's
-/// rules over its `permission`, as `OPENCODE_PERMISSION` would merge them.
-/// `None` when `base` is not a JSON object.
-fn extended_config(base: Option<&str>, skills: &[SkillRef], permissions: bool) -> Option<Value> {
+/// `skills` added to its `instructions`, `model` over its own and, with
+/// `permissions`, the adapter's rules over its `permission`, as
+/// `OPENCODE_PERMISSION` would merge them. `None` when `base` is not a JSON
+/// object.
+fn extended_config(
+    base: Option<&str>,
+    skills: &[SkillRef],
+    model: Option<&str>,
+    permissions: bool,
+) -> Option<Value> {
     let mut config = match base.map(serde_json::from_str::<Value>) {
         None => json!({}),
         Some(Ok(config @ Value::Object(_))) => config,
         Some(_) => return None,
     };
+    if let Some(model) = model {
+        config["model"] = Value::from(model);
+    }
     if !skills.is_empty() {
         let mut instructions = match config.get("instructions") {
             Some(Value::Array(existing)) => existing.clone(),
@@ -1580,9 +1638,7 @@ fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError 
         message,
         correlation_id,
     )
-    .with_remediation(
-        "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.",
-    )
+    .with_remediation(START_REMEDIATION)
 }
 
 fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError {

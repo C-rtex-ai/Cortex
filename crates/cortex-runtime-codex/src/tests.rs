@@ -74,6 +74,8 @@ struct FakeProcess {
     stdin: Mutex<Vec<String>>,
     stdin_closed: AtomicBool,
     stops: Mutex<Vec<Duration>>,
+    /// The sizes a terminal process was resized to, in order.
+    sizes: Mutex<Vec<TerminalSize>>,
     /// How a scripted turn process answers once its stdin closes.
     script: Option<TurnScript>,
     refuse_writes: bool,
@@ -100,6 +102,14 @@ impl FakeProcess {
 
     fn is_alive(&self) -> bool {
         lock(&self.exit).is_none()
+    }
+
+    /// The size of its console now; `None` for a process with pipes.
+    fn console(&self) -> Option<TerminalSize> {
+        let ProcessIo::PseudoConsole(launched) = self.spec.io else {
+            return None;
+        };
+        Some(lock(&self.sizes).last().copied().unwrap_or(launched))
     }
 
     fn say(&self, event: &Value) {
@@ -176,6 +186,7 @@ impl ProcessPort for FakeProcesses {
             stdin: Mutex::default(),
             stdin_closed: AtomicBool::new(false),
             stops: Mutex::default(),
+            sizes: Mutex::default(),
         });
         let process_id = {
             let mut launched = self.launched();
@@ -192,6 +203,9 @@ impl ProcessPort for FakeProcesses {
         } else if !probe && let Some(line) = *lock(&self.dies_at_launch) {
             process.stderr(line);
             process.end(ProcessState::Crashed, 2);
+        } else if self.scripted && process.console().is_some() {
+            // Codex draws its interface as soon as it is up.
+            process.observer.on_terminal_output(b"> ");
         }
         Ok(Box::new(FakeHandle {
             process_id,
@@ -231,6 +245,14 @@ impl ProcessHandle for FakeHandle {
             ));
         }
         lock(&self.process.stdin).push(String::from_utf8(data.to_vec()).unwrap());
+        if self.process.console().is_some() {
+            // The console shows what is typed, and Codex quits on a second
+            // Ctrl+C.
+            self.process.observer.on_terminal_output(data);
+            if data == b"\x03\x03" {
+                self.process.end(ProcessState::Exited, 0);
+            }
+        }
         Ok(())
     }
 
@@ -243,15 +265,27 @@ impl ProcessHandle for FakeHandle {
 
     fn resize_terminal(
         &self,
-        _size: TerminalSize,
+        size: TerminalSize,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
-        Err(CortexError::new(
-            "process.not_a_terminal",
-            ErrorCategory::Internal,
-            "Not a terminal",
-            correlation_id,
-        ))
+        if self.process.console().is_none() {
+            return Err(CortexError::new(
+                "process.not_a_terminal",
+                ErrorCategory::Internal,
+                "Not a terminal",
+                correlation_id,
+            ));
+        }
+        if !self.process.is_alive() {
+            return Err(CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        lock(&self.process.sizes).push(size);
+        Ok(())
     }
 
     fn stop(
@@ -364,6 +398,17 @@ impl Fixture {
             .start(self.request(config), self.sink.clone(), &cid())
     }
 
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let request = RuntimeStartRequest {
+            interaction: InteractionMode::Terminal,
+            ..self.request(config)
+        };
+        self.runtime.start(request, self.sink.clone(), &cid())
+    }
+
     /// A session whose login check succeeded (the first process).
     fn ready(&self, config: &[(&str, &str)]) -> Box<dyn RuntimeSession> {
         let session = self.start(config).unwrap();
@@ -392,7 +437,7 @@ fn answer(process: &FakeProcess, thread: &str, text: &str) {
 }
 
 #[test]
-fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_terminal() {
+fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal() {
     let fixture = Fixture::new();
     let capabilities = fixture.runtime.capabilities();
 
@@ -400,7 +445,13 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert_eq!(capabilities.process_strategy, ProcessStrategy::PerTurn);
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion", "skills"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "skills"
+        ]
     );
     let identity = fixture.runtime.identity();
     assert_eq!(identity.runtime_id.as_str(), "codex");
@@ -409,23 +460,126 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert!(fixture.runtime.models().selectable);
     assert!(fixture.runtime.models().hint.is_some());
     // Codex's CLI cannot list its models, so the dialog offers only the default.
-    assert!(matches!(fixture.runtime.models().options, cortex_domain::runtime::ModelOptions::None));
+    assert!(matches!(
+        fixture.runtime.models().options,
+        cortex_domain::runtime::ModelOptions::None
+    ));
+}
+
+// ---- Terminal mode ----
+
+#[test]
+fn a_terminal_session_runs_the_interface_off_the_daemon_in_a_console_with_no_login_check() {
+    let fixture = Fixture::new();
+    let mut request = RuntimeStartRequest {
+        interaction: InteractionMode::Terminal,
+        ..fixture.request(&[("model", "gpt-5")])
+    };
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+    let skill = SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: PathBuf::from(r"C:\skills\review\SKILL.md"),
+    };
+    request.skills = vec![skill.clone()];
+
+    let session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    assert_eq!(launched.len(), 1, "the interface itself asks to sign in");
+    let spec = &launched[0].spec;
+    assert_eq!(spec.executable, fixture.dir.path().join(EXECUTABLE));
+    assert_eq!(
+        spec.args,
+        [
+            "--no-daemon".to_owned(),
+            "--model".to_owned(),
+            "gpt-5".to_owned(),
+            "-c".to_owned(),
+            format!(
+                "developer_instructions={}",
+                toml_string(&skill_index(&[skill]).unwrap())
+            ),
+        ],
+        "no exec, no --json and no sandbox flag"
+    );
+    assert_eq!(
+        spec.io,
+        ProcessIo::PseudoConsole(TerminalSize::parse(132, 43, &cid()).unwrap())
+    );
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert!(
+        lock(&launched[0].stdin).is_empty(),
+        "nothing is typed for the user"
+    );
+    assert!(session.terminal().is_some());
 }
 
 #[test]
-fn a_terminal_session_is_refused_and_nothing_is_launched() {
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
     let fixture = Fixture::new();
-    let mut request = fixture.request(&[]);
-    request.interaction = InteractionMode::Terminal;
+    let drawn = fixture.start_terminal(&[]).unwrap();
+    fixture
+        .processes
+        .last()
+        .observer
+        .on_terminal_output(b"\x1b[?1049h");
+    drawn.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let other = Fixture::new();
+    let session = other.start_terminal(&[]).unwrap();
 
-    let error = fixture
-        .runtime
-        .start(request, fixture.sink.clone(), &cid())
-        .err()
-        .unwrap();
+    other.processes.last().end(ProcessState::Crashed, 2);
 
-    assert_eq!(error.code(), "runtime.capability_missing");
-    assert!(fixture.processes.launched().is_empty());
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(error.message(), "Codex exited during startup (exit code 2)");
+    assert!(error.remediation().unwrap().contains("`codex`"));
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Terminal(b"\x1b[?1049h".to_vec())],
+        "the bytes, raw, before the session is ready"
+    );
+}
+
+#[test]
+fn a_terminal_session_types_resizes_takes_no_structured_input_and_stops_with_ctrl_c_twice() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let process = fixture.processes.last();
+    let terminal = session.terminal().unwrap();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    terminal.write(b"/status\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let refused = session.send("hello", &cid()).unwrap_err();
+    let interrupt = session.interrupt(&cid()).unwrap_err();
+    let exit = session.stop(&cid()).unwrap();
+
+    assert_eq!(refused.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(interrupt.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(*lock(&process.stdin), ["/status\r", "\u{3}\u{3}"]);
+    assert_eq!(*lock(&process.sizes), [resized]);
+    assert_eq!(
+        exit,
+        Some(ProcessExit {
+            state: ProcessState::Exited,
+            exit_code: Some(0)
+        }),
+        "Codex quit on its keys"
+    );
+    assert_eq!(
+        process.stops(),
+        [Duration::ZERO],
+        "nothing was left to wait for"
+    );
+    assert_eq!(fixture.processes.launched().len(), 1, "no turn process");
 }
 
 #[test]
@@ -1605,6 +1759,14 @@ impl RuntimeContractHarness for CodexHarness {
 
     fn crash_latest_session(&self) {
         self.fixture.processes.last().end(ProcessState::Crashed, 1);
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        self.fixture
+            .processes
+            .last()
+            .console()
+            .expect("a terminal session")
     }
 
     fn set_turns(&self, script: TurnScript) {

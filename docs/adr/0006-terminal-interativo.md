@@ -1,6 +1,6 @@
 # ADR 0006 — Terminal interativo real nos Agent Cards: modo por Agent, ConPTY no Process Manager e contrato aditivo de runtime
 
-- **Status:** aceito (Sessão 5.1, validado na janela real em 2026-10-05; revisto em 2026-10-11, ver "Revisão de 2026-10-11")
+- **Status:** aceito (Sessão 5.1, validado na janela real em 2026-10-05; revisto em 2026-10-11 e em 2026-10-22, ver as revisões no fim)
 - **Data:** 2026-10-05
 - **Contexto:** a S5.1 (TODO 5.1; Plan §4.1, §10–12, §36–37, §47, §54.2, §57–59, §60, §65) pede, em cada Agent Card, a CLI/TUI real da Runtime Session: bytes em tempo real, input e resize, sem emulador artesanal e sem segunda execução do Agent. Este ADR registra a evidência que muda o desenho previsto, as decisões confirmadas com o usuário, o contrato (`AgentRuntime`, `ProcessPort`, Core e casos de uso), o ciclo de vida, a segurança e as limitações. Só Rust e `windows-sys` (com as features `Win32_System_Console` e `Win32_System_Pipes`): nenhum crate novo. A UI (`@xterm/xterm` e `@xterm/addon-fit`, dependências novas de npm) está em "UI (5.1.4 a 5.1.7)".
 
@@ -92,7 +92,7 @@ Usuário: `validation.invalid_terminal_size`, `terminal.session_mismatch`, `runt
 
 ## Limitações
 
-- **Só Windows** (ConPTY); fora dele o Process Manager recusa o lançamento do terminal e compila com stubs. Só o adapter Claude Code declara a capacidade.
+- **Só Windows** (ConPTY); fora dele o Process Manager recusa o lançamento do terminal e compila com stubs. Só o adapter Claude Code declara a capacidade (até a revisão de 2026-10-22, que a estende ao Codex e ao OpenCode 2).
 - **A prontidão é o primeiro byte do console, não o primeiro desenho da TUI:** o host do console emite o quadro inicial (modos, limpeza de tela, título) assim que a CLI se anexa. Pronto significa "o console está ligado e imprimindo"; na prática o `runtime.start_failed` com código quase nunca ocorre (a revisão mediu: o preâmbulo do console sempre chega antes). Uma CLI que cai logo depois vira `CRASHED` (depois de `READY`) ou falha de start com `runtime.exited_unexpectedly` (antes de a Session abrir), e **a mensagem agora traz o motivo com o código de saída**. A remediação depende do modo (`InteractionMode::exit_remediation`): no modo terminal ela aponta o terminal do card (que guarda a última tela, ver UI) e, se a Session nunca abriu, pede para rodar a linha de comando do runtime num terminal próprio, porque esse terminal nunca foi mostrado.
 - Sem console estruturado, sem `send` e sem `agent_output` no modo terminal: nenhum evento normalizado da CLI; a fonte de verdade da conversa é a tela.
 - O diálogo de confiança e as permissões da CLI aparecem no terminal e só o usuário os responde (o modo `-p` nega por padrão; aqui não há esse atalho).
@@ -234,3 +234,83 @@ Pendências conhecidas, fora do escopo pedido:
 - A paleta ANSI de 16 cores do xterm não vem dos tokens do design.
 - Cards `READY` fora da área visível continuam lendo.
 - O CSP `style-src 'unsafe-inline'` ainda aguarda a confirmação do usuário.
+
+## Revisão de 2026-10-22: terminal no Codex e no OpenCode
+
+O pedido: o modo terminal nos três runtimes, antes de a sprint de orquestração seguir (S07).
+
+### Evidência
+
+Sondado pelo próprio Process Manager (ConPTY de 43×12 e de 80×24), sem digitar nada, portanto sem chamada a modelo:
+
+- **Codex 0.162.1.**
+  - `codex --no-daemon` desenha em cerca de 50 ms (`OpenAI Codex (v0.162.1)` e o campo de entrada).
+  - Fechar o console **não** o encerra: o stop só terminou por força, depois de cerca de 9 s (`Killed`).
+  - Dois Ctrl+C (`\x03\x03`) o encerram sozinho, com código 0, em menos de 3 s.
+  - Sem `--no-daemon`, a TUI usa o servidor de fundo compartilhado (`--help`: "Run without the shared background server"), que sobreviveria à Session.
+- **OpenCode 2.0.31.**
+  - `opencode --standalone` desenha em cerca de 50 ms. O servidor privado é um processo filho, portanto fica no Job Object da Session.
+  - Fechar o console o encerra com código 0, em 0,3 a 0,8 s, sem processo restante.
+  - Sem `--standalone`, a TUI usa o serviço de fundo, que sobrevive a quem o iniciou.
+  - A TUI não tem flag de modelo. O `model` em `OPENCODE_CONFIG_CONTENT` é obedecido: o modelo pedido aparece na tela.
+- **OpenCode 1** (`opencode-ai`, 1.19.4 no npm, o pacote que o setup do Cortex instala) não está nesta máquina e não foi sondado.
+
+### Decisões (confirmadas com o usuário)
+
+1. **Permissões: a CLI pergunta, o usuário responde no terminal**, como no Claude Code.
+   - Codex: nenhuma flag de sandbox ou de aprovação. Vale a config do próprio Codex, que por padrão pergunta antes de sair do sandbox do workspace.
+   - OpenCode: mantém as regras `ask` do Cortex (edição, comando, web fetch) no `OPENCODE_CONFIG_CONTENT`, porque por padrão ele não pergunta nada. A TUI pergunta e o usuário responde.
+2. **OpenCode 1 é recusado no modo terminal.** O start falha antes de lançar qualquer processo, com `runtime.unsupported_version` (usuário) e a remediação "instale o OpenCode 2 (`npm install -g @opencode/cli`) ou volte ao modo estruturado". A capacidade é do runtime, então a UI oferece `Terminal` também para um OpenCode 1; é o start que recusa.
+
+### Implementação
+
+- **Sessão terminal compartilhada** (`cortex_domain::runtime::terminal_session`, nova). `start_terminal(processes, spec, TerminalCli, events)` é a sessão que antes vivia dentro do adapter Claude Code:
+  - pronta no primeiro byte do console;
+  - uma saída antes disso é `runtime.start_failed` (`<CLI> exited during startup (exit code N)`), com a remediação do adapter;
+  - os bytes viram `Terminal`, e um único `Exited` vem por último;
+  - `write` e `resize` vão ao `ProcessHandle`;
+  - `send` e `interrupt` respondem `runtime.unsupported_in_terminal_mode`;
+  - `stop`, sem teclas de saída, é `ProcessHandle::stop(graça)` (fecha o console). Com teclas (`TerminalCli.quit`), as digita, espera a saída até a graça e então chama `stop` com graça zero.
+
+  Cada adapter só monta a linha de comando, o ambiente e o seu `TerminalCli` (nome, remediação, teclas, graça).
+- **Claude Code:** o comportamento não muda (mesmas mensagens, mesma graça de 5 s), agora sobre a sessão compartilhada. A sessão estruturada perdeu os desvios de terminal.
+- **Codex:** declara `interactive_terminal`.
+  - Comando: `codex --no-daemon [--model M] [-c developer_instructions=<índice das skills>]`, na raiz do projeto.
+  - Sem `exec`, `--json`, `--sandbox` nem a checagem de login: a própria TUI cuida do login.
+  - Teclas de saída `\x03\x03`, graça de 5 s.
+  - A estratégia continua `PerTurn`, que é a do modo estruturado; a sessão terminal tem um processo só.
+- **OpenCode:** declara `interactive_terminal`, só para o OpenCode 2.
+  - Comando: `opencode --standalone`, com `OPENCODE_CONFIG_CONTENT` levando `model`, as skills e as regras.
+  - Fechar o console basta: sem teclas, graça de 5 s.
+- **Core e UI:** nenhuma mudança. A validação (`runtime.capability_missing`) e a opção `Terminal` da UI (Add agent, Edit agent) já seguem a capacidade declarada.
+
+### Testes
+
+- **Domain:** a sessão compartilhada.
+  - pronta no primeiro byte, com os bytes no sink;
+  - a saída antes de desenhar, com o código;
+  - o stop sem teclas;
+  - o stop com teclas, tanto quando a CLI sai quanto quando as ignora.
+- **Adapters:** Codex e OpenCode passam pelo grupo terminal da suite de contrato. O harness do OpenCode agora usa o layout do OpenCode 2; o modo estruturado do OpenCode 1 continua coberto pelos testes de unidade. Por runtime:
+  - a linha de comando e o console;
+  - o exit antes de desenhar (`a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code`);
+  - digitar, redimensionar e parar (o Codex com os dois Ctrl+C);
+  - o OpenCode 1 recusado sem lançar nada.
+- **Host:**
+  - O teste com um `cmd.exe` de verdade num ConPTY (`start → agent_terminal → write → resize → stop`, sem processo restante) agora roda para os três runtimes. Para o OpenCode, uma cópia do `cmd.exe` fica no layout do npm do OpenCode 2. O `cmd.exe` ignora os Ctrl+C do Codex, então esse stop passa pelo fim forçado depois da graça.
+  - `update_agent_config` passa Codex e OpenCode para `terminal`. O teste antigo usava o Codex como "runtime sem terminal"; a recusa continua coberta no Core.
+- **Real** (`#[ignore]`, nada digitado): `real_codex_terminal_…` e `real_opencode_terminal_…`, ao lado do do Claude Code em `tests/runtime.rs`. Não ficam em `tests/codex.rs` porque o antivírus desta máquina põe aquele binário em quarentena. Os três desenham, aceitam o resize, recusam `send` e param com `process.exited` (saída própria, não morte), sem processo restante.
+
+### Limitações
+
+- O OpenCode 1 não tem modo terminal no Cortex.
+- Codex: se a TUI não sair com os dois Ctrl+C (um diálogo aberto, um turno rodando), o stop espera a graça de 5 s e encerra a árvore à força.
+- No modo terminal do Codex, a config do usuário decide sandbox e aprovação; o Cortex não impõe o read-only do modo estruturado.
+- O terminal continua no slot do card (cerca de 43×12). As TUIs do Codex e do OpenCode desenham nesse tamanho, apertadas.
+
+### Validação
+
+- `cargo test --workspace --exclude cortex-bootstrap`: 994 testes, 0 falhas. `cargo test -p cortex-bootstrap` com `--lib` e todos os `--test` menos o `codex` (antivírus): 122 testes, 0 falhas.
+- `cargo clippy --workspace --all-targets -- -D warnings`: sem avisos.
+- Reais, com nada digitado: `cargo test -p cortex-bootstrap --test runtime -- --ignored terminal` passou para os três (Claude Code, Codex 0.162.1, OpenCode 2.0.31).
+- Não feito: E2E na janela real com Codex e OpenCode. A UI não mudou; ela só segue a capacidade declarada.

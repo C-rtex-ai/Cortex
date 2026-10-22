@@ -1283,26 +1283,28 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// The Core's rule, not the host's: Codex declares no terminal.
+    /// Codex and OpenCode declare the terminal too (ADR 0006); refusing a
+    /// runtime without it is the Core's rule, tested there.
     #[test]
-    fn update_agent_config_refuses_terminal_on_a_runtime_without_one() {
+    fn update_agent_config_switches_codex_and_opencode_agents_to_terminal() {
         let harness = Harness::start();
         let project = new_project(&harness);
-        let agent = new_agent(&harness, &project, "codex", &[]).unwrap();
+        for runtime_id in ["codex", "opencode"] {
+            let agent = new_agent(&harness, &project, runtime_id, &[]).unwrap();
 
-        let error = block_on(update_agent_config(
-            harness.state(),
-            agent.agent_id.clone(),
-            AgentUpdate {
-                interaction: InteractionMode::Terminal,
-            },
-        ))
-        .unwrap_err();
+            let switched = block_on(update_agent_config(
+                harness.state(),
+                agent.agent_id.clone(),
+                AgentUpdate {
+                    interaction: InteractionMode::Terminal,
+                },
+            ))
+            .unwrap();
 
-        assert_eq!(error.code, "runtime.capability_missing");
-        assert_eq!(error.category, ErrorCategoryDto::User);
-        let fetched = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
-        assert_eq!(fetched.interaction, "structured");
+            assert_eq!(switched.interaction, "terminal", "{runtime_id}");
+            let fetched = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
+            assert_eq!(fetched.interaction, "terminal", "{runtime_id}");
+        }
     }
 
     /// Without a live terminal session there is nothing to attach to, and every
@@ -1378,24 +1380,42 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// A real terminal session through the commands: `cmd.exe` stands in for
-    /// the CLI (the adapter accepts any configured executable), so bytes cross
-    /// the ConPTY, the Core and the DTO. Everything it starts, it stops.
+    /// A real terminal session through the commands, on each runtime:
+    /// `cmd.exe` stands in for the CLI (each adapter accepts any configured
+    /// executable, and OpenCode 2's is told by its npm layout, so a copy sits
+    /// there), so bytes cross the ConPTY, the Core and the DTO. Everything it
+    /// starts, it stops; `cmd.exe` ignores Codex's quit keys, so that stop
+    /// ends the tree after the grace.
     #[cfg(windows)]
     #[test]
-    fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers() {
+    fn a_terminal_agent_of_each_runtime_takes_input_and_resize_and_stops_without_leftovers() {
+        for runtime_id in ["claude-code", "codex", "opencode"] {
+            drive_a_terminal_agent(runtime_id);
+        }
+    }
+
+    #[cfg(windows)]
+    fn drive_a_terminal_agent(runtime_id: &str) {
         let comspec = std::path::PathBuf::from(std::env::var_os("ComSpec").unwrap());
-        let harness = Harness::start_with_config(|_| {
+        let harness = Harness::start_with_config(|root| {
+            let executable = if runtime_id == "opencode" {
+                let bin = root.join("node_modules\\@opencode\\cli\\bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                std::fs::copy(&comspec, bin.join("opencode.exe")).unwrap();
+                bin.join("opencode.exe")
+            } else {
+                comspec.clone()
+            };
             Some(json!({
                 "schema_version": 1,
-                "runtimes": {"claude-code": {"executable": comspec}}
+                "runtimes": {runtime_id: {"executable": executable}}
             }))
         });
         let project = new_project(&harness);
         let agent = new_agent_in(
             &harness,
             &project,
-            "claude-code",
+            runtime_id,
             &[],
             InteractionMode::Terminal,
         )
@@ -1403,7 +1423,7 @@ mod tests {
         let id = agent.agent_id.clone();
 
         let ready = block_on(start_agent(harness.state(), id.clone())).unwrap();
-        assert_eq!(ready.state, "READY");
+        assert_eq!(ready.state, "READY", "{runtime_id}");
         let info = block_on(agent_terminal(harness.state(), id.clone()))
             .unwrap()
             .unwrap();
@@ -1424,7 +1444,10 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let (mut shown, mut after) = (Vec::new(), None);
         while !String::from_utf8_lossy(&shown).contains("cortex-Windows_NT") {
-            assert!(std::time::Instant::now() < deadline, "no output in 20 s");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{runtime_id}: no output in 20 s"
+            );
             let slice = harness
                 .api()
                 .read_terminal(&agent_id, &session_id, after)
@@ -1455,7 +1478,7 @@ mod tests {
         assert_eq!((resized.cols, resized.rows), (100, 30));
 
         let stopped = block_on(stop_agent(harness.state(), id.clone())).unwrap();
-        assert_eq!(stopped.state, "STOPPED");
+        assert_eq!(stopped.state, "STOPPED", "{runtime_id}");
         let gone = block_on(agent_terminal(harness.state(), id)).unwrap();
         assert!(gone.is_none());
         assert!(

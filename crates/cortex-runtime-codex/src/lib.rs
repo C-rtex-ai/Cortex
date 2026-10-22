@@ -47,6 +47,17 @@
 //!   `developer_instructions` of the user's Codex config for that run, and
 //!   changes nothing else: the sandbox stays read-only.
 //!
+//! Terminal mode (ADR 0006), verified against codex-cli 0.162.1: `codex
+//! --no-daemon [--model <model>] [-c developer_instructions=<index>]`, in the
+//! Project root, in a pseudoconsole, is Codex's own interactive interface, run
+//! by the shared terminal session (`runtime::terminal_session`): one process
+//! for the whole session. `--no-daemon` keeps it off the shared background
+//! server, which would outlive the session. No sandbox or approval flag is
+//! added: Codex follows the user's own config and asks the user in the
+//! terminal. It draws at once and ignores the console's close, so `stop`
+//! types Ctrl+C twice, which quits it with exit code 0, before ending the
+//! tree.
+//!
 //! A turn ends when its process is gone, with one `TurnEnded`: completed (the
 //! last `agent_message` is the result) if `turn.completed` was seen, interrupted
 //! if `interrupt` ended it, else a runtime error if Codex reported one, else a
@@ -74,11 +85,12 @@ use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
+use cortex_domain::runtime::terminal_session::{TerminalCli, start_terminal};
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
     RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
-    capability_missing, turn_in_progress,
+    turn_in_progress,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -113,6 +125,14 @@ const INSTALLER_URL: &str = "https://chatgpt.com/codex/install.ps1";
 /// is nothing cooperative to wait for: the grace only lets one that is already
 /// exiting finish.
 const END_GRACE: Duration = Duration::from_millis(200);
+/// The terminal mode: Codex ignores the console's close and quits on a second
+/// Ctrl+C.
+const TERMINAL: TerminalCli = TerminalCli {
+    name: "Codex",
+    remediation: "Run `codex` in a terminal in the project directory to check that it starts and is logged in.",
+    quit: b"\x03\x03",
+    grace: Duration::from_secs(5),
+};
 /// How long a turn's process may outlive its last protocol event.
 const EXIT_WATCHDOG: Duration = Duration::from_secs(10);
 /// How long `stop` waits for the end of the run it cut to be reported.
@@ -238,8 +258,9 @@ impl AgentRuntime for CodexRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt) and its events arrive as items
-        // complete. There is no interactive terminal in this adapter.
+        // complete. A terminal session is one process, the CLI's interface.
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -296,11 +317,28 @@ impl AgentRuntime for CodexRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
+            let mut args = vec!["--no-daemon".to_owned()];
+            args.extend(model_arguments(&request.config, correlation_id)?);
+            args.extend(skill_arguments(&request.skills));
+            let spec = ProcessSpec {
+                executable: self.resolve_executable(correlation_id)?,
+                args,
+                working_dir: request.working_dir,
+                environment: request.environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::PseudoConsole(request.terminal_size),
+            };
+            return start_terminal(
+                self.processes.as_ref(),
+                spec,
+                TERMINAL,
+                events,
                 correlation_id,
-            ));
+            );
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
         let Some(cd) = request.working_dir.to_str().map(str::to_owned) else {

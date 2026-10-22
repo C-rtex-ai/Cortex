@@ -33,6 +33,8 @@ struct FakeProcess {
     stdin: Mutex<Vec<String>>,
     stops: Mutex<Vec<Duration>>,
     ended: Mutex<Option<ProcessExit>>,
+    /// The sizes its console was resized to, in order.
+    sizes: Mutex<Vec<TerminalSize>>,
 }
 
 impl FakeProcesses {
@@ -113,15 +115,11 @@ impl ProcessHandle for FakeHandle {
 
     fn resize_terminal(
         &self,
-        _size: TerminalSize,
-        correlation_id: &CorrelationId,
+        size: TerminalSize,
+        _correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
-        Err(CortexError::new(
-            "process.not_a_terminal",
-            ErrorCategory::Internal,
-            "Not a terminal",
-            correlation_id,
-        ))
+        lock(&self.process.sizes).push(size);
+        Ok(())
     }
 
     fn stop(
@@ -558,20 +556,140 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching() 
     assert!(fixture.processes.launched().is_empty());
 }
 
-#[test]
-fn a_terminal_session_is_refused_before_launching() {
-    let fixture = Fixture::new();
-    let mut request = fixture.request(&[]);
-    request.interaction = InteractionMode::Terminal;
+// ---- Terminal mode ----
 
-    let error = fixture
+impl Fixture {
+    fn terminal_request(&self, config: &[(&str, &str)]) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            interaction: InteractionMode::Terminal,
+            ..self.request(config)
+        }
+    }
+
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime
+            .start(self.terminal_request(config), self.sink.clone(), &cid())
+    }
+}
+
+#[test]
+fn opencode_1_is_refused_in_terminal_mode_before_launching() {
+    let fixture = Fixture::new();
+
+    let error = fixture.start_terminal(&[]).err().unwrap();
+
+    assert_eq!(error.code(), "runtime.unsupported_version");
+    assert_eq!(error.category(), ErrorCategory::User);
+    assert!(error.message().contains("OpenCode 1"));
+    let remediation = error.remediation().unwrap();
+    assert!(remediation.contains("@opencode/cli") && remediation.contains("structured"));
+    assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn opencode_2_runs_its_interface_standalone_in_a_console_with_model_skills_and_rules_in_its_config()
+{
+    let fixture = v2_fixture();
+    let mut request = fixture.terminal_request(&[("model", "opencode/big-pickle")]);
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: fixture.dir.path().join("review").join("SKILL.md"),
+    }];
+
+    let session = fixture
         .runtime
         .start(request, fixture.sink.clone(), &cid())
-        .err()
         .unwrap();
 
-    assert_eq!(error.code(), "runtime.capability_missing");
-    assert!(fixture.processes.launched().is_empty());
+    let (_, process) = fixture.processes.only();
+    let launched = fixture.processes.launched();
+    let spec = &launched[0].spec;
+    assert_eq!(
+        spec.args,
+        ["--standalone"],
+        "a private server, never the background service"
+    );
+    assert_eq!(
+        spec.io,
+        ProcessIo::PseudoConsole(TerminalSize::parse(132, 43, &cid()).unwrap())
+    );
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.environment.len(), 1);
+    assert_eq!(spec.environment[0].name, CONFIG_VARIABLE);
+    let config: Value = serde_json::from_str(spec.environment[0].value.expose()).unwrap();
+    assert_eq!(
+        config,
+        json!({
+            "model": "opencode/big-pickle",
+            "instructions": [fixture.dir.path().join("review").join("SKILL.md").display().to_string()],
+            "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"},
+        })
+    );
+    assert!(
+        lock(&process.stdin).is_empty(),
+        "no handshake, nothing typed"
+    );
+    assert!(session.terminal().is_some());
+}
+
+#[test]
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
+    let fixture = v2_fixture();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+    let early = session
+        .wait_ready(Duration::from_millis(10), &cid())
+        .unwrap_err();
+    let exit = ProcessExit {
+        state: ProcessState::Crashed,
+        exit_code: Some(1),
+    };
+
+    observer.on_exit(&exit);
+
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+    assert!(early.message().contains("did not draw its terminal"));
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(
+        error.message(),
+        "OpenCode exited during startup (exit code 1)"
+    );
+    assert!(error.remediation().unwrap().contains("`opencode`"));
+    assert_eq!(fixture.sink.events(), [RuntimeEvent::Exited(Some(exit))]);
+}
+
+#[test]
+fn a_terminal_session_is_ready_on_its_first_bytes_types_resizes_and_stops_by_closing_its_console() {
+    let fixture = v2_fixture();
+    let session = fixture.start_terminal(&[]).unwrap();
+    let (observer, process) = fixture.processes.only();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    observer.on_terminal_output(b"\x1b[?1049h");
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let terminal = session.terminal().unwrap();
+    terminal.write(b"/help\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let refused = session.send("hello", &cid()).unwrap_err();
+    session.stop(&cid()).unwrap();
+
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Terminal(b"\x1b[?1049h".to_vec())]
+    );
+    assert_eq!(refused.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(*lock(&process.stdin), ["/help\r"], "no quit keys");
+    assert_eq!(*lock(&process.sizes), [resized]);
+    assert_eq!(*lock(&process.stops), [STOP_GRACE]);
 }
 
 #[test]
@@ -856,7 +974,7 @@ fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched
     // the rest stays.
     let inherited = r#"{"model":"a/b","instructions":["mine.md"],"permission":{"edit":"allow","skill":"allow"}}"#;
     assert_eq!(
-        config(with_permission_config(Vec::new(), &skills, Some(inherited)).unwrap()),
+        config(with_permission_config(Vec::new(), &skills, None, Some(inherited)).unwrap()),
         json!({
             "model": "a/b",
             "instructions": ["mine.md", skill_path],
@@ -864,7 +982,10 @@ fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched
         })
     );
     assert_eq!(
-        config(with_permission_config(Vec::new(), &[], Some(r#"{"permission":"allow"}"#)).unwrap()),
+        config(
+            with_permission_config(Vec::new(), &[], None, Some(r#"{"permission":"allow"}"#))
+                .unwrap()
+        ),
         json!({"permission": {"edit": "ask", "bash": "ask", "webfetch": "ask"}})
     );
 
@@ -873,7 +994,7 @@ fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched
         name: "opencode_config_content".to_owned(),
         value: Secret::new(r#"{"theme":"x"}"#),
     }];
-    let environment = with_permission_config(own, &skills, Some(inherited)).unwrap();
+    let environment = with_permission_config(own, &skills, None, Some(inherited)).unwrap();
     assert_eq!(environment.len(), 1);
     assert_eq!(environment[0].name, "opencode_config_content");
     assert_eq!(
@@ -882,8 +1003,8 @@ fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched
     );
 
     // A config that cannot carry the rules: nothing to launch.
-    assert!(with_permission_config(Vec::new(), &skills, Some("[1]")).is_none());
-    assert!(with_permission_config(Vec::new(), &[], Some("not json")).is_none());
+    assert!(with_permission_config(Vec::new(), &skills, None, Some("[1]")).is_none());
+    assert!(with_permission_config(Vec::new(), &[], None, Some("not json")).is_none());
 }
 
 #[test]
@@ -2195,6 +2316,8 @@ struct ScriptedProcess {
     held: Mutex<Option<u64>>,
     /// The `(name, value)` variables it was launched with.
     environment: Vec<(String, String)>,
+    /// The size of its console; `None` for a process with pipes.
+    console: Option<Mutex<TerminalSize>>,
 }
 
 impl ScriptedProcess {
@@ -2244,6 +2367,10 @@ impl ProcessPort for ScriptedProcesses {
             script: self.script.clone(),
             held: Mutex::new(None),
             environment,
+            console: match spec.io {
+                ProcessIo::Pipes => None,
+                ProcessIo::PseudoConsole(size) => Some(Mutex::new(size)),
+            },
         });
         lock(&self.owners).push(spec.owner);
         if self.dies_at_launch.load(Ordering::SeqCst) {
@@ -2251,6 +2378,9 @@ impl ProcessPort for ScriptedProcesses {
                 .observer
                 .on_output(OutputStream::Stderr, "error: unknown option");
             process.end(ProcessState::Crashed, 1);
+        } else if process.console.is_some() {
+            // OpenCode draws its interface as soon as it is up.
+            process.observer.on_terminal_output(b"> ");
         }
         lock(&self.launched).push(process.clone());
         Ok(Box::new(ScriptedHandle {
@@ -2289,6 +2419,11 @@ impl ProcessHandle for ScriptedHandle {
                 "The pipe is closed",
                 correlation_id,
             ));
+        }
+        if self.process.console.is_some() {
+            // The console shows what is typed.
+            self.process.observer.on_terminal_output(data);
+            return Ok(());
         }
         let message: Value = serde_json::from_slice(data).expect("the adapter writes JSON lines");
         let id = message["id"].as_u64().unwrap_or_default();
@@ -2329,15 +2464,20 @@ impl ProcessHandle for ScriptedHandle {
 
     fn resize_terminal(
         &self,
-        _size: TerminalSize,
+        size: TerminalSize,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
-        Err(CortexError::new(
-            "process.not_a_terminal",
-            ErrorCategory::Internal,
-            "Not a terminal",
-            correlation_id,
-        ))
+        let console = self.process.console.as_ref().expect("a terminal process");
+        if !self.process.is_alive() {
+            return Err(CortexError::new(
+                "process.resize_failed",
+                ErrorCategory::Integration,
+                "The console is closed",
+                correlation_id,
+            ));
+        }
+        *lock(console) = size;
+        Ok(())
     }
 
     fn stop(
@@ -2358,12 +2498,15 @@ struct OpenCodeHarness {
 }
 
 impl OpenCodeHarness {
+    /// OpenCode 2, the one that runs in terminal mode too.
     fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("Open Code ")
             .tempdir()
             .unwrap();
-        let executable = dir.path().join(EXECUTABLE);
+        let bin = v2_bin(dir.path());
+        fs::create_dir_all(&bin).unwrap();
+        let executable = bin.join(EXECUTABLE);
         fs::write(&executable, b"").unwrap();
         let processes = Arc::new(ScriptedProcesses::default());
         Self {
@@ -2424,6 +2567,12 @@ impl RuntimeContractHarness for OpenCodeHarness {
             .end(ProcessState::Crashed, 1);
     }
 
+    fn console_size(&self) -> TerminalSize {
+        let launched = lock(&self.processes.launched);
+        let console = launched.last().and_then(|process| process.console.as_ref());
+        *lock(console.expect("a terminal session"))
+    }
+
     fn set_turns(&self, script: TurnScript) {
         *lock(&self.processes.script) = Some(script);
     }
@@ -2449,7 +2598,13 @@ fn the_adapter_declares_only_what_the_integration_provides() {
 
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion", "skills"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "skills"
+        ]
     );
     assert_eq!(
         capabilities.process_strategy,

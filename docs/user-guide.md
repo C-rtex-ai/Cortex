@@ -79,13 +79,13 @@ After a Cortex restart, agent definitions and projects are kept. A normal close 
 ### 4.3 Interaction modes
 
 - Structured: Cortex runs `claude -p` with stream-json over pipes. You read the output in the Console tab and the card's mini terminal, and send instructions from the Console. Anything the CLI would ask approval for is denied (`--permission-prompts none`); there is no permission system yet.
-- Terminal: Cortex starts the real `claude` interface in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts and the workspace-trust dialog are the CLI's own and you answer them there. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
+- Terminal: Cortex starts the runtime's real interface (`claude`, `codex` or `opencode`) in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts and the workspace-trust dialog are the CLI's own and you answer them there: Codex follows your own Codex config, and OpenCode asks before edits, commands and web fetches. OpenCode needs version 2 (`@opencode/cli`) for this mode; an OpenCode 1 agent fails to start in it with `runtime.unsupported_version`. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
 
 The terminal attaches while the agent is READY. When the session ends the last screen stays with a dim "Session ended." note; the next start resets it. The card shows "Starting…", "Opening the terminal…", "No terminal session." or "Start the agent to open its terminal." as appropriate.
 
 ### 4.4 Edit agent
 
-Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for runtimes without an interactive terminal (Codex and OpenCode). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
+Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for runtimes without an interactive terminal (Claude Code, Codex and OpenCode all have one). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
 
 ### 4.5 Agent cards
 
@@ -209,7 +209,7 @@ Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)),
 ## 11. Limitations
 
 - Windows only (see section 1). The installer is per-user and not code-signed.
-- Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode (Claude Code only) when you need the CLI's own approval flow.
+- Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode when you need the CLI's own approval flow.
 - Output is in memory only, 256 KiB per agent; sessions do not survive a Cortex restart.
 - A Codex agent runs one process per turn; interrupt ends that process and the next turn resumes the thread.
 - The window shows each runtime's name and model hint from the Core but not its health: a missing CLI appears only when you start the agent.

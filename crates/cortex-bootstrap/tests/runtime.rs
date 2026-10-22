@@ -1,6 +1,7 @@
 //! Agents on their runtime through the real composition root: real files,
 //! Event Bus and Cortex API. The runtime is the fake one, except in the
-//! `#[ignore]`d tests that drive the installed Claude Code:
+//! `#[ignore]`d tests that drive the installed Claude Code, and the terminal
+//! mode of the installed Codex and OpenCode 2 (nothing is typed to those):
 //! `cargo test -p cortex-bootstrap --test runtime -- --ignored`.
 
 use std::collections::BTreeMap;
@@ -459,6 +460,29 @@ fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause() {
 #[test]
 #[ignore = "starts the installed Claude Code CLI interactively (nothing is typed); run with --ignored"]
 fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_draws_resizes_and_stops("claude-code", &[("model", "haiku")], "Claude");
+}
+
+/// The same on the installed Codex: its stop types Ctrl+C twice, which ends
+/// it by itself.
+#[test]
+#[ignore = "starts the installed Codex CLI interactively (nothing is typed); run with --ignored"]
+fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_draws_resizes_and_stops("codex", &[], "OpenAI Codex");
+}
+
+/// The same on the installed OpenCode 2, whose private server is a child of
+/// the session's process.
+#[test]
+#[ignore = "starts the installed OpenCode 2 CLI interactively (nothing is typed); run with --ignored"]
+fn real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_draws_resizes_and_stops("opencode", &[], "Ask anything");
+}
+
+/// A terminal Agent of the installed `runtime_id`: its interface shows
+/// `drawn`, it takes a resize, refuses structured input, and the stop ends it
+/// by itself (`process.exited`, not killed) with nothing left.
+fn real_terminal_draws_resizes_and_stops(runtime_id: &str, config: &[(&str, &str)], drawn: &str) {
     let setup = Setup::new();
     let (core, project) = boot_production(&setup);
     let (events, _subscription) = record_events(&core);
@@ -467,8 +491,11 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
         .create_agent(CreateAgentRequest {
             display_name: "Terminal".to_owned(),
             project_id: project.project_id().clone(),
-            runtime_id: "claude-code".to_owned(),
-            config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
+            runtime_id: runtime_id.to_owned(),
+            config: config
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
             interaction: InteractionMode::Terminal,
         })
         .unwrap();
@@ -482,7 +509,7 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
     let session = core.api().agent_terminal(id).unwrap().unwrap().session_id;
     wait_until("the interface to be drawn", || {
         let slice = core.api().read_terminal(id, &session, None).unwrap();
-        String::from_utf8_lossy(&slice.data).contains("Claude")
+        String::from_utf8_lossy(&slice.data).contains(drawn)
     });
     core.api().resize_terminal(id, &session, 100, 30).unwrap();
     assert_eq!(
@@ -496,12 +523,12 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
     let stopped = core.api().stop_agent(id).unwrap();
 
     assert_eq!(stopped.state(), AgentState::Stopped);
-    assert!(!pid_is_running(pid), "claude.exe outlived its session");
+    assert!(!pid_is_running(pid), "{runtime_id} outlived its session");
     assert!(core.api().list_processes().unwrap().is_empty());
     let types = types(&events);
     assert!(
         types.contains(&"process.exited"),
-        "closing the console ends Claude Code gracefully: {types:?}"
+        "the stop ends {runtime_id} gracefully: {types:?}"
     );
     core.shutdown().unwrap();
 }
