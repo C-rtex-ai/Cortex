@@ -1,0 +1,60 @@
+# crates/cortex-application/src/lib.rs
+
+- agent · module · L40-L40 — mod agent;
+- behaviors · module · L41-L41 — mod behaviors;
+- context · module · L42-L42 — mod context;
+- credentials · module · L43-L43 — mod credentials;
+- events · module · L44-L44 — mod events;
+- fixture · module · L46-L46 — mod fixture;
+- hooks · module · L47-L47 — mod hooks;
+- idle · module · L48-L48 — mod idle;
+- oauth · module · L49-L49 — mod oauth;
+- orchestration · module · L50-L50 — mod orchestration;
+- project · module · L51-L51 — mod project;
+- recovery · module · L52-L52 — mod recovery;
+- runtime · module · L53-L53 — mod runtime;
+- runtimes · module · L54-L54 — mod runtimes;
+- setup · module · L55-L55 — mod setup;
+- skills · module · L56-L56 — mod skills;
+- terminal · module · L57-L57 — mod terminal;
+- threads · module · L58-L58 — mod threads;
+- verification · module · L59-L59 — mod verification;
+- LIFECYCLE_MODULE · constant · L121-L121 — const LIFECYCLE_MODULE: &str = "application.lifecycle";
+- API_MODULE · constant · L122-L122 — const API_MODULE: &str = "application.api";
+- CORE_SOURCE · constant · L124-L124 — const CORE_SOURCE: &str = "Core";
+- SETUP_SHUTDOWN_GRACE · constant · L126-L126 — const SETUP_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+- Access · enum · L130-L133 — enum Access
+- ApiDependencies · struct · L136-L181 — pub struct ApiDependencies
+- CortexApi · struct · L185-L241 — pub struct CortexApi
+- new · function · L247-L249 — pub fn new(deps: ApiDependencies) -> Arc<Self>
+- build · function · L251-L360 — fn build(deps: ApiDependencies, me: &Weak<Self>) -> Self
+- phase · function · L362-L364 — pub fn phase(&self) -> CorePhase
+- advance_lifecycle · function · L380-L449 — pub fn advance_lifecycle(
+- subscribe_events · function · L458-L460 — pub fn subscribe_events(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- run_use_case · function · L468-L477 — fn run_use_case<T>(
+- run_use_case_as · function · L484-L509 — fn run_use_case_as<T>(
+- admit · function · L513-L528 — fn admit<T>(
+- authorize · function · L533-L560 — fn authorize(
+- enter · function · L565-L575 — fn enter(
+- publish · function · L577-L592 — fn publish(
+- log_failure · function · L596-L605 — fn log_failure(
+- admission · function · L607-L611 — fn admission(&self) -> MutexGuard<'_, Admission>
+- report_policies · function · L617-L706 — fn report_policies(
+- failure_record · function · L709-L744 — fn failure_record(
+- Admission · struct · L747-L750 — struct Admission
+- InFlight · struct · L753-L753 — struct InFlight<'a>(&'a CortexApi);
+- drop · function · L756-L762 — fn drop(&mut self)
+- not_ready · function · L765-L776 — fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError
+- permission_denied · function · L778-L813 — fn permission_denied(
+- phase_event · function · L815-L822 — fn phase_event(phase: CorePhase) -> &'static str
+- tests · module · L825-L1143 — mod tests
+- FixedId · struct · L839-L839 — struct FixedId(&'static str);
+- new_id · function · L842-L844 — fn new_id(&self) -> String
+- walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id · function · L848-L881 — fn walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id()
+- announces_ready_and_the_start_of_the_shutdown_on_the_event_bus · function · L886-L927 — fn announces_ready_and_the_start_of_the_shutdown_on_the_event_bus()
+- rejects_an_invalid_transition_without_changing_the_phase · function · L930-L942 — fn rejects_an_invalid_transition_without_changing_the_phase()
+- logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id · function · L945-L968 — fn logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id()
+- logs_a_failure_the_user_cannot_fix_at_error_with_its_cause · function · L973-L995 — fn logs_a_failure_the_user_cannot_fix_at_error_with_its_cause()
+- seeded_fixture_in · function · L999-L1034 — fn seeded_fixture_in(phase: CorePhase) -> (Fixture, Project, Agent)
+- commands_are_refused_unless_the_core_is_ready_and_reads_keep_working · function · L1037-L1111 — fn commands_are_refused_unless_the_core_is_ready_and_reads_keep_working()
+- a_stopped_core_refuses_reads_too_without_logging · function · L1115-L1142 — fn a_stopped_core_refuses_reads_too_without_logging()

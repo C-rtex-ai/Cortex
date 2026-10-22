@@ -1,0 +1,41 @@
+# crates/cortex-domain/src/setup.rs
+
+- KnownFolder · enum · L24-L31 — pub enum KnownFolder
+- variable · function · L35-L41 — pub fn variable(self) -> &'static str
+- ExecutableLocator · interface · L45-L54 — pub trait ExecutableLocator: Send + Sync
+- search_path · function · L50-L50 — fn search_path(&self) -> Vec<PathBuf>;
+- known_folder · function · L53-L53 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>;
+- EnvironmentLocator · struct · L60-L60 — pub struct EnvironmentLocator;
+- search_path · function · L63-L67 — fn search_path(&self) -> Vec<PathBuf>
+- known_folder · function · L69-L73 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>
+- split_search_path · function · L77-L81 — pub fn split_search_path(path: &OsString) -> Vec<PathBuf>
+- find_in_dirs · function · L84-L91 — pub fn find_in_dirs<'a>(
+- in_known_folder · function · L94-L102 — pub fn in_known_folder(
+- InstallMethod · enum · L106-L120 — pub enum InstallMethod
+- kind · function · L124-L130 — pub fn kind(&self) -> &'static str
+- source · function · L133-L139 — pub fn source(&self) -> String
+- SignIn · enum · L144-L149 — pub enum SignIn
+- SignInProbe · struct · L154-L157 — pub struct SignInProbe
+- RuntimeSetup · struct · L161-L183 — pub struct RuntimeSetup
+- CommandSpec · struct · L189-L195 — pub struct CommandSpec
+- new · function · L198-L205 — pub fn new(executable: &Path, args: &[&str], timeout: Duration) -> Self
+- CommandOutcome · struct · L210-L218 — pub struct CommandOutcome
+- succeeded · function · L221-L223 — pub fn succeeded(&self) -> bool
+- last_line · function · L226-L228 — pub fn last_line(&self) -> Option<&str>
+- last_line · function · L231-L233 — fn last_line(text: &str) -> Option<&str>
+- CommandPort · interface · L236-L258 — pub trait CommandPort: Send + Sync
+- run · function · L241-L247 — fn run(
+- install_command · function · L252-L257 — fn install_command(
+- parse_version · function · L262-L275 — pub fn parse_version(text: &str) -> Option<String>
+- continues_number · function · L278-L280 — fn continues_number(byte: u8) -> bool
+- version_end · function · L284-L316 — fn version_end(bytes: &[u8], start: usize) -> Option<usize>
+- strip_ansi · function · L320-L358 — pub fn strip_ansi(text: &str) -> String
+- tests · module · L361-L451 — mod tests
+- versions_are_read_from_what_the_clis_print · function · L365-L383 — fn versions_are_read_from_what_the_clis_print()
+- ansi_sequences_are_removed · function · L386-L393 — fn ansi_sequences_are_removed()
+- the_last_line_prefers_stderr · function · L396-L410 — fn the_last_line_prefers_stderr()
+- known_folders_join_their_parts · function · L413-L431 — fn known_folders_join_their_parts()
+- Fixed · struct · L414-L414 — struct Fixed;
+- search_path · function · L416-L418 — fn search_path(&self) -> Vec<PathBuf>
+- known_folder · function · L419-L421 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>
+- install_methods_name_their_source · function · L434-L450 — fn install_methods_name_their_source()

@@ -1,0 +1,25 @@
+# crates/cortex-application/src/events.rs
+
+- CAPACITY · constant · L23-L23 — const CAPACITY: usize = 256;
+- AgentEvent · struct · L27-L32 — pub struct AgentEvent
+- AgentChange · enum · L35-L57 — pub enum AgentChange
+- AgentEventSlice · struct · L62-L66 — pub struct AgentEventSlice
+- AgentEventFeed · struct · L69-L69 — pub(crate) struct AgentEventFeed(Mutex<FeedState>);
+- FeedState · struct · L72-L77 — struct FeedState
+- starting_at · function · L84-L93 — pub(crate) fn starting_at(start: Timestamp) -> Self
+- since · function · L99-L118 — pub(crate) fn since(&self, after: Option<u64>) -> AgentEventSlice
+- push · function · L120-L133 — fn push(&self, agent_id: AgentId, timestamp: Timestamp, change: AgentChange)
+- lock · function · L135-L137 — fn lock(&self) -> MutexGuard<'_, FeedState>
+- on_event · function · L141-L169 — fn on_event(&self, event: &Event) -> Result<(), CortexError>
+- state_change · function · L172-L180 — fn state_change(payload: &Value) -> Option<AgentChange>
+- malformed · function · L182-L192 — fn malformed(event: &Event) -> CortexError
+- agent_events_as · function · L197-L205 — pub fn agent_events_as(
+- tests · module · L209-L409 — mod tests
+- event · function · L216-L226 — fn event(event_type: &'static str, payload: Value) -> Event
+- created · function · L228-L234 — fn created(feed: &AgentEventFeed, agent: &str)
+- copies_the_agent_facts_and_ignores_every_other_event · function · L237-L290 — fn copies_the_agent_facts_and_ignores_every_other_event()
+- copies_the_turn_ends_of_the_agents_sessions · function · L293-L333 — fn copies_the_turn_ends_of_the_agents_sessions()
+- a_cursor_returns_only_what_came_after_it_and_keeps_its_place_when_nothing_did · function · L336-L350 — fn a_cursor_returns_only_what_came_after_it_and_keeps_its_place_when_nothing_did()
+- the_feed_is_bounded_and_says_how_many_events_a_late_cursor_missed · function · L353-L367 — fn the_feed_is_bounded_and_says_how_many_events_a_late_cursor_missed()
+- a_cursor_of_another_run_reads_the_whole_feed_and_misses_nothing_of_this_run · function · L370-L387 — fn a_cursor_of_another_run_reads_the_whole_feed_and_misses_nothing_of_this_run()
+- a_malformed_agent_event_is_reported_and_not_copied · function · L390-L408 — fn a_malformed_agent_event_is_reported_and_not_copied()

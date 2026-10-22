@@ -1,0 +1,29 @@
+# apps/desktop/src-tauri/src/state.rs
+
+- CoreState · struct · L20-L22 — pub struct CoreState
+- Shared · struct · L24-L35 — struct Shared
+- running · function · L38-L40 — pub fn running(core: Arc<RunningCore>, history: Option<WorkspaceHistory>) -> Self
+- unavailable · function · L42-L44 — pub fn unavailable(startup_error: &CortexError) -> Self
+- new · function · L46-L55 — fn new(core: Result<Arc<RunningCore>, ErrorDto>, history: Option<WorkspaceHistory>) -> Self
+- current · function · L57-L63 — fn current(&self) -> Result<Arc<RunningCore>, ErrorDto>
+- has_core · function · L67-L69 — pub fn has_core(&self) -> bool
+- status · function · L71-L73 — pub fn status(&self) -> CoreStatusDto
+- status_with_home · function · L76-L102 — pub fn status_with_home(&self, home: Option<&str>) -> CoreStatusDto
+- call · function · L107-L118 — pub async fn call<T, F>(&self, call: F) -> Result<T, ErrorDto>
+- workspaces · function · L121-L142 — pub fn workspaces(&self) -> Result<WorkspacesDto, ErrorDto>
+- switch_workspace · function · L150-L159 — pub async fn switch_workspace<R: Runtime>(
+- switch_blocking · function · L161-L194 — fn switch_blocking<R: Runtime>(
+- shutdown · function · L200-L208 — pub fn shutdown(&self) -> Result<(), CortexError>
+- window_unavailable · function · L212-L216 — pub fn window_unavailable(&self)
+- window_step · function · L219-L223 — pub fn window_step(&self, step: WindowStep, window: Option<&str>)
+- window_close_stalled · function · L227-L231 — pub fn window_close_stalled(&self, waited_secs: u32)
+- forward_events · function · L234-L238 — pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>)
+- release_events · function · L242-L244 — pub fn release_events(&self)
+- subscription · function · L246-L251 — fn subscription(&self) -> MutexGuard<'_, Option<Subscription>>
+- closed · function · L253-L258 — fn closed(&self) -> MutexGuard<'_, bool>
+- home · function · L261-L265 — fn home() -> Option<String>
+- abbreviate_home · function · L270-L291 — fn abbreviate_home(path: &str, home: Option<&str>) -> String
+- tests · module · L294-L337 — mod tests
+- the_home_directory_becomes_a_tilde · function · L298-L314 — fn the_home_directory_becomes_a_tilde()
+- a_path_outside_the_home_or_without_a_home_is_unchanged · function · L317-L327 — fn a_path_outside_the_home_or_without_a_home_is_unchanged()
+- windows_paths_match_the_home_without_regard_to_case · function · L331-L336 — fn windows_paths_match_the_home_without_regard_to_case()

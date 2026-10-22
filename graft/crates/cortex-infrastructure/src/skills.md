@@ -1,0 +1,29 @@
+# crates/cortex-infrastructure/src/skills.rs
+
+- PROJECT_SKILLS_DIR · constant · L23-L23 — pub const PROJECT_SKILLS_DIR: [&str; 2] = [".cortex", "skills"];
+- MAX_SKILL_FOLDERS · constant · L25-L25 — const MAX_SKILL_FOLDERS: usize = 256;
+- MAX_FILES_PER_SKILL · constant · L27-L27 — const MAX_FILES_PER_SKILL: usize = 32;
+- MAX_SKILL_BYTES · constant · L28-L28 — const MAX_SKILL_BYTES: u64 = 1024 * 1024;
+- MAX_MANIFEST_BYTES · constant · L29-L29 — const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+- MAX_CONTENT_BYTES · constant · L30-L30 — const MAX_CONTENT_BYTES: usize = 256 * 1024;
+- UTF8_BOM · constant · L31-L31 — const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+- FileSkillSource · struct · L33-L35 — pub struct FileSkillSource
+- new · function · L39-L41 — pub fn new(global_dir: PathBuf) -> Self
+- discover · function · L45-L67 — fn discover(&self, projects: &[Project]) -> SkillCatalog
+- read_source · function · L72-L147 — fn read_source(dirs: &[PathBuf], source: &SkillSource, catalog: &mut SkillCatalog)
+- read_skill · function · L149-L182 — fn read_skill(folder: &Path, source: &SkillSource) -> Result<SkillDefinition, String>
+- read_files · function · L187-L224 — fn read_files(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, String>
+- is_link · function · L226-L228 — fn is_link(path: &Path) -> bool
+- too_large · function · L230-L232 — fn too_large(name: &str, limit: usize) -> String
+- fingerprint · function · L236-L249 — fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String
+- tests · module · L252-L518 — mod tests
+- write_skill · function · L262-L267 — fn write_skill(dir: &Path, folder: &str, manifest: &serde_json::Value, content: &str)
+- manifest · function · L269-L271 — fn manifest(name: &str, scope: serde_json::Value) -> serde_json::Value
+- project · function · L273-L280 — fn project(root: &Path) -> Project
+- project_skills · function · L282-L284 — fn project_skills(root: &Path) -> PathBuf
+- finds_global_and_project_skills_in_folder_order · function · L287-L329 — fn finds_global_and_project_skills_in_folder_order()
+- missing_skill_folders_have_no_skills · function · L332-L340 — fn missing_skill_folders_have_no_skills()
+- a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog · function · L343-L402 — fn a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog()
+- the_fingerprint_follows_the_content_and_a_bom_is_accepted · function · L405-L424 — fn the_fingerprint_follows_the_content_and_a_bom_is_accepted()
+- every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there · function · L427-L459 — fn every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there()
+- linked_skills_and_skills_folders_are_reported_and_never_read · function · L462-L517 — fn linked_skills_and_skills_folders_are_reported_and_never_read()

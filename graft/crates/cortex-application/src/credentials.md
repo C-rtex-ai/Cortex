@@ -1,0 +1,35 @@
+# crates/cortex-application/src/credentials.rs
+
+- REFUSAL_LOG_INTERVAL_MILLIS · constant · L21-L21 — const REFUSAL_LOG_INTERVAL_MILLIS: i64 = 10_000;
+- MCP_URL_ENV · constant · L24-L24 — pub const MCP_URL_ENV: &str = "CORTEX_MCP_URL";
+- MCP_TOKEN_ENV · constant · L26-L26 — pub const MCP_TOKEN_ENV: &str = "CORTEX_MCP_TOKEN";
+- McpAccess · struct · L30-L37 — pub struct McpAccess
+- base_url · function · L42-L46 — pub fn base_url(&self) -> &str
+- resource · function · L49-L51 — pub fn resource(&self) -> String
+- resources · function · L55-L61 — pub(crate) fn resources(&self) -> Vec<String>
+- SessionCredentials · struct · L70-L70 — pub(crate) struct SessionCredentials(Mutex<Vec<Issued>>);
+- Issued · struct · L72-L76 — struct Issued
+- issue · function · L79-L93 — pub(crate) fn issue(
+- resolve · function · L98-L122 — pub(crate) fn resolve(
+- values · function · L127-L132 — pub(crate) fn values(&self) -> Vec<String>
+- lock · function · L134-L136 — fn lock(&self) -> MutexGuard<'_, Vec<Issued>>
+- LogThrottle · struct · L142-L142 — pub(crate) struct LogThrottle(Mutex<Refusals>);
+- Refusals · struct · L145-L148 — struct Refusals
+- record · function · L153-L165 — pub(crate) fn record(&self, now: Timestamp) -> Option<u64>
+- authenticate · function · L177-L211 — pub fn authenticate(
+- log_refusal · function · L218-L227 — pub(crate) fn log_refusal(&self, operation: &str, origin: Origin, error: &CortexError)
+- credential_missing · function · L230-L238 — fn credential_missing(correlation_id: &CorrelationId) -> CortexError
+- credential_invalid · function · L240-L248 — fn credential_invalid(correlation_id: &CorrelationId) -> CortexError
+- tests · module · L253-L607 — mod tests
+- with_agent · function · L266-L273 — fn with_agent(fixture: Fixture) -> (Fixture, Agent)
+- request · function · L275-L283 — fn request(project_id: cortex_domain::ids::ProjectId, name: &str) -> CreateAgentRequest
+- runtime · function · L285-L287 — fn runtime(fixture: &Fixture) -> std::sync::Arc<FakeRuntime>
+- user · function · L289-L294 — fn user(fixture: &Fixture) -> CallContext
+- assert_no_credential_logged · function · L297-L304 — fn assert_no_credential_logged(fixture: &Fixture, credentials: &[&str])
+- a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it · function · L307-L350 — fn a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it()
+- the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on · function · L353-L365 — fn the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on()
+- each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent · function · L368-L389 — fn each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent()
+- without_the_mcp_server_a_session_gets_no_variable · function · L392-L398 — fn without_the_mcp_server_a_session_gets_no_variable()
+- the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one · function · L401-L435 — fn the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one()
+- an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged · function · L438-L526 — fn an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged()
+- the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded · function · L529-L606 — fn the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded()

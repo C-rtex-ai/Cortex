@@ -1,0 +1,21 @@
+# crates/cortex-bootstrap/tests/hooks.rs
+
+- common · module · L6-L6 — mod common;
+- RUNTIME · constant · L24-L24 — const RUNTIME: &str = "turn-runtime";
+- PATIENCE · constant · L25-L25 — const PATIENCE: Duration = Duration::from_secs(20);
+- Setup · struct · L27-L29 — struct Setup
+- new · function · L32-L45 — fn new(hooks: &str, behaviors: &str) -> Self
+- data_dir · function · L47-L51 — fn data_dir(&self) -> PathBuf
+- project_dir · function · L53-L57 — fn project_dir(&self) -> PathBuf
+- boot · function · L59-L68 — fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore
+- logged · function · L70-L77 — fn logged(&self, event: &str) -> Vec<Value>
+- Seen · type · L80-L80 — type Seen = Arc<Mutex<Vec<Event>>>;
+- watch_hooks · function · L83-L93 — fn watch_hooks(core: &RunningCore) -> (Seen, cortex_application::Subscription)
+- wait_hook_events · function · L95-L112 — fn wait_hook_events(seen: &Seen, count: usize) -> Vec<Event>
+- names · function · L114-L124 — fn names(events: &[Event]) -> Vec<(String, String)>
+- HOOKS · constant · L126-L134 — const HOOKS: &str = r#"{"schema_version": 1, "hooks": [
+- BEHAVIORS · constant · L136-L142 — const BEHAVIORS: &str = r#"{"schema_version": 1, "behaviors": [
+- hooks_and_behaviors_from_the_data_directory_run_through_the_real_core · function · L145-L239 — fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core()
+- unreadable_policy_files_never_stop_the_core · function · L242-L262 — fn unreadable_policy_files_never_stop_the_core()
+- pid_is_running · function · L267-L277 — fn pid_is_running(pid: u64) -> bool
+- real_claude_code_runs_a_hooked_task_then_is_released_when_idle · function · L283-L383 — fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle()

@@ -1,0 +1,106 @@
+# crates/cortex-domain/src/behavior.rs
+
+- SCHEMA_VERSION · constant · L31-L31 — pub const SCHEMA_VERSION: u32 = 1;
+- MAX_BEHAVIORS · constant · L33-L33 — pub const MAX_BEHAVIORS: usize = 64;
+- CRITICAL_PERMISSIONS · constant · L35-L35 — pub const CRITICAL_PERMISSIONS: [&str; 3] = ["git.force_push", "deploy", "filesystem.delete"];
+- BACKOFF_RANGE_MS · constant · L36-L36 — const BACKOFF_RANGE_MS: (u64, u64) = (100, 3_600_000);
+- IDLE_RANGE_SECS · constant · L38-L38 — const IDLE_RANGE_SECS: (u64, u64) = (60, 604_800);
+- MAX_REVIEWERS · constant · L39-L39 — const MAX_REVIEWERS: u32 = 3;
+- MAX_ROUTING_RULES · constant · L41-L41 — const MAX_ROUTING_RULES: usize = 64;
+- MAX_ID_CHARS · constant · L42-L42 — const MAX_ID_CHARS: usize = 128;
+- MAX_RECORDED_PERMISSIONS · constant · L44-L44 — const MAX_RECORDED_PERMISSIONS: usize = 16;
+- MAX_PERMISSION_CHARS · constant · L45-L45 — const MAX_PERMISSION_CHARS: usize = 64;
+- Scope · enum · L49-L53 — pub enum Scope
+- parse · function · L57-L72 — pub fn parse(value: &Value) -> Result<Self, String>
+- level · function · L74-L80 — pub fn level(&self) -> Level
+- describe · function · L83-L89 — pub fn describe(&self) -> String
+- covers · function · L93-L99 — pub fn covers(&self, project_id: Option<&ProjectId>, agent_id: Option<&AgentId>) -> bool
+- SCOPE_RULE · constant · L102-L103 — const SCOPE_RULE: &str =
+- Level · enum · L107-L113 — pub enum Level
+- as_str · function · L116-L123 — pub fn as_str(self) -> &'static str
+- InvalidEntry · struct · L130-L134 — pub struct InvalidEntry
+- IgnoredPermissions · struct · L140-L145 — pub struct IgnoredPermissions
+- IdleRelease · enum · L149-L153 — pub enum IdleRelease
+- RetryRule · struct · L157-L162 — pub struct RetryRule
+- ReviewRule · struct · L167-L171 — pub struct ReviewRule
+- BehaviorDefinition · struct · L175-L190 — pub struct BehaviorDefinition
+- name · function · L193-L195 — pub fn name(&self) -> &str
+- scope · function · L197-L199 — pub fn scope(&self) -> &Scope
+- enabled · function · L201-L203 — pub fn enabled(&self) -> bool
+- retry · function · L205-L207 — pub fn retry(&self) -> &RetryRule
+- review · function · L209-L211 — pub fn review(&self) -> &ReviewRule
+- idle · function · L213-L215 — pub fn idle(&self) -> Option<IdleRelease>
+- routing · function · L217-L219 — pub fn routing(&self) -> &BTreeMap<TaskType, RuntimeId>
+- routing_mode · function · L221-L223 — pub fn routing_mode(&self) -> Option<RoutingMode>
+- routing_rules · function · L225-L227 — pub fn routing_rules(&self) -> Option<&[RoutingRule]>
+- routing_fallbacks · function · L229-L231 — pub fn routing_fallbacks(&self) -> Option<&FallbackChains>
+- Sourced · struct · L238-L242 — pub struct Sourced<T>
+- BehaviorConflict · struct · L247-L252 — pub struct BehaviorConflict
+- EffectiveBehaviors · struct · L256-L272 — pub struct EffectiveBehaviors
+- REVIEW_ENFORCED · constant · L278-L278 — pub const REVIEW_ENFORCED: bool = false;
+- retry_policy · function · L283-L290 — pub fn retry_policy(&self) -> RetryPolicy
+- idle_limit_secs · function · L293-L298 — pub fn idle_limit_secs(&self) -> Option<u64>
+- preferred_runtime · function · L300-L302 — pub fn preferred_runtime(&self, task_type: TaskType) -> Option<&RuntimeId>
+- routing_policy · function · L305-L312 — pub fn routing_policy(&self, task_type: TaskType) -> RoutingPolicy
+- BehaviorCatalog · struct · L318-L322 — pub struct BehaviorCatalog
+- parse · function · L328-L377 — pub fn parse(fields: &Value) -> Self
+- unreadable · function · L380-L389 — pub fn unreadable(problem: impl Into<String>) -> Self
+- behaviors · function · L392-L394 — pub fn behaviors(&self) -> &[BehaviorDefinition]
+- invalid · function · L396-L398 — pub fn invalid(&self) -> &[InvalidEntry]
+- ignored_permissions · function · L400-L402 — pub fn ignored_permissions(&self) -> &[IgnoredPermissions]
+- resolve · function · L407-L501 — pub fn resolve(
+- conflicts · function · L507-L528 — pub fn conflicts(&self) -> Vec<BehaviorConflict>
+- requiring_review · function · L532-L538 — pub fn requiring_review(&self) -> Vec<&str>
+- pick · function · L543-L555 — fn pick<T: Clone + PartialEq>(
+- pick_optional · function · L557-L588 — fn pick_optional<T: Clone + PartialEq>(
+- BehaviorEntry · struct · L594-L607 — struct BehaviorEntry
+- RetryEntry · struct · L611-L620 — struct RetryEntry
+- ReviewEntry · struct · L624-L631 — struct ReviewEntry
+- IdleEntry · struct · L635-L637 — struct IdleEntry
+- RoutingEntry · struct · L641-L650 — struct RoutingEntry
+- RuleEntry · struct · L654-L665 — struct RuleEntry
+- RoutingParts · struct · L668-L673 — struct RoutingParts
+- enabled_by_default · function · L675-L677 — pub(crate) fn enabled_by_default() -> bool
+- parse_behavior · function · L679-L732 — fn parse_behavior(fields: Value) -> Result<BehaviorDefinition, String>
+- parse_retry · function · L734-L764 — fn parse_retry(retry: RetryEntry) -> Result<RetryRule, String>
+- parse_retry_on · function · L769-L802 — fn parse_retry_on(classes: &[String]) -> Result<RetryOn, String>
+- parse_review · function · L804-L834 — fn parse_review(review: ReviewEntry) -> Result<ReviewRule, String>
+- parse_routing · function · L836-L896 — fn parse_routing(routing: RoutingEntry) -> Result<RoutingParts, String>
+- parse_rules · function · L899-L959 — fn parse_rules(entries: Vec<RuleEntry>) -> Result<Vec<RoutingRule>, String>
+- parse_runtime · function · L961-L963 — fn parse_runtime(raw: String, field: &str) -> Result<RuntimeId, String>
+- parse_task_type · function · L965-L975 — pub(crate) fn parse_task_type(name: &str, field: &str) -> Result<TaskType, String>
+- parse_name · function · L978-L988 — pub(crate) fn parse_name(raw: &str) -> Result<String, String>
+- parse_id · function · L992-L1003 — pub(crate) fn parse_id(raw: &str, field: &str) -> Result<String, String>
+- document_entries · function · L1007-L1022 — pub(crate) fn document_entries<'a>(fields: &'a Value, key: &str) -> Result<&'a [Value], String>
+- beyond_the_limit · function · L1026-L1037 — pub(crate) fn beyond_the_limit(
+- entry_name · function · L1040-L1045 — pub(crate) fn entry_name(entry: &Value) -> Option<String>
+- drop_duplicate_names · function · L1049-L1076 — pub(crate) fn drop_duplicate_names<T: Named>(
+- Named · interface · L1079-L1081 — pub(crate) trait Named
+- entry_name · function · L1080-L1080 — fn entry_name(&self) -> &str;
+- entry_name · function · L1084-L1086 — fn entry_name(&self) -> &str
+- split_permissions · function · L1091-L1107 — fn split_permissions(entry: &Value) -> (Value, Option<Value>)
+- requested_permissions · function · L1112-L1131 — fn requested_permissions(value: &Value) -> Vec<String>
+- collect · function · L1113-L1127 — fn collect(value: &Value, names: &mut Vec<String>)
+- covers · function · L1135-L1141 — pub fn covers(self, outcome: AttemptOutcome) -> bool
+- tests · module · L1145-L1655 — mod tests
+- catalog · function · L1150-L1152 — fn catalog(behaviors: Value) -> BehaviorCatalog
+- project · function · L1154-L1156 — fn project() -> ProjectId
+- agent · function · L1158-L1160 — fn agent() -> AgentId
+- without_behaviors_the_cortex_defaults_apply · function · L1163-L1172 — fn without_behaviors_the_cortex_defaults_apply()
+- the_most_specific_level_wins_field_by_field_whatever_the_order_of_the_file · function · L1175-L1208 — fn the_most_specific_level_wins_field_by_field_whatever_the_order_of_the_file()
+- a_scope_applies_only_to_its_project_or_agent · function · L1211-L1231 — fn a_scope_applies_only_to_its_project_or_agent()
+- conflicting_values_of_one_level_both_lose_and_the_level_below_decides · function · L1234-L1261 — fn conflicting_values_of_one_level_both_lose_and_the_level_below_decides()
+- a_disabled_behavior_is_kept_and_never_applied · function · L1264-L1274 — fn a_disabled_behavior_is_kept_and_never_applied()
+- an_agent_can_turn_the_idle_release_of_its_project_off · function · L1277-L1295 — fn an_agent_can_turn_the_idle_release_of_its_project_off()
+- invalid_values_and_untyped_fields_are_rejected_entry_by_entry · function · L1298-L1333 — fn invalid_values_and_untyped_fields_are_rejected_entry_by_entry()
+- names_must_be_unique_whatever_their_position · function · L1336-L1357 — fn names_must_be_unique_whatever_their_position()
+- a_permission_grant_is_ignored_recorded_and_never_reaches_the_effective_behaviors · function · L1360-L1393 — fn a_permission_grant_is_ignored_recorded_and_never_reaches_the_effective_behaviors()
+- a_bad_document_applies_nothing_and_says_why · function · L1396-L1416 — fn a_bad_document_applies_nothing_and_says_why()
+- routing_prefers_a_runtime_per_task_type_and_review_is_declared_only · function · L1419-L1449 — fn routing_prefers_a_runtime_per_task_type_and_review_is_declared_only()
+- routing_mode_rules_and_fallbacks_resolve_into_the_policy_of_a_task · function · L1452-L1513 — fn routing_mode_rules_and_fallbacks_resolve_into_the_policy_of_a_task()
+- invalid_routing_is_reported_and_applies_nothing · function · L1516-L1562 — fn invalid_routing_is_reported_and_applies_nothing()
+- two_behaviors_of_one_level_with_different_routing_modes_conflict · function · L1565-L1584 — fn two_behaviors_of_one_level_with_different_routing_modes_conflict()
+- retry_on_covers_only_the_named_classes_of_failure · function · L1587-L1597 — fn retry_on_covers_only_the_named_classes_of_failure()
+- every_conflict_of_the_catalog_is_found_once_without_knowing_the_agents · function · L1600-L1626 — fn every_conflict_of_the_catalog_is_found_once_without_knowing_the_agents()
+- a_critical_permission_is_flagged_however_deep_it_is_written · function · L1629-L1640 — fn a_critical_permission_is_flagged_however_deep_it_is_written()
+- entries_past_the_limit_are_invalid_and_the_ones_before_still_apply · function · L1643-L1654 — fn entries_past_the_limit_are_invalid_and_the_ones_before_still_apply()

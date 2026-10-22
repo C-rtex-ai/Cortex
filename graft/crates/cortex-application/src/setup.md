@@ -1,0 +1,57 @@
+# crates/cortex-application/src/setup.rs
+
+- MODULE · constant · L38-L38 — const MODULE: &str = "application.setup";
+- PROBE_TIMEOUT · constant · L41-L41 — const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+- INSTALL_TIMEOUT · constant · L43-L43 — const INSTALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+- MIN_PROGRESS_CHARS · constant · L45-L45 — const MIN_PROGRESS_CHARS: usize = 3;
+- MAX_MESSAGE_CHARS · constant · L46-L46 — const MAX_MESSAGE_CHARS: usize = 300;
+- SetupStatus · enum · L50-L67 — pub enum SetupStatus
+- as_str · function · L70-L80 — pub fn as_str(self) -> &'static str
+- InstallState · enum · L85-L96 — pub enum InstallState
+- as_str · function · L99-L110 — pub fn as_str(self) -> &'static str
+- is_active · function · L112-L117 — fn is_active(self) -> bool
+- InstallTaskView · struct · L122-L129 — pub struct InstallTaskView
+- InstallOffer · struct · L133-L139 — pub struct InstallOffer
+- RuntimeSetupItem · struct · L143-L163 — pub struct RuntimeSetupItem
+- RuntimeSetupView · struct · L167-L173 — pub struct RuntimeSetupView
+- Check · struct · L177-L180 — struct Check
+- Found · enum · L183-L200 — enum Found
+- is_missing · function · L203-L205 — fn is_missing(&self) -> bool
+- Entry · struct · L209-L217 — struct Entry
+- BoardState · struct · L220-L225 — struct BoardState
+- RuntimeSetupBoard · struct · L228-L242 — pub(crate) struct RuntimeSetupBoard
+- new · function · L245-L263 — pub(crate) fn new(
+- set_spawn · function · L266-L268 — fn set_spawn(&self, spawn: Spawn)
+- spawn · function · L270-L272 — fn spawn(&self) -> Spawn
+- state · function · L274-L276 — fn state(&self) -> MutexGuard<'_, BoardState>
+- check · function · L281-L326 — fn check(self: &Arc<Self>, all: bool)
+- check_not_started · function · L331-L353 — fn check_not_started(&self, runtime_id: &str, sequence: u64, error: &io::Error)
+- diagnose · function · L358-L444 — fn diagnose(
+- install · function · L448-L503 — fn install(
+- abandon_job · function · L508-L544 — fn abandon_job(
+- install_one · function · L546-L802 — fn install_one(
+- record_check · function · L806-L828 — fn record_check(
+- update_task · function · L830-L840 — fn update_task(&self, runtime_id: &str, next: InstallState, message: Option<String>)
+- set_progress · function · L842-L852 — fn set_progress(&self, runtime_id: &str, line: String)
+- end_task · function · L854-L873 — fn end_task(
+- log · function · L875-L877 — fn log(&self, record: LogRecord)
+- log_install · function · L879-L900 — fn log_install(
+- cancel · function · L902-L906 — fn cancel(&self)
+- shut_down · function · L910-L921 — pub(crate) fn shut_down(&self, timeout: Duration)
+- view · function · L923-L939 — fn view(&self, first_run: bool) -> RuntimeSetupView
+- record · function · L943-L951 — fn record(entry: &mut Entry, sequence: u64, check: Check)
+- item · function · L953-L1077 — fn item(runtime: &dyn AgentRuntime, entry: Option<&Entry>, job_running: bool) -> RuntimeSetupItem
+- list_models · function · L1085-L1120 — pub(crate) fn list_models(
+- models_unavailable · function · L1123-L1131 — fn models_unavailable(runtime: &dyn AgentRuntime, reason: &str, correlation_id: &CorrelationId) -> CortexError
+- probe_problem · function · L1133-L1162 — fn probe_problem(executable: &std::path::Path, args: &[&str], outcome: &CommandOutcome) -> String
+- exit_text · function · L1166-L1172 — fn exit_text(code: i32) -> String
+- clip · function · L1174-L1180 — fn clip(text: &str) -> String
+- busy · function · L1182-L1190 — fn busy(correlation_id: &CorrelationId) -> CortexError
+- stopping · function · L1192-L1199 — fn stopping(correlation_id: &CorrelationId) -> CortexError
+- unknown_runtime · function · L1201-L1209 — fn unknown_runtime(runtime_id: &str, correlation_id: &CorrelationId) -> CortexError
+- runtime_setup · function · L1215-L1239 — pub fn runtime_setup(&self) -> Result<RuntimeSetupView, CortexError>
+- check_runtime_setup · function · L1243-L1249 — pub fn check_runtime_setup(&self) -> Result<(), CortexError>
+- install_runtimes · function · L1257-L1292 — pub fn install_runtimes(&self, runtime_ids: &[String]) -> Result<(), CortexError>
+- cancel_runtime_install · function · L1297-L1302 — pub fn cancel_runtime_install(&self) -> Result<(), CortexError>
+- finish_runtime_setup · function · L1306-L1310 — pub fn finish_runtime_setup(&self) -> Result<(), CortexError>
+- tests · module · L1314-L1314 — mod tests;

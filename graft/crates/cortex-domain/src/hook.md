@@ -1,0 +1,65 @@
+# crates/cortex-domain/src/hook.rs
+
+- MAX_HOOKS · constant · L25-L25 — pub const MAX_HOOKS: usize = 64;
+- MAX_HOOK_DEPTH · constant · L28-L28 — pub const MAX_HOOK_DEPTH: usize = 3;
+- DEFAULT_TIMEOUT_MS · constant · L30-L30 — pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+- TIMEOUT_RANGE_MS · constant · L32-L32 — pub const TIMEOUT_RANGE_MS: (u64, u64) = (100, 60_000);
+- MAX_TEXT_CHARS · constant · L33-L33 — const MAX_TEXT_CHARS: usize = 4_000;
+- MAX_FAILURE_CODE_CHARS · constant · L34-L34 — const MAX_FAILURE_CODE_CHARS: usize = 128;
+- TRIGGERS · constant · L37-L46 — pub const TRIGGERS: [&str; 8] = [
+- FAILURE_TRIGGERS · constant · L49-L54 — const FAILURE_TRIGGERS: [&str; 4] = [
+- HookFilter · struct · L59-L67 — pub struct HookFilter
+- holds · function · L70-L78 — fn holds(&self, facts: &TriggerFacts) -> bool
+- same · function · L71-L73 — fn same<T: PartialEq>(wanted: Option<&T>, fact: Option<&T>) -> bool
+- HookAction · enum · L83-L97 — pub enum HookAction
+- kind · function · L100-L106 — pub fn kind(&self) -> &'static str
+- HookDefinition · struct · L111-L120 — pub struct HookDefinition
+- name · function · L123-L125 — pub fn name(&self) -> &str
+- scope · function · L127-L129 — pub fn scope(&self) -> &Scope
+- enabled · function · L131-L133 — pub fn enabled(&self) -> bool
+- trigger · function · L135-L137 — pub fn trigger(&self) -> &'static str
+- filter · function · L139-L141 — pub fn filter(&self) -> &HookFilter
+- order · function · L143-L145 — pub fn order(&self) -> i32
+- action · function · L147-L149 — pub fn action(&self) -> &HookAction
+- timeout_ms · function · L151-L153 — pub fn timeout_ms(&self) -> u64
+- matches · function · L157-L164 — pub fn matches(&self, event_type: &str, facts: &TriggerFacts) -> bool
+- admit · function · L169-L180 — pub fn admit(&self, cause: Option<&HookOrigin>) -> Result<HookOrigin, HookRefusal>
+- entry_name · function · L184-L186 — fn entry_name(&self) -> &str
+- HookOrigin · struct · L192-L194 — pub struct HookOrigin
+- new · function · L197-L199 — pub fn new(hooks: Vec<String>) -> Self
+- hooks · function · L201-L203 — pub fn hooks(&self) -> &[String]
+- depth · function · L205-L207 — pub fn depth(&self) -> usize
+- to_json · function · L210-L212 — pub fn to_json(&self) -> Value
+- from_payload · function · L216-L230 — pub fn from_payload(payload: &Value) -> Option<Self>
+- HookRefusal · enum · L235-L240 — pub enum HookRefusal
+- code · function · L243-L248 — pub fn code(&self) -> &'static str
+- message · function · L250-L260 — pub fn message(&self) -> String
+- TriggerFacts · struct · L267-L275 — pub struct TriggerFacts
+- HookCatalog · struct · L281-L284 — pub struct HookCatalog
+- parse · function · L290-L322 — pub fn parse(fields: &Value) -> Self
+- unreadable · function · L325-L334 — pub fn unreadable(problem: impl Into<String>) -> Self
+- hooks · function · L337-L339 — pub fn hooks(&self) -> &[HookDefinition]
+- invalid · function · L341-L343 — pub fn invalid(&self) -> &[InvalidEntry]
+- listens_to · function · L347-L351 — pub fn listens_to(&self, event_type: &str) -> bool
+- triggered · function · L354-L359 — pub fn triggered(&self, event_type: &str, facts: &TriggerFacts) -> Vec<&HookDefinition>
+- HookEntry · struct · L366-L379 — struct HookEntry
+- FilterEntry · struct · L383-L392 — struct FilterEntry
+- ActionEntry · enum · L396-L415 — enum ActionEntry
+- parse_hook · function · L417-L453 — fn parse_hook(entry: &Value) -> Result<HookDefinition, String>
+- parse_filter · function · L455-L503 — fn parse_filter(filter: FilterEntry, trigger: &str) -> Result<HookFilter, String>
+- parse_action · function · L505-L566 — fn parse_action(action: ActionEntry) -> Result<HookAction, String>
+- parse_text · function · L568-L576 — fn parse_text(raw: &str, field: &str) -> Result<String, String>
+- tests · module · L579-L843 — mod tests
+- catalog · function · L582-L584 — fn catalog(hooks: Value) -> HookCatalog
+- notify · function · L586-L591 — fn notify(name: &str, trigger: &str, order: i32) -> Value
+- names · function · L593-L595 — fn names(hooks: &[&HookDefinition]) -> Vec<String>
+- task_facts · function · L597-L605 — fn task_facts(task_type: TaskType) -> TriggerFacts
+- hooks_of_one_trigger_run_by_order_then_name_whatever_the_order_of_the_file · function · L608-L624 — fn hooks_of_one_trigger_run_by_order_then_name_whatever_the_order_of_the_file()
+- a_filter_selects_on_the_typed_facts_and_a_missing_fact_never_matches · function · L627-L663 — fn a_filter_selects_on_the_typed_facts_and_a_missing_fact_never_matches()
+- a_disabled_or_out_of_scope_hook_does_not_run · function · L666-L684 — fn a_disabled_or_out_of_scope_hook_does_not_run()
+- untyped_or_arbitrary_definitions_are_rejected_and_never_run · function · L687-L745 — fn untyped_or_arbitrary_definitions_are_rejected_and_never_run()
+- a_valid_definition_keeps_its_typed_action_and_timeout · function · L748-L773 — fn a_valid_definition_keeps_its_typed_action_and_timeout()
+- a_hook_never_runs_again_for_an_event_its_own_action_caused · function · L776-L795 — fn a_hook_never_runs_again_for_an_event_its_own_action_caused()
+- a_chain_of_distinct_hooks_stops_at_the_maximum_depth · function · L798-L815 — fn a_chain_of_distinct_hooks_stops_at_the_maximum_depth()
+- the_mark_of_origin_round_trips_through_an_event_payload · function · L818-L830 — fn the_mark_of_origin_round_trips_through_an_event_payload()
+- hooks_past_the_limit_are_invalid_and_the_ones_before_still_run · function · L833-L842 — fn hooks_past_the_limit_are_invalid_and_the_ones_before_still_run()

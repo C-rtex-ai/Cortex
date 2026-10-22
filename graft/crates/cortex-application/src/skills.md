@@ -1,0 +1,37 @@
+# crates/cortex-application/src/skills.rs
+
+- MODULE · constant · L24-L24 — const MODULE: &str = "application.skills";
+- SKILLS_SOURCE · constant · L26-L26 — const SKILLS_SOURCE: &str = "Skills";
+- SkillDecision · enum · L30-L37 — pub enum SkillDecision
+- SkillView · struct · L41-L44 — pub struct SkillView
+- AgentSkills · struct · L48-L52 — pub struct AgentSkills
+- SkillsView · struct · L56-L63 — pub struct SkillsView
+- list_skills · function · L69-L71 — pub fn list_skills(&self, agent_id: Option<&AgentId>) -> Result<SkillsView, CortexError>
+- list_skills_as · function · L74-L82 — pub fn list_skills_as(
+- set_skill_enabled · function · L92-L184 — pub fn set_skill_enabled(
+- session_skills · function · L188-L220 — pub(crate) fn session_skills(
+- skills_view · function · L222-L277 — fn skills_view(
+- target · function · L280-L286 — fn target(agent: &Agent) -> SkillTarget<'_>
+- changed_since_listed · function · L288-L296 — fn changed_since_listed(skill_id: &SkillId, correlation_id: &CorrelationId) -> CortexError
+- skill_not_found · function · L298-L306 — fn skill_not_found(skill_id: &SkillId, correlation_id: &CorrelationId) -> CortexError
+- invalid_manifest · function · L308-L323 — fn invalid_manifest(invalid: &InvalidSkill, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L326-L649 — mod tests
+- SKILLS_RUNTIME · constant · L339-L339 — const SKILLS_RUNTIME: &str = "skills-runtime";
+- fixture · function · L341-L346 — fn fixture() -> Fixture
+- skill · function · L348-L361 — fn skill(source: SkillSource, name: &str, scope: Value, fingerprint: &str) -> SkillDefinition
+- global · function · L363-L365 — fn global(name: &str, fingerprint: &str) -> SkillDefinition
+- found · function · L367-L372 — fn found(fixture: &Fixture, skills: Vec<SkillDefinition>)
+- id · function · L374-L376 — fn id(raw: &str) -> SkillId
+- enable · function · L379-L392 — fn enable(fixture: &Fixture, raw: &str) -> Result<(), CortexError>
+- disable · function · L394-L398 — fn disable(fixture: &Fixture, raw: &str) -> Result<(), CortexError>
+- decide · function · L400-L406 — fn decide(fixture: &Fixture, raw: &str, enabled: bool) -> Result<(), CortexError>
+- delivered_names · function · L408-L416 — fn delivered_names(fixture: &Fixture, runtime: &str) -> Vec<Vec<String>>
+- only_enabled_skills_reach_the_adapter_and_disabling_keeps_the_definition · function · L419-L444 — fn only_enabled_skills_reach_the_adapter_and_disabling_keeps_the_definition()
+- a_changed_skill_is_held_back_until_it_is_enabled_again · function · L447-L474 — fn a_changed_skill_is_held_back_until_it_is_enabled_again()
+- each_decision_publishes_one_skill_changed_event · function · L477-L498 — fn each_decision_publishes_one_skill_changed_event()
+- enabling_content_other_than_the_one_listed_is_refused · function · L501-L527 — fn enabling_content_other_than_the_one_listed_is_refused()
+- an_invalid_or_unknown_skill_cannot_be_enabled · function · L530-L555 — fn an_invalid_or_unknown_skill_cannot_be_enabled()
+- the_same_name_in_two_scopes_is_listed_as_a_conflict_with_the_effective_set · function · L558-L598 — fn the_same_name_in_two_scopes_is_listed_as_a_conflict_with_the_effective_set()
+- a_runtime_without_skills_starts_without_them_and_says_why · function · L601-L617 — fn a_runtime_without_skills_starts_without_them_and_says_why()
+- skills_leave_the_session_environment_as_it_was · function · L620-L636 — fn skills_leave_the_session_environment_as_it_was()
+- listing_the_skills_of_an_unknown_agent_is_refused · function · L639-L648 — fn listing_the_skills_of_an_unknown_agent_is_refused()

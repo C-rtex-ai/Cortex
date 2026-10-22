@@ -1,0 +1,24 @@
+# crates/cortex-infrastructure/src/workspaces.rs
+
+- WORKSPACES_RECORD · constant · L20-L20 — pub const WORKSPACES_RECORD: &str = "workspaces";
+- SCHEMA_VERSION · constant · L21-L21 — const SCHEMA_VERSION: u32 = 1;
+- MAX_RECENT · constant · L23-L23 — const MAX_RECENT: usize = 8;
+- WorkspaceHistory · struct · L29-L34 — pub struct WorkspaceHistory
+- HistoryFields · struct · L38-L40 — struct HistoryFields
+- new · function · L44-L51 — pub fn new(dir: PathBuf, filesystem: Arc<dyn FilesystemPort>) -> Self
+- recent · function · L54-L78 — pub fn recent(&self, correlation_id: &CorrelationId) -> Result<Vec<PathBuf>, CortexError>
+- remember · function · L83-L106 — pub fn remember(
+- same_workspace · function · L111-L126 — pub fn same_workspace(a: &Path, b: &Path) -> bool
+- parts · function · L112-L124 — fn parts(path: &Path) -> Vec<String>
+- check_switch_target · function · L133-L197 — pub fn check_switch_target(
+- tests · module · L200-L339 — mod tests
+- FixedId · struct · L206-L206 — struct FixedId;
+- new_id · function · L209-L211 — fn new_id(&self) -> String
+- correlation_id · function · L214-L216 — fn correlation_id() -> CorrelationId
+- history · function · L218-L220 — fn history(dir: &Path) -> WorkspaceHistory
+- the_history_keeps_each_workspace_once_most_recent_first · function · L223-L246 — fn the_history_keeps_each_workspace_once_most_recent_first()
+- the_first_switch_creates_the_folder_of_the_history · function · L249-L260 — fn the_first_switch_creates_the_folder_of_the_history()
+- an_unreadable_history_is_reported_and_replaced_by_the_next_switch · function · L263-L274 — fn an_unreadable_history_is_reported_and_replaced_by_the_next_switch()
+- workspaces_compare_as_written_ignoring_a_trailing_separator · function · L277-L289 — fn workspaces_compare_as_written_ignoring_a_trailing_separator()
+- a_new_or_empty_folder_and_an_idle_workspace_are_valid_targets · function · L292-L307 — fn a_new_or_empty_folder_and_an_idle_workspace_are_valid_targets()
+- the_targets_a_switch_must_not_open_are_refused_with_a_code · function · L310-L338 — fn the_targets_a_switch_must_not_open_are_refused_with_a_code()

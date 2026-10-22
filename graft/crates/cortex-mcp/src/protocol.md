@@ -1,0 +1,36 @@
+# crates/cortex-mcp/src/protocol.rs
+
+- SUPPORTED_VERSIONS · constant · L11-L11 — const SUPPORTED_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+- PARSE_ERROR · constant · L13-L13 — const PARSE_ERROR: i64 = -32700;
+- INVALID_REQUEST · constant · L14-L14 — const INVALID_REQUEST: i64 = -32600;
+- METHOD_NOT_FOUND · constant · L15-L15 — const METHOD_NOT_FOUND: i64 = -32601;
+- INVALID_PARAMS · constant · L16-L16 — const INVALID_PARAMS: i64 = -32602;
+- Reply · enum · L20-L26 — pub(crate) enum Reply
+- RpcError · struct · L29-L32 — struct RpcError
+- new · function · L35-L40 — fn new(code: i64, message: impl Into<String>) -> Self
+- handle · function · L45-L109 — pub(crate) fn handle(body: &[u8], call_tool: &dyn Fn(&str, Value) -> Option<Value>) -> Reply
+- valid_id · function · L112-L114 — fn valid_id(id: Option<&Value>) -> Option<Value>
+- failure · function · L116-L122 — fn failure(id: &Value, error: RpcError) -> Reply
+- dispatch · function · L124-L139 — fn dispatch(
+- initialize · function · L143-L163 — fn initialize(params: Option<Value>) -> Result<Value, RpcError>
+- tools_call · function · L165-L189 — fn tools_call(
+- shorten · function · L192-L199 — fn shorten(text: &str) -> String
+- LIMIT · constant · L193-L193 — const LIMIT: usize = 80;
+- tests · module · L202-L404 — mod tests
+- no_tools · function · L205-L207 — fn no_tools(_: &str, _: Value) -> Option<Value>
+- send · function · L209-L211 — fn send(body: &str) -> Reply
+- json_of · function · L213-L218 — fn json_of(reply: Reply) -> Value
+- error_of · function · L220-L227 — fn error_of(body: &str) -> (Value, i64)
+- initialize_echoes_a_supported_version · function · L230-L238 — fn initialize_echoes_a_supported_version()
+- initialize_offers_the_newest_version_for_an_unknown_one · function · L241-L255 — fn initialize_offers_the_newest_version_for_an_unknown_one()
+- initialize_needs_a_protocol_version · function · L258-L265 — fn initialize_needs_a_protocol_version()
+- ping_answers_with_an_empty_result · function · L268-L271 — fn ping_answers_with_an_empty_result()
+- tools_list_returns_the_catalog · function · L274-L277 — fn tools_list_returns_the_catalog()
+- notifications_and_client_responses_need_no_answer · function · L280-L289 — fn notifications_and_client_responses_need_no_answer()
+- invalid_json_is_a_parse_error_with_a_null_id · function · L292-L303 — fn invalid_json_is_a_parse_error_with_a_null_id()
+- batches_and_non_objects_are_invalid_requests · function · L306-L316 — fn batches_and_non_objects_are_invalid_requests()
+- a_message_that_is_not_a_well_formed_request_is_invalid · function · L319-L350 — fn a_message_that_is_not_a_well_formed_request_is_invalid()
+- an_unknown_method_is_not_found · function · L353-L359 — fn an_unknown_method_is_not_found()
+- tools_call_passes_the_name_and_arguments_and_returns_the_result · function · L362-L381 — fn tools_call_passes_the_name_and_arguments_and_returns_the_result()
+- tools_call_with_an_unknown_tool_or_bad_params_is_invalid_params · function · L384-L394 — fn tools_call_with_an_unknown_tool_or_bad_params_is_invalid_params()
+- a_long_name_is_bounded_in_the_message · function · L397-L403 — fn a_long_name_is_bounded_in_the_message()
