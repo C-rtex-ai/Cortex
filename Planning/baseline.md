@@ -154,3 +154,25 @@ Um bloco só começou depois de o anterior passar.
 
   Os três conjuntos voltaram a passar depois da restauração.
 - **Formatação.** `cargo fmt -p` e `rustfmt` num `lib.rs` reformatam também módulos de outras sessões (`verification.rs`, `runtimes.rs`, `setup.rs`). Esses arquivos foram restaurados do `HEAD`, e a checagem rodou só nos arquivos desta sessão.
+
+## Execução da sessão 05 da sprint (2026-10-22)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-22, a partir das 13:00 (UTC-03:00) |
+| Árvore | `feat/s05-verification-flow` sobre `43d8f50`; as alterações da sessão 05 sem commit na hora das medições |
+| SO / cargo / node | Windows 11 Pro 10.0.26300 / 1.98.1 / v24.20.0 |
+
+| # | Comando | Saída | Contagens |
+| --- | --- | --- | --- |
+| 1 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 diagnósticos |
+| 2 | `cargo test --workspace --exclude cortex-desktop --no-fail-fast` (1ª) | 101 | 1041 passaram, **1 falhou**, 8 ignorados |
+| 3 | o mesmo (2ª, sem alteração) | 0 | 1042 passaram, 0 falharam, 8 ignorados |
+| 4 | `cargo test -p cortex-desktop` | 0 | 49 + 1 passaram |
+| 5 | `cargo test -p cortex-bootstrap --test verification`, 3 vezes seguidas | 0 | 8 passaram em cada |
+| 6 | `npm run typecheck` e `npm test` (`apps/desktop/ui`) | 0 | 500 testes passaram |
+| 7 | `rustfmt --edition 2024 --check` nos 3 arquivos `.rs` com testes novos | 0 | sem diferença (o `cargo fmt --all --check` ainda aponta `runtimes.rs`, `setup.rs`, os `tests.rs` de `codex` e `opencode` e uma quebra de linha em `domain/src/verification.rs`, todos anteriores) |
+
+**A falha da execução 2.** `cancelling_during_the_verification_leaves_no_process` (`cortex-bootstrap`, `tests/verification.rs`): "the agent was never released", depois de 20 s. É um teste com processos reais (`cmd` + `ping` e consulta ao SO). Passou nas três execuções seguintes do binário (3 a 4 s cada) e na 2ª do workspace. Não foi investigado: pode ser a mesma corrida de inicialização de processo registrada acima para `orphans`, sob a carga do workspace (a execução levou 35 s no lugar de 3). Não mexe no código desta sessão (o caminho de cancelamento não foi alterado).
+
+Os testes novos: 1 de domínio, 2 de aplicação, 1 de MCP de ponta a ponta, 1 de leitura de decisão antiga, 3 de UI e 2 linhas do IPC.

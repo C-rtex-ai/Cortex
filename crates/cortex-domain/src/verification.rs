@@ -390,6 +390,10 @@ pub struct HumanDecision {
     pub decision: DecisionKind,
     pub task_id: TaskId,
     pub objective_id: ObjectiveId,
+    /// The attempt (Execution) whose block this resolved: the last one when
+    /// it was decided. `null` in a record written before it was kept.
+    #[serde(default)]
+    pub execution_id: Option<ExecutionId>,
     pub blocked_cause: String,
     pub approver: Approver,
     pub decided_at: Timestamp,
@@ -454,6 +458,23 @@ mod tests {
                 "attempt": { "finished_at": "2000-02-29T00:00:00.000Z", "exit_code": 3 },
             }])
         );
+    }
+
+    #[test]
+    fn a_decision_stored_before_it_named_its_attempt_still_reads() {
+        let stored = serde_json::json!({
+            "decision": "approve",
+            "task_id": "t1",
+            "objective_id": "o1",
+            "blocked_cause": "verification.failed",
+            "approver": { "origin": "desktop", "caller": "user" },
+            "decided_at": 7_000,
+        });
+
+        let read: HumanDecision = serde_json::from_value(stored).unwrap();
+
+        assert_eq!(read.execution_id, None);
+        assert_eq!(read.note, None);
     }
 
     fn spec(command: &[&str]) -> VerificationSpec {

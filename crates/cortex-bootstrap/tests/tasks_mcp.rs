@@ -42,6 +42,11 @@ struct Harness {
 
 impl Harness {
     fn start() -> Self {
+        Self::start_with_verification(json!({ "command": ["hostname"] }))
+    }
+
+    /// The same, with the project's verification entry `verification`.
+    fn start_with_verification(verification: Value) -> Self {
         let root = tempfile::tempdir().unwrap();
         let data_dir = root.path().join("Cortex Data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -52,7 +57,7 @@ impl Harness {
         .unwrap();
         let project_dir = root.path().join("My Project");
         fs::create_dir_all(&project_dir).unwrap();
-        common::seed_verified_project(&data_dir, &project_dir);
+        common::seed_project(&data_dir, &project_dir, verification);
 
         let runtime = Arc::new(FakeRuntime::with_turns(RUNTIME));
         let planner = Arc::new(FakeRuntime::with_turns("claude-code"));
@@ -681,6 +686,98 @@ fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind() {
     assert_eq!(
         harness.ok("list_tasks", json!({})),
         json!({"objectives": []})
+    );
+}
+
+/// ADR 0020 §2.5 over HTTP: the person decides about `BLOCKED` tasks through
+/// the tools exactly as in the window, an agent cannot, and a decision aimed
+/// at an attempt the task has left is refused or, if already made, repeated
+/// without being recorded twice.
+#[test]
+fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt() {
+    let harness = Harness::start_with_verification(json!({
+        "command": ["cmd", "/d", "/c", "exit", "3"],
+    }));
+    harness.ready_agent("Worker");
+    let no_retries = |key: &str, depends_on: &[&str]| {
+        let mut task = task(key, depends_on);
+        task["max_retries"] = json!(0);
+        task
+    };
+    let created = harness.ok(
+        "create_objective",
+        json!({
+            "project_id": harness.project_id(),
+            "title": "Verify it",
+            "tasks": [no_retries("a", &[]), no_retries("b", &["a"])],
+        }),
+    );
+    let tasks = created["objective"]["tasks"].as_array().unwrap();
+    let (a, b) = (
+        tasks[0]["task_id"].as_str().unwrap(),
+        tasks[1]["task_id"].as_str().unwrap(),
+    );
+
+    let blocked = harness.wait_status(a, "BLOCKED");
+    assert_eq!(blocked["cause"]["code"], "verification.failed");
+    assert_eq!(blocked["result"], Value::Null, "never reported as done");
+    let verification = &blocked["attempts"][0]["verification"];
+    assert_eq!(verification["status"], "FAILED");
+    assert_eq!(verification["exit_code"], 3);
+    assert_eq!(
+        verification["spec"]["command"],
+        json!(["cmd", "/d", "/c", "exit", "3"])
+    );
+    assert_eq!(harness.task(b)["status"], "CREATED", "no cascade");
+    let first = blocked["attempts"][0]["execution_id"].as_str().unwrap();
+
+    // An agent never decides, and an attempt the task has not got is not it.
+    let agent = harness.agent_token(0);
+    let (refused, error) = harness.call_as(&agent, "approve_task", json!({"task_id": a}));
+    assert!(refused, "{error}");
+    assert_eq!(error["error"]["code"], "permission.denied");
+    let stale = harness.fails(
+        "approve_task",
+        json!({"task_id": a, "execution_id": "elsewhere"}),
+    );
+    assert_eq!(stale["code"], "task.state_conflict");
+    assert_eq!(harness.task(a)["status"], "BLOCKED");
+
+    let approved = harness.ok(
+        "approve_task",
+        json!({"task_id": a, "execution_id": first, "note": "flaky on this machine"}),
+    );
+    let task_a = &approved["task"];
+    assert_eq!(task_a["status"], "COMPLETED");
+    assert_eq!(task_a["result"]["evidence"]["kind"], "human_approval");
+    let decision = &task_a["decisions"][0];
+    assert_eq!(decision["decision"], "approve");
+    assert_eq!(decision["execution_id"], first);
+    assert_eq!(decision["approver"]["origin"], "mcp");
+    assert_eq!(decision["note"], "flaky on this machine");
+    let again = harness.ok("approve_task", json!({"task_id": a, "execution_id": first}));
+    assert_eq!(again["task"]["decisions"].as_array().unwrap().len(), 1);
+
+    // b was waiting for a: it runs now, and its own check blocks it.
+    let blocked_b = harness.wait_status(b, "BLOCKED");
+    let seen_b = blocked_b["attempts"][0]["execution_id"].as_str().unwrap();
+    let retried = harness.ok("retry_task", json!({"task_id": b, "execution_id": seen_b}));
+    assert_eq!(retried["task"]["decisions"][0]["decision"], "retry");
+    assert_eq!(retried["task"]["decisions"][0]["execution_id"], seen_b);
+    let blocked_again = harness.wait_task(b, "a second attempt blocked", |task| {
+        task["status"] == "BLOCKED" && task["attempts"].as_array().unwrap().len() == 2
+    });
+    assert_eq!(
+        blocked_again["cause"]["code"], "verification.failed",
+        "a person's retry blocks again, it does not fail"
+    );
+    let repeated = harness.ok("retry_task", json!({"task_id": b, "execution_id": seen_b}));
+    assert_eq!(repeated["task"]["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(repeated["task"]["status"], "BLOCKED", "not retried again");
+    assert_eq!(
+        repeated["task"]["attempts"].as_array().unwrap().len(),
+        2,
+        "no attempt for the repeat"
     );
 }
 

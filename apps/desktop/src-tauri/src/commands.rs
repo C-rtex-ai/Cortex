@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
-    CreateObjectiveRequest, CreateTaskRequest, InteractionMode, ObjectiveId, ProjectId, SessionId,
-    SkillDecision, SkillId, TaskId, UpdateAgentRequest,
+    CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
+    ProjectId, SessionId, SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
@@ -311,12 +311,14 @@ pub async fn cancel_task(
 pub async fn approve_task(
     state: State<'_, CoreState>,
     task_id: String,
+    execution_id: Option<String>,
     note: Option<String>,
 ) -> Result<TaskDto, ErrorDto> {
     let task_id = TaskId::from_string(task_id);
+    let seen = execution_id.map(ExecutionId::from_string);
     state
         .call(move |api| {
-            api.approve_task(&task_id, note.as_deref())
+            api.approve_task(&task_id, seen.as_ref(), note.as_deref())
                 .map(|task| TaskDto::from(&task))
         })
         .await
@@ -327,12 +329,14 @@ pub async fn approve_task(
 pub async fn retry_task(
     state: State<'_, CoreState>,
     task_id: String,
+    execution_id: Option<String>,
     note: Option<String>,
 ) -> Result<TaskDto, ErrorDto> {
     let task_id = TaskId::from_string(task_id);
+    let seen = execution_id.map(ExecutionId::from_string);
     state
         .call(move |api| {
-            api.retry_task(&task_id, note.as_deref())
+            api.retry_task(&task_id, seen.as_ref(), note.as_deref())
                 .map(|task| TaskDto::from(&task))
         })
         .await

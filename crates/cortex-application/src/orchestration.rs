@@ -361,17 +361,20 @@ impl CortexApi {
     pub fn approve_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
-        self.approve_task_as(&CallContext::DESKTOP, task_id, note)
+        self.approve_task_as(&CallContext::DESKTOP, task_id, seen, note)
     }
 
     /// `approve_task` for `context`, a control action: the desktop and the
-    /// MCP decide alike, and Agents and hooks are refused.
+    /// MCP decide alike, and Agents and hooks are refused. `seen` is the
+    /// attempt the caller looked at (see `Orchestrator::approve_task`).
     pub fn approve_task_as(
         &self,
         context: &CallContext,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::ApproveTask, |correlation_id| {
@@ -379,7 +382,7 @@ impl CortexApi {
             let approver = approver_of(context);
             let objective =
                 self.orchestrator
-                    .approve_task(task_id, &approver, note, correlation_id)?;
+                    .approve_task(task_id, seen, &approver, note, correlation_id)?;
             self.log_decision("approve", task_id, &approver, correlation_id);
             task_view(
                 self.view(objective, correlation_id)?,
@@ -393,9 +396,10 @@ impl CortexApi {
     pub fn retry_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
-        self.retry_task_as(&CallContext::DESKTOP, task_id, note)
+        self.retry_task_as(&CallContext::DESKTOP, task_id, seen, note)
     }
 
     /// `retry_task` for `context`, a control action.
@@ -403,6 +407,7 @@ impl CortexApi {
         &self,
         context: &CallContext,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::RetryTask, |correlation_id| {
@@ -410,7 +415,7 @@ impl CortexApi {
             let approver = approver_of(context);
             let objective =
                 self.orchestrator
-                    .retry_task(task_id, &approver, note, correlation_id)?;
+                    .retry_task(task_id, seen, &approver, note, correlation_id)?;
             self.log_decision("retry", task_id, &approver, correlation_id);
             task_view(
                 self.view(objective, correlation_id)?,

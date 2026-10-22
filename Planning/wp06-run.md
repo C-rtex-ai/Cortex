@@ -88,3 +88,55 @@ O log não registra o fim da Task nem a causa; o fim (`finished_at` 179243768227
 
 - `%LOCALAPPDATA%\Cortex\projects.json` agora contém o projeto "WP-06 sandbox"; o backup está em `projects.json.wp06.bak`. Remover se não for mais necessário.
 - A execução usou 1 das 10 autorizadas em D-09. Não foi repetida.
+
+---
+
+# Repetição com verificação (WP-07) — execução 2 de 10 (2026-10-22, sessão 05 da sprint)
+
+Segunda execução real de D-09 (a primeira é a de cima). Uma Task, duas tentativas (a política padrão, `max_retries: 1`).
+
+| Campo | Valor |
+| --- | --- |
+| Data | 2026-10-22, 16:18 a 16:19 UTC (13:18 no -03:00) |
+| Árvore | `feat/s05-verification-flow` sobre `43d8f50`, com as alterações da sessão 05 sem commit; binário `target\e2e\debug\cortex-desktop.exe` (build de debug) |
+| claude | 2.1.304 (Claude Code), login `claude.ai` (assinatura), interação estruturada, modelo `haiku` (`config.model`) |
+| Dados | `CORTEX_DATA_DIR` isolado (fora de `%LOCALAPPDATA%\Cortex`); `config.json` com `verification.projects.wp06-sandbox = ["npm", "test"]` |
+| Sandbox | clone do sandbox do WP-06 (`ddc8bfd`), `npm test` falha antes (exit 1) |
+| Teto de custo | US$ 1,00 por execução. **Não medido**: o login é por assinatura e o Cortex não mostra custo nem tokens. Foram dois turnos curtos com `haiku` |
+
+**Fluxo e tempos.** Agente `READY` às 16:18:36. Task criada pelo MCP (`create_objective`) às 16:18:36. `BLOCKED` às 16:19:30, 54,5 s depois, com duas tentativas:
+
+| Tentativa | Turno | Verificação | Desfecho |
+| --- | --- | --- | --- |
+| 1 | o agente não conseguiu editar (`Edit` negado) e disse que não rodou o teste | `npm test` saiu com 1 em 922 ms | `FAILED(verification.failed)`, retry |
+| 2 | recebeu a saída da verificação como contexto; o agente repetiu que a escrita foi negada | `npm test` saiu com 1 em 958 ms | `FAILED(verification.failed)`, Task `BLOCKED` |
+
+A causa da Task: "`npm test` exited with 1 (expected 0): }". A última linha não vazia da saída do Node é `}`, o que torna a causa pouco útil; a evidência traz as caudas.
+
+**Decisão.** Pela tela real (Tasks, aberta por script via CDP; o clique em Approve também foi disparado por script, não por uma pessoa):
+- a linha de evidência mostrou o comando (`npm test`, esperado 0, prazo 600 s), o resultado (`failed · 1.0 s`), a cauda do `stdout` e o que o agente reportou (capturas `tasks-blocked-evidence.png` e `tasks-approved.png` em `target/tmp`-equivalente do scratchpad da sessão; não versionadas);
+- `approve_task` com `execution_id: "not-the-attempt"` pelo MCP: `task.state_conflict`, Task continuou `BLOCKED`;
+- Approve na tela: `COMPLETED` com `evidence: human_approval`, uma decisão (`approve`, origem `desktop`, aprovador `user`, `execution_id` da tentativa 2, `blocked_cause: verification.failed`);
+- a mesma aprovação pelo MCP com esse `execution_id`: devolveu a Task `COMPLETED` com **uma** decisão.
+
+**Resultado do sandbox.** Nenhum arquivo rastreado foi alterado (`git diff` vazio). Apareceu uma pasta `graft/` não rastreada: vem do hook global de `graft` do usuário que roda dentro do Claude Code, não do Cortex.
+
+**Processos.** Antes do fechamento, os descendentes do app eram o `claude.exe` do agente e, abaixo dele, o servidor MCP `graft` que a configuração global do Claude Code inicia (`cmd` → `npx` → `node`), mais `conhost` e o WebView2. Nenhum `npm`, `node --test` ou `cmd` de verificação restou.
+
+**O fechamento da janela não encerrou o app.** `CloseMainWindow` devolveu `True`, a janela e o WebView2 sumiram, mas o processo ficou vivo, sem janela, e o log parou em `task.human_decision`, sem `core.draining`. O depurador mostrou a thread principal ociosa em `GetMessageW` (laço do tao), o mesmo estado do F-02 / WP-02. Encerrei o app com `Stop-Process`: o Job Object levou o `claude.exe` e o `graft` junto (conferido por PID). Zero processos restantes, mas **não houve fechamento gracioso**; ver "Análise do fechamento".
+
+**Classificação.** Fluxo de verificação e decisão: correto. Execução do agente: mesma limitação do WP-06 (permissões), sem correção de código pelo agente. Falha do fechamento: ver "Análise do fechamento".
+
+## Análise do fechamento (2026-10-22)
+
+O mesmo comando (`CloseMainWindow` num processo com `Get-Process` novo, 25 s de espera) contra instâncias isoladas, com e sem cliente CDP anexado e sem agente nem Task:
+
+| Binário | Quando (UTC) | Resultado |
+| --- | --- | --- |
+| esta árvore | 16:18 a 16:27 | 7 instâncias: **5 ficaram vivas sem janela** (a da execução real e 4 de 6 vazias), 2 saíram (em 2 s) |
+| HEAD `43d8f50`, sem as alterações da sessão (worktree, build próprio) | 16:40 | 4 de 4 saíram (43 ms a 1,1 s) |
+| esta árvore e o HEAD, alternados, 4 rodadas | 16:43 em diante | 8 de 8 saíram (41 a 61 ms) |
+
+- Nos casos presos não há `core.draining` (nas instâncias vazias o log termina em `mcp.started`). Só na execução real foi tirada a pilha: thread principal ociosa em `GetMessageW` no laço do tao e nenhuma janela de topo, o estado do F-02 / WP-02. Quando fecha, `core.draining` e `core.stopped` saem em dezenas de milissegundos.
+- A alternância no mesmo período não mostra diferença entre as duas árvores, e as alterações da sessão não tocam janela, `main.rs` nem o ciclo de vida. Mas os 5 casos presos aconteceram **antes** do baseline ser testado; não foi possível provar que o HEAD também prenderia naquele intervalo. A causa do intervalo ruim não foi achada (não repetiu depois de 12 fechamentos seguidos). Hipóteses não testadas: um WebView2 ou perfil ainda ocupado por instâncias que eu encerrava com `Stop-Process` na mesma hora, ou a carga da máquina.
+- **Pendente (fora do escopo da sessão 05):** repetir o harness do WP-02 (10 fechamentos) com o app real para ver se o F-02 voltou em algum cenário; o ADR 0001 e o `guard_window_opening` cobrem só a janela que nunca abre.

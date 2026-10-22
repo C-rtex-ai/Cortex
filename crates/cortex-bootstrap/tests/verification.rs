@@ -218,7 +218,7 @@ fn a_failing_command_never_completes_the_task_and_a_person_approves_it() {
     );
     assert_eq!(verification_of(&blocked).unwrap().exit_code, Some(3));
 
-    let approved = core.api().approve_task(&id, Some("flaky")).unwrap();
+    let approved = core.api().approve_task(&id, None, Some("flaky")).unwrap();
     assert_eq!(approved.task.status(), TaskState::Completed);
     assert!(matches!(
         approved.task.result().unwrap().evidence,

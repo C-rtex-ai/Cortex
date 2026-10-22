@@ -1808,7 +1808,7 @@ mod verification {
         );
         let refused = fixture
             .api
-            .approve_task_as(&as_agent, &a, None)
+            .approve_task_as(&as_agent, &a, None, None)
             .unwrap_err();
         assert_eq!(
             refused.code(),
@@ -1816,7 +1816,10 @@ mod verification {
             "an agent never approves work"
         );
 
-        let approved = fixture.api.approve_task(&a, Some("looked at it")).unwrap();
+        let approved = fixture
+            .api
+            .approve_task(&a, None, Some("looked at it"))
+            .unwrap();
         assert_eq!(approved.task.status(), TaskState::Completed);
         let decision = &approved.task.decisions()[0];
         assert_eq!(
@@ -1834,7 +1837,10 @@ mod verification {
                 client_id: "chatgpt".to_owned(),
             },
         );
-        let retried = fixture.api.retry_task_as(&as_client, &b, None).unwrap();
+        let retried = fixture
+            .api
+            .retry_task_as(&as_client, &b, None, None)
+            .unwrap();
         let decision = &retried.task.decisions()[0];
         assert_eq!(
             (
@@ -1850,6 +1856,113 @@ mod verification {
                 .iter()
                 .any(|record| record.event == "task.human_decision"),
             "every decision is in the log too"
+        );
+    }
+
+    #[test]
+    fn approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Code(1));
+        let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+        fixture.processes.set_output(vec![(
+            OutputStream::Stderr,
+            format!("AssertionError with token {secret}"),
+        )]);
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |view| {
+            view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        });
+        skip_backoff(&fixture);
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+        let seen = blocked.task.last_attempt().unwrap().execution_id().clone();
+
+        let approved = fixture
+            .api
+            .approve_task(&a, Some(&seen), Some("flaky on this machine"))
+            .unwrap();
+
+        assert_eq!(approved.task.status(), TaskState::Completed);
+        let decision = &approved.task.decisions()[0];
+        assert_eq!(decision.blocked_cause, "verification.failed");
+        let kept = serde_json::to_string(&approved.task).unwrap();
+        let logged = format!("{:?}", fixture.log.records());
+        for text in [&kept, &logged] {
+            assert!(!text.contains(secret), "the secret was kept: {text}");
+        }
+        assert!(kept.contains("[REDACTED]"), "the evidence is still there");
+    }
+
+    #[test]
+    fn a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice() {
+        let fixture = Fixture::new();
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        unverified(&fixture);
+        let created = objective(&fixture, vec![task("a", &[]), task("b", &[])]);
+        let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+        wait_status(&fixture, &a, TaskState::Blocked);
+        wait_status(&fixture, &b, TaskState::Blocked);
+        let seen = |id: &TaskId| {
+            let task = fixture.api.get_task(id).unwrap().task;
+            task.last_attempt().unwrap().execution_id().clone()
+        };
+        let (seen_a, seen_b) = (seen(&a), seen(&b));
+        let client = CallContext::new(
+            Origin::Mcp,
+            Caller::Client {
+                client_id: "chatgpt".to_owned(),
+            },
+        );
+
+        let approved = fixture
+            .api
+            .approve_task_as(&client, &a, Some(&seen_a), None)
+            .unwrap();
+        assert_eq!(approved.task.status(), TaskState::Completed);
+        assert_eq!(
+            approved.task.decisions()[0].execution_id.as_ref(),
+            Some(&seen_a),
+            "the decision names the attempt it resolved"
+        );
+        let again = fixture
+            .api
+            .approve_task_as(&CallContext::DESKTOP, &a, Some(&seen_a), None)
+            .unwrap();
+        assert_eq!(again.task.status(), TaskState::Completed);
+        assert_eq!(again.task.decisions().len(), 1, "the repeat adds nothing");
+        assert_eq!(
+            fixture
+                .api
+                .approve_task_as(&client, &a, None, None)
+                .unwrap_err()
+                .code(),
+            "task.state_conflict",
+            "without the attempt a repeat is not told from a mistake"
+        );
+
+        // `a` is not `b`'s attempt, and `b` is blocked on its own.
+        let wrong_attempt = fixture
+            .api
+            .approve_task(&b, Some(&seen_a), None)
+            .unwrap_err();
+        assert_eq!(wrong_attempt.code(), "task.state_conflict");
+        assert!(
+            fixture
+                .api
+                .get_task(&b)
+                .unwrap()
+                .task
+                .decisions()
+                .is_empty()
+        );
+
+        fixture.api.retry_task(&b, Some(&seen_b), None).unwrap();
+        let repeated = fixture.api.retry_task(&b, Some(&seen_b), None).unwrap();
+        assert_eq!(
+            repeated.task.decisions().len(),
+            1,
+            "one retry, however often it was asked"
         );
     }
 }

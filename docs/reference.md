@@ -327,26 +327,28 @@ Annotations: not read-only, not destructive, idempotent.
 
 ### approve_task
 
-Approve a `BLOCKED` task whose result has no evidence: its project has no verification, or the verification did not pass or could not run. It becomes `COMPLETED` with the result of its last attempt, and the decision is recorded with who made it (`decisions`). Agents cannot approve. A task blocked for another cause can only be retried or cancelled.
+Approve a `BLOCKED` task whose result has no evidence: its project has no verification, or the verification did not pass or could not run. It becomes `COMPLETED` with the result of its last attempt, and the decision is recorded with who made it (`decisions`). Agents cannot approve. A task blocked for another cause can only be retried or cancelled. Pass `execution_id`, the attempt you read, to approve that result and nothing newer: a task that has a newer attempt is refused. Asking again for an approval already recorded for that attempt returns the task as it is, with no second decision.
 
 Annotations: not read-only, not destructive, idempotent.
 
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `execution_id` | string | no | 1 to 128 characters. The `execution_id` of the attempt whose block you decide. Without it, the decision applies to the last attempt and a repeat is a state conflict |
 | `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
 
 **Returns** `{ "task": Task }`, the completed task. Fails with `task.state_conflict` (kind `state_conflict`) for a task that is not `BLOCKED` by its verification, and with `permission.denied` for an agent.
 
 ### retry_task
 
-Ask for a new attempt of a `BLOCKED` task: it becomes `READY` at once and the decision is recorded. After a retry a person asked for, a failure blocks the task again instead of failing it.
+Ask for a new attempt of a `BLOCKED` task: it becomes `READY` at once and the decision is recorded. After a retry a person asked for, a failure blocks the task again instead of failing it. `execution_id` works as for `approve_task`: a retry already recorded for that attempt is not made twice.
 
 Annotations: not read-only, not destructive, idempotent.
 
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `execution_id` | string | no | 1 to 128 characters. The `execution_id` of the attempt whose block you decide. Without it, the decision applies to the last attempt and a repeat is a state conflict |
 | `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
 
 **Returns** `{ "task": Task }`, the task, `READY`. Fails with `task.state_conflict` for a task that is not `BLOCKED`, and with `permission.denied` for an agent.
@@ -439,7 +441,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `max_retries` | integer | New attempts allowed after a retryable failure |
 | `attempts` | array | The Attempts, oldest first |
 | `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool, "evidence": object or null }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one. `evidence` is `{ "kind": "verification", "execution_id", "fingerprint", "exit_code" }` or `{ "kind": "human_approval", "approver": { "origin", "caller" }, "decided_at" }`; `null` only for a task completed before verification existed |
-| `decisions` | array | What people decided about the task while `BLOCKED`: `decision` (`approve`, `retry`, `cancel`), `task_id`, `objective_id`, `blocked_cause`, `approver` (`origin`: `desktop` or `mcp`; `caller`: `user` or `client:<id>`), `decided_at`, `note` |
+| `decisions` | array | What people decided about the task while `BLOCKED`: `decision` (`approve`, `retry`, `cancel`), `task_id`, `objective_id`, `execution_id` (the attempt whose block it resolved; `null` in a record made before it was kept), `blocked_cause`, `approver` (`origin`: `desktop` or `mcp`; `caller`: `user` or `client:<id>`), `decided_at`, `note` |
 | `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, and `waiting.blocked` for a `BLOCKED` task |
 | `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED`, `CANCELLED` or `BLOCKED` (`verification.not_configured`, `verification.failed`, `verification.timed_out`, `verification.not_run`, or the cause of an attempt a person asked for), or why it went back to `READY` |
 | `not_before` | string or null | While `READY` after a failure: no attempt starts before this time |

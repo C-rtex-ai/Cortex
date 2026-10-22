@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, Attempt, CallContext,
     CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
-    FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveDraft,
-    ObjectiveView, Project, ProjectId, RuntimeView, SkillId, SkillScope, SkillSource, SkillState,
-    SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    ExecutionId, FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE,
+    ObjectiveDraft, ObjectiveView, Project, ProjectId, RuntimeView, SkillId, SkillScope,
+    SkillSource, SkillState, SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView,
+    with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -206,18 +207,26 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "approve_task",
-            "Approve a BLOCKED task whose result has no evidence: its project has no              verification, or the verification did not pass or could not run. It becomes              COMPLETED with the result of its last attempt, and the decision is recorded with              who made it. Agents cannot approve. A task blocked for another cause can only be              retried or cancelled.",
+            "Approve a BLOCKED task whose result has no evidence: its project has no              verification, or the verification did not pass or could not run. It becomes              COMPLETED with the result of its last attempt, and the decision is recorded with              who made it. Agents cannot approve. A task blocked for another cause can only be              retried or cancelled. Pass execution_id, the attempt you read, to approve that              result and nothing newer; asking again for it is not an error.",
             schema(
-                json!({ "task_id": task_id(), "note": note_schema() }),
+                json!({
+                    "task_id": task_id(),
+                    "execution_id": execution_id_schema(),
+                    "note": note_schema(),
+                }),
                 &["task_id"],
             ),
             Hints::Control,
         ),
         tool(
             "retry_task",
-            "Ask for a new attempt of a BLOCKED task: it becomes READY at once and the decision              is recorded. After a retry a person asked for, a failure blocks the task again              instead of failing it.",
+            "Ask for a new attempt of a BLOCKED task: it becomes READY at once and the decision              is recorded. After a retry a person asked for, a failure blocks the task again              instead of failing it. Pass execution_id, the attempt you read, to retry that              block and nothing newer; asking again for it is not an error.",
             schema(
-                json!({ "task_id": task_id(), "note": note_schema() }),
+                json!({
+                    "task_id": task_id(),
+                    "execution_id": execution_id_schema(),
+                    "note": note_schema(),
+                }),
                 &["task_id"],
             ),
             Hints::Control,
@@ -268,6 +277,12 @@ fn note_schema() -> Value {
         "maxLength": cortex_application::MAX_NOTE_CHARS,
         "description": "Why it was decided; kept with the decision.",
     })
+}
+
+fn execution_id_schema() -> Value {
+    id_schema(
+        "Id of the attempt whose block you decide (an attempt's execution_id in the task).          Refused if the task has a newer attempt.",
+    )
 }
 
 fn id_schema(description: &str) -> Value {
@@ -399,6 +414,7 @@ struct TaskArguments {
 #[serde(deny_unknown_fields)]
 struct DecisionArguments {
     task_id: Id,
+    execution_id: Option<Id>,
     note: Option<String>,
 }
 
@@ -625,6 +641,7 @@ pub(crate) fn call(
                 .approve_task_as(
                     context,
                     &TaskId::from_string(input.task_id.0),
+                    input.execution_id.map(|id| ExecutionId::from_string(id.0)).as_ref(),
                     input.note.as_deref(),
                 )
                 .map_err(Failure::core)?;
@@ -635,6 +652,7 @@ pub(crate) fn call(
                 .retry_task_as(
                     context,
                     &TaskId::from_string(input.task_id.0),
+                    input.execution_id.map(|id| ExecutionId::from_string(id.0)).as_ref(),
                     input.note.as_deref(),
                 )
                 .map_err(Failure::core)?;

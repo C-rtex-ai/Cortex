@@ -498,9 +498,15 @@ impl Orchestrator {
     /// with the candidate result of its last attempt and the approval as its
     /// evidence, and the decision recorded. Only a Task blocked by its
     /// verification may be approved; `task.state_conflict` otherwise.
+    ///
+    /// `seen` is the attempt the person looked at. When given, a Task whose
+    /// last attempt is another one is refused (`task.state_conflict`), and
+    /// asking again for an approval already recorded for it returns the Task
+    /// as it is, with no second decision.
     pub fn approve_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         approver: &Approver,
         note: Option<String>,
         correlation_id: &CorrelationId,
@@ -512,7 +518,11 @@ impl Orchestrator {
             let task = objective
                 .task_mut(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            if already_decided(task, DecisionKind::Approve, seen) {
+                return Ok(objective);
+            }
             let blocked_cause = blocked_cause_of(task, "approved", correlation_id)?;
+            check_seen(task, seen, correlation_id)?;
             if !blocked_cause.starts_with(VERIFICATION_CAUSE_PREFIX) {
                 return Err(CortexError::new(
                     "task.state_conflict",
@@ -573,10 +583,12 @@ impl Orchestrator {
     /// A person asks for a new attempt of the `BLOCKED` Task (ADR 0020
     /// §2.5): `READY` at once, the decision recorded. The retry policy no
     /// longer protects it: a failure of what follows blocks it again.
-    /// `task.state_conflict` unless it is `BLOCKED`.
+    /// `task.state_conflict` unless it is `BLOCKED`. `seen` works as in
+    /// [`Self::approve_task`].
     pub fn retry_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         approver: &Approver,
         note: Option<String>,
         correlation_id: &CorrelationId,
@@ -588,7 +600,11 @@ impl Orchestrator {
             let task = objective
                 .task_mut(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            if already_decided(task, DecisionKind::Retry, seen) {
+                return Ok(objective);
+            }
             let blocked_cause = blocked_cause_of(task, "retried", correlation_id)?;
+            check_seen(task, seen, correlation_id)?;
             task.push_decision(decision(
                 DecisionKind::Retry,
                 task,
@@ -1245,6 +1261,45 @@ fn blocked_cause_of(
         .unwrap_or_default())
 }
 
+/// A person asking again for a decision already recorded for the attempt
+/// they saw (`seen`) repeats it: the Task has nothing new to do.
+fn already_decided(task: &Task, kind: DecisionKind, seen: Option<&ExecutionId>) -> bool {
+    seen.is_some_and(|seen| {
+        task.decisions().iter().any(|decision| {
+            decision.decision == kind && decision.execution_id.as_ref() == Some(seen)
+        })
+    })
+}
+
+/// `task.state_conflict` when the person saw an attempt (`seen`) that is no
+/// longer the Task's last: they would decide on a result they did not read.
+fn check_seen(
+    task: &Task,
+    seen: Option<&ExecutionId>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let Some(seen) = seen else {
+        return Ok(());
+    };
+    if task
+        .last_attempt()
+        .is_some_and(|last| last.execution_id() == seen)
+    {
+        return Ok(());
+    }
+    Err(CortexError::new(
+        "task.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Task \"{}\" ({}) has moved on from the attempt {seen}",
+            task.title(),
+            task.task_id()
+        ),
+        correlation_id,
+    )
+    .with_remediation("Refresh the task list and decide again."))
+}
+
 fn decision(
     kind: DecisionKind,
     task: &Task,
@@ -1257,6 +1312,9 @@ fn decision(
         decision: kind,
         task_id: task.task_id().clone(),
         objective_id: task.objective_id().clone(),
+        execution_id: task
+            .last_attempt()
+            .map(|attempt| attempt.execution_id().clone()),
         blocked_cause: blocked_cause.to_owned(),
         approver: approver.clone(),
         decided_at: now,
@@ -2934,6 +2992,7 @@ mod tests {
             .orchestrator
             .approve_task(
                 a.task_id(),
+                Some(&execution),
                 &person(),
                 Some("checked by hand".to_owned()),
                 &cid(),
@@ -2972,13 +3031,98 @@ mod tests {
 
         let again = fixture
             .orchestrator
-            .approve_task(a.task_id(), &person(), None, &cid())
+            .approve_task(a.task_id(), None, &person(), None, &cid())
             .unwrap_err();
         assert_eq!(
             again.code(),
             "task.state_conflict",
             "only a BLOCKED task is approved"
         );
+    }
+
+    #[test]
+    fn a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let (a, b) = (fixture.task(&objective, 0), fixture.task(&objective, 1));
+        let first = fixture.start(&a, "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&first, result("one"), &cid())
+            .unwrap();
+        let decide = |approve: bool, task: &Task, seen: Option<&ExecutionId>| {
+            if approve {
+                fixture
+                    .orchestrator
+                    .approve_task(task.task_id(), seen, &person(), None, &cid())
+            } else {
+                fixture
+                    .orchestrator
+                    .retry_task(task.task_id(), seen, &person(), None, &cid())
+            }
+        };
+
+        let elsewhere = ExecutionId::from_string("elsewhere");
+        let wrong = decide(true, &a, Some(&elsewhere)).unwrap_err();
+        assert_eq!(wrong.code(), "task.state_conflict", "not the attempt seen");
+        assert!(fixture.task(&objective, 0).decisions().is_empty());
+
+        let retried = decide(false, &a, Some(&first)).unwrap();
+        let task = &retried.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(task.decisions()[0].decision, DecisionKind::Retry);
+        assert_eq!(task.decisions()[0].execution_id.as_ref(), Some(&first));
+        fixture.bus.clear();
+        let repeated = decide(false, &a, Some(&first)).unwrap();
+        assert_eq!(repeated.tasks()[0].decisions().len(), 1, "recorded once");
+        assert_eq!(repeated.tasks()[0].status(), TaskState::Ready);
+        assert!(fixture.types().is_empty(), "a repeat publishes nothing");
+
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&second, result("two"), &cid())
+            .unwrap();
+        let stale_retry = decide(false, &a, Some(&first)).unwrap();
+        let task = &stale_retry.tasks()[0];
+        assert_eq!(
+            task.status(),
+            TaskState::Blocked,
+            "the new block is untouched"
+        );
+        assert_eq!(task.decisions().len(), 1);
+        let stale_approval = decide(true, &a, Some(&first)).unwrap_err();
+        assert_eq!(stale_approval.code(), "task.state_conflict");
+        assert_eq!(fixture.task(&objective, 0).decisions().len(), 1);
+
+        let approved = decide(true, &a, Some(&second)).unwrap();
+        let task = &approved.tasks()[0];
+        assert_eq!(task.status(), TaskState::Completed);
+        assert_eq!(task.result().unwrap().text.as_deref(), Some("two"));
+        assert_eq!(task.decisions()[1].decision, DecisionKind::Approve);
+        assert_eq!(task.decisions()[1].execution_id.as_ref(), Some(&second));
+        fixture.bus.clear();
+        let repeated = decide(true, &a, Some(&second)).unwrap();
+        assert_eq!(repeated.tasks()[0].decisions().len(), 2, "recorded once");
+        assert!(fixture.types().is_empty(), "a repeat publishes nothing");
+
+        let not_blocked = decide(true, &b, Some(&second)).unwrap_err();
+        assert_eq!(
+            not_blocked.code(),
+            "task.state_conflict",
+            "b was never blocked"
+        );
+        let unknown = fixture
+            .orchestrator
+            .approve_task(
+                &TaskId::from_string("nowhere"),
+                None,
+                &person(),
+                None,
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(unknown.code(), "task.not_found");
     }
 
     #[test]
@@ -2991,7 +3135,7 @@ mod tests {
 
         let retried = fixture
             .orchestrator
-            .retry_task(a.task_id(), &person(), None, &cid())
+            .retry_task(a.task_id(), None, &person(), None, &cid())
             .unwrap();
         let task = &retried.tasks()[0];
         assert_eq!(task.status(), TaskState::Ready);
@@ -3018,7 +3162,7 @@ mod tests {
         assert_eq!(blocked.tasks()[1].status(), TaskState::Created);
         let refused = fixture
             .orchestrator
-            .approve_task(task.task_id(), &person(), None, &cid())
+            .approve_task(task.task_id(), None, &person(), None, &cid())
             .unwrap_err();
         assert_eq!(
             refused.code(),

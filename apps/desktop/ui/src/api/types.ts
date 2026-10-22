@@ -267,6 +267,15 @@ export interface OutputTailDto {
   total_bytes: number;
 }
 
+/** The command a verification ran, with its fingerprint, so every result names its check. */
+export interface VerificationSpecDto {
+  command: string[];
+  expected_exit_code: number;
+  timeout_secs: number;
+  env_allow: string[];
+  fingerprint: string;
+}
+
 export interface VerificationDto {
   status:
     | "PENDING"
@@ -279,6 +288,12 @@ export interface VerificationDto {
     | "ABORTED"
     | "INTERRUPTED"
     | "NOT_CONFIGURED";
+  /** `null` when the project has no verification. */
+  spec: VerificationSpecDto | null;
+  /** The turn's final text: the Task's result if the check passes or a person approves. */
+  candidate_result: { text: string | null; truncated: boolean } | null;
+  /** Measured by the Core; `null` when it never ran. */
+  duration_ms: number | null;
   exit_code: number | null;
   stdout: OutputTailDto | null;
   stderr: OutputTailDto | null;
@@ -302,6 +317,8 @@ export interface TaskResultDto {
 /** What a person decided about a `BLOCKED` Task. */
 export interface DecisionDto {
   decision: "approve" | "retry" | "cancel";
+  /** The attempt whose block it resolved; `null` for a decision recorded before it was kept. */
+  execution_id: string | null;
   blocked_cause: string;
   approver: { origin: string; caller: string };
   /** RFC 3339 */
