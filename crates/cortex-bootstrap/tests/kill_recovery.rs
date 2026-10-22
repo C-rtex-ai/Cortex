@@ -740,8 +740,7 @@ fn host(scenario: Scenario, root: &Path) {
                         .api()
                         .get_task(&task)
                         .unwrap()
-                        .task
-                        .attempts()
+                        .executions
                         .last()
                         .and_then(|attempt| attempt.verification())
                         .is_some_and(|record| record.status == VerificationStatus::Running);
@@ -1030,21 +1029,28 @@ impl Persisted {
             .collect();
         let tasks = load("objectives")
             .iter()
-            .flat_map(|objective| objective["tasks"].as_array().cloned().unwrap_or_default())
-            .map(|task| {
-                json!({
-                    "id": text(&task, "task_id"),
-                    "status": text(&task, "status"),
-                    // An Execution is an attempt of a Task (ADR 0011).
-                    "executions": task["attempts"].as_array().cloned().unwrap_or_default()
-                        .iter()
-                        .map(|attempt| json!({
-                            "execution_id": attempt["execution_id"],
-                            "outcome": attempt["outcome"],
-                            "cause": attempt["cause"]["code"],
-                            "verification": attempt["verification"]["status"],
-                        }))
-                        .collect::<Vec<_>>(),
+            .flat_map(|objective| {
+                // The Executions of an Objective name their Task (ADR 0022).
+                let executions = objective["executions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let tasks = objective["tasks"].as_array().cloned().unwrap_or_default();
+                tasks.into_iter().map(move |task| {
+                    json!({
+                        "id": text(&task, "task_id"),
+                        "status": text(&task, "status"),
+                        "executions": executions
+                            .iter()
+                            .filter(|execution| execution["task_id"] == task["task_id"])
+                            .map(|execution| json!({
+                                "execution_id": execution["execution_id"],
+                                "state": execution["state"],
+                                "cause": execution["cause"]["code"],
+                                "verification": execution["verification"]["status"],
+                            }))
+                            .collect::<Vec<_>>(),
+                    })
                 })
             })
             .collect();
@@ -1647,7 +1653,7 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
                     ));
                 }
                 let last = executions.last().cloned().unwrap_or(Value::Null);
-                if last["outcome"] != "CRASHED" || last["cause"] != "recovery.cortex_restart" {
+                if last["state"] != "CRASHED" || last["cause"] != "recovery.cortex_restart" {
                     violations.push(format!("I5: the open attempt of task {id} ended as {last}"));
                 }
                 // ADR 0020 §4.3: the verification that was running is never
@@ -1668,7 +1674,7 @@ fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value {
             }
             let open = task["executions"]
                 .as_array()
-                .is_some_and(|all| all.iter().any(|attempt| attempt["outcome"].is_null()));
+                .is_some_and(|all| all.iter().any(|attempt| attempt["state"] == "RUNNING"));
             if open {
                 violations.push(format!("I5: task {} keeps an open attempt", task["id"]));
             }

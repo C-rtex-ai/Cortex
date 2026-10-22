@@ -167,7 +167,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
 
     wait_status(&core, &a, TaskState::Completed);
     let retrying = wait_for(&core, &b, |view| {
-        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        view.executions.len() == 1 && view.task.status() == TaskState::Ready
     });
     assert_eq!(
         retrying.waiting.as_ref().unwrap().code,
@@ -177,7 +177,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
     let b_done = wait_status(&core, &b, TaskState::Completed);
     let c_done = wait_status(&core, &c, TaskState::Completed);
 
-    let attempts = b_done.task.attempts();
+    let attempts = &b_done.executions;
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].outcome(), Some(AttemptOutcome::Failed));
     assert_eq!(
@@ -197,7 +197,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
             .contains("Results of the tasks it depends on"),
         "B received A's result"
     );
-    assert_eq!(c_done.task.attempts()[0].agent_id(), first.agent_id());
+    assert_eq!(c_done.executions[0].agent_id(), first.agent_id());
     let objective = &core.api().list_objectives().unwrap()[0];
     assert_eq!(objective.status, ObjectiveStatus::Completed);
     // The attempt ends first, then its Agent is released.
@@ -224,7 +224,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
     let cancelled = core.api().cancel_task(&late).unwrap();
 
     assert_eq!(cancelled.task.status(), TaskState::Cancelled);
-    assert!(cancelled.task.attempts().is_empty());
+    assert!(cancelled.executions.is_empty());
     core.shutdown().unwrap();
 
     // Everything is in the objectives record and survives a restart.
@@ -233,7 +233,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
     assert_eq!(objectives.len(), 2);
     assert_eq!(objectives[0].status, ObjectiveStatus::Completed);
     assert_eq!(objectives[1].status, ObjectiveStatus::Cancelled);
-    assert_eq!(objectives[0].tasks[1].task.attempts().len(), 2);
+    assert_eq!(objectives[0].tasks[1].executions.len(), 2);
     rebooted.shutdown().unwrap();
 }
 
@@ -270,13 +270,10 @@ fn a_restart_requeues_a_running_task_without_duplicating_its_attempt() {
 
     let view = rebooted.api().get_task(&id).unwrap();
     assert_eq!(view.task.status(), TaskState::Ready);
-    assert_eq!(view.task.attempts().len(), 1);
+    assert_eq!(view.executions.len(), 1);
+    assert_eq!(view.executions[0].outcome(), Some(AttemptOutcome::Crashed));
     assert_eq!(
-        view.task.attempts()[0].outcome(),
-        Some(AttemptOutcome::Crashed)
-    );
-    assert_eq!(
-        view.task.attempts()[0].cause().unwrap().code,
+        view.executions[0].cause().unwrap().code,
         "recovery.cortex_restart"
     );
     let crashed = rebooted.api().get_agent(worker.agent_id()).unwrap();
@@ -293,8 +290,109 @@ fn a_restart_requeues_a_running_task_without_duplicating_its_attempt() {
     rebooted.api().start_agent(worker.agent_id()).unwrap();
     let done = wait_status(&rebooted, &id, TaskState::Completed);
 
-    assert_eq!(done.task.attempts().len(), 2, "one new attempt, never more");
+    assert_eq!(done.executions.len(), 2, "one new attempt, never more");
     rebooted.shutdown().unwrap();
+}
+
+/// Sprint S06: an `objectives.json` written before Executions were an entity
+/// (schema 2) is migrated at boot, before the recovery. Every attempt is
+/// still there, as the Tasks screen and MCP read it, with the same states
+/// and result; the one that ran when Cortex stopped ends `CRASHED`, once.
+#[test]
+fn objectives_written_before_executions_existed_load_with_the_same_state_after_a_boot() {
+    let setup = Setup::new();
+    let data_dir = setup.data_dir();
+    let task = |id: &str, status: &str, attempts: Value, result: Value| {
+        json!({
+            "task_id": id, "objective_id": "o-1", "project_id": common::VERIFIED_PROJECT,
+            "title": format!("Task {id}"), "description": "", "type": "implementation",
+            "status": status, "priority": "normal", "dependencies": [],
+            "requirements": [], "owner": "user", "parent_task_id": null,
+            "assigned_agent_id": null,
+            "retry_policy": {"max_retries": 1, "backoff_ms": 5000, "max_backoff_ms": 60000},
+            "result": result, "attempts": attempts, "not_before": null, "cause": null,
+            "created_at": 1_000, "updated_at": 4_000, "started_at": 2_000,
+            "finished_at": null, "correlation_id": "c-1"
+        })
+    };
+    let attempt = |id: &str, number: u32, outcome: Value| {
+        json!({
+            "execution_id": id, "attempt_number": number, "agent_id": "agent-gone",
+            "runtime_id": RUNTIME, "session_id": "session-1", "process_refs": [],
+            "started_at": 2_000,
+            "finished_at": if outcome.is_null() { Value::Null } else { json!(3_000) },
+            "outcome": outcome, "cause": null, "failure_class": null
+        })
+    };
+    let mut failed = attempt("e-1", 1, json!("FAILED"));
+    failed["cause"] = json!({"code": "runtime.turn_failed", "message": "no"});
+    failed["failure_class"] = json!("retryable");
+    let v2 = json!({
+        "schema_version": 2,
+        "objectives": [{
+            "objective_id": "o-1", "project_id": common::VERIFIED_PROJECT,
+            "title": "Legacy", "created_at": 1_000, "correlation_id": "c-1",
+            "tasks": [
+                task("t-1", "COMPLETED", json!([failed, attempt("e-2", 2, json!("COMPLETED"))]),
+                     json!({"execution_id": "e-2", "text": "ok", "truncated": false})),
+                task("t-2", "RUNNING", json!([attempt("e-3", 1, Value::Null)]), Value::Null),
+            ]
+        }]
+    });
+    let original = serde_json::to_vec(&v2).unwrap();
+    fs::write(data_dir.join("objectives.json"), &original).unwrap();
+    let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
+
+    let core = setup.boot(&fake);
+
+    let objectives = core.api().list_objectives().unwrap();
+    assert_eq!(objectives.len(), 1);
+    let [done, recovered] = &objectives[0].tasks[..] else {
+        panic!("two tasks: {objectives:?}");
+    };
+    assert_eq!(done.task.status(), TaskState::Completed);
+    let result = done.task.result().unwrap();
+    assert_eq!(
+        (result.execution_id.as_str(), result.text.as_deref()),
+        ("e-2", Some("ok"))
+    );
+    let outcomes =
+        |view: &TaskView| -> Vec<_> { view.executions.iter().map(|e| e.outcome()).collect() };
+    assert_eq!(
+        outcomes(done),
+        [
+            Some(AttemptOutcome::Failed),
+            Some(AttemptOutcome::Completed)
+        ]
+    );
+    assert_eq!(done.executions[1].attempt_number(), 2);
+    assert_eq!(recovered.task.status(), TaskState::Ready);
+    assert_eq!(outcomes(recovered), [Some(AttemptOutcome::Crashed)]);
+    assert_eq!(
+        recovered.executions[0].cause().unwrap().code,
+        "recovery.cortex_restart"
+    );
+    assert_eq!(
+        fs::read(data_dir.join("objectives.v2.json.bak")).unwrap(),
+        original,
+        "the v2 file is kept, byte for byte"
+    );
+    let migrated = setup.logged("storage.objectives_migrated");
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0]["fields"]["from_schema_version"], 2);
+    assert_eq!(migrated[0]["fields"]["to_schema_version"], 3);
+    core.shutdown().unwrap();
+
+    let again = setup.boot(&fake);
+    assert_eq!(
+        again.api().list_objectives().unwrap()[0].tasks[1]
+            .executions
+            .len(),
+        1,
+        "a second boot neither migrates nor ends anything again"
+    );
+    assert_eq!(setup.logged("storage.objectives_migrated").len(), 1);
+    again.shutdown().unwrap();
 }
 
 /// The shutdown with a Task running: its attempt is cancelled with the stop
@@ -326,13 +424,10 @@ fn a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run() {
     let view = rebooted.api().get_task(&id).unwrap();
     assert_eq!(view.task.status(), TaskState::Ready);
     assert_eq!(
-        view.task.attempts()[0].outcome(),
+        view.executions[0].outcome(),
         Some(AttemptOutcome::Cancelled)
     );
-    assert_eq!(
-        view.task.attempts()[0].cause().unwrap().code,
-        "agent.stopped"
-    );
+    assert_eq!(view.executions[0].cause().unwrap().code, "agent.stopped");
     assert_eq!(
         rebooted.api().get_agent(worker.agent_id()).unwrap().state(),
         AgentState::Stopped

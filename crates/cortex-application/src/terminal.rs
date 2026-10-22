@@ -944,7 +944,7 @@ mod tests {
         let done = wait_completed(&fixture, &task_id);
 
         assert_eq!(
-            done.task.attempts()[0].agent_id(),
+            done.executions[0].agent_id(),
             structured.agent_id(),
             "the Task ran on the structured Agent"
         );

@@ -25,10 +25,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::execution::Execution;
 use crate::ids::{AgentId, CorrelationId, RoutingDecisionId, RuntimeId, TaskId};
 use crate::lifecycle::AgentState;
 use crate::orchestrator::Candidate;
-use crate::task::{AttemptOutcome, Task, TaskType};
+use crate::task::{Task, TaskType};
 use crate::time::Timestamp;
 
 /// How the Router chooses (TODO 12.3). A Task assigned to an Agent is always
@@ -334,6 +335,9 @@ pub struct RoutingDecision {
 /// What the Router is asked.
 pub struct RouteRequest<'a> {
     pub task: &'a Task,
+    /// Its Executions, in attempt order: the Agents and runtime of the
+    /// failed ones steer a retry.
+    pub executions: &'a [&'a Execution],
     /// Every Agent, in creation order.
     pub candidates: &'a [Candidate],
     pub policy: &'a RoutingPolicy,
@@ -345,6 +349,7 @@ pub struct RouteRequest<'a> {
 pub fn decide(request: &RouteRequest<'_>) -> Route {
     let RouteRequest {
         task,
+        executions,
         candidates,
         policy,
         taken,
@@ -404,7 +409,7 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
         });
         return route(None, Vec::new(), None, reasons);
     }
-    let ranking = Ranking::new(task, candidates, policy, mode);
+    let ranking = Ranking::new(task, executions, candidates, policy, mode);
     let mut ranked: Vec<(usize, &Candidate)> = eligible.iter().copied().enumerate().collect();
     ranked.sort_by_key(|(index, candidate)| ranking.key(candidate, *index));
     let (_, selected) = ranked[0];
@@ -576,19 +581,15 @@ struct Ranking<'a> {
 impl<'a> Ranking<'a> {
     fn new(
         task: &'a Task,
+        executions: &[&'a Execution],
         candidates: &'a [Candidate],
         policy: &'a RoutingPolicy,
         mode: RoutingMode,
     ) -> Self {
-        let failed: Vec<_> = task
-            .attempts()
+        let failed: Vec<&Execution> = executions
             .iter()
-            .filter(|attempt| {
-                matches!(
-                    attempt.outcome(),
-                    Some(AttemptOutcome::Failed | AttemptOutcome::Crashed)
-                )
-            })
+            .copied()
+            .filter(|execution| execution.is_failure())
             .collect();
         let mut load = BTreeMap::new();
         for candidate in candidates

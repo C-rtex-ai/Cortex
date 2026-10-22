@@ -7,6 +7,7 @@ pub mod agent_manager;
 pub mod behavior;
 pub mod error;
 pub mod event;
+pub mod execution;
 pub mod hook;
 pub mod ids;
 pub mod lifecycle;

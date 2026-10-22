@@ -242,9 +242,9 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
     );
-    // Before anything reads the Objectives (ADR 0020): v1 becomes v2, with a
-    // copy of the v1 file kept.
-    if let ObjectivesMigration::Migrated { backup } =
+    // Before anything reads the Objectives (ADR 0020, sprint S06): v1 or v2
+    // becomes v3, with a copy of the old file kept.
+    if let ObjectivesMigration::Migrated { from, backup } =
         repositories::migrate_objectives(storage.as_ref(), filesystem.as_ref(), &correlation_id)?
     {
         log.log(
@@ -254,6 +254,7 @@ pub fn start_with(
                 "storage.objectives_migrated",
                 &correlation_id,
             )
+            .field("from_schema_version", from)
             .field("to_schema_version", repositories::OBJECTIVES_SCHEMA_VERSION)
             .field("backup", backup.display().to_string()),
         );

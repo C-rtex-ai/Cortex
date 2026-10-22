@@ -2,9 +2,9 @@
 //! user's goal and the small set of Tasks it was turned into: the user gives
 //! the Tasks and their dependencies, or creates a planner's draft of them,
 //! checked by the same rules (F14, ADR 0021). A Task is *what*
-//! must be done; each try is an attempt that carries the fields of an
-//! Execution (Plan §15.2) until S19 makes Execution an entity of its own. A
-//! Task never holds the state of an Agent, a Session or a Process.
+//! must be done; each try is an [`Execution`], an entity of its own kept
+//! beside the Tasks of the Objective (sprint S06). A Task never holds the
+//! state of an Execution, an Agent, a Session or a Process.
 //!
 //! Every snapshot here is immutable for its holders: only the
 //! [`crate::orchestrator::Orchestrator`], owner of the Task Lifecycle, produces
@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
+use crate::execution::Execution;
 use crate::hook::HookOrigin;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
@@ -24,8 +25,7 @@ use crate::ports::IdPort;
 use crate::routing::RoutingDecision;
 use crate::time::Timestamp;
 use crate::verification::{
-    DecisionKind, Evidence, HumanDecision, MAX_FEEDBACK_TAIL_BYTES, OutputTail, VerificationRecord,
-    VerificationStatus,
+    DecisionKind, Evidence, HumanDecision, MAX_FEEDBACK_TAIL_BYTES, OutputTail, VerificationStatus,
 };
 
 /// The most Tasks one Objective may have.
@@ -309,103 +309,6 @@ impl AttemptOutcome {
     }
 }
 
-/// One attempt of a Task, with the fields of an Execution (Plan §15.2). It
-/// runs while `outcome` is `None`; once it has one it never changes again
-/// (I-T4): a retry is a new attempt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attempt {
-    execution_id: ExecutionId,
-    attempt_number: u32,
-    agent_id: AgentId,
-    runtime_id: RuntimeId,
-    session_id: SessionId,
-    /// The processes the attempt ran in: the Session's one for a persistent
-    /// runtime, the turn's for a per-turn one.
-    process_refs: Vec<ProcessId>,
-    started_at: Timestamp,
-    finished_at: Option<Timestamp>,
-    outcome: Option<AttemptOutcome>,
-    cause: Option<Cause>,
-    failure_class: Option<FailureClass>,
-    /// The Router's decision that started it (TODO 12.5); its `decision_id`
-    /// is the attempt's `routing_decision_ref`. Absent from attempts recorded
-    /// before the Router existed (additive, `schema_version` unchanged).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    routing: Option<RoutingDecision>,
-    /// The verification of its turn's result (ADR 0020): part of the
-    /// attempt, which stays running until it ends. Absent for attempts whose
-    /// turn did not end well, and for those recorded before schema 2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    verification: Option<VerificationRecord>,
-}
-
-impl Attempt {
-    pub fn execution_id(&self) -> &ExecutionId {
-        &self.execution_id
-    }
-
-    pub fn attempt_number(&self) -> u32 {
-        self.attempt_number
-    }
-
-    pub fn agent_id(&self) -> &AgentId {
-        &self.agent_id
-    }
-
-    pub fn runtime_id(&self) -> &RuntimeId {
-        &self.runtime_id
-    }
-
-    pub fn session_id(&self) -> &SessionId {
-        &self.session_id
-    }
-
-    pub fn process_refs(&self) -> &[ProcessId] {
-        &self.process_refs
-    }
-
-    pub fn started_at(&self) -> Timestamp {
-        self.started_at
-    }
-
-    pub fn finished_at(&self) -> Option<Timestamp> {
-        self.finished_at
-    }
-
-    pub fn outcome(&self) -> Option<AttemptOutcome> {
-        self.outcome
-    }
-
-    pub fn cause(&self) -> Option<&Cause> {
-        self.cause.as_ref()
-    }
-
-    pub fn failure_class(&self) -> Option<FailureClass> {
-        self.failure_class
-    }
-
-    pub fn routing(&self) -> Option<&RoutingDecision> {
-        self.routing.as_ref()
-    }
-
-    pub fn verification(&self) -> Option<&VerificationRecord> {
-        self.verification.as_ref()
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.outcome.is_none()
-    }
-
-    /// Failed and crashed attempts spend the retry budget; a cancelled one
-    /// (the Agent was stopped) is a decision, not a failure.
-    pub fn is_failure(&self) -> bool {
-        matches!(
-            self.outcome,
-            Some(AttemptOutcome::Failed | AttemptOutcome::Crashed)
-        )
-    }
-}
-
 /// What starts an attempt: who runs it and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptStart {
@@ -471,7 +374,6 @@ pub struct Task {
     assigned_agent_id: Option<AgentId>,
     retry_policy: RetryPolicy,
     result: Option<TaskResult>,
-    attempts: Vec<Attempt>,
     /// While `READY` after a failure: no attempt before this instant.
     not_before: Option<Timestamp>,
     /// The chain of hooks whose action created the Task (TODO 11.2); `None`
@@ -563,10 +465,6 @@ impl Task {
         self.result.as_ref()
     }
 
-    pub fn attempts(&self) -> &[Attempt] {
-        &self.attempts
-    }
-
     pub fn not_before(&self) -> Option<Timestamp> {
         self.not_before
     }
@@ -612,29 +510,13 @@ impl Task {
         &self.correlation_id
     }
 
-    /// The attempt that runs now; at most one (Plan §15.5.1).
-    pub fn running_attempt(&self) -> Option<&Attempt> {
-        self.attempts.iter().find(|attempt| attempt.is_running())
-    }
-
-    /// The latest attempt, running or not.
-    pub fn last_attempt(&self) -> Option<&Attempt> {
-        self.attempts.last()
-    }
-
-    /// Failed and crashed attempts so far.
-    pub fn failures(&self) -> u32 {
-        let failures = self.attempts.iter().filter(|a| a.is_failure()).count();
-        u32::try_from(failures).unwrap_or(u32::MAX)
-    }
-
     /// `READY` and past any backoff: an attempt may start at `now`.
     pub fn is_due(&self, now: Timestamp) -> bool {
         self.status == TaskState::Ready && self.not_before.is_none_or(|at| at <= now)
     }
 
     /// Validates `status → next` and stamps the change. The caller (the
-    /// Orchestrator) keeps the attempt and result invariants.
+    /// Orchestrator) keeps the Execution and result invariants.
     pub(crate) fn move_to(
         &mut self,
         next: TaskState,
@@ -647,6 +529,9 @@ impl Task {
         self.updated_at = now;
         if next != TaskState::Ready {
             self.not_before = None;
+        }
+        if next == TaskState::Running {
+            self.started_at.get_or_insert(now);
         }
         if next.is_terminal() {
             self.finished_at = Some(now);
@@ -664,82 +549,6 @@ impl Task {
 
     pub(crate) fn push_decision(&mut self, decision: HumanDecision) {
         self.decisions.push(decision);
-    }
-
-    pub(crate) fn push_attempt(&mut self, start: AttemptStart, now: Timestamp) -> &Attempt {
-        let attempt_number = u32::try_from(self.attempts.len()).unwrap_or(u32::MAX) + 1;
-        self.attempts.push(Attempt {
-            execution_id: start.execution_id,
-            attempt_number,
-            agent_id: start.agent_id,
-            runtime_id: start.runtime_id,
-            session_id: start.session_id,
-            process_refs: start.process_refs,
-            started_at: now,
-            finished_at: None,
-            outcome: None,
-            cause: None,
-            failure_class: None,
-            routing: start.routing,
-            verification: None,
-        });
-        self.started_at.get_or_insert(now);
-        self.updated_at = now;
-        self.attempts.last().expect("an attempt was just pushed")
-    }
-
-    /// The running attempt `execution_id`, the only one that may change.
-    pub(crate) fn running_attempt_mut(
-        &mut self,
-        execution_id: &ExecutionId,
-    ) -> Option<&mut Attempt> {
-        self.attempts
-            .iter_mut()
-            .find(|attempt| attempt.execution_id == *execution_id && attempt.is_running())
-    }
-}
-
-impl Attempt {
-    pub(crate) fn add_process(&mut self, process_id: ProcessId) -> bool {
-        if self.process_refs.contains(&process_id) {
-            return false;
-        }
-        self.process_refs.push(process_id);
-        true
-    }
-
-    /// Records the end; the attempt never changes again. A verification
-    /// still open ends with it, as what ended the attempt says (ADR 0020 §6):
-    /// cancelled, interrupted by a restart, or aborted with its Agent.
-    pub(crate) fn finish(&mut self, end: &AttemptEnd, now: Timestamp) {
-        self.outcome = Some(end.outcome);
-        self.cause.clone_from(&end.cause);
-        self.failure_class = end.failure_class;
-        self.finished_at = Some(now);
-        if let Some(record) = self.verification.as_mut()
-            && record.status.is_open()
-        {
-            record.status = if end.outcome == AttemptOutcome::Cancelled {
-                VerificationStatus::Cancelled
-            } else if end
-                .cause
-                .as_ref()
-                .is_some_and(|cause| cause.code == "recovery.cortex_restart")
-            {
-                VerificationStatus::Interrupted
-            } else {
-                VerificationStatus::Aborted
-            };
-            record.finished_at = Some(now);
-        }
-    }
-
-    pub(crate) fn set_verification(&mut self, record: VerificationRecord) {
-        self.verification = Some(record);
-    }
-
-    pub(crate) fn verification_mut(&mut self) -> Option<&mut VerificationRecord> {
-        self.verification.as_mut()
     }
 }
 
@@ -918,8 +727,10 @@ impl ObjectiveStatus {
     }
 }
 
-/// The user's goal and its Tasks, persisted as one aggregate so they are
-/// created together (the Task Graph of S19). Dependencies stay inside it.
+/// The user's goal, its Tasks and their Executions, persisted as one
+/// aggregate so they are created together and every transition is one atomic
+/// write (the Task Graph of S19). Dependencies stay inside it; an Execution
+/// names its Task, which keeps no copy of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Objective {
     objective_id: ObjectiveId,
@@ -928,6 +739,8 @@ pub struct Objective {
     created_at: Timestamp,
     correlation_id: CorrelationId,
     tasks: Vec<Task>,
+    /// Every attempt of its Tasks, in the order they started (schema 3).
+    executions: Vec<Execution>,
 }
 
 impl Objective {
@@ -1020,7 +833,6 @@ impl Objective {
                 assigned_agent_id: task.assigned_agent_id.clone(),
                 retry_policy: task.retry_policy,
                 result: None,
-                attempts: Vec::new(),
                 not_before: None,
                 origin: draft.origin.clone(),
                 cause: None,
@@ -1039,6 +851,7 @@ impl Objective {
             created_at: now,
             correlation_id: correlation_id.clone(),
             tasks,
+            executions: Vec::new(),
         })
     }
 
@@ -1082,6 +895,49 @@ impl Objective {
 
     pub fn task(&self, task_id: &TaskId) -> Option<&Task> {
         self.tasks.iter().find(|task| task.task_id == *task_id)
+    }
+
+    /// Every Execution of its Tasks, in the order they started.
+    pub fn executions(&self) -> &[Execution] {
+        &self.executions
+    }
+
+    pub fn execution(&self, execution_id: &ExecutionId) -> Option<&Execution> {
+        self.executions
+            .iter()
+            .find(|execution| execution.execution_id() == execution_id)
+    }
+
+    /// The Executions of `task_id`, in attempt order.
+    pub fn executions_of(&self, task_id: &TaskId) -> Vec<&Execution> {
+        self.executions
+            .iter()
+            .filter(|execution| execution.task_id() == task_id)
+            .collect()
+    }
+
+    /// The Execution of `task_id` that runs now; at most one (Plan §15.5.1).
+    pub fn running_execution(&self, task_id: &TaskId) -> Option<&Execution> {
+        self.executions
+            .iter()
+            .find(|execution| execution.task_id() == task_id && execution.is_running())
+    }
+
+    /// The latest Execution of `task_id`, running or not.
+    pub fn last_execution(&self, task_id: &TaskId) -> Option<&Execution> {
+        self.executions
+            .iter()
+            .rfind(|execution| execution.task_id() == task_id)
+    }
+
+    /// Failed and crashed Executions of `task_id` so far.
+    pub fn failures(&self, task_id: &TaskId) -> u32 {
+        let failures = self
+            .executions
+            .iter()
+            .filter(|execution| execution.task_id() == task_id && execution.is_failure())
+            .count();
+        u32::try_from(failures).unwrap_or(u32::MAX)
     }
 
     /// Never `COMPLETED` while a Task has not completed: a `BLOCKED` one
@@ -1153,11 +1009,11 @@ impl Objective {
         }
         // The attempt being instructed already runs: the feedback is that of
         // the last one that ended.
-        let ended = task
-            .attempts()
-            .iter()
+        let ended = self
+            .executions_of(task_id)
+            .into_iter()
             .rev()
-            .find(|attempt| !attempt.is_running());
+            .find(|execution| !execution.is_running());
         if let Some(feedback) = ended.and_then(verification_feedback) {
             text.push('\n');
             text.push_str(&feedback);
@@ -1167,6 +1023,63 @@ impl Objective {
 
     pub(crate) fn task_mut(&mut self, task_id: &TaskId) -> Option<&mut Task> {
         self.tasks.iter_mut().find(|task| task.task_id == *task_id)
+    }
+
+    /// Starts the next Execution of `task_id`, numbered after the ones it
+    /// had and naming the last as its parent. The caller moved the Task to
+    /// `RUNNING`. Refused while another Execution of the Task runs (I5), and
+    /// for an id this Objective already used: a retry is a new Execution.
+    pub(crate) fn start_execution(
+        &mut self,
+        task_id: &TaskId,
+        start: AttemptStart,
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.task(task_id).is_none() {
+            return Err(Task::not_found_error(task_id, correlation_id));
+        }
+        if let Some(running) = self.running_execution(task_id) {
+            return Err(CortexError::new(
+                "execution.already_running",
+                ErrorCategory::Internal,
+                format!(
+                    "Task {task_id} already runs the execution {}",
+                    running.execution_id()
+                ),
+                correlation_id,
+            ));
+        }
+        if self.execution(&start.execution_id).is_some() {
+            return Err(Execution::duplicate_id_error(
+                &start.execution_id,
+                correlation_id,
+            ));
+        }
+        let attempt_number =
+            u32::try_from(self.executions_of(task_id).len()).unwrap_or(u32::MAX) + 1;
+        let parent = self
+            .last_execution(task_id)
+            .map(|execution| execution.execution_id().clone());
+        self.executions.push(Execution::start(
+            task_id.clone(),
+            self.objective_id.clone(),
+            attempt_number,
+            parent,
+            start,
+            now,
+        ));
+        Ok(())
+    }
+
+    /// The running Execution `execution_id`, the only kind that may change.
+    pub(crate) fn running_execution_mut(
+        &mut self,
+        execution_id: &ExecutionId,
+    ) -> Option<&mut Execution> {
+        self.executions
+            .iter_mut()
+            .find(|execution| execution.execution_id() == execution_id && execution.is_running())
     }
 
     pub(crate) fn tasks_mut(&mut self) -> &mut [Task] {
@@ -1197,8 +1110,8 @@ impl Objective {
 /// not pass (ADR 0020 §2.3): the command, how it ended and the end of its
 /// redacted output, as data. `None` when it passed, did not run a command, or
 /// there was none.
-fn verification_feedback(attempt: &Attempt) -> Option<String> {
-    let record = attempt.verification()?;
+fn verification_feedback(execution: &Execution) -> Option<String> {
+    let record = execution.verification()?;
     let spec = record.spec.as_ref()?;
     let how = match record.status {
         VerificationStatus::Failed => format!(
@@ -1396,6 +1309,7 @@ fn invalid_objective(problem: String, correlation_id: &CorrelationId) -> CortexE
 mod tests {
     use super::*;
     use crate::testing::SequentialIds;
+    use crate::verification::VerificationRecord;
 
     fn cid() -> CorrelationId {
         CorrelationId::generate(&SequentialIds::new("corr"))
@@ -1515,9 +1429,9 @@ mod tests {
         assert!(objective.tasks().iter().all(|task| {
             task.status() == TaskState::Created
                 && task.assigned_agent_id().is_none()
-                && task.attempts().is_empty()
                 && task.objective_id() == objective.objective_id()
         }));
+        assert!(objective.executions().is_empty());
         assert_eq!(objective.tasks()[1].dependencies(), [a.task_id().clone()]);
         assert_eq!(objective.status(), ObjectiveStatus::Running);
         assert_eq!(
@@ -1537,22 +1451,34 @@ mod tests {
         let task = objective.tasks_mut().first_mut().unwrap();
         task.move_to(TaskState::Ready, None, now).unwrap();
         task.move_to(TaskState::Running, None, now).unwrap();
-        task.push_attempt(
-            AttemptStart {
-                execution_id: ExecutionId::from_string("exec-1"),
-                agent_id: AgentId::from_string("agent-1"),
-                runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
-                session_id: SessionId::from_string("session-1"),
-                process_refs: vec![ProcessId::from_string("process-1")],
-                routing: Some(crate::routing::tests::sample_decision()),
-            },
-            now,
-        );
+        let a = task.task_id().clone();
+        objective
+            .start_execution(
+                &a,
+                AttemptStart {
+                    execution_id: ExecutionId::from_string("exec-1"),
+                    agent_id: AgentId::from_string("agent-1"),
+                    runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
+                    session_id: SessionId::from_string("session-1"),
+                    process_refs: vec![ProcessId::from_string("process-1")],
+                    routing: Some(crate::routing::tests::sample_decision()),
+                },
+                now,
+                &cid(),
+            )
+            .unwrap();
 
         let json = serde_json::to_value(&objective).unwrap();
         assert_eq!(json["tasks"][0]["status"], "RUNNING");
         assert_eq!(json["tasks"][0]["type"], "implementation");
-        assert_eq!(json["tasks"][0]["attempts"][0]["execution_id"], "exec-1");
+        assert_eq!(json["tasks"][0]["started_at"], 2_000);
+        assert!(
+            json["tasks"][0].get("attempts").is_none(),
+            "a Task keeps no copy of its Executions"
+        );
+        assert_eq!(json["executions"][0]["execution_id"], "exec-1");
+        assert_eq!(json["executions"][0]["task_id"], a.as_str());
+        assert_eq!(json["executions"][0]["state"], "RUNNING");
         assert_eq!(json["tasks"][0]["retry_policy"]["max_retries"], 1);
         assert_eq!(
             serde_json::from_value::<Objective>(json).unwrap(),
@@ -1768,7 +1694,7 @@ mod tests {
     #[test]
     fn a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed() {
         let mut objective = plan(vec![task_draft("a", &[])]).unwrap();
-        let task = objective.tasks_mut().first_mut().unwrap();
+        let a = objective.tasks()[0].task_id().clone();
         let now = Timestamp::from_unix_millis(2_000);
         for (n, outcome) in [
             AttemptOutcome::Cancelled,
@@ -1779,36 +1705,124 @@ mod tests {
         .enumerate()
         {
             let execution_id = ExecutionId::from_string(format!("exec-{n}"));
-            task.push_attempt(
-                AttemptStart {
-                    execution_id: execution_id.clone(),
-                    agent_id: AgentId::from_string("agent-1"),
-                    runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
-                    session_id: SessionId::from_string("session-1"),
-                    process_refs: Vec::new(),
-                    routing: None,
-                },
-                now,
-            );
-            task.running_attempt_mut(&execution_id).unwrap().finish(
-                &AttemptEnd {
-                    outcome,
-                    cause: None,
-                    failure_class: None,
-                    result: None,
-                },
-                now,
-            );
+            objective
+                .start_execution(&a, attempt_start(execution_id.as_str()), now, &cid())
+                .unwrap();
+            objective
+                .running_execution_mut(&execution_id)
+                .unwrap()
+                .finish(
+                    &AttemptEnd {
+                        outcome,
+                        cause: None,
+                        failure_class: None,
+                        result: None,
+                    },
+                    now,
+                )
+                .unwrap();
         }
-        assert_eq!(task.failures(), 2);
+        assert_eq!(objective.failures(&a), 2);
         assert_eq!(
-            task.attempts()
+            objective
+                .executions_of(&a)
                 .iter()
-                .map(Attempt::attempt_number)
+                .map(|execution| execution.attempt_number())
                 .collect::<Vec<_>>(),
             [1, 2, 3]
         );
-        assert!(task.running_attempt().is_none());
+        assert!(objective.running_execution(&a).is_none());
+    }
+
+    #[test]
+    fn each_attempt_is_a_new_execution_after_the_last_and_only_one_runs() {
+        let mut objective = plan(vec![task_draft("a", &[]), task_draft("b", &[])]).unwrap();
+        let a = objective.tasks()[0].task_id().clone();
+        let b = objective.tasks()[1].task_id().clone();
+        let now = Timestamp::from_unix_millis(2_000);
+        let finish = |objective: &mut Objective, execution: &str| {
+            objective
+                .running_execution_mut(&ExecutionId::from_string(execution))
+                .unwrap()
+                .finish(
+                    &AttemptEnd {
+                        outcome: AttemptOutcome::Crashed,
+                        cause: None,
+                        failure_class: Some(FailureClass::Retryable),
+                        result: None,
+                    },
+                    now,
+                )
+                .unwrap();
+        };
+        objective
+            .start_execution(&a, attempt_start("exec-1"), now, &cid())
+            .unwrap();
+
+        let second = objective
+            .start_execution(&a, attempt_start("exec-2"), now, &cid())
+            .unwrap_err();
+        assert_eq!(second.code(), "execution.already_running");
+        objective
+            .start_execution(&b, attempt_start("exec-b"), now, &cid())
+            .unwrap();
+        finish(&mut objective, "exec-1");
+        let reused = objective
+            .start_execution(&a, attempt_start("exec-1"), now, &cid())
+            .unwrap_err();
+        assert_eq!(reused.code(), "execution.duplicate_id");
+        objective
+            .start_execution(&a, attempt_start("exec-2"), now, &cid())
+            .unwrap();
+        finish(&mut objective, "exec-2");
+        objective
+            .start_execution(&a, attempt_start("exec-3"), now, &cid())
+            .unwrap();
+
+        let chain: Vec<(u32, Option<&str>)> = objective
+            .executions_of(&a)
+            .iter()
+            .map(|execution| {
+                (
+                    execution.attempt_number(),
+                    execution.parent_execution_id().map(ExecutionId::as_str),
+                )
+            })
+            .collect();
+        assert_eq!(chain, [(1, None), (2, Some("exec-1")), (3, Some("exec-2"))]);
+        assert_eq!(
+            objective
+                .running_execution(&a)
+                .unwrap()
+                .execution_id()
+                .as_str(),
+            "exec-3"
+        );
+        assert_eq!(
+            objective
+                .last_execution(&a)
+                .unwrap()
+                .execution_id()
+                .as_str(),
+            "exec-3"
+        );
+        assert_eq!(objective.executions_of(&b).len(), 1, "b has its own");
+        assert_eq!(objective.executions().len(), 4);
+        assert!(
+            objective
+                .executions()
+                .iter()
+                .all(|execution| execution.objective_id() == objective.objective_id())
+        );
+        let missing = objective
+            .start_execution(
+                &TaskId::from_string("nope"),
+                attempt_start("x"),
+                now,
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(missing.code(), "task.not_found");
     }
 
     fn attempt_start(execution: &str) -> AttemptStart {
@@ -1882,10 +1896,11 @@ mod tests {
         let mut objective = plan(vec![task_draft("a", &[])]).unwrap();
         let a = objective.tasks()[0].task_id().clone();
         let now = Timestamp::from_unix_millis(2_000);
-        let task = objective.task_mut(&a).unwrap();
-        task.push_attempt(attempt_start("exec-1"), now);
-        let attempt = task
-            .running_attempt_mut(&ExecutionId::from_string("exec-1"))
+        objective
+            .start_execution(&a, attempt_start("exec-1"), now, &cid())
+            .unwrap();
+        let attempt = objective
+            .running_execution_mut(&ExecutionId::from_string("exec-1"))
             .unwrap();
         let mut record = VerificationRecord::pending(
             snapshot(),
@@ -1906,16 +1921,18 @@ AssertionError: 'x' == 'y'
             truncated: true,
             total_bytes: 9_000,
         });
-        attempt.set_verification(record);
-        attempt.finish(
-            &AttemptEnd {
-                outcome: AttemptOutcome::Failed,
-                cause: Some(Cause::new("verification.failed", "npm test exited with 1")),
-                failure_class: Some(FailureClass::Retryable),
-                result: None,
-            },
-            now,
-        );
+        assert!(attempt.set_verification(record));
+        attempt
+            .finish(
+                &AttemptEnd {
+                    outcome: AttemptOutcome::Failed,
+                    cause: Some(Cause::new("verification.failed", "npm test exited with 1")),
+                    failure_class: Some(FailureClass::Retryable),
+                    result: None,
+                },
+                now,
+            )
+            .unwrap();
 
         let text = objective.instruction_for(&a).unwrap();
 

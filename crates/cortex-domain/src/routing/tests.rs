@@ -5,8 +5,8 @@ use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
 use crate::orchestrator::Orchestrator;
 use crate::ports::IdPort;
 use crate::task::{
-    AttemptEnd, AttemptStart, Cause, FailureClass, ObjectiveDraft, RetryPolicy, TaskDraft,
-    TaskPriority,
+    AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
+    RetryPolicy, TaskDraft, TaskPriority,
 };
 use crate::testing::{FakeClock, InMemoryObjectiveRepository, RecordingEventBus, SequentialIds};
 
@@ -38,6 +38,7 @@ pub(crate) fn sample_decision() -> RoutingDecision {
     let candidates = [candidate("a1", "claude-code"), candidate("a2", "codex")];
     let route = decide(&RouteRequest {
         task: &task,
+        executions: &[],
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &HashSet::new(),
@@ -99,8 +100,9 @@ impl Tasks {
         objective.tasks()[0].clone()
     }
 
-    /// `task` after one attempt on `agent` (`runtime_id`) that failed.
-    fn failed_on(&self, task: &Task, agent: &str, runtime_id: &str) -> Task {
+    /// The Objective of `task` after one attempt on `agent` (`runtime_id`)
+    /// that failed.
+    fn failed_on(&self, task: &Task, agent: &str, runtime_id: &str) -> Objective {
         let execution_id = ExecutionId::from_string(self.executions.new_id());
         self.orchestrator
             .start_attempt(
@@ -117,8 +119,7 @@ impl Tasks {
             )
             .unwrap()
             .expect("the task is due");
-        let objective = self
-            .orchestrator
+        self.orchestrator
             .finish_attempt(
                 &execution_id,
                 AttemptEnd {
@@ -130,14 +131,27 @@ impl Tasks {
                 &cid(),
             )
             .unwrap()
-            .unwrap();
-        objective.task(task.task_id()).unwrap().clone()
+            .unwrap()
     }
 }
 
+/// The route of a Task that never ran.
 fn route(task: &Task, candidates: &[Candidate], policy: &RoutingPolicy) -> Route {
     decide(&RouteRequest {
         task,
+        executions: &[],
+        candidates,
+        policy,
+        taken: &HashSet::new(),
+    })
+}
+
+/// The route of the first Task of `objective`, after its Executions.
+fn route_after(objective: &Objective, candidates: &[Candidate], policy: &RoutingPolicy) -> Route {
+    let task = &objective.tasks()[0];
+    decide(&RouteRequest {
+        task,
+        executions: &objective.executions_of(task.task_id()),
         candidates,
         policy,
         taken: &HashSet::new(),
@@ -482,6 +496,7 @@ fn an_agent_another_task_took_in_the_round_is_excluded() {
 
     let route = decide(&RouteRequest {
         task: &task,
+        executions: &[],
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &taken,
@@ -563,7 +578,7 @@ fn after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first(
     );
 
     let failed = tasks.failed_on(&task, "a1", "claude-code");
-    let retry = route(&failed, &candidates, &policy);
+    let retry = route_after(&failed, &candidates, &policy);
     assert_eq!(
         selected(&retry),
         Some("a3"),
@@ -585,14 +600,14 @@ fn after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first(
     only_fallback_busy[2].state = AgentState::Busy;
     only_fallback_busy[2].idle = false;
     assert_eq!(
-        selected(&route(&failed, &only_fallback_busy, &policy)),
+        selected(&route_after(&failed, &only_fallback_busy, &policy)),
         Some("a2"),
         "the next eligible fallback when the first is not available"
     );
 
     let single = [candidate("a1", "claude-code")];
     assert_eq!(
-        selected(&route(&failed, &single, &policy)),
+        selected(&route_after(&failed, &single, &policy)),
         Some("a1"),
         "with no other agent the retry stays on the one that failed"
     );

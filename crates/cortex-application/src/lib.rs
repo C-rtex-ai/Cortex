@@ -68,6 +68,7 @@ pub use cortex_domain::behavior::{
 };
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
+pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
     AgentId, ExecutionId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
@@ -87,7 +88,7 @@ pub use cortex_domain::skill::{
     SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
 };
 pub use cortex_domain::task::{
-    Attempt, AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
+    AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
     ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
     TaskState, TaskType,
 };

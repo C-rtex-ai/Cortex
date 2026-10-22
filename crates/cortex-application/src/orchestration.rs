@@ -23,6 +23,7 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
+use cortex_domain::execution::Execution;
 use cortex_domain::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
 };
@@ -99,6 +100,8 @@ pub struct ObjectiveView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskView {
     pub task: Task,
+    /// Its Executions, in attempt order.
+    pub executions: Vec<Execution>,
     /// Why a `CREATED` or `READY` Task does not run; `None` otherwise, and
     /// for a `READY` Task about to be dispatched.
     pub waiting: Option<Waiting>,
@@ -632,6 +635,11 @@ impl DispatchFacts {
                         message: reason.message(),
                     }),
                     task: task.clone(),
+                    executions: objective
+                        .executions_of(task.task_id())
+                        .into_iter()
+                        .cloned()
+                        .collect(),
                 })
                 .collect(),
             objective: objective.clone(),
@@ -952,8 +960,8 @@ impl Orchestration {
         candidate: ResultText,
     ) -> Option<Result<(), CortexError>> {
         let correlation_id = &event.correlation_id;
-        let task = match self.running_task(execution_id, correlation_id) {
-            Ok(Some(task)) => task,
+        let (task, attempt) = match self.running_task(execution_id, correlation_id) {
+            Ok(Some(running)) => running,
             Ok(None) => return Some(Ok(())),
             Err(error) => return Some(Err(error)),
         };
@@ -963,10 +971,6 @@ impl Orchestration {
                     .complete_without_verification(execution_id, candidate, correlation_id)
                     .map(drop),
             );
-        };
-        // Not `?`: `None` would mean the Verifier holds the Agent.
-        let Some(attempt) = task.running_attempt() else {
-            return Some(Ok(()));
         };
         match self.orchestrator.begin_verification(
             execution_id,
@@ -992,22 +996,23 @@ impl Orchestration {
         }
     }
 
-    /// The Task whose running attempt is `execution_id`.
+    /// The running Execution `execution_id` and its Task.
     fn running_task(
         &self,
         execution_id: &ExecutionId,
         correlation_id: &CorrelationId,
-    ) -> Result<Option<Task>, CortexError> {
+    ) -> Result<Option<(Task, Execution)>, CortexError> {
         Ok(self
             .orchestrator
             .list(correlation_id)?
             .iter()
-            .flat_map(Objective::tasks)
-            .find(|task| {
-                task.running_attempt()
-                    .is_some_and(|attempt| attempt.execution_id() == execution_id)
-            })
-            .cloned())
+            .find_map(|objective| {
+                let execution = objective
+                    .execution(execution_id)
+                    .filter(|execution| execution.is_running())?;
+                let task = objective.task(execution.task_id())?;
+                Some((task.clone(), execution.clone()))
+            }))
     }
 
     /// The Agent left `BUSY` without the turn's end: stopped (the attempt is
@@ -1119,8 +1124,8 @@ impl Orchestration {
         let mut recorded = true;
         for attempt in objectives
             .iter()
-            .flat_map(|objective| objective.tasks())
-            .filter_map(Task::running_attempt)
+            .flat_map(Objective::executions)
+            .filter(|execution| execution.is_running())
         {
             let agent = agents
                 .iter()
@@ -1428,9 +1433,8 @@ impl Orchestration {
             .ok()
             .and_then(|objective| {
                 objective
-                    .task(task_id)
-                    .and_then(Task::running_attempt)
-                    .map(|attempt| attempt.execution_id() == execution_id)
+                    .running_execution(task_id)
+                    .map(|execution| execution.execution_id() == execution_id)
             })
             .unwrap_or(false)
     }

@@ -129,8 +129,7 @@ fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -
 }
 
 fn verification_of(view: &TaskView) -> Option<cortex_application::VerificationRecord> {
-    view.task
-        .attempts()
+    view.executions
         .last()
         .and_then(|attempt| attempt.verification())
         .cloned()
@@ -382,6 +381,8 @@ fn a_shutdown_during_the_verification_cancels_it_and_leaves_no_process() {
     let task = &stored["objectives"][0]["tasks"][0];
     assert_eq!(task["task_id"], id.as_str());
     assert_eq!(task["status"], "READY", "the next run takes it again");
-    assert_eq!(task["attempts"][0]["outcome"], "CANCELLED");
-    assert_eq!(task["attempts"][0]["verification"]["status"], "CANCELLED");
+    let execution = &stored["objectives"][0]["executions"][0];
+    assert_eq!(execution["task_id"], id.as_str());
+    assert_eq!(execution["state"], "CANCELLED");
+    assert_eq!(execution["verification"]["status"], "CANCELLED");
 }

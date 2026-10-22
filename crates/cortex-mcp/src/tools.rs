@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
-    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, Attempt, CallContext,
-    CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
+    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
+    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, Execution,
     ExecutionId, FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE,
     ObjectiveDraft, ObjectiveView, Project, ProjectId, RuntimeView, SkillId, SkillScope,
     SkillSource, SkillState, SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView,
@@ -920,7 +920,7 @@ fn task(view: &TaskView) -> Value {
         "requirements": task.requirements(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
-        "attempts": task.attempts().iter().map(attempt).collect::<Vec<_>>(),
+        "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),
         "result": task.result().map(|result| json!({
             "execution_id": result.execution_id.as_str(),
             "text": result.text,
@@ -942,7 +942,7 @@ fn task(view: &TaskView) -> Value {
     })
 }
 
-fn attempt(attempt: &Attempt) -> Value {
+fn attempt(attempt: &Execution) -> Value {
     json!({
         "execution_id": attempt.execution_id().as_str(),
         "attempt_number": attempt.attempt_number(),
