@@ -1283,26 +1283,35 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// The Core's rule, not the host's: Codex declares no terminal.
+    /// Every runtime Cortex ships declares the interactive terminal (ADR 0006),
+    /// so the host offers the mode for each, at creation and on update. The
+    /// Core's refusal on a runtime without one is tested in the application
+    /// crate, where a runtime without the capability can be registered.
     #[test]
-    fn update_agent_config_refuses_terminal_on_a_runtime_without_one() {
-        let harness = Harness::start();
-        let project = new_project(&harness);
-        let agent = new_agent(&harness, &project, "codex", &[]).unwrap();
+    fn every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update() {
+        for runtime in ["claude-code", "codex", "opencode"] {
+            let harness = Harness::start();
+            let project = new_project(&harness);
 
-        let error = block_on(update_agent_config(
-            harness.state(),
-            agent.agent_id.clone(),
-            AgentUpdate {
-                interaction: InteractionMode::Terminal,
-            },
-        ))
-        .unwrap_err();
+            let created =
+                new_agent_in(&harness, &project, runtime, &[], InteractionMode::Terminal).unwrap();
+            assert_eq!(created.interaction, "terminal", "{runtime}");
 
-        assert_eq!(error.code, "runtime.capability_missing");
-        assert_eq!(error.category, ErrorCategoryDto::User);
-        let fetched = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
-        assert_eq!(fetched.interaction, "structured");
+            let other = Harness::start();
+            let other_project = new_project(&other);
+            let structured = new_agent(&other, &other_project, runtime, &[]).unwrap();
+            let switched = block_on(update_agent_config(
+                other.state(),
+                structured.agent_id.clone(),
+                AgentUpdate {
+                    interaction: InteractionMode::Terminal,
+                },
+            ))
+            .unwrap();
+            assert_eq!(switched.interaction, "terminal", "{runtime}");
+            let fetched = block_on(get_agent(other.state(), structured.agent_id)).unwrap();
+            assert_eq!(fetched.interaction, "terminal", "{runtime}");
+        }
     }
 
     /// Without a live terminal session there is nothing to attach to, and every

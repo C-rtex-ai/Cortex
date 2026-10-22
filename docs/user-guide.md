@@ -79,13 +79,13 @@ After a Cortex restart, agent definitions and projects are kept. A normal close 
 ### 4.3 Interaction modes
 
 - Structured: Cortex runs `claude -p` with stream-json over pipes. You read the output in the Console tab and the card's mini terminal, and send instructions from the Console. Anything the CLI would ask approval for is denied (`--permission-prompts none`); there is no permission system yet.
-- Terminal: Cortex starts the real `claude` interface in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts and the workspace-trust dialog are the CLI's own and you answer them there. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
+- Terminal: Cortex starts the real interface of the CLI (`claude`, `codex` or `opencode`) in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts, sign-in and trust dialogs are the CLI's own and you answer them there; for OpenCode, Cortex makes edits, commands and web fetches ask you, which its own default would not. Codex and OpenCode 2 run with their own server inside the agent's process (`--no-daemon`, `--standalone`), so stopping the agent ends everything it started and it does not share a background server with your other windows. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
 
 The terminal attaches while the agent is READY. When the session ends the last screen stays with a dim "Session ended." note; the next start resets it. The card shows "Starting…", "Opening the terminal…", "No terminal session." or "Start the agent to open its terminal." as appropriate.
 
 ### 4.4 Edit agent
 
-Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for runtimes without an interactive terminal (Codex and OpenCode). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
+Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for a runtime without an interactive terminal (all three shipped runtimes have one). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
 
 ### 4.5 Agent cards
 
