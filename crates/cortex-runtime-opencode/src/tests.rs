@@ -6,7 +6,7 @@ use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
-use cortex_domain::testing::{FixedLocator, SequentialIds};
+use cortex_domain::testing::{FakeExit, FakeProcessPort, FixedLocator, SequentialIds};
 
 use super::*;
 
@@ -20,6 +20,9 @@ struct FakeProcesses {
     launched: Mutex<Vec<Launched>>,
     /// The stderr line of a process that ends as soon as it is launched.
     dies_at_launch: Mutex<Option<&'static str>>,
+    /// Where a process launched in a pseudoconsole goes: one that draws, takes
+    /// input, resizes and ends like a CLI in a console.
+    console: FakeProcessPort,
 }
 
 struct Launched {
@@ -53,8 +56,11 @@ impl ProcessPort for FakeProcesses {
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
-        _correlation_id: &CorrelationId,
+        correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
+        }
         let process = Arc::new(FakeProcess::default());
         if let Some(stderr) = *lock(&self.dies_at_launch) {
             let exit = ProcessExit {
@@ -199,6 +205,7 @@ impl Fixture {
         let executable = dir.path().join(EXECUTABLE);
         fs::write(&executable, b"").unwrap();
         let processes = Arc::new(FakeProcesses::default());
+        processes.console.set_exit(FakeExit::Hang);
         Self {
             runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
             processes,
@@ -558,11 +565,161 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching() 
     assert!(fixture.processes.launched().is_empty());
 }
 
+impl Fixture {
+    fn request_in(
+        &self,
+        config: &[(&str, &str)],
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            interaction,
+            ..self.request(config)
+        }
+    }
+
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime.start(
+            self.request_in(config, InteractionMode::Terminal),
+            self.sink.clone(),
+            &cid(),
+        )
+    }
+
+    /// The only process launched in a console.
+    fn console_launch(&self) -> ProcessSpec {
+        let mut launches = self.processes.console.launches();
+        assert_eq!(launches.len(), 1, "one process for the whole session");
+        launches.remove(0)
+    }
+}
+
+fn permission_rules() -> Value {
+    json!({"edit": "ask", "bash": "ask", "webfetch": "ask"})
+}
+
 #[test]
-fn a_terminal_session_is_refused_before_launching() {
+fn opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag() {
     let fixture = Fixture::new();
-    let mut request = fixture.request(&[]);
-    request.interaction = InteractionMode::Terminal;
+
+    let session = fixture
+        .start_terminal(&[("model", "opencode/big-pickle")])
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(spec.executable, fixture.dir.path().join("opencode.exe"));
+    assert_eq!(
+        spec.args,
+        ["--model", "opencode/big-pickle"],
+        "the interactive CLI: no `acp`, no --cwd"
+    );
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert!(
+        fixture.processes.launched().is_empty(),
+        "no ACP process and no handshake"
+    );
+    assert!(session.terminal().is_some());
+}
+
+#[test]
+fn opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running() {
+    let fixture = Fixture::new();
+
+    let _session = fixture.start_terminal(&[]).unwrap();
+
+    let spec = fixture.console_launch();
+    assert!(spec.args.is_empty());
+    let rules: Vec<_> = spec
+        .environment
+        .iter()
+        .filter(|var| var.name == "OPENCODE_PERMISSION")
+        .collect();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(rules[0].value.expose()).unwrap(),
+        permission_rules(),
+        "OpenCode's own default would edit without asking"
+    );
+}
+
+#[test]
+fn opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills() {
+    let fixture = v2_fixture();
+    fixture.processes.console.set_exit(FakeExit::Hang);
+    let skill = fixture.dir.path().join("review").join("SKILL.md");
+    let mut request = fixture.request_in(
+        &[("model", "opencode/big-pickle")],
+        InteractionMode::Terminal,
+    );
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: skill.clone(),
+    }];
+    request.environment = vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new("probe=1"),
+    }];
+
+    let _session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(
+        spec.args,
+        ["--standalone"],
+        "a server of its own, inside the tree Cortex owns; it has no --model"
+    );
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    let names: Vec<_> = spec
+        .environment
+        .iter()
+        .map(|var| var.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["CORTEX_PROBE", "OPENCODE_CONFIG_CONTENT"],
+        "OpenCode 2 reads no OPENCODE_PERMISSION"
+    );
+    let config: Value = serde_json::from_str(spec.environment[1].value.expose()).unwrap();
+    assert_eq!(
+        config,
+        json!({
+            "instructions": [skill.display().to_string()],
+            "permission": permission_rules(),
+            "model": "opencode/big-pickle",
+        })
+    );
+}
+
+#[test]
+fn opencode_2_terminal_without_a_model_leaves_the_users_own_choice() {
+    let fixture = v2_fixture();
+    fixture.processes.console.set_exit(FakeExit::Hang);
+
+    let _session = fixture.start_terminal(&[]).unwrap();
+
+    let spec = fixture.console_launch();
+    let config: Value = serde_json::from_str(spec.environment[0].value.expose()).unwrap();
+    assert_eq!(config, json!({"permission": permission_rules()}));
+}
+
+#[test]
+fn opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched() {
+    let fixture = v2_fixture();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.environment = vec![EnvVar {
+        name: "OPENCODE_CONFIG_CONTENT".to_owned(),
+        value: Secret::new("[1]"),
+    }];
 
     let error = fixture
         .runtime
@@ -570,7 +727,114 @@ fn a_terminal_session_is_refused_before_launching() {
         .err()
         .unwrap();
 
-    assert_eq!(error.code(), "runtime.capability_missing");
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
+}
+
+#[test]
+fn the_size_of_the_console_is_the_one_the_core_asked_for() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+
+    let _session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    assert_eq!(
+        fixture.processes.console.console_size(),
+        Some(TerminalSize::parse(132, 43, &cid()).unwrap())
+    );
+}
+
+#[test]
+fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Terminal(b"\x1b[2J> ".to_vec())],
+        "raw bytes, and no lines"
+    );
+}
+
+#[test]
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
+    let fixture = Fixture::new();
+    fixture.processes.console.set_exit(FakeExit::Code(2));
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(
+        error.message(),
+        "OpenCode exited during startup (exit code 2)"
+    );
+    assert!(error.remediation().unwrap().contains("`opencode`"));
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Exited(Some(ProcessExit {
+            state: ProcessState::Crashed,
+            exit_code: Some(2),
+        }))]
+    );
+}
+
+#[test]
+fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+{
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let terminal = session.terminal().unwrap();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    terminal.write(b"/models\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let sent = session.send("hello", &cid()).unwrap_err();
+    let interrupted = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(fixture.processes.console.console_size(), Some(resized));
+    assert_eq!(sent.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(interrupted.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(
+        fixture.sink.events().last(),
+        Some(&RuntimeEvent::Terminal(b"/models\r".to_vec())),
+        "what was typed reached the console and nothing else did"
+    );
+    let exit = session.stop(&cid()).unwrap().unwrap();
+    assert_eq!(exit.state, ProcessState::Killed);
+    assert_eq!(fixture.processes.console.alive(), 0);
+}
+
+#[test]
+fn a_structured_session_has_no_terminal() {
+    let fixture = Fixture::new();
+
+    let live = fixture.ready(&[]);
+
+    assert!(live.session.terminal().is_none());
+    assert!(fixture.processes.console.launches().is_empty());
+}
+
+#[test]
+fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too() {
+    let fixture = Fixture::new();
+
+    let error = fixture
+        .start_terminal(&[("permission_mode", "bypass")])
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
     assert!(fixture.processes.launched().is_empty());
 }
 
@@ -2185,6 +2449,8 @@ struct ScriptedProcesses {
     script: Arc<Mutex<Option<TurnScript>>>,
     /// Processes launched from now on end at once, like a bad flag.
     dies_at_launch: AtomicBool,
+    /// Where a process launched in a pseudoconsole goes (see `FakeProcesses`).
+    console: FakeProcessPort,
 }
 
 struct ScriptedProcess {
@@ -2231,8 +2497,11 @@ impl ProcessPort for ScriptedProcesses {
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
-        _correlation_id: &CorrelationId,
+        correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
+        }
         let environment = spec
             .environment
             .iter()
@@ -2366,6 +2635,7 @@ impl OpenCodeHarness {
         let executable = dir.path().join(EXECUTABLE);
         fs::write(&executable, b"").unwrap();
         let processes = Arc::new(ScriptedProcesses::default());
+        processes.console.set_exit(FakeExit::Hang);
         Self {
             runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
             processes,
@@ -2410,6 +2680,14 @@ impl RuntimeContractHarness for OpenCodeHarness {
             .iter()
             .filter(|process| process.is_alive())
             .count()
+            + self.processes.console.alive()
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        self.processes
+            .console
+            .console_size()
+            .expect("a terminal session was started")
     }
 
     fn fail_next_start(&self) {
@@ -2417,6 +2695,10 @@ impl RuntimeContractHarness for OpenCodeHarness {
     }
 
     fn crash_latest_session(&self) {
+        if self.processes.console.alive() > 0 {
+            self.processes.console.crash_latest(1);
+            return;
+        }
         let launched = lock(&self.processes.launched);
         launched
             .last()
@@ -2449,7 +2731,13 @@ fn the_adapter_declares_only_what_the_integration_provides() {
 
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion", "skills"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "skills"
+        ]
     );
     assert_eq!(
         capabilities.process_strategy,
