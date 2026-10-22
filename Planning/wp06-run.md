@@ -139,4 +139,30 @@ O mesmo comando (`CloseMainWindow` num processo com `Get-Process` novo, 25 s de 
 
 - Nos casos presos não há `core.draining` (nas instâncias vazias o log termina em `mcp.started`). Só na execução real foi tirada a pilha: thread principal ociosa em `GetMessageW` no laço do tao e nenhuma janela de topo, o estado do F-02 / WP-02. Quando fecha, `core.draining` e `core.stopped` saem em dezenas de milissegundos.
 - A alternância no mesmo período não mostra diferença entre as duas árvores, e as alterações da sessão não tocam janela, `main.rs` nem o ciclo de vida. Mas os 5 casos presos aconteceram **antes** do baseline ser testado; não foi possível provar que o HEAD também prenderia naquele intervalo. A causa do intervalo ruim não foi achada (não repetiu depois de 12 fechamentos seguidos). Hipóteses não testadas: um WebView2 ou perfil ainda ocupado por instâncias que eu encerrava com `Stop-Process` na mesma hora, ou a carga da máquina.
-- **Pendente (fora do escopo da sessão 05):** repetir o harness do WP-02 (10 fechamentos) com o app real para ver se o F-02 voltou em algum cenário; o ADR 0001 e o `guard_window_opening` cobrem só a janela que nunca abre.
+- A investigação pedida depois (seção seguinte) não reproduziu o travamento.
+
+## Investigação do fechamento (2026-10-22, a pedido, harness do WP-02)
+
+Harness: `target/tmp/wp02-close-trials/trials.ps1` (WP-02, não versionado), estendido com `-DefaultProfile` (o perfil WebView2 padrão do app, `dev.cortex.desktop`) e `-FreshProfile` (um perfil novo por teste), mais `under-load.ps1` (um laço ocupado por núcleo, 8), `kill-then-close.ps1` (uma instância morta com `Stop-Process` e outra logo depois, mesma porta CDP e mesmo perfil), `close-by-button.ps1` e `cdp-close.mjs` (clica no botão Close da janela sem moldura por CDP, o caminho de quem usa o app: JS, IPC, `window.close()`). Binário: `target/e2e/debug`, esta árvore.
+
+| Condição | Fechamentos | Resultado |
+| --- | --- | --- |
+| `WM_CLOSE`, perfil isolado; sem CDP, com CDP e com agente `READY`; atraso de 0 a 5 s | 16 | 16 saíram (54 ms a 2 s), drain completo, zero órfãos |
+| o mesmo, perfil padrão | 16 | 16 |
+| instância A morta à força e B logo depois (mesmo perfil e porta CDP), `WM_CLOSE` em B | 6 | 6; o WebView2 não deixa nada vivo depois do kill |
+| botão Close da janela por CDP; atraso de 0 a 5 s | 12 | 12 saíram, todos com `core.draining` |
+| `WM_CLOSE`, 8 núcleos saturados (perfil padrão, e perfil novo por teste) | 16 | 16 saíram (84 ms a 788 ms) |
+| esta árvore e o HEAD alternados (sessão anterior) | 8 | 8 |
+
+**Não reproduzido.** 74 fechamentos sem um único app vivo sem janela, com e sem carga, com e sem agente, por `WM_CLOSE` e pelo botão. Os 5 casos presos da execução real ficam sem causa demonstrada.
+
+**O que a carga mostrou (outro sintoma, já tratado).**
+- Com a CPU saturada, de 1 a 4 processos do WebView2 da instância anterior ainda estavam vivos 500 ms depois de o app sair (o que o harness conta como órfão). Eles saem sozinhos; em carga normal são 0.
+- Uma instância iniciada nessa hora às vezes não consegue criar a janela: em 2 de 18 inícios sob carga (um deles com as mesmas configurações da anterior e sem argumentos) o app registrou `window.unavailable` ("the WebView2 runtime did not create it"), drenou o Core por inteiro (`core.draining`, `core.stopped`, `mcp.stopped`) e saiu. É o tratamento do WP-02 funcionando; o usuário vê o app fechar sozinho ao abrir de novo logo depois de fechar, em máquina carregada.
+
+**O que o código diz.** O app só sai quando o `tauri-runtime-wry` 2.11.4 recebe o evento `Destroyed` da última janela (`lib.rs:4310`): ele tira a janela do registro, emite `ExitRequested` e então `Exit`, que é onde o Core drena. Em `CloseRequested` o runtime só solta a sua referência à janela (`on_window_close`, `lib.rs:4469`); o `Destroyed` vem depois, pelo laço do tao. Se esse evento não chega, nada pede a saída, o laço fica ocioso em `GetMessageW`, não há janela e não há `core.draining`: exatamente o que foi visto na execução real. O que impediria o `Destroyed` nessas instâncias não foi achado.
+
+**Conclusão e opções (nenhuma implementada).**
+1. O defeito é intermitente e, depois de 74 tentativas, não se deixa reproduzir à vontade; as alterações da sessão 05 não têm relação (A/B e leitura do diff).
+2. Barato e útil para pegar a próxima ocorrência: registrar no log do Core `window.close_requested`, `window.destroyed` e `core.exit_requested` (eventos do `run_return`), para ver em que ponto a cadeia para.
+3. Contenção independente da causa, no molde de `guard_window_opening`: ao receber `CloseRequested` da janela principal, armar um prazo (por exemplo, 10 s); se o `Exit` não vier, registrar `window.close_stalled`, drenar o Core e sair. Transforma "vivo sem janela para sempre" em uma saída limitada. Sem repro, não dá para provar que ela cobre a causa; só o harness acima mostra que não atrapalha o fechamento normal.
