@@ -694,6 +694,26 @@ fn log_mcp_start_failed(
     log.log(record);
 }
 
+/// A step of the way out the host's runtime takes when its window is closed:
+/// the window was asked to close, it was destroyed, the runtime asked the app
+/// to exit. The app exits (and the Core drains) only when the last one comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStep {
+    CloseRequested,
+    Destroyed,
+    ExitRequested,
+}
+
+impl WindowStep {
+    fn event(self) -> &'static str {
+        match self {
+            Self::CloseRequested => "window.close_requested",
+            Self::Destroyed => "window.destroyed",
+            Self::ExitRequested => "window.exit_requested",
+        }
+    }
+}
+
 /// A Core that reached `READY`. It owns the data directory until
 /// [`RunningCore::shutdown`].
 pub struct RunningCore {
@@ -745,6 +765,35 @@ impl RunningCore {
                 "remediation",
                 "Check that the WebView2 Runtime is installed and not in use by an app with other WebView2 settings.",
             ),
+        );
+    }
+
+    /// One step of the window's way out (`window.close_requested`,
+    /// `window.destroyed`, `window.exit_requested`), with the window's label
+    /// when it has one. A Cortex whose window closed and that did not exit
+    /// (QA F-02) shows in this log the last step it took.
+    pub fn record_window_step(&self, step: WindowStep, window: Option<&str>) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let mut record = LogRecord::new(LogLevel::Info, MODULE, step.event(), &correlation_id);
+        if let Some(window) = window {
+            record = record.field("window", window);
+        }
+        self.log.log(record);
+    }
+
+    /// The window was asked to close and the app did not exit within
+    /// `waited_secs`: the host leaves through the shutdown instead of staying
+    /// alive with no window (`window.close_stalled`).
+    pub fn record_window_close_stalled(&self, waited_secs: u32) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "window.close_stalled",
+                &correlation_id,
+            )
+            .field("waited_secs", waited_secs),
         );
     }
 

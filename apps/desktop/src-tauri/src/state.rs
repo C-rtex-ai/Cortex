@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use cortex_application::{CortexApi, CortexError, Subscription};
-use cortex_bootstrap::{RunningCore, WorkspaceHistory, WorkspaceSwitch};
+use cortex_bootstrap::{RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch};
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
@@ -212,6 +212,21 @@ impl CoreState {
     pub fn window_unavailable(&self) {
         if let Ok(core) = self.current() {
             core.record_window_unavailable();
+        }
+    }
+
+    /// Records a step of the window's way out; does nothing without a Core.
+    pub fn window_step(&self, step: WindowStep, window: Option<&str>) {
+        if let Ok(core) = self.current() {
+            core.record_window_step(step, window);
+        }
+    }
+
+    /// Records that a closed window did not end the app in time; does nothing
+    /// without a Core.
+    pub fn window_close_stalled(&self, waited_secs: u32) {
+        if let Ok(core) = self.current() {
+            core.record_window_close_stalled(waited_secs);
         }
     }
 
