@@ -1,0 +1,22 @@
+# crates/cortex-infrastructure/src/locator.rs
+
+- SystemLocator · struct · L19-L19 — pub struct SystemLocator;
+- search_path · function · L22-L26 — fn search_path(&self) -> Vec<PathBuf>
+- known_folder · function · L28-L30 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>
+- dedupe · function · L35-L46 — fn dedupe(dirs: Vec<PathBuf>) -> Vec<PathBuf>
+- registry · module · L49-L190 — mod registry
+- MACHINE_ENVIRONMENT · constant · L66-L67 — const MACHINE_ENVIRONMENT: &str =
+- USER_ENVIRONMENT · constant · L68-L68 — const USER_ENVIRONMENT: &str = "Environment";
+- MAX_VALUE_BYTES · constant · L71-L71 — const MAX_VALUE_BYTES: u32 = 64 * 1024;
+- current_path · function · L73-L82 — pub(super) fn current_path() -> Vec<PathBuf>
+- wide · function · L84-L86 — fn wide(text: &str) -> Vec<u16>
+- read_path · function · L90-L132 — fn read_path(root: HKEY, key: &str) -> Option<Vec<u16>>
+- expand · function · L136-L155 — fn expand(value: &[u16]) -> OsString
+- tests · module · L158-L189 — mod tests
+- variables_are_expanded_and_unknown_ones_kept · function · L164-L175 — fn variables_are_expanded_and_unknown_ones_kept()
+- the_machine_path_is_read · function · L178-L188 — fn the_machine_path_is_read()
+- registry · module · L193-L201 — mod registry
+- current_path · function · L198-L200 — pub(super) fn current_path() -> Vec<PathBuf>
+- tests · module · L204-L228 — mod tests
+- repeats_are_dropped_ignoring_case_and_trailing_separators · function · L208-L219 — fn repeats_are_dropped_ignoring_case_and_trailing_separators()
+- the_process_path_comes_first · function · L222-L227 — fn the_process_path_comes_first()

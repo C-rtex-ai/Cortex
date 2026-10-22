@@ -1,0 +1,22 @@
+# crates/cortex-infrastructure/src/verification.rs
+
+- COPIED_VARIABLES · constant · L25-L43 — pub const COPIED_VARIABLES: [&str; 17] = [
+- TOOLCHAIN_VARIABLES · constant · L47-L48 — pub const TOOLCHAIN_VARIABLES: [&str; 5] =
+- FIXED_PATHEXT · constant · L51-L51 — const FIXED_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+- RUNNABLE_EXTENSIONS · constant · L53-L53 — const RUNNABLE_EXTENSIONS: [&str; 4] = ["com", "exe", "bat", "cmd"];
+- SystemVerificationCommands · struct · L57-L59 — pub struct SystemVerificationCommands
+- new · function · L62-L64 — pub fn new(locator: Arc<dyn ExecutableLocator>) -> Self
+- prepare · function · L68-L108 — fn prepare(
+- secret_values · function · L110-L117 — fn secret_values(&self) -> Vec<Secret>
+- resolve · function · L125-L172 — fn resolve(name: &str, working_dir: &Path, search: &[PathBuf]) -> Result<PathBuf, String>
+- environment · function · L178-L221 — fn environment(
+- not_run · function · L223-L233 — fn not_run(reason: String, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L236-L383 — mod tests
+- cid · function · L243-L245 — fn cid() -> CorrelationId
+- spec · function · L247-L254 — fn spec(command: &[&str]) -> VerificationSpec
+- a_bare_name_is_found_in_path_preferring_an_exe_and_ignoring_extensionless_scripts · function · L257-L294 — fn a_bare_name_is_found_in_path_preferring_an_exe_and_ignoring_extensionless_scripts()
+- the_environment_is_the_allow_list_only · function · L297-L339 — fn the_environment_is_the_allow_list_only()
+- a_batch_file_is_prepared_through_the_system_cmd_with_a_raw_line · function · L343-L370 — fn a_batch_file_is_prepared_through_the_system_cmd_with_a_raw_line()
+- Fixed · struct · L372-L372 — struct Fixed(Vec<PathBuf>);
+- search_path · function · L375-L377 — fn search_path(&self) -> Vec<PathBuf>
+- known_folder · function · L379-L381 — fn known_folder(&self, _folder: cortex_domain::setup::KnownFolder) -> Option<PathBuf>

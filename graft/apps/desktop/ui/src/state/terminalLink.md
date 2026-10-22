@@ -1,0 +1,24 @@
+# apps/desktop/ui/src/state/terminalLink.ts
+
+- TerminalSize · interface · L20-L23 — interface TerminalSize
+- TerminalScreen · interface · L26-L33 — interface TerminalScreen
+- TerminalLinkEvents · interface · L35-L40 — interface TerminalLinkEvents
+- droppedNote · function · L43-L45 — function droppedNote(bytes: number): string
+- clamp · function · L53-L55 — function clamp(value: number, min: number, max: number): number
+- decode · function · L57-L62 — function decode(data: string): Uint8Array
+- utf8Size · function · L64-L66 — function utf8Size(codePoint: number): number
+- takeChunk · function · L69-L81 — function takeChunk(text: string, maxBytes: number): string
+- TerminalLink · class · L91-L271 — class TerminalLink
+- constructor · method · L110-L121 — constructor( private readonly api: TerminalClient, private readonly agentId: string, private readonly sessionId: string, /** The size the Core's console has now; the emulator must already have it. */ initial: TerminalSize, private readonly screen: TerminalScreen, private readonly events: TerminalLinkEvents, )
+- read · method · L124-L154 — async read(): Promise<void>
+- send · method · L157-L164 — send(data: string): void
+- fit · method · L171-L190 — fit(immediately = false): void
+- settle · function · L184-L187 — settle = ()
+- finish · method · L197-L203 — finish(): void
+- close · method · L206-L214 — close(): void
+- untilVisible · method · L217-L231 — private untilVisible(): Promise<void>
+- resume · function · L220-L224 — resume = ()
+- onChange · function · L225-L227 — onChange = ()
+- flush · method · L233-L248 — private async flush(): Promise<void>
+- pushResize · method · L251-L266 — private async pushResize(): Promise<void>
+- report · method · L268-L270 — private report(reason: unknown): void

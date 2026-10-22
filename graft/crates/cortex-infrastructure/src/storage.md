@@ -1,0 +1,31 @@
+# crates/cortex-infrastructure/src/storage.rs
+
+- CORRUPT_RECORD · constant · L9-L9 — pub const CORRUPT_RECORD: &str = "storage.corrupt_record";
+- UNSUPPORTED_SCHEMA_VERSION · constant · L10-L10 — pub const UNSUPPORTED_SCHEMA_VERSION: &str = "storage.unsupported_schema_version";
+- SCHEMA_VERSION_FIELD · constant · L12-L12 — const SCHEMA_VERSION_FIELD: &str = "schema_version";
+- UTF8_BOM · constant · L13-L13 — const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+- FileStorage · struct · L17-L20 — pub struct FileStorage
+- new · function · L23-L25 — pub fn new(root: PathBuf, filesystem: Arc<dyn FilesystemPort>) -> Self
+- record_path · function · L28-L30 — pub fn record_path(&self, key: &str) -> PathBuf
+- checked_record_path · function · L32-L51 — fn checked_record_path(
+- read_record · function · L55-L101 — fn read_record(
+- write_record · function · L103-L137 — fn write_record(
+- tests · module · L141-L364 — mod tests
+- FixedId · struct · L152-L152 — struct FixedId;
+- new_id · function · L155-L157 — fn new_id(&self) -> String
+- correlation_id · function · L160-L162 — fn correlation_id() -> CorrelationId
+- storage · function · L164-L166 — fn storage(root: &std::path::Path) -> FileStorage
+- persists_every_record_with_its_schema_version · function · L169-L184 — fn persists_every_record_with_its_schema_version()
+- missing_record_reads_as_none · function · L187-L195 — fn missing_record_reads_as_none()
+- unknown_schema_version_is_a_structured_error · function · L198-L215 — fn unknown_schema_version_is_a_structured_error()
+- record_without_schema_version_is_rejected · function · L218-L228 — fn record_without_schema_version_is_rejected()
+- truncated_record_is_reported_as_corrupt_with_its_cause · function · L231-L245 — fn truncated_record_is_reported_as_corrupt_with_its_cause()
+- InterruptedWrites · struct · L250-L250 — struct InterruptedWrites;
+- create_dir_all · function · L253-L259 — fn create_dir_all(
+- is_directory · function · L261-L267 — fn is_directory(
+- read_file · function · L269-L275 — fn read_file(
+- write_file_atomic · function · L277-L294 — fn write_file_atomic(
+- interrupted_write_leaves_the_previous_record_intact_and_readable · function · L298-L322 — fn interrupted_write_leaves_the_previous_record_intact_and_readable()
+- accepts_records_saved_as_utf8_with_bom · function · L325-L336 — fn accepts_records_saved_as_utf8_with_bom()
+- rejects_keys_that_could_escape_the_storage_root · function · L339-L347 — fn rejects_keys_that_could_escape_the_storage_root()
+- schema_version_is_reserved_for_the_storage · function · L350-L363 — fn schema_version_is_reserved_for_the_storage()

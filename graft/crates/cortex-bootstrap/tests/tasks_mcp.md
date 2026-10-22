@@ -1,0 +1,32 @@
+# crates/cortex-bootstrap/tests/tasks_mcp.rs
+
+- common · module · L7-L7 — mod common;
+- RUNTIME · constant · L23-L23 — const RUNTIME: &str = "turn-runtime";
+- PLAN · constant · L25-L27 — const PLAN: &str = r#"{"title": "Login", "tasks": [
+- PATIENCE · constant · L28-L28 — const PATIENCE: Duration = Duration::from_secs(20);
+- Harness · struct · L31-L41 — struct Harness
+- start · function · L44-L46 — fn start() -> Self
+- start_with_verification · function · L49-L95 — fn start_with_verification(verification: Value) -> Self
+- project_id · function · L97-L99 — fn project_id(&self) -> &str
+- ready_agent · function · L103-L116 — fn ready_agent(&self, name: &str) -> Agent
+- rpc_as · function · L119-L139 — fn rpc_as(&self, token: &str, method: &str, params: Value) -> Value
+- call_as · function · L143-L154 — fn call_as(&self, token: &str, tool: &str, arguments: Value) -> (bool, Value)
+- ok · function · L157-L161 — fn ok(&self, tool: &str, arguments: Value) -> Value
+- fails · function · L164-L168 — fn fails(&self, tool: &str, arguments: Value) -> Value
+- task · function · L170-L172 — fn task(&self, task_id: &str) -> Value
+- agent_state · function · L174-L179 — fn agent_state(&self, agent_id: &str) -> String
+- wait_task · function · L182-L184 — fn wait_task(&self, task_id: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value
+- wait_status · function · L186-L188 — fn wait_status(&self, task_id: &str, status: &str) -> Value
+- wait_agent · function · L190-L194 — fn wait_agent(&self, agent_id: &str, state: &str)
+- agent_token · function · L197-L203 — fn agent_token(&self, session: usize) -> String
+- eventually · function · L206-L215 — fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T
+- Summary · type · L219-L219 — type Summary = Vec<(String, String, Vec<(String, String, Option<String>)>)>;
+- summary_of_api · function · L221-L244 — fn summary_of_api(core: &RunningCore) -> Summary
+- summary_of_tool · function · L246-L271 — fn summary_of_tool(listed: &Value) -> Summary
+- task · function · L273-L280 — fn task(key: &str, depends_on: &[&str]) -> Value
+- an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state · function · L285-L453 — fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state()
+- a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error · function · L458-L514 — fn a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error()
+- cancelling_a_running_task_releases_its_busy_agent · function · L519-L579 — fn cancelling_a_running_task_releases_its_busy_agent()
+- the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L583-L690 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
+- a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L697-L782 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
+- a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L785-L836 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()

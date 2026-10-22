@@ -1,0 +1,26 @@
+# crates/cortex-infrastructure/src/event_bus.rs
+
+- MODULE · constant · L9-L9 — const MODULE: &str = "infrastructure.event_bus";
+- Entries · type · L11-L11 — type Entries = Vec<(u64, Arc<dyn EventSubscriber>)>;
+- InMemoryEventBus · struct · L19-L23 — pub struct InMemoryEventBus
+- new · function · L26-L32 — pub fn new(log: Arc<dyn LogPort>) -> Self
+- publish · function · L36-L59 — fn publish(&self, event: Event)
+- subscribe · function · L61-L78 — fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- lock · function · L81-L83 — fn lock(subscribers: &Mutex<Entries>) -> MutexGuard<'_, Entries>
+- panic_message · function · L85-L91 — fn panic_message(panic: &(dyn Any + Send)) -> String
+- tests · module · L94-L314 — mod tests
+- RecordingLog · struct · L109-L109 — struct RecordingLog(Mutex<Vec<LogRecord>>);
+- log · function · L112-L114 — fn log(&self, record: LogRecord)
+- Seen · type · L117-L117 — type Seen = Arc<Mutex<Vec<String>>>;
+- event · function · L119-L128 — fn event(event_type: &'static str) -> Event
+- recorder · function · L131-L139 — fn recorder(name: &'static str, seen: &Seen) -> Arc<dyn EventSubscriber>
+- seen_by · function · L141-L143 — fn seen_by(seen: &Seen) -> Vec<String>
+- bus · function · L145-L148 — fn bus() -> (Arc<InMemoryEventBus>, Arc<RecordingLog>)
+- finishes · function · L152-L158 — fn finishes<T: Send + 'static>(action: impl FnOnce() -> T + Send + 'static) -> T
+- delivers_each_event_to_every_subscriber_in_subscription_and_publication_order · function · L161-L174 — fn delivers_each_event_to_every_subscriber_in_subscription_and_publication_order()
+- a_failing_or_panicking_subscriber_does_not_affect_the_others_or_the_publisher · function · L177-L232 — fn a_failing_or_panicking_subscriber_does_not_affect_the_others_or_the_publisher()
+- dropping_the_subscription_stops_delivery_to_that_subscriber_only · function · L235-L246 — fn dropping_the_subscription_stops_delivery_to_that_subscriber_only()
+- a_subscriber_can_publish_subscribe_and_unsubscribe_while_handling_an_event · function · L249-L290 — fn a_subscriber_can_publish_subscribe_and_unsubscribe_while_handling_an_event()
+- OwnsSubscription · struct · L292-L294 — struct OwnsSubscription
+- on_event · function · L297-L299 — fn on_event(&self, _event: &Event) -> Result<(), CortexError>
+- cancelling_a_subscription_whose_subscriber_owns_another_one_does_not_deadlock · function · L303-L313 — fn cancelling_a_subscription_whose_subscriber_owns_another_one_does_not_deadlock()

@@ -1,0 +1,31 @@
+# apps/desktop/ui/src/test/terminalView.test.tsx
+
+- FakeTerm · interface · L10-L23 — interface FakeTerm
+- Terminal · class · L33-L84 — class Terminal implements FakeTerm
+- constructor · method · L45-L49 — constructor(public options: Record<string, unknown>)
+- loadAddon · method · L51-L51 — loadAddon()
+- open · method · L52-L54 — open(box: HTMLElement)
+- write · method · L55-L57 — write(data: string | Uint8Array)
+- reset · method · L58-L61 — reset()
+- resize · method · L62-L66 — resize(cols: number, rows: number)
+- focus · method · L67-L69 — focus()
+- blur · method · L70-L72 — blur()
+- onData · method · L73-L76 — onData(listener: (data: string) => void)
+- dispose · method · L77-L80 — dispose()
+- type · method · L81-L83 — type(data: string)
+- proposeDimensions · method · L90-L92 — proposeDimensions()
+- FakeResizeObserver · class · L96-L107 — class FakeResizeObserver
+- constructor · method · L98-L101 — constructor(callback: () => void)
+- observe · method · L102-L102 — observe()
+- unobserve · method · L103-L103 — unobserve()
+- disconnect · method · L104-L106 — disconnect()
+- shown · function · L110-L120 — function shown(term: FakeTerm): string
+- terminalAgent · function · L124-L126 — function terminalAgent(name: string, state: "READY" | "STOPPED" | "STARTING" = "READY")
+- coreWith · function · L129-L134 — function coreWith(...names: string[])
+- termOf · function · L136-L140 — function termOf(name: string): FakeTerm
+- attached · function · L142-L145 — async function attached(name: string): Promise<FakeTerm>
+- setVisibility · function · L147-L150 — function setVisibility(state: "visible" | "hidden")
+- settle · function · L153-L153 — settle = ()
+- slot · function · L241-L241 — slot = ()
+- resizes · function · L662-L662 — resizes = (core: FakeCore)
+- mode · function · L826-L829 — mode = (name: string)

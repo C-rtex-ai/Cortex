@@ -1,0 +1,40 @@
+# crates/cortex-mcp/src/http.rs
+
+- MAX_HEAD_BYTES · constant · L15-L15 — pub(crate) const MAX_HEAD_BYTES: usize = 16 * 1024;
+- MAX_BODY_BYTES · constant · L17-L17 — pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
+- IO_TIMEOUT · constant · L19-L19 — pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(30);
+- SLICE · constant · L24-L24 — const SLICE: Duration = Duration::from_millis(100);
+- DISCARD_WINDOW · constant · L28-L28 — const DISCARD_WINDOW: Duration = Duration::from_secs(1);
+- Wait · struct · L33-L36 — pub(crate) struct Wait<'a>
+- new · function · L39-L44 — pub(crate) fn new(timeout: Duration, cancelled: &'a dyn Fn() -> bool) -> Self
+- next_slice · function · L47-L56 — fn next_slice(&self) -> io::Result<Duration>
+- is_slice_over · function · L60-L65 — fn is_slice_over(error: &io::Error) -> bool
+- Head · struct · L69-L73 — pub(crate) struct Head
+- all · function · L77-L82 — pub(crate) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str>
+- header · function · L85-L90 — pub(crate) fn header(&self, name: &str) -> Option<&str>
+- HeadError · enum · L95-L100 — pub(crate) enum HeadError
+- read_head · function · L104-L123 — pub(crate) fn read_head(stream: &TcpStream, wait: Wait<'_>) -> Result<(Head, Vec<u8>), HeadError>
+- find_terminator · function · L125-L127 — fn find_terminator(buffer: &[u8]) -> Option<usize>
+- parse_head · function · L130-L171 — pub(crate) fn parse_head(bytes: &[u8]) -> Result<Head, &'static str>
+- is_token_byte · function · L174-L176 — fn is_token_byte(byte: u8) -> bool
+- read_body · function · L179-L195 — pub(crate) fn read_body(
+- read_some · function · L198-L206 — fn read_some(mut stream: &TcpStream, buffer: &mut [u8], wait: Wait<'_>) -> io::Result<usize>
+- Response · struct · L210-L214 — pub(crate) struct Response
+- json · function · L217-L223 — pub(crate) fn json(status: u16, body: &Value) -> Self
+- html · function · L228-L244 — pub(crate) fn html(status: u16, page: String) -> Self
+- redirect · function · L248-L253 — pub(crate) fn redirect(location: &str) -> Self
+- empty · function · L255-L261 — pub(crate) fn empty(status: u16) -> Self
+- with_header · function · L265-L270 — pub(crate) fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self
+- header · function · L273-L278 — pub(crate) fn header(&self, name: &str) -> Option<&str>
+- body_text · function · L281-L283 — pub(crate) fn body_text(&self) -> &str
+- to_bytes · function · L285-L300 — fn to_bytes(&self) -> Vec<u8>
+- reason · function · L303-L322 — fn reason(status: u16) -> &'static str
+- write_response · function · L325-L342 — pub(crate) fn write_response(
+- discard_unread · function · L349-L360 — pub(crate) fn discard_unread(stream: &TcpStream, cancelled: &dyn Fn() -> bool)
+- tests · module · L363-L444 — mod tests
+- head · function · L366-L368 — fn head(text: &str) -> Result<Head, &'static str>
+- parses_the_request_line_and_headers_case_insensitively · function · L371-L382 — fn parses_the_request_line_and_headers_case_insensitively()
+- refuses_a_malformed_head_instead_of_panicking · function · L385-L404 — fn refuses_a_malformed_head_instead_of_panicking()
+- invalid_utf8_and_arbitrary_bytes_are_refused_without_panicking · function · L407-L423 — fn invalid_utf8_and_arbitrary_bytes_are_refused_without_panicking()
+- finds_the_end_of_the_head · function · L426-L430 — fn finds_the_end_of_the_head()
+- a_response_always_carries_its_length_and_closes · function · L433-L443 — fn a_response_always_carries_its_length_and_closes()

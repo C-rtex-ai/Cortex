@@ -1,0 +1,31 @@
+# crates/cortex-bootstrap/src/lib.rs
+
+- MODULE · constant · L55-L55 — const MODULE: &str = "bootstrap";
+- VERSION · constant · L56-L56 — const VERSION: &str = env!("CARGO_PKG_VERSION");
+- MCP_JOIN_TIMEOUT · constant · L59-L59 — const MCP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+- BootOptions · struct · L62-L65 — pub struct BootOptions
+- RuntimeContext · struct · L68-L74 — pub struct RuntimeContext<'a>
+- start · function · L78-L80 — pub fn start(options: BootOptions) -> Result<RunningCore, CortexError>
+- production_runtimes · function · L85-L111 — pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>
+- warn_about_verifications · function · L117-L157 — fn warn_about_verifications(
+- start_with · function · L170-L416 — pub fn start_with(
+- user_workspace_history · function · L422-L429 — pub fn user_workspace_history() -> Option<WorkspaceHistory>
+- workspace_history_in · function · L432-L434 — pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory
+- recent_workspaces · function · L438-L446 — pub fn recent_workspaces(
+- WorkspaceSwitch · enum · L449-L468 — pub enum WorkspaceSwitch
+- switch_workspace · function · L471-L477 — pub fn switch_workspace(
+- switch_workspace_with · function · L488-L583 — pub fn switch_workspace_with(
+- prepare_mcp · function · L589-L639 — fn prepare_mcp(
+- log_partial_writes · function · L643-L676 — fn log_partial_writes(
+- log_mcp_start_failed · function · L680-L696 — fn log_mcp_start_failed(
+- WindowStep · enum · L702-L706 — pub enum WindowStep
+- event · function · L709-L715 — fn event(self) -> &'static str
+- RunningCore · struct · L720-L728 — pub struct RunningCore
+- api · function · L731-L733 — pub fn api(&self) -> &CortexApi
+- data_dir · function · L737-L739 — pub fn data_dir(&self) -> &Path
+- mcp_endpoint · function · L743-L745 — pub fn mcp_endpoint(&self) -> Option<&str>
+- mcp_public_url · function · L749-L751 — pub fn mcp_public_url(&self) -> Option<&str>
+- record_window_unavailable · function · L756-L770 — pub fn record_window_unavailable(&self)
+- record_window_step · function · L776-L783 — pub fn record_window_step(&self, step: WindowStep, window: Option<&str>)
+- record_window_close_stalled · function · L788-L799 — pub fn record_window_close_stalled(&self, waited_secs: u32)
+- shutdown · function · L811-L839 — pub fn shutdown(&self) -> Result<(), CortexError>

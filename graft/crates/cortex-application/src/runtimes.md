@@ -1,0 +1,44 @@
+# crates/cortex-application/src/runtimes.rs
+
+- MODULE · constant · L33-L33 — const MODULE: &str = "application.runtimes";
+- SOURCE · constant · L34-L34 — const SOURCE: &str = "RuntimeHealth";
+- HEALTH_TIMEOUT · constant · L36-L36 — const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+- HEALTH_MAX_AGE · constant · L38-L38 — const HEALTH_MAX_AGE: Duration = Duration::from_secs(60);
+- HealthState · enum · L42-L47 — pub enum HealthState
+- as_str · function · L50-L56 — pub fn as_str(self) -> &'static str
+- RuntimeHealth · struct · L61-L71 — pub struct RuntimeHealth
+- unknown · function · L74-L83 — fn unknown() -> Self
+- from_check · function · L85-L102 — fn from_check(result: Result<HealthReport, CortexError>, at: Timestamp) -> Self
+- not_started · function · L104-L119 — fn not_started(at: Timestamp) -> Self
+- timed_out · function · L121-L137 — fn timed_out(at: Timestamp) -> Self
+- differs_from · function · L140-L142 — fn differs_from(&self, other: &Self) -> bool
+- RuntimeView · struct · L147-L160 — pub struct RuntimeView
+- RuntimeHealthBoard · struct · L163-L171 — pub(crate) struct RuntimeHealthBoard
+- Entry · struct · L173-L183 — struct Entry
+- default · function · L186-L194 — fn default() -> Self
+- new · function · L198-L213 — pub(crate) fn new(
+- set_timeout · function · L216-L218 — pub(crate) fn set_timeout(&self, timeout: Duration)
+- set_spawn · function · L221-L223 — pub(crate) fn set_spawn(&self, spawn: Spawn)
+- health · function · L225-L229 — pub(crate) fn health(&self, runtime_id: &str) -> RuntimeHealth
+- refresh · function · L234-L284 — pub(crate) fn refresh(self: &Arc<Self>, runtime: &Arc<dyn AgentRuntime>, force: bool)
+- not_started · function · L289-L310 — fn not_started(&self, runtime_id: &str, check: u64, error: &io::Error)
+- record · function · L315-L339 — fn record(
+- announce · function · L341-L377 — fn announce(
+- list_runtimes · function · L386-L388 — pub fn list_runtimes(&self) -> Result<Vec<RuntimeView>, CortexError>
+- list_runtimes_as · function · L391-L416 — pub fn list_runtimes_as(&self, context: &CallContext) -> Result<Vec<RuntimeView>, CortexError>
+- list_runtime_models · function · L420-L429 — pub fn list_runtime_models(&self, runtime_id: &str) -> Result<Vec<String>, CortexError>
+- refresh_runtime_health · function · L433-L437 — pub fn refresh_runtime_health(&self)
+- lock · function · L440-L442 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L445-L707 — mod tests
+- wait_until · function · L459-L465 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
+- health_of · function · L467-L476 — fn health_of(fixture: &Fixture, runtime_id: &str) -> RuntimeHealth
+- health_events · function · L478-L486 — fn health_events(fixture: &Fixture) -> Vec<serde_json::Value>
+- read_names · function · L489-L491 — fn read_names(outcome: &CommandOutcome) -> Vec<String>
+- offers_the_names_a_runtime_declares_or_its_cli_lists_and_fails_loudly_otherwise · function · L494-L532 — fn offers_the_names_a_runtime_declares_or_its_cli_lists_and_fails_loudly_otherwise()
+- lists_every_registered_runtime_with_what_it_declares · function · L535-L556 — fn lists_every_registered_runtime_with_what_it_declares()
+- refuse_the_check_thread · function · L559-L564 — fn refuse_the_check_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()>
+- a_check_whose_thread_cannot_start_is_recorded_unavailable_and_does_not_block_the_next · function · L567-L593 — fn a_check_whose_thread_cannot_start_is_recorded_unavailable_and_does_not_block_the_next()
+- a_check_runs_in_the_background_and_its_result_is_announced_once · function · L596-L623 — fn a_check_runs_in_the_background_and_its_result_is_announced_once()
+- a_missing_cli_is_unavailable_with_its_remediation_and_the_change_is_announced · function · L626-L659 — fn a_missing_cli_is_unavailable_with_its_remediation_and_the_change_is_announced()
+- a_slow_check_blocks_neither_the_listing_nor_the_use_cases_and_times_out · function · L662-L698 — fn a_slow_check_blocks_neither_the_listing_nor_the_use_cases_and_times_out()
+- listing_the_runtimes_is_a_read_and_needs_no_ready_core · function · L701-L706 — fn listing_the_runtimes_is_a_read_and_needs_no_ready_core()

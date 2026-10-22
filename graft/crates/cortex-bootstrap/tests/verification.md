@@ -1,0 +1,26 @@
+# crates/cortex-bootstrap/tests/verification.rs
+
+- common · module · L7-L7 — mod common;
+- RUNTIME · constant · L26-L26 — const RUNTIME: &str = "turn-runtime";
+- PATIENCE · constant · L27-L27 — const PATIENCE: Duration = Duration::from_secs(30);
+- Setup · struct · L29-L31 — struct Setup
+- new · function · L35-L48 — fn new(verification: Value) -> Self
+- data_dir · function · L50-L52 — fn data_dir(&self) -> PathBuf
+- project_dir · function · L55-L57 — fn project_dir(&self) -> PathBuf
+- boot · function · L60-L83 — fn boot(&self) -> (RunningCore, cortex_application::AgentId)
+- processes_record · function · L85-L90 — fn processes_record(&self) -> Value
+- task_of · function · L93-L114 — fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId
+- wait_for · function · L116-L129 — fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView
+- verification_of · function · L131-L136 — fn verification_of(view: &TaskView) -> Option<cortex_application::VerificationRecord>
+- processes_with · function · L140-L157 — fn processes_with(marker: &str) -> usize
+- wait_until · function · L159-L165 — fn wait_until(what: &str, done: impl Fn() -> bool)
+- a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process · function · L168-L200 — fn a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process()
+- a_failing_command_never_completes_the_task_and_a_person_approves_it · function · L203-L227 — fn a_failing_command_never_completes_the_task_and_a_person_approves_it()
+- a_batch_file_runs_through_the_layer_with_its_arguments_intact · function · L230-L247 — fn a_batch_file_runs_through_the_layer_with_its_arguments_intact()
+- the_command_inherits_nothing_of_the_cortex_environment · function · L250-L267 — fn the_command_inherits_nothing_of_the_cortex_environment()
+- npm_project · function · L272-L285 — fn npm_project(code: i32) -> Setup
+- npm_test_passing_completes_the_task · function · L288-L307 — fn npm_test_passing_completes_the_task()
+- npm_test_failing_blocks_the_task · function · L310-L330 — fn npm_test_failing_blocks_the_task()
+- hanging · function · L332-L334 — fn hanging(marker: &str) -> Value
+- cancelling_during_the_verification_leaves_no_process · function · L337-L362 — fn cancelling_during_the_verification_leaves_no_process()
+- a_shutdown_during_the_verification_cancels_it_and_leaves_no_process · function · L365-L388 — fn a_shutdown_during_the_verification_cancels_it_and_leaves_no_process()

@@ -1,0 +1,41 @@
+# crates/cortex-domain/src/routing.rs
+
+- RoutingMode · enum · L39-L47 — pub enum RoutingMode
+- ALL · constant · L50-L50 — pub const ALL: [Self; 3] = [Self::Manual, Self::Policy, Self::Auto];
+- as_str · function · L52-L58 — pub fn as_str(self) -> &'static str
+- parse · function · L60-L62 — pub fn parse(raw: &str) -> Option<Self>
+- RuleEffect · enum · L67-L74 — pub enum RuleEffect
+- ALL · constant · L77-L77 — pub const ALL: [Self; 3] = [Self::Allow, Self::Deny, Self::Prefer];
+- as_str · function · L79-L85 — pub fn as_str(self) -> &'static str
+- parse · function · L87-L89 — pub fn parse(raw: &str) -> Option<Self>
+- RoutingRule · struct · L95-L103 — pub struct RoutingRule
+- MAX_PRIORITY · constant · L106-L106 — pub const MAX_PRIORITY: u32 = 1_000;
+- matches · function · L108-L118 — pub fn matches(&self, task_type: TaskType, candidate: &Candidate) -> bool
+- sort_rules · function · L123-L125 — pub fn sort_rules(rules: &mut [RoutingRule])
+- FallbackChains · struct · L131-L131 — pub struct FallbackChains(BTreeMap<RuntimeId, Vec<RuntimeId>>);
+- new · function · L136-L163 — pub fn new(chains: BTreeMap<RuntimeId, Vec<RuntimeId>>) -> Result<Self, String>
+- of · function · L165-L167 — pub fn of(&self, runtime: &RuntimeId) -> &[RuntimeId]
+- chains · function · L169-L171 — pub fn chains(&self) -> &BTreeMap<RuntimeId, Vec<RuntimeId>>
+- is_empty · function · L173-L175 — pub fn is_empty(&self) -> bool
+- find_cycle · function · L180-L209 — fn find_cycle(chains: &BTreeMap<RuntimeId, Vec<RuntimeId>>) -> Option<Vec<RuntimeId>>
+- walk · function · L181-L204 — fn walk<'a>(
+- RoutingPolicy · struct · L214-L222 — pub struct RoutingPolicy
+- RouteChoice · struct · L226-L229 — pub struct RouteChoice
+- of · function · L232-L237 — fn of(candidate: &Candidate) -> Self
+- ExclusionCode · enum · L242-L267 — pub enum ExclusionCode
+- as_str · function · L270-L282 — pub fn as_str(self) -> &'static str
+- is_momentary · function · L286-L288 — pub fn is_momentary(self) -> bool
+- Exclusion · struct · L293-L301 — pub struct Exclusion
+- Route · struct · L306-L320 — pub struct Route
+- RoutingDecision · struct · L326-L333 — pub struct RoutingDecision
+- RouteRequest · struct · L336-L346 — pub struct RouteRequest<'a>
+- decide · function · L349-L461 — pub fn decide(request: &RouteRequest<'_>) -> Route
+- exclusion · function · L464-L566 — fn exclusion(
+- Ranking · struct · L569-L579 — struct Ranking<'a>
+- new · function · L582-L611 — fn new(
+- key · function · L614-L635 — fn key(&self, candidate: &Candidate, index: usize) -> (bool, usize, usize, bool, usize, usize)
+- prefer_index · function · L637-L643 — fn prefer_index(&self, candidate: &Candidate) -> Option<usize>
+- prefer_rule · function · L645-L654 — fn prefer_rule(&self, candidate: &Candidate) -> Option<&'a RoutingRule>
+- load_of · function · L656-L658 — fn load_of(&self, candidate: &Candidate) -> usize
+- why · function · L661-L697 — fn why(&self, selected: &Candidate) -> String
+- tests · module · L701-L701 — pub(crate) mod tests;

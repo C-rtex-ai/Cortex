@@ -1,0 +1,22 @@
+# crates/cortex-infrastructure/src/secrets.rs
+
+- MCP_RECORD · constant · L17-L17 — pub const MCP_RECORD: &str = "mcp";
+- MCP_SCHEMA_VERSION · constant · L18-L18 — const MCP_SCHEMA_VERSION: u32 = 1;
+- SECRET_CHARS · constant · L20-L20 — const SECRET_CHARS: usize = 64;
+- RandomSecrets · struct · L25-L25 — pub struct RandomSecrets;
+- new_secret · function · L28-L34 — fn new_secret(&self) -> Secret
+- McpRecord · struct · L40-L42 — struct McpRecord
+- load_or_create_user_token · function · L51-L98 — pub fn load_or_create_user_token(
+- invalid · function · L100-L112 — fn invalid(mcp_file: &Path, reason: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L115-L241 — mod tests
+- TOKEN · constant · L128-L128 — const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+- FixedId · struct · L130-L130 — struct FixedId;
+- new_id · function · L133-L135 — fn new_id(&self) -> String
+- FixedSecret · struct · L138-L138 — struct FixedSecret;
+- new_secret · function · L141-L143 — fn new_secret(&self) -> Secret
+- load · function · L146-L155 — fn load(dir: &Path) -> Result<Secret, CortexError>
+- write_record · function · L157-L159 — fn write_record(dir: &Path, contents: &Value)
+- a_secret_is_64_lowercase_hex_characters_and_never_repeats · function · L162-L177 — fn a_secret_is_64_lowercase_hex_characters_and_never_repeats()
+- the_first_load_creates_and_persists_the_token_and_later_loads_return_it · function · L180-L198 — fn the_first_load_creates_and_persists_the_token_and_later_loads_return_it()
+- a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value · function · L201-L225 — fn a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value()
+- a_malformed_file_is_the_same_error_with_the_storage_cause · function · L228-L240 — fn a_malformed_file_is_the_same_error_with_the_storage_cause()

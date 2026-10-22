@@ -1,0 +1,51 @@
+# crates/cortex-application/src/hooks.rs
+
+- MODULE · constant · L47-L47 — const MODULE: &str = "application.hooks";
+- SOURCE · constant · L49-L49 — const SOURCE: &str = "HooksEngine";
+- MAX_QUEUED · constant · L51-L51 — const MAX_QUEUED: usize = 64;
+- MAX_ABANDONED · constant · L54-L54 — const MAX_ABANDONED: usize = 4;
+- PAUSE_TIMEOUT · constant · L56-L56 — const PAUSE_TIMEOUT: Duration = Duration::from_secs(60);
+- MAX_RUNS_KEPT · constant · L58-L58 — const MAX_RUNS_KEPT: usize = 50;
+- HooksView · struct · L64-L68 — pub struct HooksView
+- HookRun · struct · L73-L87 — pub struct HookRun
+- HookOutcome · enum · L90-L93 — pub enum HookOutcome
+- Mode · enum · L96-L101 — enum Mode
+- EngineState · struct · L103-L108 — struct EngineState
+- Hooks · struct · L112-L115 — pub(crate) struct Hooks
+- HookEngine · struct · L118-L130 — struct HookEngine
+- start · function · L135-L181 — pub(crate) fn start(
+- view · function · L184-L190 — pub(crate) fn view(&self) -> HooksView
+- trigger · function · L193-L195 — pub(crate) fn trigger(&self) -> HookTrigger
+- resume · function · L198-L200 — pub(crate) fn resume(&self)
+- pause · function · L203-L205 — pub(crate) fn pause(&self)
+- stop · function · L209-L217 — pub(crate) fn stop(&self)
+- drop · function · L221-L223 — fn drop(&mut self)
+- resume · function · L227-L233 — fn resume(&self)
+- pause · function · L238-L269 — fn pause(&self)
+- stop · function · L271-L276 — fn stop(&self)
+- enqueue · function · L280-L309 — fn enqueue(&self, event: &Event)
+- run · function · L311-L353 — fn run(&self, api: &Weak<CortexApi>)
+- handle · function · L357-L365 — fn handle(&self, api: &Arc<CortexApi>, event: &Event)
+- run_hook · function · L367-L425 — fn run_hook(
+- run_with_timeout · function · L429-L506 — fn run_with_timeout(
+- publish_executed · function · L508-L553 — fn publish_executed(
+- publish_failure · function · L555-L598 — fn publish_failure(
+- remember · function · L600-L606 — fn remember(&self, run: HookRun)
+- payload · function · L611-L627 — fn payload(
+- publish · function · L631-L640 — fn publish(&self, event_type: &'static str, trigger: &Event, payload: Value)
+- lock · function · L642-L644 — fn lock(&self) -> MutexGuard<'_, EngineState>
+- HookTrigger · struct · L648-L648 — pub(crate) struct HookTrigger(Arc<HookEngine>);
+- on_event · function · L651-L656 — fn on_event(&self, event: &Event) -> Result<(), CortexError>
+- Failure · struct · L660-L665 — struct Failure
+- Slot · enum · L670-L673 — enum Slot
+- ActionOutcome · enum · L675-L679 — enum ActionOutcome
+- Pending · struct · L682-L692 — struct Pending
+- run · function · L695-L724 — fn run(self, sender: &mpsc::Sender<ActionOutcome>)
+- list_hooks · function · L731-L733 — pub fn list_hooks(&self) -> Result<HooksView, CortexError>
+- trigger_facts · function · L739-L808 — pub(crate) fn trigger_facts(&self, event: &Event) -> TriggerFacts
+- run_hook_action · function · L813-L864 — fn run_hook_action(
+- task_of · function · L868-L874 — fn task_of<'a>(objectives: &'a [Objective], execution_id: &ExecutionId) -> Option<&'a Task>
+- millis · function · L876-L878 — fn millis(duration: Duration) -> u64
+- panic_message · function · L880-L886 — fn panic_message(panic: &(dyn std::any::Any + Send)) -> String
+- lock · function · L888-L890 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L893-L893 — mod tests;
