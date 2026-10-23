@@ -392,10 +392,16 @@ impl ObjectiveRepository for InMemoryObjectiveRepository {
 #[derive(Default)]
 pub struct InMemoryMessageRepository {
     log: Mutex<MessageLog>,
+    fail_loads: AtomicBool,
     fail_writes: AtomicBool,
 }
 
 impl InMemoryMessageRepository {
+    /// While `true`, `load` fails with an `Integration` error.
+    pub fn fail_loads(&self, fail: bool) {
+        self.fail_loads.store(fail, Ordering::SeqCst);
+    }
+
     /// While `true`, `save` fails with an `Integration` error and changes
     /// nothing.
     pub fn fail_writes(&self, fail: bool) {
@@ -404,7 +410,15 @@ impl InMemoryMessageRepository {
 }
 
 impl MessageRepository for InMemoryMessageRepository {
-    fn load(&self, _correlation_id: &CorrelationId) -> Result<MessageLog, CortexError> {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError> {
+        if self.fail_loads.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "storage.read_failed",
+                ErrorCategory::Integration,
+                "Injected read failure",
+                correlation_id,
+            ));
+        }
         Ok(lock(&self.log).clone())
     }
 

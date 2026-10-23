@@ -8,7 +8,7 @@
 //! Orchestrator's lock nor calls a runtime: a full or failing bus cannot hold
 //! a dispatch up.
 
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use cortex_domain::agent::Agent;
 use cortex_domain::error::{CortexError, ErrorCategory};
@@ -17,9 +17,10 @@ use cortex_domain::execution::ExecutionState;
 use cortex_domain::ids::{AgentId, CorrelationId, MessageId, ObjectiveId, ProjectId};
 use cortex_domain::message::{
     Acked, Channel, Draft, Inbox, Message, MessageKind, MessageLog, Posted, Reader, Recipient,
-    Sender,
+    Sender, inbox_notice,
 };
 use cortex_domain::permission::{Action, CallerKind, Decision};
+use cortex_domain::ports::{ClockPort, LogLevel, LogPort, LogRecord, MessageRepository};
 use cortex_domain::task::Objective;
 use serde_json::{Value, json};
 
@@ -28,6 +29,69 @@ use crate::{CallContext, Caller, CortexApi, permission_denied};
 
 /// Source of the `message.*` events.
 const MESSAGE_SOURCE: &str = "MessageBus";
+const MODULE: &str = "application.messages";
+
+/// Tells an Agent, in each turn Cortex starts for it (a Task, or the user's
+/// input), how many messages wait in its inbox. Only the count: no body of
+/// another agent reaches the turn. Off without MCP, where the Agent has no
+/// tool to read them.
+pub(crate) struct InboxNotifier {
+    messages: Option<Arc<dyn MessageRepository>>,
+    clock: Arc<dyn ClockPort>,
+    log: Arc<dyn LogPort>,
+}
+
+impl InboxNotifier {
+    pub(crate) fn new(
+        messages: Option<Arc<dyn MessageRepository>>,
+        clock: Arc<dyn ClockPort>,
+        log: Arc<dyn LogPort>,
+    ) -> Self {
+        Self {
+            messages,
+            clock,
+            log,
+        }
+    }
+
+    /// `input` with the notice after it, or unchanged when nothing waits. A
+    /// log that cannot be read is logged and leaves the turn as it was: the
+    /// bus never holds a turn up.
+    pub(crate) fn notify(
+        &self,
+        agent_id: &AgentId,
+        input: &str,
+        correlation_id: &CorrelationId,
+    ) -> String {
+        let Some(messages) = &self.messages else {
+            return input.to_owned();
+        };
+        let waiting = match messages.load(correlation_id) {
+            Ok(log) => log.waiting_for(agent_id, self.clock.now()),
+            Err(error) => {
+                self.log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        MODULE,
+                        "messages.notice_skipped",
+                        correlation_id,
+                    )
+                    .field("agent_id", agent_id.as_str())
+                    .field("code", error.code()),
+                );
+                0
+            }
+        };
+        match inbox_notice(waiting) {
+            Some(notice) => format!(
+                "{input}
+
+{notice}"
+            ),
+            None => input.to_owned(),
+        }
+    }
+}
 
 /// A message as a surface asks the bus to deliver it.
 #[derive(Debug, Clone)]

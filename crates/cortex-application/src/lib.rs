@@ -31,6 +31,7 @@ use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
+use crate::messages::InboxNotifier;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
@@ -252,6 +253,8 @@ pub struct CortexApi {
     /// The Message Bus's log (ADR 0025) and the lock of its writes.
     messages: Arc<dyn MessageRepository>,
     message_writer: Mutex<()>,
+    /// Tells an Agent of its waiting messages in the turns it is given.
+    notifier: Arc<InboxNotifier>,
 }
 
 impl CortexApi {
@@ -288,6 +291,11 @@ impl CortexApi {
             .with_limits(deps.orchestration.limits),
         );
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
+        let notifier = Arc::new(InboxNotifier::new(
+            deps.mcp.as_ref().map(|_| Arc::clone(&deps.messages)),
+            deps.clock.clone(),
+            deps.log.clone(),
+        ));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
@@ -301,6 +309,7 @@ impl CortexApi {
             behaviors: Arc::clone(&behaviors),
             health: Arc::clone(&runtime_health),
             verifications: Arc::clone(&verifications),
+            notifier: Arc::clone(&notifier),
         });
         let task_facts = deps
             .events
@@ -374,6 +383,7 @@ impl CortexApi {
             planner: deps.planner,
             messages: deps.messages,
             message_writer: Mutex::new(()),
+            notifier,
         }
     }
 

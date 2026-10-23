@@ -475,3 +475,34 @@ fn a_stored_log_survives_a_round_trip_and_a_broken_one_is_detected() {
     let behind: MessageLog = serde_json::from_value(behind).unwrap();
     assert!(behind.check().unwrap_err().contains("out of sequence"));
 }
+
+#[test]
+fn the_notice_counts_the_waiting_messages_and_carries_no_body() {
+    let mut log = MessageLog::default();
+    let mut short = draft("short", agent("a"), "b");
+    short.ttl_seconds = Some(60);
+    sent(&mut log, short, 0);
+    sent(&mut log, draft("long", agent("a"), "b"), 0);
+    sent(&mut log, draft("other", agent("a"), "c"), 0);
+    log.ack(
+        &MessageId::from_string("other"),
+        &reader("c"),
+        at(1),
+        &cid(),
+    )
+    .unwrap();
+    let b = AgentId::from_string("b");
+
+    assert_eq!(log.waiting_for(&b, at(1)), 2);
+    assert_eq!(log.waiting_for(&b, at(MINUTE)), 1, "past its TTL");
+    assert_eq!(log.waiting_for(&AgentId::from_string("c"), at(1)), 0);
+    assert_eq!(inbox_notice(0), None);
+    let one = inbox_notice(1).unwrap();
+    assert!(
+        one.starts_with("[Cortex] 1 message from other agents"),
+        "{one}"
+    );
+    assert!(one.contains("read_messages") && one.contains("ack_message"));
+    assert!(!one.contains("body of"));
+    assert!(inbox_notice(2).unwrap().starts_with("[Cortex] 2 messages "));
+}

@@ -7,7 +7,7 @@
   - **`send_message`** (MCP) / `send_to_agent`: texto do usuário para a sessão de um Agent, que inicia um turno. `BasicPermissions` nega essa ação a Agents justamente porque uma mensagem de Agent para Agent por ali passaria por fora do Message Bus (ADR 0008, I24).
   - **Credencial por Session**: o MCP resolve o token da Session em `Caller::Agent { agent_id, session_id }`. É daí que vem o remetente, nunca do conteúdo.
   - **Divergências do prompt:**
-    - "Entrega": é por consulta. A mensagem fica na caixa do leitor até ele ler (`read_messages`) e confirmar (`ack_message`). O fato `message.sent` avisa quem assina o Event Bus. O bus não injeta texto no turno do agente: isso contornaria o Orchestrator e o controle de turno.
+    - "Entrega": é por consulta. A mensagem fica na caixa do leitor até ele ler (`read_messages`) e confirmar (`ack_message`). O fato `message.sent` avisa quem assina o Event Bus. O bus não injeta mensagens no turno do agente: isso contornaria o Orchestrator e o controle de turno. O turno só recebe a contagem (decisão 9).
     - "Uma falha de subscriber não impede outros": os subscribers são os do Event Bus para os fatos `message.*`. O isolamento é o do `InMemoryEventBus`, verificado de ponta a ponta com o bus real.
     - Recusas não são gravadas no `messages.json`: viram o fato `message.rejected` com o motivo, mais o registro de falha do caso de uso. Assim um agente não enche o disco com recusas.
   - **Fora deste ADR:** encaminhar saídas e artefatos pelas dependências do DAG (sessão 10), UI das mensagens (sessão 16).
@@ -87,6 +87,14 @@ Uma mensagem vencida deixa de contar nos tetos no mesmo instante, mesmo antes de
   - O mapa de `kind` trata os códigos novos: `message.not_found` e `execution.not_found` são `not_found`; `message.inbox_full`, `message.sender_limit`, `message.expired` e `message.recipient_unavailable` são `state_conflict`; `message.out_of_scope` é `authorization_error`.
 - UI: sessão 16.
 
+### 9. Aviso de caixa no turno (pedido do usuário, mesmo dia)
+
+- Quando o Cortex inicia um turno para um Agent (a instrução de uma Task ou o input do usuário), `InboxNotifier` acrescenta uma linha se há mensagens esperando por ele: `[Cortex] N messages from other agents wait in your inbox...`, com as tools `read_messages` e `ack_message`.
+- **Só a contagem.** Nenhum corpo, remetente ou ação entra no turno; o texto de outro agente continua chegando só pela tool, marcado como dado.
+- **Sem turno extra.** Um Agent ocioso não é acordado: ele vê o aviso no próximo turno que receber. Acordar Agents gastaria turnos de modelo e disputaria o Agent com o despacho.
+- **Desligado sem MCP**, porque aí o Agent não tem como ler.
+- **Nunca segura o turno.** Se o log não puder ser lido, o turno segue sem aviso e fica o registro `messages.notice_skipped`.
+
 ## Alternativas descartadas
 
 - **Injetar a mensagem no turno do leitor.** Mudaria o turno fora do Orchestrator e misturaria texto de outro agente com instrução de tarefa.
@@ -98,7 +106,7 @@ Uma mensagem vencida deixa de contar nos tetos no mesmo instante, mesmo antes de
 
 - **Pertença verificada no envio.** Uma Execution que termina entre a checagem e a gravação ainda recebe a mensagem. O leitor é o mesmo Agent, participante do Objective.
 - **Sem teto por tempo.** Não há limite de envios por minuto, só de pendentes. Um agente pode gerar muitos fatos `message.rejected`; cada um custa um evento e uma linha de log.
-- **Agentes precisam consultar.** Não há push para o runtime: o agente chama `read_messages`. Um aviso no turno fica para quando houver fluxo que o peça.
+- **Aviso só no próximo turno.** Um Agent ocioso, sem Task nem input, não fica sabendo de mensagens novas até receber um turno (decisão 9).
 - **Arquivo inteiro reescrito a cada escrita.** Com N Agents, até 32·N pendentes + 512 encerradas, de até 8 KiB cada. Com 10 Agents, o pior caso fica perto de 7 MB por escrita. Aceitável na escala atual; um log por anexação fica para quando medir.
 - **Redaction é melhor esforço** (ADR 0020, decisão 4). O corpo continua não confiável depois dela.
 - **Agent removido.** Suas mensagens pendentes ficam até o TTL.
@@ -118,6 +126,7 @@ Uma mensagem vencida deixa de contar nos tetos no mesmo instante, mesmo antes de
     - `agents.rs` `a_shut_down_core_refuses_commands_so_it_cannot_write_into_a_data_dir_it_released` falhou uma vez: uma linha `runtime.health_changed` gravada 1 ms depois de `core.stopped`. Rodado 12 vezes isolado: 0 falhas. É uma corrida da sonda de saúde do runtime com o desligamento, em código que esta sessão não tocou.
   - `cargo clippy --workspace --all-targets -- -D warnings`: limpo. `rustfmt --check` nos arquivos tocados: limpo. `git diff --check`: limpo.
   - `apps/docs`: `npm run build` e `npm run check` passaram (8 páginas, 423 referências).
+- **Aviso no turno (decisão 9).** Domínio: contagem e texto do aviso (1 teste). Application (2 testes): aviso no input do usuário e na instrução da Task, sem corpo; input intacto sem mensagens, sem MCP e com o armazenamento ilegível.
 - **Não feito.** Nenhuma execução com modelo real (D-09): o bus não depende de runtime.
 
 ## Handoff

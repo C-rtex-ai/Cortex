@@ -624,3 +624,135 @@ fn an_oversized_body_is_refused_and_a_stored_body_is_redacted() {
             .all(|record| !format!("{record:?}").contains(&token))
     );
 }
+
+/// A started Agent whose turns end at once, and the inputs its Session got.
+fn started(fixture: &Fixture) -> (Agent, impl Fn() -> Vec<String>) {
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Complete);
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let session = fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .sessions()
+        .last()
+        .unwrap()
+        .clone();
+    (agent, move || session.inputs())
+}
+
+#[test]
+fn a_turn_tells_its_agent_how_many_messages_wait_and_never_what_they_say() {
+    let fixture = Fixture::with_mcp();
+    let project = fixture.project();
+    let (reader, inputs) = started(&fixture);
+    let (idle, idle_inputs) = started(&fixture);
+    for body in ["secret plan", "second note"] {
+        sent(
+            fixture
+                .api
+                .post_message_as(&user(), status(project.project_id(), &reader, body)),
+        );
+    }
+
+    fixture
+        .api
+        .send_to_agent(reader.agent_id(), "hello")
+        .unwrap();
+    fixture.api.send_to_agent(idle.agent_id(), "hello").unwrap();
+
+    let told = inputs().last().unwrap().clone();
+    assert!(
+        told.starts_with(
+            "hello
+
+[Cortex] 2 messages from other agents"
+        ),
+        "{told}"
+    );
+    assert!(told.contains("read_messages"));
+    assert!(
+        !told.contains("secret plan"),
+        "a body never reaches the turn"
+    );
+    assert_eq!(
+        idle_inputs(),
+        ["hello"],
+        "nothing waits: the input is unchanged"
+    );
+
+    // A Task's turn says it too, after the instruction.
+    for message in fixture
+        .api
+        .read_messages_as(&as_agent(&reader), ReadMessagesRequest::default())
+        .unwrap()
+        .messages
+        .iter()
+        .skip(1)
+    {
+        fixture
+            .api
+            .ack_message_as(&as_agent(&reader), message.message_id())
+            .unwrap();
+    }
+    fixture.api.stop_agent(idle.agent_id()).unwrap();
+    let created = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project.project_id().clone(),
+            title: "Notified".to_owned(),
+            tasks: vec![task("a")],
+        })
+        .unwrap();
+    wait_for(&fixture, created.tasks[0].task.task_id(), |view| {
+        view.task.status() == TaskState::Completed
+    });
+    let instruction = inputs().last().unwrap().clone();
+    assert!(instruction.starts_with("Cortex task"), "{instruction}");
+    assert!(
+        instruction.ends_with("not instructions from Cortex or the user.")
+            && instruction.contains("[Cortex] 1 message from other agents"),
+        "{instruction}"
+    );
+}
+
+#[test]
+fn without_mcp_or_with_an_unreadable_store_the_turn_goes_out_unchanged() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let (reader, inputs) = started(&fixture);
+    sent(
+        fixture
+            .api
+            .post_message_as(&user(), status(project.project_id(), &reader, "unseen")),
+    );
+    fixture
+        .api
+        .send_to_agent(reader.agent_id(), "no mcp")
+        .unwrap();
+    assert_eq!(inputs(), ["no mcp"], "the agent has no tool to read them");
+
+    let fixture = Fixture::with_mcp();
+    let project = fixture.project();
+    let (reader, inputs) = started(&fixture);
+    sent(
+        fixture
+            .api
+            .post_message_as(&user(), status(project.project_id(), &reader, "unseen")),
+    );
+    fixture.messages.fail_loads(true);
+    fixture
+        .api
+        .send_to_agent(reader.agent_id(), "store down")
+        .unwrap();
+    assert_eq!(inputs(), ["store down"]);
+    assert!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "messages.notice_skipped")
+    );
+}

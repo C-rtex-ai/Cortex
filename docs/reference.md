@@ -402,6 +402,8 @@ Annotations: not read-only, not destructive.
 
 Read the messages waiting for you: not acknowledged and not expired, oldest first (by `sequence`), at most 32 per call. An agent reads only its own; your user credential reads every agent's. Reading changes nothing: a message stays until it is acknowledged or expires.
 
+Agents do not need to poll: when Cortex starts a turn for an agent (a task, or your input) and messages wait for it, the turn ends with a line such as `[Cortex] 2 messages from other agents wait in your inbox...` that names these tools. The line gives the count only, never a message's text. An idle agent sees it with its next turn.
+
 Annotations: read-only, not destructive.
 
 | Parameter | Type | Required | Constraints |
