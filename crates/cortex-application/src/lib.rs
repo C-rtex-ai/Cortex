@@ -212,9 +212,9 @@ pub struct CortexApi {
     /// Starts the threads of the shutdown's runtime stops; tests replace it
     /// with one the OS refuses.
     stop_spawn: Mutex<Spawn>,
-    /// Owner of the Task Lifecycle (ADR 0011).
+    /// Owner of the Task Lifecycle (ADR 0011) and of the ceilings of running
+    /// Tasks (ADR 0024).
     orchestrator: Arc<Orchestrator>,
-    orchestration: OrchestrationConfig,
     /// Hands `READY` Tasks to `READY` Agents while the Core is `READY`.
     dispatcher: Dispatcher,
     /// Keeps the facts that end attempts reaching the Orchestrator.
@@ -264,12 +264,15 @@ impl CortexApi {
             deps.ids.clone(),
             deps.log.clone(),
         ));
-        let orchestrator = Arc::new(Orchestrator::new(
-            deps.objectives,
-            deps.events.clone(),
-            deps.clock.clone(),
-            deps.ids.clone(),
-        ));
+        let orchestrator = Arc::new(
+            Orchestrator::new(
+                deps.objectives,
+                deps.events.clone(),
+                deps.clock.clone(),
+                deps.ids.clone(),
+            )
+            .with_limits(deps.orchestration.limits),
+        );
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
@@ -279,7 +282,7 @@ impl CortexApi {
             clock: Arc::clone(&deps.clock),
             ids: Arc::clone(&deps.ids),
             log: Arc::clone(&deps.log),
-            config: deps.orchestration,
+            claiming: Mutex::new(()),
             signal: Arc::new(Signal::new()),
             behaviors: Arc::clone(&behaviors),
             health: Arc::clone(&runtime_health),
@@ -341,7 +344,6 @@ impl CortexApi {
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
             orchestrator,
-            orchestration: deps.orchestration,
             dispatcher,
             _task_facts: task_facts,
             skill_source: deps.skill_source,

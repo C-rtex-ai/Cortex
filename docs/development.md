@@ -114,7 +114,9 @@ machines in `session.rs` and `process.rs`.
   limit is refused with `resource.limit_reached` and changes nothing; there is no queue.
 - **Tasks**: `create_objective` (desktop or MCP) creates up to 10 Tasks. A dispatcher hands
   `READY` Tasks to `READY` structured Agents of runtimes that declare `turn_completion`, at most
-  `orchestrator.max_parallel_tasks` at a time (default 2). Default retry policy: one retry after a
+  `orchestrator.max_parallel_tasks` at a time (default 2), and per project or runtime at most
+  the optional `max_parallel_tasks_per_project` / `max_parallel_tasks_per_runtime`; the
+  Orchestrator refuses a start past any of them ([ADR 0024](adr/0024-reservas-de-despacho-concorrente.md)). Default retry policy: one retry after a
   5 s backoff (doubling per retry, capped at 60 s); a Task may ask for up to 5. See
   [ADR 0011](adr/0011-orquestracao-basica.md).
 
@@ -183,6 +185,8 @@ UI for it: edit the file and restart.
 | `logging.max_files` | 3 | 1 to 20, including the active file |
 | `resources.max_active_processes` | 6 | 1 to 32 |
 | `orchestrator.max_parallel_tasks` | 2 | 1 to 32 |
+| `orchestrator.max_parallel_tasks_per_project` | none | 1 to 32 |
+| `orchestrator.max_parallel_tasks_per_runtime` | none | 1 to 32 |
 | `mcp.enabled` | `true` | |
 | `mcp.port` | 47821 | 0 (system picks) or 1024 to 65535 |
 | `mcp.public_url` | none | `https://host[:port]`, no path; enables remote access ([ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md)) |

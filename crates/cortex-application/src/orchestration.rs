@@ -33,7 +33,7 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
 use cortex_domain::routing::RoutingDecision;
-use cortex_domain::scheduler::{Assignment, Candidate, Decision, schedule};
+use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
@@ -59,8 +59,9 @@ const RETRY_AFTER_ERROR: Duration = Duration::from_millis(100);
 /// The orchestration settings of the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrchestrationConfig {
-    /// The most Tasks running at once (`orchestrator.max_parallel_tasks`).
-    pub max_parallel_tasks: usize,
+    /// The most Tasks running at once: in all, per project, per runtime
+    /// (`orchestrator.max_parallel_tasks*`, ADR 0024).
+    pub limits: ParallelLimits,
 }
 
 /// Raw input of `create_objective`; every field is validated.
@@ -603,7 +604,7 @@ impl CortexApi {
         let waiting = schedule(
             objectives,
             &candidates,
-            self.orchestration.max_parallel_tasks,
+            self.orchestrator.limits(),
             self.clock.now(),
             |task| routing_policy(&self.behaviors, task),
             correlation_id,
@@ -842,7 +843,10 @@ pub(crate) struct Orchestration {
     pub(crate) clock: Arc<dyn ClockPort>,
     pub(crate) ids: Arc<dyn IdPort>,
     pub(crate) log: Arc<dyn LogPort>,
-    pub(crate) config: OrchestrationConfig,
+    /// Held by a round from its read to its last claim (ADR 0024): rounds
+    /// never decide on what another one is claiming, and none holds it while
+    /// a runtime is called.
+    pub(crate) claiming: Mutex<()>,
     pub(crate) signal: Arc<Signal>,
     /// For the routing policy of each Task (TODO 11.3, S12).
     pub(crate) behaviors: Arc<BehaviorCatalog>,
@@ -1047,13 +1051,18 @@ impl Orchestration {
     }
 
     /// One pass of the dispatcher: the light reconciliation of attempts whose
-    /// Agent no longer hosts them (a fact that could not be recorded), then
-    /// every assignment of the dispatch rule now. Returns how long until a
-    /// Task's backoff ends (`None`: nothing scheduled) and whether something
-    /// failed, after which the next round waits `RETRY_AFTER_ERROR` instead
-    /// of following every wake-up.
+    /// Agent no longer hosts them (a fact that could not be recorded), the
+    /// claim of every assignment of the dispatch rule now, then the
+    /// instruction of each claimed attempt. The read, the decisions and the
+    /// claims happen under `claiming`, so concurrent rounds never decide on
+    /// what another one is claiming and a repeated fact finds its Task
+    /// already taken (ADR 0024); only the instructions call runtimes, after
+    /// it is released. Returns how long until a Task's backoff ends (`None`:
+    /// nothing scheduled) and whether something failed, after which the next
+    /// round waits `RETRY_AFTER_ERROR` instead of following every wake-up.
     fn round(&self) -> Round {
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let claiming = self.claiming.lock().unwrap_or_else(PoisonError::into_inner);
         let read = self
             .orchestrator
             .list(&correlation_id)
@@ -1085,10 +1094,11 @@ impl Orchestration {
             self.runtimes.as_ref(),
             &self.health,
         );
+        let mut claimed = Vec::new();
         for decided in schedule(
             &objectives,
             &candidates,
-            self.config.max_parallel_tasks,
+            self.orchestrator.limits(),
             now,
             |task| routing_policy(&self.behaviors, task),
             &correlation_id,
@@ -1101,7 +1111,28 @@ impl Orchestration {
             if self.verifications.runs_for(&assignment.task_id) {
                 continue;
             }
-            trouble |= !self.dispatch(&assignment, &correlation_id);
+            match self.claim(&assignment, &correlation_id) {
+                Ok(attempt) => claimed.push(attempt),
+                Err(Unclaimed::Lost) => {}
+                Err(Unclaimed::Trouble) => trouble = true,
+            }
+        }
+        drop(claiming);
+        for attempt in claimed {
+            let (agent_id, execution_id) = (attempt.agent_id.clone(), attempt.execution_id.clone());
+            // A defect while instructing one attempt never strands the
+            // others claimed with it: it ends this one, and the round goes on.
+            trouble |=
+                !panic::catch_unwind(AssertUnwindSafe(|| self.instruct(attempt, &correlation_id)))
+                    .unwrap_or_else(|_| {
+                        self.fail(
+                            &agent_id,
+                            &execution_id,
+                            &panicked("instructing the attempt", &correlation_id),
+                            &correlation_id,
+                        );
+                        false
+                    });
         }
         let next = objectives
             .iter()
@@ -1212,12 +1243,17 @@ impl Orchestration {
             .is_ok_and(|agent| agent.current_execution_id() == Some(execution_id))
     }
 
-    /// Claims the Agent (`READY → BUSY`, bound to its Session), starts the
-    /// attempt, then sends the Task. A step that loses a race (the Agent
-    /// moved, the Task was cancelled) undoes what came before it; a failed
-    /// send ends the attempt `FAILED` and the retry policy decides. `false`
-    /// when something could not be recorded.
-    fn dispatch(&self, assignment: &Assignment, correlation_id: &CorrelationId) -> bool {
+    /// Claims the attempt before any runtime is called: the Agent (`READY →
+    /// BUSY`, bound to its Session), then the Task (`READY → RUNNING`, within
+    /// the ceilings, ADR 0024). The Execution it starts is the reservation:
+    /// it holds the Agent and the place until it ends. A step that loses a
+    /// race (the Agent moved, the Task was cancelled or lost its place)
+    /// undoes the one before it.
+    fn claim(
+        &self,
+        assignment: &Assignment,
+        correlation_id: &CorrelationId,
+    ) -> Result<Claimed, Unclaimed> {
         let Assignment {
             task_id,
             agent_id,
@@ -1256,7 +1292,11 @@ impl Orchestration {
                 }
                 self.log_skipped(task_id, agent_id, &error);
                 // A refused claim is a lost race; a failed write is trouble.
-                return error.category() == ErrorCategory::User;
+                return Err(if error.category() == ErrorCategory::User {
+                    Unclaimed::Lost
+                } else {
+                    Unclaimed::Trouble
+                });
             }
         };
         let ticket = bound.expect("a claimed agent was bound");
@@ -1272,16 +1312,21 @@ impl Orchestration {
             },
             correlation_id,
         );
-        let objective = match started {
-            Ok(Some(objective)) => objective,
+        match started {
+            Ok(Some(objective)) => Ok(Claimed {
+                task_id: task_id.clone(),
+                agent_id: agent_id.clone(),
+                execution_id,
+                objective,
+            }),
             Ok(None) => {
                 self.release(
                     agent_id,
                     &execution_id,
-                    "task no longer ready",
+                    "task no longer startable",
                     correlation_id,
                 );
-                return true;
+                Err(Unclaimed::Lost)
             }
             Err(error) => {
                 log_problem(
@@ -1296,11 +1341,24 @@ impl Orchestration {
                     "attempt not recorded",
                     correlation_id,
                 );
-                return false;
+                Err(Unclaimed::Trouble)
             }
-        };
-        // A stop or a crash between the claim and the start found no attempt
-        // to end: it ends now, as the Agent's state says.
+        }
+    }
+
+    /// Sends the Task of a claimed attempt. A failed send ends the attempt
+    /// `FAILED` and the retry policy decides. `false` when something could
+    /// not be recorded.
+    fn instruct(&self, claimed: Claimed, correlation_id: &CorrelationId) -> bool {
+        let Claimed {
+            task_id,
+            agent_id,
+            execution_id,
+            objective,
+        } = claimed;
+        let (task_id, agent_id) = (&task_id, &agent_id);
+        // A stop or a crash since the claim (before the attempt started, its
+        // end found no attempt to end) ends it now, as the Agent's state says.
         if !self.hosts(agent_id, &execution_id, correlation_id) {
             return self.lost(agent_id, &execution_id, correlation_id);
         }
@@ -1325,7 +1383,13 @@ impl Orchestration {
             self.release(agent_id, &execution_id, "task cancelled", correlation_id);
             return true;
         }
-        match turn.runtime.send(&input, correlation_id) {
+        // An adapter that panics refuses the Task like one that errs, so its
+        // turn is given back and the Agent released.
+        let sent = panic::catch_unwind(AssertUnwindSafe(|| {
+            turn.runtime.send(&input, correlation_id)
+        }))
+        .unwrap_or_else(|_| Err(panicked("sending the task", correlation_id)));
+        match sent {
             Ok(()) => {
                 // A cancellation that came between the check above and the
                 // send could not interrupt a turn that had not started yet.
@@ -1461,6 +1525,34 @@ impl Orchestration {
             .field("code", error.code()),
         );
     }
+}
+
+/// An attempt a round claimed: its Agent is `BUSY` with it and bound to its
+/// Session, its Task `RUNNING`; no runtime was called for it yet.
+struct Claimed {
+    task_id: TaskId,
+    agent_id: AgentId,
+    execution_id: ExecutionId,
+    /// As the start stored it.
+    objective: Objective,
+}
+
+/// Why an assignment was not claimed; what its claim took was given back.
+enum Unclaimed {
+    /// It lost a race.
+    Lost,
+    /// Something could not be recorded.
+    Trouble,
+}
+
+/// The cause of an attempt a defect (a panic) kept from being instructed.
+fn panicked(what: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "orchestrator.instruct_panicked",
+        ErrorCategory::Internal,
+        format!("The task was not sent: a defect while {what}"),
+        correlation_id,
+    )
 }
 
 /// The outcome of one round of the dispatcher.

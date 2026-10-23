@@ -11,12 +11,14 @@
 //! read here; the Orchestrator still owns every transition, and the
 //! Application starts what this decides.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::ids::{AgentId, CorrelationId, RuntimeId, TaskId};
+use crate::ids::{AgentId, CorrelationId, ProjectId, RuntimeId, TaskId};
 use crate::lifecycle::AgentState;
 use crate::orchestrator::VERIFICATION_CAUSE_PREFIX;
-use crate::routing::{self, ExclusionCode, Route, RouteRequest, RoutingMode, RoutingPolicy};
+use crate::routing::{
+    self, Exclusion, ExclusionCode, Route, RouteRequest, RoutingMode, RoutingPolicy,
+};
 use crate::task::{Cause, Objective, REQUIRED_CAPABILITY, Task, TaskState};
 use crate::time::Timestamp;
 
@@ -25,6 +27,111 @@ use crate::time::Timestamp;
 /// per level between them. A `low` Task ready for 10 min passes a `high` one
 /// that just became ready, so no stream of higher Tasks starves it.
 pub const PRIORITY_CREDIT_MILLIS: i64 = 5 * 60 * 1_000;
+
+/// The ceilings of Tasks running at once (ADR 0024): in all, in one project,
+/// on one runtime. A running Task holds its place until its Execution ends,
+/// so the Executions are the reservations and nothing else counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParallelLimits {
+    /// `orchestrator.max_parallel_tasks`.
+    pub tasks: usize,
+    /// `orchestrator.max_parallel_tasks_per_project`; `None`: only `tasks`.
+    pub per_project: Option<usize>,
+    /// `orchestrator.max_parallel_tasks_per_runtime`; `None`: only `tasks`.
+    pub per_runtime: Option<usize>,
+}
+
+impl ParallelLimits {
+    /// No ceiling: an Orchestrator nobody configured.
+    pub const UNLIMITED: Self = Self::tasks(usize::MAX);
+
+    /// Only the ceiling over every Task.
+    pub const fn tasks(tasks: usize) -> Self {
+        Self {
+            tasks,
+            per_project: None,
+            per_runtime: None,
+        }
+    }
+}
+
+/// The Tasks `RUNNING` now: in all, by project, and by the runtime of their
+/// running Execution. What the scheduler and the Orchestrator count against
+/// the [`ParallelLimits`], from the stored Objectives.
+#[derive(Debug, Default)]
+pub(crate) struct Load {
+    total: usize,
+    projects: HashMap<ProjectId, usize>,
+    runtimes: HashMap<RuntimeId, usize>,
+}
+
+impl Load {
+    pub(crate) fn of(objectives: &[Objective]) -> Self {
+        let mut load = Self::default();
+        for objective in objectives {
+            for task in objective.tasks() {
+                if task.status() == TaskState::Running {
+                    let runtime_id = objective
+                        .running_execution(task.task_id())
+                        .map(|execution| execution.runtime_id());
+                    load.add(task.project_id(), runtime_id);
+                }
+            }
+        }
+        load
+    }
+
+    fn add(&mut self, project_id: &ProjectId, runtime_id: Option<&RuntimeId>) {
+        self.total += 1;
+        *self.projects.entry(project_id.clone()).or_default() += 1;
+        if let Some(runtime_id) = runtime_id {
+            *self.runtimes.entry(runtime_id.clone()).or_default() += 1;
+        }
+    }
+
+    /// Why one more Task of `project_id` on `runtime_id` would pass a
+    /// ceiling, the widest first; `None` when it fits.
+    pub(crate) fn refusal(
+        &self,
+        limits: &ParallelLimits,
+        project_id: &ProjectId,
+        runtime_id: &RuntimeId,
+    ) -> Option<WaitReason> {
+        if self.total >= limits.tasks {
+            return Some(WaitReason::ParallelLimit {
+                limit: limits.tasks,
+            });
+        }
+        if let Some(limit) = limits.per_project
+            && self.projects.get(project_id).copied().unwrap_or(0) >= limit
+        {
+            return Some(WaitReason::ProjectLimit { limit });
+        }
+        match limits.per_runtime {
+            Some(limit) if self.on(runtime_id) >= limit => Some(WaitReason::RuntimeLimit {
+                runtime_id: runtime_id.clone(),
+                limit,
+            }),
+            _ => None,
+        }
+    }
+
+    fn on(&self, runtime_id: &RuntimeId) -> usize {
+        self.runtimes.get(runtime_id).copied().unwrap_or(0)
+    }
+
+    /// The runtimes at their ceiling: the Router takes none of their Agents.
+    fn full_runtimes(&self, limits: &ParallelLimits) -> HashSet<RuntimeId> {
+        let Some(limit) = limits.per_runtime else {
+            return HashSet::new();
+        };
+        self.runtimes
+            .iter()
+            .filter(|&(_, running)| *running >= limit)
+            .map(|(runtime_id, _)| runtime_id.clone())
+            .collect()
+    }
+}
 
 /// What the dispatch rule knows about an Agent. The Application layer reads it
 /// from the Agent Manager, the Session registry and the runtime registry.
@@ -112,9 +219,10 @@ pub struct TaskDecision {
 /// The decision for every Task of `objectives`: first the due Tasks whose
 /// dependencies are all `COMPLETED`, in the order they were offered to the
 /// Router, then every other Task as stored. The Router (TODO S12) chooses
-/// the Agent of each, one Task per Agent, while fewer than `max_parallel`
-/// Tasks run; a Task it finds no Agent for waits and never holds up the
-/// ones after it. No spawn.
+/// the Agent of each, one Task per Agent and none on a runtime at its
+/// ceiling, while the Tasks that run and those started in this round stay
+/// within `limits`; a Task it finds no Agent for waits and never holds up
+/// the ones after it. No spawn.
 ///
 /// `policy` is the routing policy of a Task, resolved from the behaviors of
 /// its project (mode, rules, fallbacks and the preferred runtime of TODO
@@ -122,7 +230,7 @@ pub struct TaskDecision {
 pub fn schedule(
     objectives: &[Objective],
     candidates: &[Candidate],
-    max_parallel: usize,
+    limits: &ParallelLimits,
     now: Timestamp,
     policy: impl Fn(&Task) -> RoutingPolicy,
     correlation_id: &CorrelationId,
@@ -138,7 +246,7 @@ pub fn schedule(
         }
     }
     due.sort_by_key(|&(_, task)| queue_key(task));
-    let mut running = running_tasks(objectives);
+    let mut load = Load::of(objectives);
     let mut taken: HashSet<AgentId> = HashSet::new();
     let mut decided = Vec::with_capacity(due.len() + others.len());
     for (objective, task) in due {
@@ -148,25 +256,23 @@ pub fn schedule(
             candidates,
             policy: &policy(task),
             taken: &taken,
+            full_runtimes: &load.full_runtimes(limits),
         });
-        let decision = match route
-            .selected
-            .as_ref()
-            .map(|choice| choice.agent_id.clone())
-        {
-            None => Decision::Wait(not_routed(task, candidates, &route)),
-            Some(_) if running >= max_parallel => Decision::Wait(WaitReason::ParallelLimit {
-                limit: max_parallel,
-            }),
-            Some(agent_id) => {
-                taken.insert(agent_id.clone());
-                running += 1;
-                Decision::Dispatch(Assignment {
-                    task_id: task.task_id().clone(),
-                    agent_id,
-                    route,
-                })
-            }
+        let selected = route.selected.clone();
+        let decision = match selected {
+            None => Decision::Wait(not_routed(task, candidates, &route, limits)),
+            Some(choice) => match load.refusal(limits, task.project_id(), &choice.runtime_id) {
+                Some(reason) => Decision::Wait(reason),
+                None => {
+                    taken.insert(choice.agent_id.clone());
+                    load.add(task.project_id(), Some(&choice.runtime_id));
+                    Decision::Dispatch(Assignment {
+                        task_id: task.task_id().clone(),
+                        agent_id: choice.agent_id,
+                        route,
+                    })
+                }
+            },
         };
         decided.push((task.task_id().clone(), decision));
     }
@@ -270,15 +376,6 @@ fn queue_key(task: &Task) -> (i64, Timestamp, &str) {
     )
 }
 
-/// The Tasks `RUNNING` now, in every Objective.
-fn running_tasks(objectives: &[Objective]) -> usize {
-    objectives
-        .iter()
-        .flat_map(|objective| objective.tasks())
-        .filter(|task| task.status() == TaskState::Running)
-        .count()
-}
-
 /// Why a `CREATED`, `READY` or `BLOCKED` Task does not run (TODO 8.5: the
 /// reason is visible). The scheduler decides it from the same facts as the
 /// dispatch, so it always agrees with what the dispatcher does.
@@ -293,6 +390,12 @@ pub enum WaitReason {
     /// `max_parallel_tasks` Tasks run already, or take the free places in
     /// this round.
     ParallelLimit { limit: usize },
+    /// As many Tasks of its project run or start as
+    /// `max_parallel_tasks_per_project` allows.
+    ProjectLimit { limit: usize },
+    /// Every Agent that could run it now is on a runtime that runs as many
+    /// Tasks as `max_parallel_tasks_per_runtime` allows.
+    RuntimeLimit { runtime_id: RuntimeId, limit: usize },
     /// The assigned Agent does not exist any more.
     AssignedAgentMissing { agent_id: AgentId },
     /// The assigned Agent can never run it (another project, terminal mode, a
@@ -322,6 +425,8 @@ impl WaitReason {
             Self::DependencyBlocked { .. } => "waiting.dependency_blocked",
             Self::Backoff { .. } => "waiting.retry_backoff",
             Self::ParallelLimit { .. } => "waiting.parallel_limit",
+            Self::ProjectLimit { .. } => "waiting.project_limit",
+            Self::RuntimeLimit { .. } => "waiting.runtime_limit",
             Self::AssignedAgentMissing { .. } => "waiting.assigned_agent_missing",
             Self::AssignedAgentIneligible { .. } => "waiting.assigned_agent_ineligible",
             Self::AgentUnavailable { .. } => "waiting.agent_unavailable",
@@ -345,6 +450,12 @@ impl WaitReason {
             }
             Self::ParallelLimit { limit } => {
                 format!("{limit} task(s) already run or are starting, the most at once (orchestrator.max_parallel_tasks)")
+            }
+            Self::ProjectLimit { limit } => {
+                format!("{limit} task(s) of this project already run or are starting, the most at once (orchestrator.max_parallel_tasks_per_project)")
+            }
+            Self::RuntimeLimit { runtime_id, limit } => {
+                format!("Runtime {runtime_id} already runs {limit} task(s) or is starting them, the most at once (orchestrator.max_parallel_tasks_per_runtime)")
             }
             Self::AssignedAgentMissing { agent_id } => {
                 format!("Its assigned agent {agent_id} no longer exists; cancel the task")
@@ -373,7 +484,17 @@ impl WaitReason {
 }
 
 /// The wait reason of a Task the Router found no Agent for.
-fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReason {
+fn not_routed(
+    task: &Task,
+    candidates: &[Candidate],
+    route: &Route,
+    limits: &ParallelLimits,
+) -> WaitReason {
+    // An Agent excluded only because its runtime is full would run it now.
+    let runtime_limit = |exclusion: &Exclusion| WaitReason::RuntimeLimit {
+        runtime_id: exclusion.runtime_id.clone(),
+        limit: limits.per_runtime.unwrap_or(0),
+    };
     if let Some(agent_id) = task.assigned_agent_id() {
         let Some(candidate) = candidates.iter().find(|c| c.agent_id == *agent_id) else {
             return WaitReason::AssignedAgentMissing {
@@ -385,6 +506,9 @@ fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReaso
             .iter()
             .find(|exclusion| exclusion.agent_id == *agent_id);
         return match exclusion {
+            Some(exclusion) if exclusion.code == ExclusionCode::RuntimeAtLimit => {
+                runtime_limit(exclusion)
+            }
             Some(exclusion) if exclusion.code.is_momentary() => WaitReason::AgentUnavailable {
                 agent_id: agent_id.clone(),
                 state: candidate.state,
@@ -408,6 +532,13 @@ fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReaso
         return WaitReason::NotRoutable {
             reason: "routing mode is manual and the task names no agent; assign one".to_owned(),
         };
+    }
+    if let Some(exclusion) = route
+        .excluded
+        .iter()
+        .find(|exclusion| exclusion.code == ExclusionCode::RuntimeAtLimit)
+    {
+        return runtime_limit(exclusion);
     }
     if route
         .excluded

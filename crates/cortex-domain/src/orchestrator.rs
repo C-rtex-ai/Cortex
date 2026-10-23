@@ -19,7 +19,7 @@ use crate::execution::Execution;
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
 use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
-use crate::scheduler;
+use crate::scheduler::{self, Load, ParallelLimits};
 use crate::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
     ResultText, Task, TaskResult, TaskState,
@@ -65,6 +65,8 @@ pub struct Orchestrator {
     events: Arc<dyn EventBusPort>,
     clock: Arc<dyn ClockPort>,
     ids: Arc<dyn IdPort>,
+    /// No attempt starts past them, whoever asks (ADR 0024).
+    limits: ParallelLimits,
     mutation: Mutex<()>,
     outbox: Outbox,
 }
@@ -81,9 +83,20 @@ impl Orchestrator {
             events,
             clock,
             ids,
+            limits: ParallelLimits::UNLIMITED,
             mutation: Mutex::new(()),
             outbox: Outbox::default(),
         }
+    }
+
+    /// The ceilings of running Tasks `start_attempt` holds to.
+    pub fn with_limits(mut self, limits: ParallelLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub fn limits(&self) -> &ParallelLimits {
+        &self.limits
     }
 
     /// Validates and stores the Objective, then moves every Task without
@@ -136,9 +149,12 @@ impl Orchestrator {
     }
 
     /// `READY → RUNNING` with a new Execution, if the Task is still `READY`,
-    /// past its backoff, and every Task it depends on is `COMPLETED`.
-    /// `Ok(None)` means it no longer is (cancelled, or another dispatch took
-    /// it): nothing changed. An `execution_id` already
+    /// past its backoff, every Task it depends on is `COMPLETED`, and one
+    /// more running Task of its project on `start.runtime_id` stays within
+    /// the [`ParallelLimits`]. `Ok(None)` means it no longer is (cancelled,
+    /// another dispatch took it or the place): nothing changed. Checked and
+    /// written under the lock, so concurrent starts never pass a ceiling
+    /// together. An `execution_id` already
     /// used by any Objective is refused (`execution.duplicate_id`): a retry
     /// is a new Execution. Publishes `task.started`.
     pub fn start_attempt(
@@ -160,14 +176,20 @@ impl Orchestrator {
                     correlation_id,
                 ));
             }
+            let load = Load::of(&objectives);
             let mut objective = objectives
                 .into_iter()
                 .find(|objective| objective.task(task_id).is_some())
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             // A dependent never starts before every Task it depends on is
-            // `COMPLETED`, whatever made it `READY` (ADR 0023).
+            // `COMPLETED`, whatever made it `READY` (ADR 0023); no Task starts
+            // past a ceiling, whatever the caller decided (ADR 0024).
             if !objective.task(task_id).is_some_and(|task| {
-                task.is_due(now) && scheduler::dependencies_completed(&objective, task)
+                task.is_due(now)
+                    && scheduler::dependencies_completed(&objective, task)
+                    && load
+                        .refusal(&self.limits, task.project_id(), &start.runtime_id)
+                        .is_none()
             }) {
                 return Ok(None);
             }
@@ -2275,7 +2297,7 @@ mod tests {
         let decided = scheduler::schedule(
             std::slice::from_ref(&ended),
             &[],
-            2,
+            &scheduler::ParallelLimits::tasks(2),
             Timestamp::from_unix_millis(1_000),
             |_| crate::routing::RoutingPolicy::default(),
             &cid(),

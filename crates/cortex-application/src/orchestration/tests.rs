@@ -292,6 +292,280 @@ fn no_more_tasks_run_than_the_parallel_limit_and_the_rest_say_why() {
     assert_eq!(third.waiting.unwrap().code, "waiting.parallel_limit");
 }
 
+/// The most Tasks that ran at once, from the `task.*` events, which the
+/// Orchestrator publishes in commit order.
+fn peak_running(fixture: &Fixture) -> usize {
+    let (mut running, mut peak) = (0usize, 0);
+    for event in fixture.bus.published() {
+        if !event.event_type.starts_with("task.") {
+            continue;
+        }
+        if event.payload["to"] == "RUNNING" {
+            running += 1;
+            peak = peak.max(running);
+        }
+        if event.payload["from"] == "RUNNING" {
+            running -= 1;
+        }
+    }
+    peak
+}
+
+/// The index of the first `task.*` event of `task_id` that moves it to `to`.
+fn moved_at(fixture: &Fixture, task_id: &TaskId, to: &str) -> usize {
+    fixture
+        .bus
+        .published()
+        .iter()
+        .position(|event| {
+            event.event_type.starts_with("task.")
+                && event.payload["task_id"] == task_id.as_str()
+                && event.payload["to"] == to
+        })
+        .unwrap_or_else(|| panic!("{task_id} never became {to}"))
+}
+
+/// `rounds` dispatcher rounds at once, besides the dispatcher thread.
+fn concurrent_rounds(fixture: &Fixture, rounds: usize) {
+    let orchestration = &fixture.api.dispatcher.orchestration;
+    let barrier = std::sync::Barrier::new(rounds);
+    thread::scope(|scope| {
+        for _ in 0..rounds {
+            scope.spawn(|| {
+                barrier.wait();
+                orchestration.round();
+            });
+        }
+    });
+}
+
+/// Nothing an attempt reserved is left: no Execution runs, every Agent is
+/// `READY` with no attempt, and every Session is free.
+fn assert_nothing_reserved(fixture: &Fixture) {
+    let objectives = fixture.api.orchestrator.list(&cid()).unwrap();
+    assert!(
+        objectives
+            .iter()
+            .flat_map(Objective::executions)
+            .all(|execution| !execution.is_running()),
+        "no execution runs"
+    );
+    for agent in fixture.agents.list(&cid()).unwrap() {
+        assert_eq!(agent.state(), AgentState::Ready, "{}", agent.agent_id());
+        assert_eq!(agent.current_execution_id(), None);
+        assert!(
+            fixture.sessions.is_idle(agent.agent_id()),
+            "its session is free"
+        );
+    }
+}
+
+#[test]
+fn concurrent_rounds_claim_each_task_once_within_the_ceiling_and_progress_after_release() {
+    const ROUNDS: usize = 8;
+    let fixture = Fixture::new();
+    for _ in 0..4 {
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    }
+    // The rounds of the test race each other on the same READY Tasks.
+    fixture.api.dispatcher.pause();
+    let mut tasks: Vec<_> = (0..5)
+        .map(|index| task(&format!("t{index}"), &[]))
+        .collect();
+    tasks.push(task("after", &["t0"]));
+    let created = objective(&fixture, tasks);
+    let ids: Vec<TaskId> = (0..6).map(|index| task_id(&created, index)).collect();
+
+    concurrent_rounds(&fixture, ROUNDS);
+
+    let running: Vec<TaskView> = ids
+        .iter()
+        .map(|id| fixture.api.get_task(id).unwrap())
+        .filter(|view| view.task.status() == TaskState::Running)
+        .collect();
+    assert_eq!(running.len(), PARALLEL_TASKS, "two independent tasks run");
+    let busy: Vec<_> = fixture
+        .agents
+        .list(&cid())
+        .unwrap()
+        .into_iter()
+        .filter(|agent| agent.state() == AgentState::Busy)
+        .collect();
+    assert_eq!(busy.len(), PARALLEL_TASKS, "each on its own agent");
+    let claims: Vec<_> = fixture
+        .bus
+        .published()
+        .into_iter()
+        .filter(|event| event.event_type == "agent.busy")
+        .map(|event| event.payload["execution_id"].as_str().unwrap().to_owned())
+        .collect();
+    let attempts: Vec<_> = running
+        .iter()
+        .map(|view| view.executions[0].execution_id().as_str().to_owned())
+        .collect();
+    assert_eq!(claims.len(), PARALLEL_TASKS, "no agent was claimed in vain");
+    assert!(claims.iter().all(|claim| attempts.contains(claim)));
+    let inputs: usize = (0..4)
+        .map(|index| session_of(&fixture, TURN_RUNTIME, index).inputs().len())
+        .sum();
+    assert_eq!(inputs, PARALLEL_TASKS, "both turns run at the same time");
+
+    // Each release lets the next Task in, whoever runs the round.
+    fixture.api.dispatcher.resume();
+    let deadline = Instant::now() + PATIENCE;
+    while !ids
+        .iter()
+        .all(|id| fixture.api.get_task(id).unwrap().task.status() == TaskState::Completed)
+    {
+        assert!(Instant::now() < deadline, "the tasks never all completed");
+        for index in 0..4 {
+            session_of(&fixture, TURN_RUNTIME, index).complete_turn("done");
+        }
+        concurrent_rounds(&fixture, 4);
+        thread::sleep(Duration::from_millis(5));
+    }
+    fixture.api.dispatcher.wait_quiet();
+
+    assert!(peak_running(&fixture) <= PARALLEL_TASKS, "the ceiling held");
+    let mut attempts = Vec::new();
+    for id in &ids {
+        let view = fixture.api.get_task(id).unwrap();
+        assert_eq!(view.executions.len(), 1, "{id} ran once");
+        attempts.push(view.executions[0].execution_id().as_str().to_owned());
+    }
+    let claims: Vec<_> = fixture
+        .bus
+        .published()
+        .into_iter()
+        .filter(|event| event.event_type == "agent.busy")
+        .map(|event| event.payload["execution_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(claims.len(), ids.len(), "every claim became an attempt");
+    assert!(claims.iter().all(|claim| attempts.contains(claim)));
+    assert!(
+        moved_at(&fixture, &ids[0], "COMPLETED") < moved_at(&fixture, &ids[5], "RUNNING"),
+        "a dependent still starts only after its dependency completed"
+    );
+    assert_nothing_reserved(&fixture);
+}
+
+#[test]
+fn a_runtime_at_its_ceiling_leaves_the_task_to_another_runtime_and_the_rest_say_why() {
+    let fixture = Fixture::with_parallel_limits(ParallelLimits {
+        per_runtime: Some(1),
+        ..ParallelLimits::tasks(4)
+    });
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(
+        &fixture,
+        vec![task("a", &[]), task("b", &[]), task("c", &[])],
+    );
+    let ids: Vec<TaskId> = (0..3).map(|index| task_id(&created, index)).collect();
+    let deadline = Instant::now() + PATIENCE;
+    let views = loop {
+        let views: Vec<TaskView> = ids
+            .iter()
+            .map(|id| fixture.api.get_task(id).unwrap())
+            .collect();
+        if views
+            .iter()
+            .filter(|view| view.task.status() == TaskState::Running)
+            .count()
+            == 2
+        {
+            break views;
+        }
+        assert!(Instant::now() < deadline, "two tasks never ran: {views:?}");
+        thread::sleep(Duration::from_millis(5));
+    };
+    fixture.api.dispatcher.wait_quiet();
+
+    let runtimes: Vec<&str> = views
+        .iter()
+        .filter(|view| view.task.status() == TaskState::Running)
+        .map(|view| view.executions[0].runtime_id().as_str())
+        .collect();
+    assert!(runtimes.contains(&TURN_RUNTIME) && runtimes.contains(&PER_TURN_RUNTIME));
+    let waiting = fixture
+        .api
+        .get_task(&ids[2])
+        .unwrap()
+        .waiting
+        .expect("the third task says why it waits");
+    assert_eq!(waiting.code, "waiting.runtime_limit");
+    assert!(
+        waiting
+            .message
+            .contains("orchestrator.max_parallel_tasks_per_runtime")
+    );
+
+    // The task on the first runtime ends: the third one takes its place.
+    let on_turn_runtime = views
+        .iter()
+        .find(|view| {
+            view.executions
+                .first()
+                .is_some_and(|e| e.runtime_id().as_str() == TURN_RUNTIME)
+        })
+        .unwrap();
+    let agent = on_turn_runtime.executions[0].agent_id().clone();
+    let index = fixture
+        .agents
+        .list(&cid())
+        .unwrap()
+        .iter()
+        .position(|candidate| *candidate.agent_id() == agent)
+        .unwrap();
+    session_of(&fixture, TURN_RUNTIME, index).complete_turn("done");
+    let third = wait_status(&fixture, &ids[2], TaskState::Running);
+    assert_eq!(third.executions[0].runtime_id().as_str(), TURN_RUNTIME);
+}
+
+#[test]
+fn a_send_that_panics_fails_its_attempt_and_the_task_claimed_with_it_still_starts() {
+    let fixture = Fixture::new();
+    let broken = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let sound = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Hold);
+    session_of(&fixture, TURN_RUNTIME, 0).panic_on_send(true);
+    fixture.api.dispatcher.pause();
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &[])]);
+    let ids: Vec<TaskId> = (0..2).map(|index| task_id(&created, index)).collect();
+
+    // One round claims both before it sends either.
+    fixture.api.dispatcher.orchestration.round();
+
+    let views: Vec<TaskView> = ids
+        .iter()
+        .map(|id| fixture.api.get_task(id).unwrap())
+        .collect();
+    let failed = views
+        .iter()
+        .find(|view| view.executions[0].agent_id() == broken.agent_id())
+        .unwrap();
+    assert_eq!(failed.task.status(), TaskState::Failed);
+    assert_eq!(
+        failed.executions[0].cause().unwrap().code,
+        "orchestrator.instruct_panicked"
+    );
+    let started = views
+        .iter()
+        .find(|view| view.executions[0].agent_id() == sound.agent_id())
+        .unwrap();
+    assert_eq!(started.task.status(), TaskState::Running);
+    assert_eq!(session_of(&fixture, PER_TURN_RUNTIME, 0).inputs().len(), 1);
+    assert_eq!(
+        agent_state(&fixture, &broken),
+        AgentState::Ready,
+        "released"
+    );
+    assert!(
+        fixture.sessions.is_idle(broken.agent_id()),
+        "its turn was given back"
+    );
+}
+
 #[test]
 fn a_task_without_a_ready_agent_stays_ready_with_a_visible_reason() {
     let fixture = Fixture::new();

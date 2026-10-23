@@ -42,6 +42,7 @@ pub(crate) fn sample_decision() -> RoutingDecision {
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
     });
     RoutingDecision {
         decision_id: RoutingDecisionId::from_string("decision-1"),
@@ -143,6 +144,7 @@ fn route(task: &Task, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
         candidates,
         policy,
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
     })
 }
 
@@ -155,6 +157,7 @@ fn route_after(objective: &Objective, candidates: &[Candidate], policy: &Routing
         candidates,
         policy,
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
     })
 }
 
@@ -500,6 +503,7 @@ fn an_agent_another_task_took_in_the_round_is_excluded() {
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &taken,
+        full_runtimes: &HashSet::new(),
     });
 
     assert_eq!(selected(&route), Some("a2"));

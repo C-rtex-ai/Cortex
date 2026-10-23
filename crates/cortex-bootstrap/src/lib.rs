@@ -20,6 +20,7 @@ use cortex_domain::ports::{
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
+use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::ExecutableLocator;
 use cortex_infrastructure::clock::SystemClock;
@@ -334,6 +335,7 @@ pub fn start_with(
     // Read once at boot; a bad file never stops the Core (I-L5).
     let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
+    let orchestrator = &loaded.config.orchestrator;
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -342,7 +344,15 @@ pub fn start_with(
         oauth: Arc::new(FileOAuthStore::new(Arc::clone(&storage))),
         objectives: Arc::new(FileObjectiveRepository::new(storage.clone())),
         orchestration: OrchestrationConfig {
-            max_parallel_tasks: loaded.config.orchestrator.max_parallel_tasks as usize,
+            limits: ParallelLimits {
+                tasks: orchestrator.max_parallel_tasks as usize,
+                per_project: orchestrator
+                    .max_parallel_tasks_per_project
+                    .map(|n| n as usize),
+                per_runtime: orchestrator
+                    .max_parallel_tasks_per_runtime
+                    .map(|n| n as usize),
+            },
         },
         skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),

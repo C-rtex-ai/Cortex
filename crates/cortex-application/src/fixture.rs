@@ -22,6 +22,7 @@ use cortex_domain::ports::{
 };
 use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
+use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
@@ -49,8 +50,9 @@ pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
 pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
-/// `max_parallel_tasks` of every fixture.
+/// `max_parallel_tasks` of a fixture that does not say otherwise.
 pub(crate) const PARALLEL_TASKS: usize = 2;
+const DEFAULT_LIMITS: ParallelLimits = ParallelLimits::tasks(PARALLEL_TASKS);
 /// The MCP endpoint and user token of a fixture built `with_mcp`.
 pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
 pub(crate) const USER_TOKEN: &str = "user-token";
@@ -411,6 +413,20 @@ impl Fixture {
             Arc::default(),
             runtimes,
             Policies::default(),
+            DEFAULT_LIMITS,
+        ))
+    }
+
+    /// Like `new`, with these ceilings of running Tasks (ADR 0024).
+    pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Off,
+            Arc::default(),
+            standard_runtimes(),
+            Policies::default(),
+            limits,
         ))
     }
 
@@ -427,6 +443,7 @@ impl Fixture {
                 hooks: HookCatalog::parse(hooks),
                 behaviors: BehaviorCatalog::parse(behaviors),
             },
+            DEFAULT_LIMITS,
         ))
     }
 
@@ -497,6 +514,7 @@ impl Fixture {
             oauth,
             standard_runtimes(),
             Policies::default(),
+            DEFAULT_LIMITS,
         )
     }
 
@@ -507,6 +525,7 @@ impl Fixture {
         oauth: Arc<InMemoryOAuthStore>,
         runtimes: FakeRuntimeRegistry,
         policies: Policies,
+        limits: ParallelLimits,
     ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
@@ -566,9 +585,7 @@ impl Fixture {
             },
             oauth: oauth.clone(),
             objectives: objectives.clone(),
-            orchestration: OrchestrationConfig {
-                max_parallel_tasks: PARALLEL_TASKS,
-            },
+            orchestration: OrchestrationConfig { limits },
             skill_source: skill_source.clone(),
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
             commands: commands.clone(),

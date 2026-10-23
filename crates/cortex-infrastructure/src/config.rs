@@ -70,12 +70,22 @@ pub struct OrchestratorConfig {
     /// Tasks running at once, each on its own Agent (TODO 8.5); the others
     /// wait `READY`.
     pub max_parallel_tasks: u32,
+    /// Tasks of one project running at once (ADR 0024); absent: only
+    /// `max_parallel_tasks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_parallel_tasks_per_project: Option<u32>,
+    /// Tasks on one runtime running at once (ADR 0024); absent: only
+    /// `max_parallel_tasks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_parallel_tasks_per_runtime: Option<u32>,
 }
 
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
             max_parallel_tasks: 2,
+            max_parallel_tasks_per_project: None,
+            max_parallel_tasks_per_runtime: None,
         }
     }
 }
@@ -290,6 +300,26 @@ fn validate(
         config_file,
         correlation_id,
     )?;
+    for (field, value) in [
+        (
+            "orchestrator.max_parallel_tasks_per_project",
+            config.orchestrator.max_parallel_tasks_per_project,
+        ),
+        (
+            "orchestrator.max_parallel_tasks_per_runtime",
+            config.orchestrator.max_parallel_tasks_per_runtime,
+        ),
+    ] {
+        if let Some(value) = value {
+            check_range(
+                field,
+                value,
+                MAX_PARALLEL_TASKS_RANGE,
+                config_file,
+                correlation_id,
+            )?;
+        }
+    }
     let port = config.mcp.port;
     if port != 0 && port < MCP_MIN_PORT {
         let reason = format!(
@@ -645,6 +675,49 @@ mod tests {
         );
         let unknown = load(dir.path()).unwrap_err();
         assert!(unknown.message().contains("max_processes"));
+    }
+
+    #[test]
+    fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), json!({"schema_version": 1}));
+        let orchestrator = load(dir.path()).unwrap().config.orchestrator;
+        assert_eq!(orchestrator.max_parallel_tasks_per_project, None);
+        assert_eq!(orchestrator.max_parallel_tasks_per_runtime, None);
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "orchestrator": {
+                "max_parallel_tasks": 4,
+                "max_parallel_tasks_per_project": 2,
+                "max_parallel_tasks_per_runtime": 1,
+            }}),
+        );
+        let orchestrator = load(dir.path()).unwrap().config.orchestrator;
+        assert_eq!(orchestrator.max_parallel_tasks_per_project, Some(2));
+        assert_eq!(orchestrator.max_parallel_tasks_per_runtime, Some(1));
+
+        for field in [
+            "max_parallel_tasks_per_project",
+            "max_parallel_tasks_per_runtime",
+        ] {
+            for found in [0, 33] {
+                write_config(
+                    dir.path(),
+                    json!({"schema_version": 1, "orchestrator": {field: found}}),
+                );
+                let error = load(dir.path()).unwrap_err();
+                assert_eq!(error.code(), "config.invalid");
+                assert!(
+                    error.message().contains(&format!("`orchestrator.{field}`"))
+                        && error
+                            .message()
+                            .contains(&format!("between 1 and 32 (found {found})")),
+                    "{}",
+                    error.message()
+                );
+            }
+        }
     }
 
     #[test]

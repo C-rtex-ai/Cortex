@@ -30,6 +30,11 @@ struct Graph {
 
 impl Graph {
     fn new() -> Self {
+        Self::within(ParallelLimits::UNLIMITED)
+    }
+
+    /// One whose Orchestrator starts no attempt past `limits`.
+    fn within(limits: ParallelLimits) -> Self {
         let repository = Arc::new(InMemoryObjectiveRepository::new());
         let clock = Arc::new(FakeClock::new(1_000));
         Self {
@@ -38,7 +43,8 @@ impl Graph {
                 Arc::new(RecordingEventBus::new()),
                 clock.clone(),
                 Arc::new(SequentialIds::new("id")),
-            ),
+            )
+            .with_limits(limits),
             repository,
             clock,
             executions: SequentialIds::new("exec"),
@@ -46,10 +52,14 @@ impl Graph {
     }
 
     fn create(&self, tasks: Vec<TaskDraft>) -> Objective {
+        self.create_in("project-1", tasks)
+    }
+
+    fn create_in(&self, project: &str, tasks: Vec<TaskDraft>) -> Objective {
         self.orchestrator
             .create(
                 ObjectiveDraft {
-                    project_id: ProjectId::from_string("project-1"),
+                    project_id: ProjectId::from_string(project),
                     title: "Objective".to_owned(),
                     tasks,
                     origin: None,
@@ -65,10 +75,14 @@ impl Graph {
 
     /// The decisions now, with the default routing policy.
     fn schedule(&self, agents: &[Candidate], max_parallel: usize) -> Vec<TaskDecision> {
+        self.schedule_within(agents, &ParallelLimits::tasks(max_parallel))
+    }
+
+    fn schedule_within(&self, agents: &[Candidate], limits: &ParallelLimits) -> Vec<TaskDecision> {
         schedule(
             &self.objectives(),
             agents,
-            max_parallel,
+            limits,
             self.clock.now(),
             |_| RoutingPolicy::default(),
             &cid(),
@@ -76,6 +90,12 @@ impl Graph {
     }
 
     fn start(&self, task_id: &TaskId, agent: &str) -> ExecutionId {
+        self.start_on(task_id, agent, "claude-code")
+            .expect("the task is due")
+    }
+
+    /// The attempt on `runtime`, if the Orchestrator lets it start.
+    fn start_on(&self, task_id: &TaskId, agent: &str, runtime: &str) -> Option<ExecutionId> {
         let execution_id = ExecutionId::from_string(self.executions.new_id());
         self.orchestrator
             .start_attempt(
@@ -83,7 +103,7 @@ impl Graph {
                 AttemptStart {
                     execution_id: execution_id.clone(),
                     agent_id: AgentId::from_string(agent),
-                    runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+                    runtime_id: RuntimeId::try_from(runtime.to_owned()).unwrap(),
                     session_id: SessionId::from_string("session-1"),
                     process_refs: vec![ProcessId::from_string("process-1")],
                     routing: None,
@@ -91,8 +111,7 @@ impl Graph {
                 &cid(),
             )
             .unwrap()
-            .expect("the task is due");
-        execution_id
+            .map(|_| execution_id)
     }
 
     /// The turn ended with a result; the verification is `RUNNING`.
@@ -370,7 +389,14 @@ fn the_preferred_runtime_goes_first_and_never_excludes_another_candidate() {
         ..RoutingPolicy::default()
     };
     let first = |policy: &dyn Fn(&Task) -> RoutingPolicy| {
-        dispatched(&schedule(&objectives, &agents, 4, now, policy, &cid()))[0]
+        dispatched(&schedule(
+            &objectives,
+            &agents,
+            &ParallelLimits::tasks(4),
+            now,
+            policy,
+            &cid(),
+        ))[0]
             .1
             .clone()
     };
@@ -551,7 +577,7 @@ fn ties_break_by_creation_then_id_and_the_same_facts_give_the_same_decisions() {
         schedule(
             objectives,
             &agents,
-            4,
+            &ParallelLimits::tasks(4),
             graph.clock.now(),
             |_| RoutingPolicy::default(),
             &cid(),
@@ -739,4 +765,223 @@ fn a_task_pinned_to_an_agent_that_cannot_run_it_never_holds_up_the_others() {
         }
     );
     assert_eq!(dispatched(&decided), [on(&id(&objective, 1), "worker")]);
+}
+
+fn on_runtime(agent: &str, runtime: &str) -> Candidate {
+    Candidate {
+        runtime_id: RuntimeId::try_from(runtime.to_owned()).unwrap(),
+        ..candidate(agent, AgentState::Ready, true)
+    }
+}
+
+fn in_project(agent: &str, project: &str) -> Candidate {
+    Candidate {
+        project_id: ProjectId::from_string(project),
+        ..candidate(agent, AgentState::Ready, true)
+    }
+}
+
+#[test]
+fn a_project_at_its_ceiling_waits_while_another_project_still_runs() {
+    let graph = Graph::new();
+    let first = graph.create(vec![draft("a", &[]), draft("b", &[])]);
+    let other = graph.create_in("project-2", vec![draft("c", &[])]);
+    let agents = [
+        in_project("a1", "project-1"),
+        in_project("a2", "project-1"),
+        in_project("a3", "project-2"),
+    ];
+    let limits = ParallelLimits {
+        per_project: Some(1),
+        ..ParallelLimits::tasks(4)
+    };
+
+    let decided = graph.schedule_within(&agents, &limits);
+
+    assert_eq!(
+        dispatched(&decided),
+        [on(&id(&first, 0), "a1"), on(&id(&other, 0), "a3")]
+    );
+    let reason = waiting(&decided, &id(&first, 1));
+    assert_eq!(reason, &WaitReason::ProjectLimit { limit: 1 });
+    assert_eq!(reason.code(), "waiting.project_limit");
+    assert!(
+        reason
+            .message()
+            .contains("orchestrator.max_parallel_tasks_per_project")
+    );
+
+    // A running Task holds the place of its project in the next round too.
+    graph.start(&id(&first, 0), "a1");
+    let decided = graph.schedule_within(&agents[1..], &limits);
+    assert_eq!(
+        waiting(&decided, &id(&first, 1)),
+        &WaitReason::ProjectLimit { limit: 1 }
+    );
+}
+
+#[test]
+fn a_full_runtime_hands_the_task_to_another_runtime_then_says_which_one_is_full() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![draft("a", &[]), draft("b", &[]), draft("c", &[])]);
+    let (a, b, c) = (id(&objective, 0), id(&objective, 1), id(&objective, 2));
+    graph.start(&a, "a1");
+    let agents = [on_runtime("a2", "claude-code"), on_runtime("a3", "codex")];
+    let limits = ParallelLimits {
+        per_runtime: Some(1),
+        ..ParallelLimits::tasks(4)
+    };
+
+    let decided = graph.schedule_within(&agents, &limits);
+
+    assert_eq!(dispatched(&decided), [on(&b, "a3")], "codex has room");
+    let Decision::Dispatch(assignment) = decision(&decided, &b) else {
+        panic!("b starts");
+    };
+    let excluded = &assignment.route.excluded;
+    assert_eq!(excluded.len(), 1);
+    assert_eq!(excluded[0].agent_id.as_str(), "a2");
+    assert_eq!(excluded[0].code, ExclusionCode::RuntimeAtLimit);
+    assert_eq!(excluded[0].code.as_str(), "routing.runtime_at_limit");
+    let reason = waiting(&decided, &c);
+    assert_eq!(
+        reason,
+        &WaitReason::RuntimeLimit {
+            runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+            limit: 1,
+        },
+        "claude-code is full, and b takes the place of codex in this round"
+    );
+    assert_eq!(reason.code(), "waiting.runtime_limit");
+
+    // A Task assigned to an Agent of a full runtime waits for that runtime.
+    let mut pinned = draft("pinned", &[]);
+    pinned.assigned_agent_id = Some(AgentId::from_string("a2"));
+    let pinned = id(&graph.create(vec![pinned]), 0);
+    assert_eq!(
+        waiting(&graph.schedule_within(&agents[..1], &limits), &pinned),
+        &WaitReason::RuntimeLimit {
+            runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+            limit: 1,
+        }
+    );
+}
+
+#[test]
+fn the_orchestrator_starts_no_attempt_past_a_ceiling_whoever_asks() {
+    let graph = Graph::within(ParallelLimits {
+        tasks: 3,
+        per_project: Some(2),
+        per_runtime: Some(1),
+    });
+    let first = graph.create(vec![draft("a", &[]), draft("b", &[]), draft("c", &[])]);
+    let other = graph.create_in("project-2", vec![draft("d", &[]), draft("e", &[])]);
+    let (a, b, c) = (id(&first, 0), id(&first, 1), id(&first, 2));
+    let (d, e) = (id(&other, 0), id(&other, 1));
+
+    let on_a = graph.start_on(&a, "a1", "claude-code").expect("room");
+    assert!(
+        graph.start_on(&b, "a2", "claude-code").is_none(),
+        "claude-code runs its one task"
+    );
+    assert!(graph.start_on(&b, "a2", "codex").is_some());
+    assert!(
+        graph.start_on(&c, "a3", "opencode").is_none(),
+        "project-1 runs its two tasks"
+    );
+    assert!(graph.start_on(&d, "a4", "opencode").is_some());
+    assert!(
+        graph.start_on(&e, "a5", "gemini").is_none(),
+        "three tasks run in all"
+    );
+    let objectives = graph.objectives();
+    for task in [&c, &e] {
+        let task = objectives.iter().find_map(|o| o.task(task)).unwrap();
+        assert_eq!(
+            task.status(),
+            TaskState::Ready,
+            "a refused start changes nothing"
+        );
+    }
+
+    // An ended attempt gives its places back.
+    graph.fail(&on_a);
+    assert!(graph.start_on(&e, "a5", "claude-code").is_some());
+}
+
+#[test]
+fn concurrent_starts_never_pass_a_ceiling_and_start_each_task_once() {
+    const TASKS: usize = 8;
+    let graph = Graph::within(ParallelLimits {
+        tasks: 4,
+        per_project: None,
+        per_runtime: Some(2),
+    });
+    let objective = graph.create(
+        (0..TASKS)
+            .map(|index| draft(&format!("t{index}"), &[]))
+            .collect(),
+    );
+    let barrier = std::sync::Barrier::new(TASKS * 2);
+    // Every Task is asked for twice, over three runtimes of 2 places each,
+    // and 4 places in all.
+    let started: usize = std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..TASKS * 2)
+            .map(|attempt| {
+                let (graph, barrier, objective) = (&graph, &barrier, &objective);
+                scope.spawn(move || {
+                    let task = id(objective, attempt % TASKS);
+                    let runtime = ["claude-code", "codex", "opencode"][attempt % 3];
+                    barrier.wait();
+                    let started = graph
+                        .orchestrator
+                        .start_attempt(
+                            &task,
+                            AttemptStart {
+                                execution_id: ExecutionId::from_string(format!("exec-{attempt}")),
+                                agent_id: AgentId::from_string(format!("agent-{attempt}")),
+                                runtime_id: RuntimeId::try_from(runtime.to_owned()).unwrap(),
+                                session_id: SessionId::from_string(format!("session-{attempt}")),
+                                process_refs: Vec::new(),
+                                routing: None,
+                            },
+                            &cid(),
+                        )
+                        .unwrap();
+                    usize::from(started.is_some())
+                })
+            })
+            .collect();
+        attempts.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+
+    let stored = &graph.objectives()[0];
+    let running: Vec<_> = stored
+        .executions()
+        .iter()
+        .filter(|execution| execution.is_running())
+        .collect();
+    assert_eq!(started, 4, "the ceiling is reached, never passed");
+    assert_eq!(running.len(), 4);
+    for runtime in ["claude-code", "codex", "opencode"] {
+        let on_it = running
+            .iter()
+            .filter(|execution| execution.runtime_id().as_str() == runtime)
+            .count();
+        assert!(on_it <= 2, "{runtime} runs {on_it}");
+    }
+    for index in 0..TASKS {
+        assert!(
+            stored.executions_of(&id(&objective, index)).len() <= 1,
+            "a task starts once"
+        );
+    }
+    assert_eq!(
+        stored
+            .tasks()
+            .iter()
+            .filter(|task| task.status() == TaskState::Running)
+            .count(),
+        4
+    );
 }

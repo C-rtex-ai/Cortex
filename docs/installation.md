@@ -123,6 +123,8 @@ To run a second, isolated instance, set `CORTEX_DATA_DIR` to another absolute di
 | `logging.max_files` | `3` | Log files kept, including the active one. Allowed 1 to 20. |
 | `resources.max_active_processes` | `6` | Concurrent runtime processes (one per session). Allowed 1 to 32. A start over the limit is refused with `resource.limit_reached`; there is no queue. |
 | `orchestrator.max_parallel_tasks` | `2` | Tasks running at once, each on its own agent. Allowed 1 to 32. |
+| `orchestrator.max_parallel_tasks_per_project` | absent | Tasks of one project running at once. Allowed 1 to 32; absent, only `max_parallel_tasks` applies. |
+| `orchestrator.max_parallel_tasks_per_runtime` | absent | Tasks on one runtime running at once; a task then goes to an agent of another runtime when one can run it. Allowed 1 to 32; absent, only `max_parallel_tasks` applies. |
 | `mcp.enabled` | `true` | Starts the MCP server. When `false`, no server runs, `mcp.json` is not created and sessions get no `CORTEX_MCP_URL` / `CORTEX_MCP_TOKEN`. |
 | `mcp.port` | `47821` | TCP port on `127.0.0.1` (loopback only). `0` lets the system pick; otherwise 1024 to 65535. If the bind fails, Cortex logs `mcp.start_failed` and runs without MCP. |
 | `mcp.public_url` | absent | HTTPS origin that reaches this Cortex through your own tunnel, as `https://host[:port]` with no path, query or fragment. Cortex opens no tunnel. See ADR 0010. |

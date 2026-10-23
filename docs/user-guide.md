@@ -110,7 +110,7 @@ The Orchestrator hands work to agents that already exist. Nothing is planned by 
 
 - Typing an instruction in the Orchestrator tab and sending it creates one Objective containing one Task. The title is the first non-blank line, cut to 200 characters; the full text is the task description (at most 20,000 characters).
 - The task goes to the project of the selected agent; if no agent is selected and there is exactly one project, that project. The context line shows `project <name>`. The field is disabled otherwise ("Select an agent to choose the project of the task", or "No project yet. Add an agent first"). The task is not tied to the selected agent: any eligible agent of the project may take it.
-- Eligible agents are structured, READY and not busy, with a runtime that reports the end of a turn (all three do). One task is one turn. The Orchestrator runs at most `orchestrator.max_parallel_tasks` tasks at once (default 2), each on its own agent. The agent shows BUSY while it runs one; manual instructions to it are refused.
+- Eligible agents are structured, READY and not busy, with a runtime that reports the end of a turn (all three do). One task is one turn. The Orchestrator runs at most `orchestrator.max_parallel_tasks` tasks at once (default 2), each on its own agent; `orchestrator.max_parallel_tasks_per_project` and `orchestrator.max_parallel_tasks_per_runtime` can lower that for one project or one runtime, and a task then goes to an agent of another runtime when one can run it. The agent shows BUSY while it runs one; manual instructions to it are refused.
 - A retryable failed attempt is retried once by default, after a 5 s backoff (doubling per retry, capped at 60 s).
 - The panel lists objectives oldest first. Each shows its status, the agent a running task is on, why a waiting task waits, the final message of a completed task ("Finished without a final message." if none; "(truncated)" if cut) or the cause of a failure or cancellation. The panel header shows `ready`, `N running`, `loading` or `unavailable`.
 
@@ -180,6 +180,8 @@ Data directory: `%LOCALAPPDATA%\Cortex`, or the absolute path in the `CORTEX_DAT
 | `logging.max_files` | 3 | 1 to 20, the active file included. |
 | `resources.max_active_processes` | 6 | 1 to 32 runtime process trees at once; a start above it fails with `resource.limit_reached`. |
 | `orchestrator.max_parallel_tasks` | 2 | 1 to 32. |
+| `orchestrator.max_parallel_tasks_per_project` | none | Optional, 1 to 32. Tasks of one project running at once. |
+| `orchestrator.max_parallel_tasks_per_runtime` | none | Optional, 1 to 32. Tasks on one runtime running at once. |
 | `mcp.enabled` | true | Whether the MCP server starts. |
 | `mcp.port` | 47821 | 0 (system picks) or 1024 to 65535, on 127.0.0.1. |
 | `mcp.public_url` | none | Optional. `https://host` or `https://host:port`, no path, query or fragment. |
@@ -232,7 +234,7 @@ Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)),
 | Edit is disabled | Tooltip: "Stop the agent to edit it." | Stop the agent, then Edit. |
 | Card shows "No terminal session." while READY | Is the agent in terminal mode and the Core offering a session? | Restart the agent. |
 | Orchestrator field disabled | Tooltip names the cause. | Add an agent, or select one to pick the project. |
-| Task stays CREATED or READY | The Detail column gives the reason. `waiting.no_eligible_agent`: create a structured agent in that project. `waiting.no_available_agent` or `waiting.agent_unavailable`: start an agent. `waiting.parallel_limit`: wait, or raise `orchestrator.max_parallel_tasks`. `waiting.retry_backoff`: a retry is scheduled. `waiting.dependency_blocked`: a task it depends on is BLOCKED; approve, retry or cancel that task. | Act as listed, or Cancel the task. |
+| Task stays CREATED or READY | The Detail column gives the reason. `waiting.no_eligible_agent`: create a structured agent in that project. `waiting.no_available_agent` or `waiting.agent_unavailable`: start an agent. `waiting.parallel_limit`: wait, or raise `orchestrator.max_parallel_tasks`. `waiting.project_limit` or `waiting.runtime_limit`: wait, or raise `orchestrator.max_parallel_tasks_per_project` or `orchestrator.max_parallel_tasks_per_runtime`. `waiting.retry_backoff`: a retry is scheduled. `waiting.dependency_blocked`: a task it depends on is BLOCKED; approve, retry or cancel that task. | Act as listed, or Cancel the task. |
 | Task RUNNING for too long | No timeout exists. Open the agent's Console. | Cancel the task. |
 | MCP screen says Off | Is `mcp.enabled` false? Otherwise search `logs\cortex.log` for `mcp.start_failed` (for example `mcp.bind_failed`, port in use). | Set `mcp.enabled` or change `mcp.port`, then restart Cortex. |
 | MCP approval says the code does not match | The code is the one on the browser page that started the connection. | Retype it. A request older than 5 minutes is gone: start the connection again. |

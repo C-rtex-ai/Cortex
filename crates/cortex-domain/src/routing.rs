@@ -264,6 +264,10 @@ pub enum ExclusionCode {
     /// Another Task took it in the same dispatch round.
     #[serde(rename = "routing.taken_this_round")]
     TakenThisRound,
+    /// Its runtime runs as many Tasks as
+    /// `orchestrator.max_parallel_tasks_per_runtime` allows (ADR 0024).
+    #[serde(rename = "routing.runtime_at_limit")]
+    RuntimeAtLimit,
 }
 
 impl ExclusionCode {
@@ -278,13 +282,17 @@ impl ExclusionCode {
             Self::DeniedByRule => "routing.denied_by_rule",
             Self::AgentUnavailable => "routing.agent_unavailable",
             Self::TakenThisRound => "routing.taken_this_round",
+            Self::RuntimeAtLimit => "routing.runtime_at_limit",
         }
     }
 
     /// Whether the exclusion is momentary: the Agent may be chosen later
     /// without anything being changed by the user.
     pub fn is_momentary(self) -> bool {
-        matches!(self, Self::AgentUnavailable | Self::TakenThisRound)
+        matches!(
+            self,
+            Self::AgentUnavailable | Self::TakenThisRound | Self::RuntimeAtLimit
+        )
     }
 }
 
@@ -343,6 +351,8 @@ pub struct RouteRequest<'a> {
     pub policy: &'a RoutingPolicy,
     /// Agents another Task took in the same dispatch round.
     pub taken: &'a HashSet<AgentId>,
+    /// Runtimes at their ceiling of running Tasks, counting this round.
+    pub full_runtimes: &'a HashSet<RuntimeId>,
 }
 
 /// Decides who runs the Task. Pure: no I/O, no clock, no randomness.
@@ -353,6 +363,7 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
         candidates,
         policy,
         taken,
+        full_runtimes,
     } = request;
     let assigned = task.assigned_agent_id();
     let mode = if assigned.is_some() {
@@ -376,7 +387,7 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
     let mut excluded = Vec::new();
     let mut eligible: Vec<&Candidate> = Vec::new();
     for candidate in &considered {
-        match exclusion(task, candidate, mode, policy, taken) {
+        match exclusion(task, candidate, mode, policy, taken, full_runtimes) {
             Some(exclusion) => excluded.push(exclusion),
             None => eligible.push(candidate),
         }
@@ -467,6 +478,7 @@ fn exclusion(
     mode: RoutingMode,
     policy: &RoutingPolicy,
     taken: &HashSet<AgentId>,
+    full_runtimes: &HashSet<RuntimeId>,
 ) -> Option<Exclusion> {
     let excluded = |code: ExclusionCode, message: String, rule: Option<String>| {
         Some(Exclusion {
@@ -559,6 +571,16 @@ fn exclusion(
         return excluded(
             ExclusionCode::TakenThisRound,
             "another task took it in this round".to_owned(),
+            None,
+        );
+    }
+    if full_runtimes.contains(&candidate.runtime_id) {
+        return excluded(
+            ExclusionCode::RuntimeAtLimit,
+            format!(
+                "runtime {} runs the most tasks at once",
+                candidate.runtime_id
+            ),
             None,
         );
     }
