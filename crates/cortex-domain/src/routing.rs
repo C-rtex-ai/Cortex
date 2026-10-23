@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::execution::Execution;
 use crate::ids::{AgentId, CorrelationId, RoutingDecisionId, RuntimeId, TaskId};
 use crate::lifecycle::AgentState;
-use crate::orchestrator::Candidate;
+use crate::scheduler::Candidate;
 use crate::task::{Task, TaskType};
 use crate::time::Timestamp;
 

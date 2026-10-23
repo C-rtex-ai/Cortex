@@ -13,6 +13,7 @@
 //! eligible), or the Agent leaving `BUSY` another way (stopped, crashed). An
 //! Agent that accepted the input or went quiet has not finished anything.
 
+use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -28,19 +29,17 @@ use cortex_domain::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
 };
 use cortex_domain::lifecycle::AgentState;
-use cortex_domain::orchestrator::{
-    Assignment, Candidate, Orchestrator, plan_dispatch, running_tasks, wait_reason,
-};
+use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
 use cortex_domain::routing::RoutingDecision;
+use cortex_domain::scheduler::{Assignment, Candidate, Decision, schedule};
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
     ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
     parse_goal,
 };
-use cortex_domain::time::Timestamp;
 use cortex_domain::verification::{Approver, parse_note};
 
 use crate::CortexApi;
@@ -259,10 +258,10 @@ impl CortexApi {
     ) -> Result<Vec<ObjectiveView>, CortexError> {
         self.run_use_case_as(context, Action::ListTasks, |correlation_id| {
             let objectives = self.orchestrator.list(correlation_id)?;
-            let facts = self.dispatch_facts(correlation_id)?;
+            let facts = self.dispatch_facts(&objectives, correlation_id)?;
             Ok(objectives
                 .iter()
-                .map(|objective| facts.view(objective, &objectives))
+                .map(|objective| facts.view(objective))
                 .collect())
         })
     }
@@ -584,56 +583,62 @@ impl CortexApi {
         correlation_id: &CorrelationId,
     ) -> Result<ObjectiveView, CortexError> {
         let objectives = self.orchestrator.list(correlation_id)?;
-        let facts = self.dispatch_facts(correlation_id)?;
-        Ok(facts.view(&objective, &objectives))
+        let facts = self.dispatch_facts(&objectives, correlation_id)?;
+        Ok(facts.view(&objective))
     }
 
-    fn dispatch_facts(&self, correlation_id: &CorrelationId) -> Result<DispatchFacts, CortexError> {
-        Ok(DispatchFacts {
-            candidates: candidates(
-                &self.agents.list(correlation_id)?,
-                &self.sessions,
-                self.runtimes.as_ref(),
-                &self.runtime_health,
-            ),
-            behaviors: Arc::clone(&self.behaviors),
-            max_parallel: self.orchestration.max_parallel_tasks,
-            now: self.clock.now(),
+    /// The scheduler's decisions now, from the same facts the dispatcher
+    /// reads (TODO 8.5: the reason a Task waits is visible).
+    fn dispatch_facts(
+        &self,
+        objectives: &[Objective],
+        correlation_id: &CorrelationId,
+    ) -> Result<DispatchFacts, CortexError> {
+        let candidates = candidates(
+            &self.agents.list(correlation_id)?,
+            &self.sessions,
+            self.runtimes.as_ref(),
+            &self.runtime_health,
+        );
+        let waiting = schedule(
+            objectives,
+            &candidates,
+            self.orchestration.max_parallel_tasks,
+            self.clock.now(),
+            |task| routing_policy(&self.behaviors, task),
+            correlation_id,
+        )
+        .into_iter()
+        .filter_map(|decided| match decided.decision {
+            Decision::Wait(reason) => Some((
+                decided.task_id,
+                Waiting {
+                    code: reason.code(),
+                    message: reason.message(),
+                },
+            )),
+            _ => None,
         })
+        .collect();
+        Ok(DispatchFacts { waiting })
     }
 }
 
 /// What the views need besides the Objectives.
 struct DispatchFacts {
-    candidates: Vec<Candidate>,
-    /// For the routing policy of each Task, as the dispatcher reads it.
-    behaviors: Arc<BehaviorCatalog>,
-    max_parallel: usize,
-    now: Timestamp,
+    /// Why each waiting Task waits.
+    waiting: HashMap<TaskId, Waiting>,
 }
 
 impl DispatchFacts {
-    fn view(&self, objective: &Objective, all: &[Objective]) -> ObjectiveView {
-        let running = running_tasks(all);
+    fn view(&self, objective: &Objective) -> ObjectiveView {
         ObjectiveView {
             status: objective.status(),
             tasks: objective
                 .tasks()
                 .iter()
                 .map(|task| TaskView {
-                    waiting: wait_reason(
-                        objective,
-                        task,
-                        &self.candidates,
-                        &routing_policy(&self.behaviors, task),
-                        running,
-                        self.max_parallel,
-                        self.now,
-                    )
-                    .map(|reason| Waiting {
-                        code: reason.code(),
-                        message: reason.message(),
-                    }),
+                    waiting: self.waiting.get(task.task_id()).cloned(),
                     task: task.clone(),
                     executions: objective
                         .executions_of(task.task_id())
@@ -1080,13 +1085,17 @@ impl Orchestration {
             self.runtimes.as_ref(),
             &self.health,
         );
-        for assignment in plan_dispatch(
+        for decided in schedule(
             &objectives,
             &candidates,
             self.config.max_parallel_tasks,
             now,
             |task| routing_policy(&self.behaviors, task),
+            &correlation_id,
         ) {
+            let Decision::Dispatch(assignment) = decided.decision else {
+                continue;
+            };
             // The tree of an earlier verification of the Task is still ending:
             // a new attempt waits for it to leave the folder (ADR 0020).
             if self.verifications.runs_for(&assignment.task_id) {

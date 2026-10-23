@@ -23,6 +23,7 @@ pub mod redaction;
 pub mod resource;
 pub mod routing;
 pub mod runtime;
+pub mod scheduler;
 pub mod secret;
 pub mod session;
 pub mod setup;
