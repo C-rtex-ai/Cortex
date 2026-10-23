@@ -274,19 +274,9 @@ impl Verifications {
         if job.is_cancelled() {
             return None;
         }
-        let mut secrets: Vec<String> = api
-            .verification_commands
-            .secret_values()
-            .iter()
-            .map(|secret| secret.expose().to_owned())
-            .collect();
-        secrets.extend(api.credentials.values());
-        if let Some(mcp) = &api.mcp {
-            secrets.push(mcp.user_credential.expose().to_owned());
-        }
         let observer = Arc::new(JobObserver {
             job: Arc::clone(job),
-            redactor: Redactor::new(secrets),
+            redactor: api.redactor(),
         });
         let started = Instant::now();
         let handle = match api.processes.spawn(

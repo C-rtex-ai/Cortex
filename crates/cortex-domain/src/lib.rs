@@ -11,6 +11,7 @@ pub mod execution;
 pub mod hook;
 pub mod ids;
 pub mod lifecycle;
+pub mod message;
 pub mod name;
 pub mod oauth;
 pub mod orchestrator;

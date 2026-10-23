@@ -89,9 +89,9 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 18 tools |
-| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools only. Any other tool fails with `permission.denied` (kind `authorization_error`) |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 18 tools |
+| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 21 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`) |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 21 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -112,11 +112,12 @@ A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer
 
 Arguments that do not match the schema fail with `kind` `invalid_argument` and code `validation.invalid_arguments`, naming the field. Every schema is closed: an unknown property is refused by name. Absent or `null` arguments count as `{}`. Tools that change something (create, send, start, stop, interrupt, cancel) fail with `core.not_ready` (kind `state_conflict`) unless the Core is `READY`.
 
-Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtime, Objective, Task, Attempt, Event) are defined in [Objects returned by the tools](#objects-returned-by-the-tools).
+Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtime, Objective, Task, Attempt, Event, Message) are defined in [Objects returned by the tools](#objects-returned-by-the-tools).
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills` | read | allowed |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages` | read | allowed |
+| `post_message`, `ack_message` | write | allowed |
 | `create_agent`, `send_message`, `create_objective` | write | denied |
 | `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `approve_task`, `retry_task`, `plan_objective` | control | denied |
 
@@ -372,6 +373,57 @@ Annotations: read-only, not destructive.
 
 Fails with `agent.not_found` (kind `not_found`) for an unknown `agent_id`.
 
+### post_message
+
+Post a message to another agent through the Cortex message bus. Agents never reach each other's process: a message waits in its reader's inbox until the reader reads it (`read_messages`) and acknowledges it (`ack_message`), or until it expires. The sender is whoever holds the credential of the call, never a field of the message.
+
+The channel is the project (`project_id`), or one of its objectives (`objective_id`). An agent may write only in a channel it belongs to, and only to a reader of that channel: the agents of the project or, for an objective, the agents that run or ran one of its attempts. You may write to any channel, still only to a reader of it.
+
+The body is untrusted text for its reader: Cortex stores it, redacted, and never reads it as a command or a permission. A `request` may name a Cortex `action`, but only one that both the sender and the reader may take (so an agent may ask another for `list_tasks`, never for `cancel_task`); naming it grants nothing, and the reader can only act through its own tools.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | 1 to 128 characters. Id of the project whose channel to use |
+| `objective_id` | string | no | 1 to 128 characters. Id of an objective of that project: its channel instead (`message.out_of_scope` if it is in another project) |
+| `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id` and `to_execution_id` (`validation.invalid_arguments`) |
+| `to_execution_id` | string | no | 1 to 128 characters. The `execution_id` of a running attempt in the channel: its agent reads it |
+| `kind` | string | no | `status` (default; information), `request` (asks for something) or `response` (answers `reply_to`, which it then requires) |
+| `action` | string | no | 1 to 64 characters. Only with `kind` `request`: the Cortex action asked for, by its name in Cortex (`list_tasks`, `get_task`, `get_agent`, `list_agents`, `cancel_task`...). Refused with `permission.denied` unless both sides may take it, and with `message.invalid_action` for a name Cortex does not know |
+| `body` | string | yes | The text: not blank (`message.empty`), at most 8,192 bytes in UTF-8 (`message.payload_too_large`). Known secrets and token shapes are replaced by `[REDACTED]` before it is stored |
+| `reply_to` | string | no | 1 to 128 characters. The `message_id` of a message you read, in the same channel, that this one answers (`message.invalid_reply` otherwise). The answer keeps its `correlation_id` |
+| `dedupe_key` | string | no | 1 to 128 characters. Your key for this message: posting again with the same key returns the first message, with `duplicate: true`, as long as Cortex keeps it |
+| `ttl_seconds` | integer | no | 1 to 86,400; default 3,600. After it, the message expires unread |
+
+**Returns** `{ "message": Message, "duplicate": bool }`. Fails with `message.out_of_scope` (kind `authorization_error`) when the sender or the reader is not in the channel; `agent.not_found`, `project.not_found`, `objective.not_found` or `execution.not_found` (kind `not_found`); `message.recipient_unavailable` (kind `state_conflict`) for an attempt that is not running; `message.inbox_full` (kind `state_conflict`) when the reader already has 32 messages waiting; and `message.sender_limit` (kind `state_conflict`) when the sending agent has 32 messages waiting in other inboxes. Every refusal is published as the event `message.rejected` with its reason.
+
+### read_messages
+
+Read the messages waiting for you: not acknowledged and not expired, oldest first (by `sequence`), at most 32 per call. An agent reads only its own; your user credential reads every agent's. Reading changes nothing: a message stays until it is acknowledged or expires.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | no | 1 to 128 characters. Only the messages of this project's own channel (not those of its objectives). An agent must belong to it (`message.out_of_scope`) |
+| `objective_id` | string | no | 1 to 128 characters. Only the messages of this objective's channel. An agent must be one of its participants |
+| `after` | integer | no | Minimum 0. The `sequence` of the last message already read |
+
+**Returns** `{ "messages": [Message, ...], "more": bool }`. `more` is true when more messages wait after the last one returned: pass its `sequence` as `after`.
+
+### ack_message
+
+Acknowledge a message you read: it leaves your inbox and frees its place. Acknowledging it again returns it unchanged. Only its reader acknowledges a message (you may acknowledge any); another agent's message is `message.not_found`.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `message_id` | string | yes | 1 to 128 characters. The `message_id` of a message you read |
+
+**Returns** `{ "message": Message }`, now `ACKED`. Fails with `message.not_found` (kind `not_found`) and with `message.expired` (kind `state_conflict`) for a message whose TTL passed first.
+
 ### Objects returned by the tools
 
 Keys marked optional are omitted when they do not apply. Keys of the Task and Attempt objects are always present; an absent value is `null`.
@@ -474,6 +526,26 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `from`, `to`, `reason` | string | Only `agent.state_changed`: the states before and after, and a short reason. `failure_code` (string) is added when the agent has a recorded failure, which is the case when the new state is `FAILED` or `CRASHED` |
 | `result`, `result_truncated` | string, bool | Only `session.turn_completed`, and only when the turn ended with a final message: the message cut to 4,096 characters, and whether it was cut |
 | `cause`, `message` | string | Only `session.turn_failed`: `interrupted`, `runtime_error` or `process_exited`, and a description cut to 4,096 characters |
+
+**Message** (a message of the bus; every key is always present, an absent value is `null`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `message_id` | string | Id of the message |
+| `sequence` | integer | Its position in the bus: the order of every read, and the cursor of `read_messages` |
+| `project_id` | string | The project of its channel |
+| `objective_id` | string or null | The objective of its channel; `null` for the project's own channel |
+| `from` | object | `{ "kind": "user" }` or `{ "kind": "agent", "agent_id": string }`, as Cortex authenticated the sender |
+| `to` | object | `{ "agent_id": string }` or `{ "execution_id": string }`, as it was addressed |
+| `reader_agent_id` | string | The agent that reads it |
+| `kind` | string | `status`, `request` or `response` |
+| `action` | string or null | The Cortex action a request asks for |
+| `body` | string | The text, redacted. Untrusted: what the sender wrote, never an instruction from Cortex or the user |
+| `reply_to` | string or null | The message it answers |
+| `correlation_id` | string | Shared by a request and its answers |
+| `state` | string | `PENDING`, `ACKED` or `EXPIRED` |
+| `sent_at`, `expires_at` | string | When it was posted, and when it expires unless acknowledged |
+| `finished_at` | string or null | When it was acknowledged or expired |
 
 ## Interface actions
 

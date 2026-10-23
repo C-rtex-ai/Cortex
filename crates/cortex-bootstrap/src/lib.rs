@@ -38,8 +38,8 @@ use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
-    self, FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
-    FileSkillApprovals, ObjectivesMigration,
+    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
+    FileProjectRepository, FileSetupRecord, FileSkillApprovals, ObjectivesMigration,
 };
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
@@ -358,6 +358,7 @@ pub fn start_with(
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
         commands: Arc::new(SystemCommands::new(locator)),
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
+        messages: Arc::new(FileMessageRepository::new(storage.clone())),
         projects: Arc::new(FileProjectRepository::new(storage)),
         agents,
         sessions,

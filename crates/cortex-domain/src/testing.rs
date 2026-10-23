@@ -12,11 +12,12 @@ use crate::agent::{Agent, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
+use crate::message::MessageLog;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, ObjectiveRepository,
-    ProcessHandle, ProcessObserver, ProcessPort, ProjectRepository, RuntimeRegistryPort,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, MessageRepository,
+    ObjectiveRepository, ProcessHandle, ProcessObserver, ProcessPort, ProjectRepository,
+    RuntimeRegistryPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
@@ -384,6 +385,35 @@ impl ObjectiveRepository for InMemoryObjectiveRepository {
 
     fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError> {
         Ok(lock(&self.objectives).clone())
+    }
+}
+
+/// The Message Bus's log in memory, like the file repository: replaced whole.
+#[derive(Default)]
+pub struct InMemoryMessageRepository {
+    log: Mutex<MessageLog>,
+    fail_writes: AtomicBool,
+}
+
+impl InMemoryMessageRepository {
+    /// While `true`, `save` fails with an `Integration` error and changes
+    /// nothing.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl MessageRepository for InMemoryMessageRepository {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<MessageLog, CortexError> {
+        Ok(lock(&self.log).clone())
+    }
+
+    fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        *lock(&self.log) = log.clone();
+        Ok(())
     }
 }
 

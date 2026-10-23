@@ -64,8 +64,9 @@ impl Drop for Subscription {
 }
 
 /// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
-/// `mcp.*`, `skill.*` and `hook.*` event type the Core emits (Plan §18.2), the
-/// only place that spells them out. The V1.0 catalog has no formal versioning.
+/// `mcp.*`, `skill.*`, `hook.*` and `message.*` event type the Core emits
+/// (Plan §18.2), the only place that spells them out. The V1.0 catalog has no
+/// formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -131,6 +132,14 @@ pub mod event_types {
     /// A triggered hook did not complete: refused by the recursion guard,
     /// timed out, failed, panicked or dropped, with the reason.
     pub const HOOK_FAILED: &str = "hook.failed";
+    /// The Message Bus (ADR 0025) stored a message for its recipient. Facts
+    /// about a message never carry its body; the message is its own object.
+    pub const MESSAGE_SENT: &str = "message.sent";
+    /// The bus refused a message, with the code of the reason.
+    pub const MESSAGE_REJECTED: &str = "message.rejected";
+    pub const MESSAGE_ACKED: &str = "message.acked";
+    /// A message reached its TTL before its recipient acknowledged it.
+    pub const MESSAGE_EXPIRED: &str = "message.expired";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

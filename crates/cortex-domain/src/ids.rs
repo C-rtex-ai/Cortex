@@ -97,6 +97,10 @@ opaque_id!(
     /// `routing_decision_ref` of the attempt it started.
     RoutingDecisionId
 );
+opaque_id!(
+    /// Identifier of one message of the Message Bus (S09, ADR 0025).
+    MessageId
+);
 
 const RUNTIME_ID_RULE: &str =
     "must have 1 to 32 characters from a-z, 0-9, '_' and '-', starting with a letter or digit";

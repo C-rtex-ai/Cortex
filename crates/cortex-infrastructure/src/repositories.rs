@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cortex_domain::agent::Agent;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
+use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
-    AgentRepository, FilesystemPort, ObjectiveRepository, ProjectRepository, SetupRecordRepository,
-    SkillApprovalRepository, StoragePort,
+    AgentRepository, FilesystemPort, MessageRepository, ObjectiveRepository, ProjectRepository,
+    SetupRecordRepository, SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
 use cortex_domain::skill::SkillApproval;
@@ -25,6 +26,7 @@ const AGENTS_RECORD: &str = "agents";
 const OBJECTIVES_RECORD: &str = "objectives";
 const SKILLS_RECORD: &str = "skills";
 const SETUP_RECORD: &str = "setup";
+const MESSAGES_RECORD: &str = "messages";
 const SCHEMA_VERSION: u32 = 1;
 /// `objectives.json` since sprint S06: the Executions of the Tasks are the
 /// Objective's `executions`, beside its `tasks`. Every other record stays 1.
@@ -504,6 +506,67 @@ impl SetupRecordRepository for FileSetupRecord {
         })?;
         self.storage
             .write_record(SETUP_RECORD, SCHEMA_VERSION, &fields, correlation_id)
+    }
+}
+
+/// The Message Bus's log (ADR 0025), stored as the `messages` record
+/// `{"next_sequence": n, "messages": [...]}` with `schema_version` 1. Its
+/// size is bounded by the bus: the pending messages of each inbox and the
+/// newest finished ones.
+pub struct FileMessageRepository {
+    storage: Arc<dyn StoragePort>,
+}
+
+impl FileMessageRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self { storage }
+    }
+
+    fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            CORRUPT_RECORD,
+            ErrorCategory::Integration,
+            format!("Record \"{MESSAGES_RECORD}\" is not valid: {problem}"),
+            correlation_id,
+        )
+        .with_remediation(
+            "Fix messages.json by hand or delete it: only messages between agents are lost.",
+        )
+    }
+}
+
+impl MessageRepository for FileMessageRepository {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(MESSAGES_RECORD, SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(MessageLog::default());
+        };
+        let log: MessageLog = serde_path_to_error::deserialize(fields).map_err(|error| {
+            Self::corrupt(
+                &format!("{}: {}", error.path(), error.inner()),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        log.check()
+            .map_err(|problem| Self::corrupt(&problem, correlation_id))?;
+        Ok(log)
+    }
+
+    fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let fields = serde_json::to_value(log).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{MESSAGES_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage
+            .write_record(MESSAGES_RECORD, SCHEMA_VERSION, &fields, correlation_id)
     }
 }
 
@@ -1709,6 +1772,84 @@ line two"
         assert_eq!(
             broken.finished_at(&cid()).unwrap(),
             Some(Timestamp::from_unix_millis(11))
+        );
+    }
+
+    #[test]
+    fn the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused() {
+        use cortex_domain::ids::{MessageId, SessionId};
+        use cortex_domain::message::{
+            Channel, Draft, MessageKind, MessageLog, MessageState, Reader, Recipient, Sender,
+        };
+        use cortex_domain::redaction::Redactor;
+
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let repository = FileMessageRepository::new(storage());
+        assert_eq!(repository.load(&cid()).unwrap(), MessageLog::default());
+
+        let mut log = MessageLog::default();
+        for id in ["m1", "m2"] {
+            let draft = Draft {
+                message_id: MessageId::from_string(id),
+                channel: Channel::Project {
+                    project_id: ProjectId::from_string("p"),
+                },
+                sender: Sender::Agent {
+                    agent_id: AgentId::from_string("a"),
+                    session_id: SessionId::from_string("s"),
+                },
+                recipient: Recipient::Agent {
+                    agent_id: AgentId::from_string("b"),
+                },
+                reader: AgentId::from_string("b"),
+                kind: MessageKind::Status,
+                action: None,
+                body: format!("body of {id}"),
+                reply_to: None,
+                dedupe_key: None,
+                ttl_seconds: None,
+            };
+            log.post(
+                draft,
+                &Redactor::default(),
+                Timestamp::from_unix_millis(5),
+                &cid(),
+            )
+            .unwrap();
+        }
+        log.ack(
+            &MessageId::from_string("m1"),
+            &Reader::Agent(AgentId::from_string("b")),
+            Timestamp::from_unix_millis(6),
+            &cid(),
+        )
+        .unwrap();
+        repository.save(&log, &cid()).unwrap();
+
+        let reloaded = FileMessageRepository::new(storage()).load(&cid()).unwrap();
+        assert_eq!(reloaded, log);
+        assert_eq!(reloaded.messages()[0].state(), MessageState::Acked);
+        let path = dir.path().join("messages.json");
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["next_sequence"], 3);
+
+        let mut repeated = stored.clone();
+        repeated["messages"][1]["message_id"] = json!("m1");
+        fs::write(&path, repeated.to_string()).unwrap();
+        assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
+        let mut newer = stored;
+        newer["schema_version"] = json!(2);
+        fs::write(&path, newer.to_string()).unwrap();
+        assert_eq!(
+            repository.load(&cid()).unwrap_err().code(),
+            UNSUPPORTED_SCHEMA_VERSION
         );
     }
 }

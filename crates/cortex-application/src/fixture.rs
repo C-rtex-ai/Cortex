@@ -28,9 +28,9 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryOAuthStore,
-    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySetupRecord,
-    InMemorySkillApprovals, RecordingEventBus, SequentialIds,
+    FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryMessageRepository,
+    InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectRepository,
+    InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -356,6 +356,7 @@ pub(crate) struct Fixture {
     pub(crate) skill_source: Arc<FakeSkillSource>,
     pub(crate) commands: Arc<FakeCommands>,
     pub(crate) setup_record: Arc<InMemorySetupRecord>,
+    pub(crate) messages: Arc<InMemoryMessageRepository>,
 }
 
 impl Fixture {
@@ -557,6 +558,7 @@ impl Fixture {
         let skill_source = Arc::new(FakeSkillSource::default());
         let commands = Arc::new(FakeCommands::default());
         let setup_record = Arc::new(InMemorySetupRecord::default());
+        let messages = Arc::new(InMemoryMessageRepository::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -595,6 +597,7 @@ impl Fixture {
             verification: std::collections::HashMap::new(),
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
+            messages: messages.clone(),
         });
         Self {
             api,
@@ -616,6 +619,7 @@ impl Fixture {
             skill_source,
             commands,
             setup_record,
+            messages,
         }
     }
 }
