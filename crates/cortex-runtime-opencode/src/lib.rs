@@ -57,6 +57,25 @@
 //! and a handshake that reports the other one is refused: its permission
 //! rules would not have been read.
 //!
+//! Terminal mode (ADR 0006), verified against OpenCode 1.19.4 and 2.1.3: the
+//! CLI's own TUI, `opencode` without `acp`, in the Project root, in a
+//! pseudoconsole. No ACP and no structured channel: the terminal is the whole
+//! interface, readiness is the first byte the console prints, and the session
+//! itself (input, resize, stop) is the shared
+//! `cortex_domain::terminal_session`. What differs by generation:
+//! - OpenCode 1: `--model <model>` when the Agent has one; the permission rules
+//!   in `OPENCODE_PERMISSION` and the skills in `OPENCODE_CONFIG_CONTENT`, as in
+//!   the structured launch;
+//! - OpenCode 2: `--standalone`, which keeps its server inside the TUI's
+//!   process tree (without it the TUI only attaches to a background
+//!   `opencode serve --service` that outlives it, so the agent's work would run
+//!   outside the tree Cortex owns and ends); it has no `--model`, so the model,
+//!   the permission rules and the skills all go in `OPENCODE_CONFIG_CONTENT`.
+//!
+//! The rules make edits, commands and web fetches ask: in the structured
+//! launch the adapter rejects every ask, here the user answers it in the
+//! terminal. OpenCode's own default would edit files without asking.
+//!
 //! Executable: a configured path, else `opencode.exe` in `PATH`, else the
 //! native binary of an npm global install, which only puts a `opencode.cmd`
 //! shim in `PATH` (a `.cmd` needs a shell, Plan §47.5, so it is never run): the
@@ -80,8 +99,7 @@ use cortex_domain::process::{
 use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, capability_missing,
-    turn_in_progress,
+    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -89,6 +107,7 @@ use cortex_domain::setup::{
     RuntimeSetup, SignIn, SignInProbe, in_known_folder, strip_ansi,
 };
 use cortex_domain::skill::SkillRef;
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::{Value, json};
 
@@ -109,6 +128,15 @@ const NPM_PACKAGE: &str = "opencode-ai";
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The only Agent config key this runtime understands.
 const MODEL_KEY: &str = "model";
+/// OpenCode 2's TUI with a private server, not the shared background service
+/// (see the module docs).
+const STANDALONE_FLAG: &str = "--standalone";
+const START_REMEDIATION: &str = "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.";
+/// How a terminal session names this CLI when it fails to start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "OpenCode",
+    remediation: START_REMEDIATION,
+};
 /// The ACP version the adapter speaks.
 const PROTOCOL_VERSION: u64 = 1;
 /// JSON-RPC "invalid params": what an unknown model is refused with.
@@ -196,11 +224,12 @@ impl AgentRuntime for OpenCodeRuntime {
         }
     }
 
-    /// One prompt at a time (no `interactive_input`) and no terminal mode: what
-    /// it can do is stream its answer, end a turn on request, and say when a
-    /// turn is over.
+    /// One prompt at a time (no `interactive_input`): what a structured session
+    /// can do is stream its answer, end a turn on request, and say when a
+    /// turn is over. A terminal session is the CLI's own TUI instead.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -267,11 +296,7 @@ impl AgentRuntime for OpenCodeRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model = model_setting(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
@@ -290,19 +315,7 @@ impl AgentRuntime for OpenCodeRuntime {
             Generation::Two => (
                 vec!["acp".to_owned()],
                 with_permission_config(request.environment, &request.skills, inherited.as_deref())
-                    .ok_or_else(|| {
-                        CortexError::new(
-                            "runtime.invalid_config",
-                            ErrorCategory::User,
-                            format!(
-                                "{CONFIG_VARIABLE} is not a JSON object, so it cannot carry the permission rules OpenCode 2 needs"
-                            ),
-                            correlation_id,
-                        )
-                        .with_remediation(format!(
-                            "Make {CONFIG_VARIABLE} in Cortex's environment a JSON object, or remove it, then restart Cortex."
-                        ))
-                    })?,
+                    .ok_or_else(|| config_not_an_object(correlation_id))?,
             ),
         };
         let protocol = Arc::new(Protocol::new(
@@ -354,6 +367,97 @@ impl AgentRuntime for OpenCodeRuntime {
             exchange: Mutex::new(()),
         }))
     }
+}
+
+impl OpenCodeRuntime {
+    /// The CLI's own TUI in a console (see the module docs): no handshake, so
+    /// the session is ready when it draws.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let model = model_setting(&request.config, correlation_id)?;
+        let executable = self.resolve_executable(correlation_id)?;
+        let inherited = env::var(CONFIG_VARIABLE).ok();
+        let (args, environment) = match Generation::of(&executable) {
+            Generation::One => (
+                model
+                    .map(|model| vec!["--model".to_owned(), model])
+                    .unwrap_or_default(),
+                with_skill_instructions(
+                    with_permission_policy(request.environment),
+                    &request.skills,
+                    inherited.as_deref(),
+                ),
+            ),
+            Generation::Two => {
+                let environment = with_permission_config(
+                    request.environment,
+                    &request.skills,
+                    inherited.as_deref(),
+                )
+                .ok_or_else(|| config_not_an_object(correlation_id))?;
+                (
+                    vec![STANDALONE_FLAG.to_owned()],
+                    match model {
+                        Some(model) => with_model(environment, &model),
+                        None => environment,
+                    },
+                )
+            }
+        };
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable,
+                args,
+                working_dir: request.working_dir,
+                environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
+    }
+}
+
+/// The config variable is not a JSON object, so the rules cannot go in it.
+fn config_not_an_object(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        format!(
+            "{CONFIG_VARIABLE} is not a JSON object, so it cannot carry the permission rules OpenCode 2 needs"
+        ),
+        correlation_id,
+    )
+    .with_remediation(format!(
+        "Make {CONFIG_VARIABLE} in Cortex's environment a JSON object, or remove it, then restart Cortex."
+    ))
+}
+
+/// `environment` with `model` as the `model` of its config (OpenCode 2's TUI
+/// has no flag for it). The config is the one `with_permission_config` just
+/// wrote, so it is a JSON object.
+fn with_model(mut environment: Vec<EnvVar>, model: &str) -> Vec<EnvVar> {
+    if let Some(var) = environment
+        .iter_mut()
+        .find(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE))
+        && let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(var.value.expose())
+    {
+        config.insert("model".to_owned(), Value::from(model));
+        var.value = Secret::new(Value::Object(config).to_string());
+    }
+    environment
 }
 
 /// The model the Agent's config chooses, if any; `model` is the only entry
@@ -1580,9 +1684,7 @@ fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError 
         message,
         correlation_id,
     )
-    .with_remediation(
-        "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.",
-    )
+    .with_remediation(START_REMEDIATION)
 }
 
 fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError {

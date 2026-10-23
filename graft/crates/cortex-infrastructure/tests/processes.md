@@ -1,0 +1,87 @@
+# crates/cortex-infrastructure/tests/processes.rs
+
+- GRACE · constant · L41-L41 — const GRACE: Duration = Duration::from_secs(5);
+- WAIT · constant · L42-L42 — const WAIT: Duration = Duration::from_secs(20);
+- STOP_BOUND · constant · L44-L44 — const STOP_BOUND: Duration = Duration::from_secs(8);
+- NoLog · struct · L46-L46 — struct NoLog;
+- log · function · L49-L49 — fn log(&self, _record: LogRecord) {}
+- field_text · function · L52-L57 — fn field_text(record: &LogRecord, field: &str) -> Option<String>
+- RecordingLog · struct · L61-L61 — struct RecordingLog(Mutex<Vec<LogRecord>>);
+- log · function · L64-L69 — fn log(&self, record: LogRecord)
+- reasons_of · function · L74-L83 — fn reasons_of(&self, callback: &str) -> Vec<String>
+- texts · function · L86-L99 — fn texts(&self, event: &str, field: &str) -> Vec<String>
+- Recorder · struct · L104-L111 — struct Recorder
+- new · function · L114-L124 — fn new() -> (Arc<Self>, Receiver<ProcessExit>)
+- lines · function · L126-L134 — fn lines(&self, stream: OutputStream) -> Vec<String>
+- terminal_text · function · L137-L140 — fn terminal_text(&self) -> String
+- on_output · function · L144-L149 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L151-L159 — fn on_terminal_output(&self, bytes: &[u8])
+- on_exit · function · L161-L168 — fn on_exit(&self, exit: &ProcessExit)
+- Fixture · struct · L171-L179 — struct Fixture
+- new · function · L182-L184 — fn new() -> Self
+- with_log · function · L186-L209 — fn with_log(log: Arc<dyn LogPort>) -> Self
+- records · function · L212-L219 — fn records(&self) -> Vec<Value>
+- write_records · function · L222-L226 — fn write_records(&self, records: &[Value])
+- spawn · function · L228-L239 — fn spawn(
+- spec · function · L241-L254 — fn spec(&self, executable: PathBuf, args: &[&str]) -> ProcessSpec
+- event_types · function · L256-L262 — fn event_types(&self) -> Vec<&'static str>
+- started_pid · function · L265-L273 — fn started_pid(&self) -> u32
+- cid · function · L276-L278 — fn cid() -> CorrelationId
+- system32 · function · L280-L284 — fn system32(program: &str) -> PathBuf
+- children_of · function · L286-L307 — fn children_of(pid: u32) -> Vec<u32>
+- is_alive · function · L309-L321 — fn is_alive(pid: u32) -> bool
+- wait_for_children · function · L324-L334 — fn wait_for_children(pid: u32, count: usize) -> Vec<u32>
+- stdout_and_stderr_arrive_separately_and_a_normal_exit_is_exited · function · L337-L349 — fn stdout_and_stderr_arrive_separately_and_a_normal_exit_is_exited()
+- input_reaches_the_process_and_a_graceful_stop_closes_its_stdin · function · L352-L379 — fn input_reaches_the_process_and_a_graceful_stop_closes_its_stdin()
+- closing_stdin_makes_the_process_read_end_of_input_and_exit_by_itself · function · L382-L400 — fn closing_stdin_makes_the_process_read_end_of_input_and_exit_by_itself()
+- closing_stdin_does_not_end_a_process_that_keeps_running_and_stop_still_ends_it · function · L403-L424 — fn closing_stdin_does_not_end_a_process_that_keeps_running_and_stop_still_ends_it()
+- a_process_that_ignores_the_graceful_stop_is_killed_with_its_whole_tree · function · L427-L447 — fn a_process_that_ignores_the_graceful_stop_is_killed_with_its_whole_tree()
+- what_an_exited_process_leaves_behind_is_ended_too · function · L450-L469 — fn what_an_exited_process_leaves_behind_is_ended_too()
+- an_unrequested_failing_exit_is_a_crash · function · L472-L483 — fn an_unrequested_failing_exit_is_a_crash()
+- dropping_the_handle_of_a_running_process_ends_its_tree · function · L486-L498 — fn dropping_the_handle_of_a_running_process_ends_its_tree()
+- StopsOnExit · struct · L502-L505 — struct StopsOnExit
+- on_output · function · L508-L508 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
+- on_terminal_output · function · L510-L510 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L512-L523 — fn on_exit(&self, _exit: &ProcessExit)
+- a_stop_from_the_report_of_the_exit_returns_that_exit_at_once · function · L527-L552 — fn a_stop_from_the_report_of_the_exit_returns_that_exit_at_once()
+- Panicky · struct · L556-L556 — struct Panicky(Arc<Recorder>);
+- on_output · function · L559-L562 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L564-L567 — fn on_terminal_output(&self, bytes: &[u8])
+- on_exit · function · L569-L572 — fn on_exit(&self, exit: &ProcessExit)
+- wait_for_log · function · L577-L587 — fn wait_for_log(log: &RecordingLog, event: &str, holds: impl Fn(&[String]) -> bool)
+- an_observer_that_panics_neither_stops_the_reading_nor_hides_the_exit · function · L590-L642 — fn an_observer_that_panics_neither_stops_the_reading_nor_hides_the_exit()
+- a_terminal_observer_that_panics_keeps_receiving_the_output_and_the_exit · function · L645-L679 — fn a_terminal_observer_that_panics_keeps_receiving_the_output_and_the_exit()
+- a_launch_that_fails_is_a_structured_error_and_leaves_nothing · function · L682-L709 — fn a_launch_that_fails_is_a_structured_error_and_leaves_nothing()
+- Survivor · struct · L713-L713 — struct Survivor(Child);
+- start · function · L716-L727 — fn start(program: &str, args: &[&str]) -> Self
+- pid · function · L729-L731 — fn pid(&self) -> u32
+- identity · function · L734-L752 — fn identity(&self) -> (u64, String)
+- drop · function · L756-L759 — fn drop(&mut self)
+- record · function · L762-L772 — fn record(name: &str, pid: u32, os_created: u64, executable: &str) -> Value
+- a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends · function · L775-L814 — fn a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends()
+- the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported · function · L817-L824 — fn the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported()
+- a_process_whose_record_cannot_be_written_never_runs · function · L827-L850 — fn a_process_whose_record_cannot_be_written_never_runs()
+- a_console_process_whose_record_cannot_be_written_never_runs · function · L855-L875 — fn a_console_process_whose_record_cannot_be_written_never_runs()
+- recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing · function · L878-L928 — fn recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing()
+- recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid · function · L931-L973 — fn recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid()
+- a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten · function · L976-L987 — fn a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten()
+- size · function · L991-L993 — fn size(cols: u16, rows: u16) -> TerminalSize
+- spawn_in_console · function · L997-L1011 — fn spawn_in_console(
+- wait_for_text · function · L1016-L1026 — fn wait_for_text(recorder: &Recorder, what: &str, holds: impl Fn(&str) -> bool)
+- plain · function · L1029-L1058 — fn plain(raw: &str) -> String
+- console_geometry · function · L1063-L1072 — fn console_geometry(raw: &str) -> Option<(u32, u32)>
+- an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized · function · L1075-L1133 — fn an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized()
+- a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit · function · L1136-L1159 — fn a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit()
+- PROBE_VALUE · constant · L1163-L1163 — const PROBE_VALUE: &str = "probe value 42";
+- probe · function · L1165-L1170 — fn probe() -> Vec<EnvVar>
+- a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1175-L1212 — fn a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones()
+- a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1215-L1236 — fn a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones()
+- a_variable_the_os_cannot_represent_is_refused_before_anything_starts · function · L1239-L1264 — fn a_variable_the_os_cannot_represent_is_refused_before_anything_starts()
+- a_terminal_process_that_exits_normally_is_exited · function · L1267-L1276 — fn a_terminal_process_that_exits_normally_is_exited()
+- stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record · function · L1279-L1312 — fn stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record()
+- stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte · function · L1318-L1367 — fn stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte()
+- dropping_the_handle_of_a_running_terminal_ends_its_tree · function · L1370-L1383 — fn dropping_the_handle_of_a_running_terminal_ends_its_tree()
+- a_pipes_process_is_not_a_terminal_and_cannot_be_resized · function · L1386-L1394 — fn a_pipes_process_is_not_a_terminal_and_cannot_be_resized()
+- the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working · function · L1397-L1406 — fn the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working()
+- a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing · function · L1409-L1432 — fn a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing()
+- a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces · function · L1435-L1452 — fn a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces()

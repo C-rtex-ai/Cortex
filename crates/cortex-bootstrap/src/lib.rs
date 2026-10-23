@@ -11,12 +11,12 @@ use std::time::Duration;
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::CortexError;
-use cortex_domain::ids::{CorrelationId, ProjectId};
+use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    VerificationCommandPort,
+    RuntimeRegistryPort, VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
@@ -33,6 +33,7 @@ use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
+use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
@@ -241,9 +242,9 @@ pub fn start_with(
         LogRecord::new(LogLevel::Info, MODULE, "config.loaded", &correlation_id)
             .field("source", loaded.source.as_str()),
     );
-    // Before anything reads the Objectives (ADR 0020): v1 becomes v2, with a
-    // copy of the v1 file kept.
-    if let ObjectivesMigration::Migrated { backup } =
+    // Before anything reads the Objectives (ADR 0020, sprint S06): v1 or v2
+    // becomes v3, with a copy of the old file kept.
+    if let ObjectivesMigration::Migrated { from, backup } =
         repositories::migrate_objectives(storage.as_ref(), filesystem.as_ref(), &correlation_id)?
     {
         log.log(
@@ -253,6 +254,7 @@ pub fn start_with(
                 "storage.objectives_migrated",
                 &correlation_id,
             )
+            .field("from_schema_version", from)
             .field("to_schema_version", repositories::OBJECTIVES_SCHEMA_VERSION)
             .field("backup", backup.display().to_string()),
         );
@@ -320,7 +322,15 @@ pub fn start_with(
         }
         supported
     });
-    let runtimes = StaticRuntimeRegistry::new(adapters);
+    let runtimes: Arc<dyn RuntimeRegistryPort> = Arc::new(StaticRuntimeRegistry::new(adapters));
+    // Claude Code is the reference runtime (Plan D-01).
+    let planner = RuntimePlanner::new(
+        Arc::clone(&runtimes),
+        RuntimeId::try_from(cortex_runtime_claude_code::RUNTIME_ID.to_owned())
+            .expect("the runtime id is a valid slug"),
+        ids.clone(),
+        PLAN_TIMEOUT,
+    );
     // Read once at boot; a bad file never stops the Core (I-L5).
     let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
@@ -341,7 +351,7 @@ pub fn start_with(
         projects: Arc::new(FileProjectRepository::new(storage)),
         agents,
         sessions,
-        runtimes: Arc::new(runtimes),
+        runtimes,
         processes,
         events,
         secrets,
@@ -357,6 +367,7 @@ pub fn start_with(
             .map(|(id, entry)| (ProjectId::from_string(id.clone()), entry.spec()))
             .collect(),
         verification_commands: Arc::clone(&verification_commands),
+        planner: Arc::new(planner),
     });
     warn_about_verifications(
         &api,
@@ -684,6 +695,26 @@ fn log_mcp_start_failed(
     log.log(record);
 }
 
+/// A step of the way out the host's runtime takes when its window is closed:
+/// the window was asked to close, it was destroyed, the runtime asked the app
+/// to exit. The app exits (and the Core drains) only when the last one comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStep {
+    CloseRequested,
+    Destroyed,
+    ExitRequested,
+}
+
+impl WindowStep {
+    fn event(self) -> &'static str {
+        match self {
+            Self::CloseRequested => "window.close_requested",
+            Self::Destroyed => "window.destroyed",
+            Self::ExitRequested => "window.exit_requested",
+        }
+    }
+}
+
 /// A Core that reached `READY`. It owns the data directory until
 /// [`RunningCore::shutdown`].
 pub struct RunningCore {
@@ -735,6 +766,35 @@ impl RunningCore {
                 "remediation",
                 "Check that the WebView2 Runtime is installed and not in use by an app with other WebView2 settings.",
             ),
+        );
+    }
+
+    /// One step of the window's way out (`window.close_requested`,
+    /// `window.destroyed`, `window.exit_requested`), with the window's label
+    /// when it has one. A Cortex whose window closed and that did not exit
+    /// (QA F-02) shows in this log the last step it took.
+    pub fn record_window_step(&self, step: WindowStep, window: Option<&str>) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let mut record = LogRecord::new(LogLevel::Info, MODULE, step.event(), &correlation_id);
+        if let Some(window) = window {
+            record = record.field("window", window);
+        }
+        self.log.log(record);
+    }
+
+    /// The window was asked to close and the app did not exit within
+    /// `waited_secs`: the host leaves through the shutdown instead of staying
+    /// alive with no window (`window.close_stalled`).
+    pub fn record_window_close_stalled(&self, waited_secs: u32) {
+        let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "window.close_stalled",
+                &correlation_id,
+            )
+            .field("waited_secs", waited_secs),
         );
     }
 

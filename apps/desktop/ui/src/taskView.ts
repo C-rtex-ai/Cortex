@@ -10,6 +10,11 @@ export function isApprovable(task: TaskDto): boolean {
   return task.status === "BLOCKED" && (task.cause?.code.startsWith("verification.") ?? false);
 }
 
+/** A Task with evidence to read: a person decides about it (`BLOCKED`, with a verification), or has decided. */
+export function hasEvidence(task: TaskDto): boolean {
+  return task.decisions.length > 0 || (task.status === "BLOCKED" && lastAttempt(task)?.verification != null);
+}
+
 /** The attempt with the highest number, or `null` before the first one starts. */
 export function lastAttempt(task: TaskDto): AttemptDto | null {
   return task.attempts.reduce<AttemptDto | null>(

@@ -11,6 +11,7 @@ import type {
   CoreStatusDto,
   CortexEventDto,
   AttemptDto,
+  DecisionDto,
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
@@ -32,6 +33,7 @@ import type {
   SkillDto,
   SkillsDto,
   TaskDto,
+  VerificationDto,
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
@@ -149,6 +151,21 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     failure_class: null,
     routing: null,
     verification: null,
+    ...overrides,
+  };
+}
+
+/** The record of a check that ran `npm test` and got exit code 1; the override changes what differs. */
+export function makeVerification(overrides: Partial<VerificationDto> = {}): VerificationDto {
+  return {
+    status: "FAILED",
+    spec: { command: ["npm", "test"], expected_exit_code: 0, timeout_secs: 120, env_allow: [], fingerprint: "f1" },
+    candidate_result: { text: "I changed slug.js", truncated: false },
+    duration_ms: 1900,
+    exit_code: 1,
+    stdout: null,
+    stderr: { text: "AssertionError: 'ação-rápida' == 'acao-rapida'", truncated: false, total_bytes: 44 },
+    cause: null,
     ...overrides,
   };
 }
@@ -692,25 +709,64 @@ export class FakeCore implements CortexClient {
   }
 
   /** Approves a `BLOCKED` Task (only one blocked by its verification, as in the Core). */
-  async approveTask(taskId: string) {
-    this.record("approveTask", taskId);
+  async approveTask(taskId: string, executionId?: string | null) {
+    this.record("approveTask", taskId, executionId);
     const task = this.findTask(taskId);
+    if (this.decided(task, "approve", executionId)) return structuredClone(task);
     if (task.status !== "BLOCKED" || !task.cause?.code.startsWith("verification.")) {
       throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
     }
-    this.updateTask(taskId, { status: "COMPLETED", cause: null, waiting: null });
+    this.checkSeen(task, executionId);
+    this.updateTask(taskId, {
+      status: "COMPLETED",
+      cause: null,
+      waiting: null,
+      decisions: [...task.decisions, this.decision("approve", task)],
+    });
     return structuredClone(this.findTask(taskId));
   }
 
   /** Asks for a new attempt of a `BLOCKED` Task. */
-  async retryTask(taskId: string) {
-    this.record("retryTask", taskId);
+  async retryTask(taskId: string, executionId?: string | null) {
+    this.record("retryTask", taskId, executionId);
     const task = this.findTask(taskId);
+    if (this.decided(task, "retry", executionId)) return structuredClone(task);
     if (task.status !== "BLOCKED") {
       throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
     }
-    this.updateTask(taskId, { status: "READY", cause: { code: "task.retried_by_user", message: "Retried" } });
+    this.checkSeen(task, executionId);
+    this.updateTask(taskId, {
+      status: "READY",
+      cause: { code: "task.retried_by_user", message: "Retried" },
+      decisions: [...task.decisions, this.decision("retry", task)],
+    });
     return structuredClone(this.findTask(taskId));
+  }
+
+  /** The Core's repeat rule: the decision is already recorded for the attempt the person looked at. */
+  private decided(task: TaskDto, kind: "approve" | "retry", executionId?: string | null): boolean {
+    return !!executionId && task.decisions.some((d) => d.decision === kind && d.execution_id === executionId);
+  }
+
+  /** The Core's stale rule: the person looked at an attempt that is no longer the Task's last. */
+  private checkSeen(task: TaskDto, executionId?: string | null) {
+    const last = task.attempts.at(-1);
+    if (executionId && last?.execution_id !== executionId) {
+      throw errorDto("task.state_conflict", "The task has moved on from the attempt you looked at", {
+        remediation: "Refresh the task list and decide again.",
+      });
+    }
+  }
+
+  private decision(kind: "approve" | "retry", task: TaskDto): DecisionDto {
+    return {
+      decision: kind,
+      execution_id: task.attempts.at(-1)?.execution_id ?? null,
+      blocked_cause: task.cause?.code ?? "",
+      approver: { origin: "desktop", caller: "user" },
+      decided_at: tick(),
+      note: null,
+    };
   }
 
   /** Cancels every Task of the Objective that has not ended. */

@@ -1,0 +1,49 @@
+# crates/cortex-infrastructure/src/orphans.rs
+
+- PROCESSES_RECORD · constant · L24-L24 — pub(crate) const PROCESSES_RECORD: &str = "processes";
+- ProcessRecord · struct · L29-L40 — pub(crate) struct ProcessRecord
+- Identity · struct · L43-L46 — pub(crate) struct Identity
+- Survivor · enum · L50-L57 — pub(crate) enum Survivor
+- identity_of · function · L60-L62 — pub(crate) fn identity_of(child: &std::process::Child) -> io::Result<Identity>
+- identity_of_handle · function · L66-L68 — pub(crate) fn identity_of_handle(process: Handle<'_>) -> io::Result<Identity>
+- end_survivor · function · L73-L75 — pub(crate) fn end_survivor(record: &ProcessRecord, wait: Duration) -> io::Result<Survivor>
+- os · module · L78-L671 — mod os
+- MAX_IMAGE_PATH · constant · L102-L102 — const MAX_IMAGE_PATH: usize = 32_768;
+- ORPHAN_EXIT_CODE · constant · L104-L104 — const ORPHAN_EXIT_CODE: u32 = 1;
+- identity_of · function · L106-L108 — pub(super) fn identity_of(child: &Child) -> io::Result<Identity>
+- identity_of_handle · function · L110-L116 — pub(super) fn identity_of_handle(handle: BorrowedHandle<'_>) -> io::Result<Identity>
+- end_survivor · function · L118-L158 — pub(super) fn end_survivor(
+- Member · struct · L162-L169 — struct Member
+- end_tree · function · L181-L229 — fn end_tree(
+- discover · function · L238-L287 — fn discover(
+- is_child_of · function · L294-L301 — fn is_child_of(
+- open_descendant · function · L310-L320 — fn open_descendant(pid: u32) -> Option<(OwnedHandle, bool)>
+- terminate_members · function · L325-L350 — fn terminate_members(members: &[Member], problems: &mut Vec<String>)
+- wait_members · function · L354-L373 — fn wait_members(
+- same_executable · function · L377-L380 — fn same_executable(found: &str, recorded: &str) -> bool
+- READ_RIGHTS · constant · L383-L383 — const READ_RIGHTS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+- open · function · L386-L388 — fn open(pid: u32) -> io::Result<OwnedHandle>
+- open_with · function · L390-L400 — fn open_with(pid: u32, rights: u32) -> io::Result<OwnedHandle>
+- is_alive · function · L402-L405 — fn is_alive(process: &OwnedHandle) -> bool
+- creation_time · function · L407-L417 — fn creation_time(process: HANDLE) -> io::Result<u64>
+- image_path · function · L419-L432 — fn image_path(process: HANDLE) -> io::Result<String>
+- process_list · function · L435-L461 — fn process_list() -> io::Result<Vec<(u32, u32)>>
+- tests · module · L464-L670 — mod tests
+- Guard · struct · L472-L472 — struct Guard(Child);
+- drop · function · L475-L478 — fn drop(&mut self)
+- ping · function · L481-L489 — fn ping() -> Guard
+- cmd_with_a_child · function · L492-L500 — fn cmd_with_a_child() -> Guard
+- cmd_with_a_started_child · function · L506-L518 — fn cmd_with_a_started_child() -> (Guard, u32, ChildStdout)
+- member · function · L520-L528 — fn member(pid: u32) -> Member
+- wait_for_a_child_of · function · L530-L543 — fn wait_for_a_child_of(pid: u32) -> u32
+- is_gone · function · L545-L550 — fn is_gone(pid: u32) -> bool
+- a_child_is_only_one_that_began_after_its_parent_and_is_still_named_by_the_os · function · L553-L561 — fn a_child_is_only_one_that_began_after_its_parent_and_is_still_named_by_the_os()
+- a_whole_tree_ends_and_a_listing_that_fails_first_leaves_the_root_alive · function · L564-L593 — fn a_whole_tree_ends_and_a_listing_that_fails_first_leaves_the_root_alive()
+- a_process_listed_as_a_child_that_another_program_now_owns_is_never_ended · function · L596-L630 — fn a_process_listed_as_a_child_that_another_program_now_owns_is_never_ended()
+- a_descendant_the_os_lets_cortex_read_but_not_end_is_reported_not_skipped · function · L633-L657 — fn a_descendant_the_os_lets_cortex_read_but_not_end_is_reported_not_skipped()
+- executables_match_ignoring_case_and_separator_style · function · L660-L669 — fn executables_match_ignoring_case_and_separator_style()
+- os · module · L674-L707 — mod os
+- unsupported · function · L684-L689 — fn unsupported() -> io::Error
+- identity_of · function · L691-L693 — pub(super) fn identity_of(_child: &Child) -> io::Result<Identity>
+- identity_of_handle · function · L695-L697 — pub(super) fn identity_of_handle(_process: Handle<'_>) -> io::Result<Identity>
+- end_survivor · function · L699-L706 — pub(super) fn end_survivor(

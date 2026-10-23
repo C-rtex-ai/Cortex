@@ -1,0 +1,34 @@
+# crates/cortex-domain/src/lib.rs
+
+- agent · module · L5-L5 — pub mod agent;
+- agent_manager · module · L6-L6 — pub mod agent_manager;
+- behavior · module · L7-L7 — pub mod behavior;
+- error · module · L8-L8 — pub mod error;
+- event · module · L9-L9 — pub mod event;
+- execution · module · L10-L10 — pub mod execution;
+- hook · module · L11-L11 — pub mod hook;
+- ids · module · L12-L12 — pub mod ids;
+- lifecycle · module · L13-L13 — pub mod lifecycle;
+- name · module · L14-L14 — pub mod name;
+- oauth · module · L15-L15 — pub mod oauth;
+- orchestrator · module · L16-L16 — pub mod orchestrator;
+- output · module · L17-L17 — pub mod output;
+- permission · module · L18-L18 — pub mod permission;
+- ports · module · L19-L19 — pub mod ports;
+- process · module · L20-L20 — pub mod process;
+- project · module · L21-L21 — pub mod project;
+- redaction · module · L22-L22 — pub mod redaction;
+- resource · module · L23-L23 — pub mod resource;
+- routing · module · L24-L24 — pub mod routing;
+- runtime · module · L25-L25 — pub mod runtime;
+- secret · module · L26-L26 — pub mod secret;
+- session · module · L27-L27 — pub mod session;
+- setup · module · L28-L28 — pub mod setup;
+- skill · module · L29-L29 — pub mod skill;
+- task · module · L30-L30 — pub mod task;
+- terminal · module · L31-L31 — pub mod terminal;
+- terminal_session · module · L32-L32 — pub mod terminal_session;
+- testing · module · L34-L34 — pub mod testing;
+- time · module · L35-L35 — pub mod time;
+- verification · module · L36-L36 — pub mod verification;
+- work · module · L37-L37 — pub mod work;

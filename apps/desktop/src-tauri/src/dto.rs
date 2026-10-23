@@ -7,10 +7,10 @@ use std::error::Error;
 use std::fmt;
 
 use cortex_application::{
-    Agent, AgentFailure, AgentSkills, AgentWork, Attempt, AttemptOutcome, Cause, ConnectedClient,
-    CortexError, EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
-    ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
-    RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
+    Agent, AgentFailure, AgentSkills, AgentWork, AttemptOutcome, Cause, ConnectedClient,
+    CortexError, EffectiveSkill, ErrorCategory, Event, Execution, FailureClass, InteractionMode,
+    InvalidSkill, ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot,
+    Project, RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
     SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
     TerminalSlice, Waiting, with_rfc3339_timestamps,
 };
@@ -458,8 +458,8 @@ impl From<&RoutingDecision> for RoutingDecisionDto {
     }
 }
 
-impl From<&Attempt> for AttemptDto {
-    fn from(attempt: &Attempt) -> Self {
+impl From<&Execution> for AttemptDto {
+    fn from(attempt: &Execution) -> Self {
         Self {
             execution_id: attempt.execution_id().to_string(),
             attempt_number: attempt.attempt_number(),
@@ -576,7 +576,7 @@ impl From<&TaskView> for TaskDto {
             requirements: task.requirements().to_vec(),
             assigned_agent_id: task.assigned_agent_id().map(ToString::to_string),
             max_retries: task.retry_policy().max_retries,
-            attempts: task.attempts().iter().map(AttemptDto::from).collect(),
+            attempts: view.executions.iter().map(AttemptDto::from).collect(),
             result: task.result().map(TaskResultDto::from),
             waiting: view.waiting.as_ref().map(WaitingDto::from),
             cause: task.cause().map(CauseDto::from),

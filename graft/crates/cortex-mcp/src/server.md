@@ -1,0 +1,65 @@
+# crates/cortex-mcp/src/server.rs
+
+- PATH · constant · L24-L24 — const PATH: &str = "/mcp";
+- MAX_CONNECTIONS · constant · L26-L26 — const MAX_CONNECTIONS: usize = 32;
+- MAX_REFUSALS · constant · L29-L29 — const MAX_REFUSALS: usize = 32;
+- WAKE_TIMEOUT · constant · L31-L31 — const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
+- HEAD_TIMEOUT · constant · L36-L36 — const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+- McpListener · struct · L42-L45 — pub struct McpListener
+- bind · function · L50-L54 — pub fn bind(port: u16) -> io::Result<Self>
+- port · function · L57-L59 — pub fn port(&self) -> u16
+- endpoint · function · L62-L64 — pub fn endpoint(&self) -> String
+- endpoint · function · L67-L69 — fn endpoint(port: u16) -> String
+- McpServer · struct · L74-L78 — pub struct McpServer
+- start · function · L85-L113 — pub fn start(
+- endpoint · function · L115-L117 — pub fn endpoint(&self) -> &str
+- public_url · function · L120-L122 — pub fn public_url(&self) -> Option<&str>
+- stop_accepting · function · L129-L149 — pub fn stop_accepting(&self)
+- join · function · L154-L182 — pub fn join(&self, timeout: Duration) -> bool
+- drop · function · L186-L188 — fn drop(&mut self)
+- Shared · struct · L191-L201 — struct Shared
+- registry · function · L204-L206 — fn registry(&self) -> MutexGuard<'_, Registry>
+- Registry · struct · L210-L222 — struct Registry
+- Open · struct · L224-L231 — struct Open
+- Flags · struct · L235-L240 — struct Flags
+- accept_loop · function · L244-L249 — fn accept_loop(shared: &Arc<Shared>, listener: TcpListener)
+- accept_until_stopped · function · L251-L296 — fn accept_until_stopped(shared: &Arc<Shared>, listener: &TcpListener)
+- register · function · L303-L355 — fn register(shared: &Arc<Shared>, stream: &Arc<TcpStream>) -> Option<Connection>
+- Connection · struct · L358-L363 — struct Connection
+- cancelled · function · L367-L369 — fn cancelled(&self) -> bool
+- drop · function · L373-L381 — fn drop(&mut self)
+- serve · function · L385-L399 — fn serve(shared: &Shared, stream: &TcpStream, connection: &Connection)
+- respond · function · L404-L482 — fn respond(
+- read_request_body · function · L487-L526 — fn read_request_body(
+- base_for · function · L531-L540 — fn base_for(head: &Head, shared: &Shared) -> String
+- Rejection · struct · L544-L550 — struct Rejection
+- new · function · L553-L560 — fn new(status: u16, code: &'static str, message: &'static str) -> Self
+- into_response · function · L562-L570 — fn into_response(self) -> Response
+- Route · enum · L575-L581 — enum Route
+- route · function · L586-L628 — fn route(head: &Head, port: u16, public_url: Option<&str>) -> Result<Route, Rejection>
+- check_host · function · L632-L653 — fn check_host(head: &Head, port: u16, public_url: Option<&str>) -> Result<(), Rejection>
+- is_public_host · function · L657-L664 — fn is_public_host(host: &str, public_url: &str) -> bool
+- check_origin · function · L666-L676 — fn check_origin(head: &Head) -> Result<(), Rejection>
+- is_local_origin · function · L679-L695 — fn is_local_origin(origin: &str) -> bool
+- check_content_type · function · L699-L719 — fn check_content_type(head: &Head, media_type: &'static str) -> Result<(), Rejection>
+- check_length · function · L723-L760 — fn check_length(head: &Head) -> Result<usize, Rejection>
+- bearer · function · L764-L768 — fn bearer(head: &Head) -> Option<&str>
+- unauthenticated · function · L776-L787 — fn unauthenticated(error: &CortexError, base: &str, presented: bool) -> Response
+- too_many_connections · function · L789-L795 — fn too_many_connections() -> Response
+- tests · module · L798-L1086 — mod tests
+- PORT · constant · L802-L802 — const PORT: u16 = 47821;
+- head · function · L804-L810 — fn head(method: &str, target: &str, headers: &[(&str, &str)]) -> Head
+- valid_headers · function · L812-L818 — fn valid_headers<'a>() -> Vec<(&'a str, &'a str)>
+- status · function · L820-L826 — fn status(head: &Head) -> Result<usize, u16>
+- PUBLIC · constant · L828-L828 — const PUBLIC: &str = "https://abc123-47821.brs.devtunnels.ms";
+- public_route · function · L830-L833 — fn public_route(headers: &[(&str, &str)]) -> Result<Route, u16>
+- with_a_public_url_its_host_is_accepted_and_the_origin_is_not_checked · function · L836-L902 — fn with_a_public_url_its_host_is_accepted_and_the_origin_is_not_checked()
+- the_oauth_routes_check_their_method_and_the_host · function · L905-L933 — fn the_oauth_routes_check_their_method_and_the_host()
+- accepts_a_well_formed_post_and_returns_the_body_length · function · L936-L942 — fn accepts_a_well_formed_post_and_returns_the_body_length()
+- the_checks_run_in_the_order_of_the_adr · function · L945-L962 — fn the_checks_run_in_the_order_of_the_adr()
+- a_get_is_told_what_is_allowed · function · L965-L970 — fn a_get_is_told_what_is_allowed()
+- only_this_server_is_an_allowed_host · function · L973-L993 — fn only_this_server_is_an_allowed_host()
+- an_origin_must_be_a_local_page · function · L996-L1020 — fn an_origin_must_be_a_local_page()
+- the_content_type_must_be_json · function · L1023-L1037 — fn the_content_type_must_be_json()
+- the_length_rules_are_411_413_and_400 · function · L1040-L1067 — fn the_length_rules_are_411_413_and_400()
+- only_a_bearer_header_carries_a_credential · function · L1070-L1085 — fn only_a_bearer_header_carries_a_credential()

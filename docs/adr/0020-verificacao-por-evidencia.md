@@ -757,7 +757,7 @@ O desenho acima foi implementado como está, com os desvios abaixo. Onde o texto
   - hook em `task.blocked`;
   - 10 MiB de saída;
   - avisos de boot (`config.verification_unknown_project` e `config.verification_unresolved`);
-  - `approve_task` e `retry_task` pelo MCP de ponta a ponta. A autorização por `Origin::Mcp` tem teste na aplicação.
+  - ~~`approve_task` e `retry_task` pelo MCP de ponta a ponta~~. **Fechado** por `a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt` (`crates/cortex-bootstrap/tests/tasks_mcp.rs`, sessão 05): HTTP real, agente recusado, tentativa errada recusada, repetição sem segundo registro.
 
 As três lacunas fechadas na sessão 04 eram só de cobertura: os testes passaram no código de `2cab57b`, sem correção. Cada um falha quando o código que ele protege é removido (mutação temporária, revertida): a renovação da atividade em `SessionRegistry::unbind`, o `verifications.cancel` de `left_busy` e a extensão `cmd` do resolvedor.
 
@@ -768,3 +768,36 @@ As três lacunas fechadas na sessão 04 eram só de cobertura: os testes passara
 - O registro de que fala o Passo (2) e a linha "Uma morte entre o spawn e o registro" é o `ProcessRecord` em `processes.json`. Ele é gravado com o processo suspenso, antes do `resume` (`LocalProcesses::run`). O recovery encerra o processo por identidade a partir dele (`reconcile_orphans`).
 - `Attempt.process_refs`, em `objectives.json`, serve à rastreabilidade (UI e MCP). Recovery, cancelamento e sweep não o leem, então a falha ao gravá-lo não enfraquece a proteção.
 - Teste: `a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on` (`orchestration/tests.rs`). Investigação: `Planning/p4-add-process-ref.md`.
+
+## Fechamento do ciclo de decisão (2026-10-22, sessão 05 da sprint)
+
+O ciclo existia (`approve_task`, `retry_task` e `cancel_task` no desktop e no MCP). Faltavam o vínculo da decisão com a tentativa que a pessoa viu, a idempotência que o MCP já declarava (`idempotent`) e a evidência na tela de quem decide. Decisões do usuário, uma pergunta (2026-10-22): `execution_id` **opcional**; uma linha de detalhe na Task `BLOCKED`; "rejeitar" é o `cancel_task` que já existe, e não ganha ação nova.
+
+**Vínculo e idempotência (Orchestrator, regra única das duas superfícies)**
+
+- `HumanDecision.execution_id` (campo aditivo, `#[serde(default)]`, sem novo `schema_version`): a tentativa cujo bloqueio a decisão resolveu, a última no momento. `null` em decisão gravada antes (`a_decision_stored_before_it_named_its_attempt_still_reads`). Vale para aprovar, tentar de novo e cancelar.
+- `approve_task` e `retry_task` ganham `execution_id` opcional (`seen`), em `CortexApi`, no comando Tauri e na ferramenta MCP. Com ele:
+  - uma Task cuja última tentativa é outra é recusada com `task.state_conflict` ("has moved on from the attempt"), sem gravar nada: a pessoa não decide sobre um resultado que não leu;
+  - repetir uma decisão do mesmo tipo já gravada para essa tentativa devolve a Task como está: nenhum segundo `HumanDecision`, nenhum evento, nenhuma nova tentativa. Vale mesmo que a Task já tenha avançado (um `retry_task` repetido não repete a nova tentativa, nem decide sobre o novo bloqueio).
+- Sem `execution_id`, a decisão se aplica à última tentativa e um segundo pedido continua sendo `task.state_conflict`: sem o id não se distingue repetição de engano. A UI sempre o envia (a última tentativa que a linha mostra).
+- A autorização não mudou (`Control`; `Agent` e `Hook` recusados). O log `task.human_decision` registra cada pedido, inclusive uma repetição; o registro da Task, não.
+- As descrições das duas ferramentas MCP tinham espaços literais no lugar das continuações de linha; foram reescritas junto.
+
+**Evidência na tela (Tasks).** Sob a Task `BLOCKED` (com verificação) ou com decisões, uma linha recolhida: "Verification · npm test exit 1 (expected 0) · 1 decision". Aberta, mostra o comando com o código esperado e o prazo, o resultado e a duração, as caudas de `stderr` e `stdout` (já redigidas pelo Core, dado e não HTML), o que o agente reportou (`candidate_result`) e as decisões (quem, de onde, quando, nota). Os tipos TS de `VerificationDto` não declaravam `spec`, `candidate_result` nem `duration_ms`, e `DecisionDto` não tinha `execution_id`: corrigidos. Nenhum estado visual novo: o estado continua vindo do status e da causa existentes.
+
+**Testes**
+
+- Domínio: `a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing` (tentativa errada, repetição de retry e de aprovação sem evento, retry repetido depois de um novo bloqueio, Task que nunca foi bloqueada, Task inexistente). Sem o `already_decided` de `approve_task` o teste falha (mutação temporária, revertida).
+- Aplicação: `a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice` (cliente MCP e desktop, tentativa de outra Task) e `approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log` (token na saída da verificação: nem na Task, nem na decisão, nem no log; `[REDACTED]` fica).
+- MCP de ponta a ponta, no teste de `tasks_mcp.rs` acima.
+- UI: `tasks.test.tsx` (evidência visível, aprovação ligada à tentativa mostrada, recusa de Task que avançou, botões presos enquanto a decisão está em voo) e `tauriClient.test.ts` (argumentos do IPC).
+- Os casos de cancelamento, crash do Agent e timeout da verificação já tinham testes (`orchestration/tests.rs`, `tests/verification.rs`) e não foram repetidos.
+
+**Execução real (execução 2 de 10 de D-09; registro em `Planning/wp06-run.md`).** O app real com Claude Code, num clone do sandbox e com `["npm", "test"]` configurado: duas tentativas (uma nova, com a saída da verificação no contexto), as duas `FAILED(verification.failed)`, a Task `BLOCKED`, o agente sem escrever nada (`--permission-prompts none`, como no WP-06). A tela mostrou a linha de evidência, o Approve na tela levou a `COMPLETED` com `human_approval`, uma aprovação de tentativa errada foi recusada e a repetição pelo MCP não gravou segunda decisão. Nenhum turno bem-sucedido concluiu a Task.
+
+**Não verificado / limites**
+
+- A **tentativa de uma Task que o agente de fato corrige** (verificação que passa com o Claude Code real) continua impossível enquanto o problema de permissões do WP-06 não for resolvido: o caso positivo real não foi visto. Só o teste determinístico e `hostname`/`npm` de `tests/verification.rs`.
+- O `retry_task` pela tela de uma Task `BLOCKED` real não foi exercitado com modelo (gastaria outro turno); só pelos testes e pelo MCP de teste.
+- A causa de uma falha do Node usa a última linha não vazia da saída: no teste real foi `}`, e a linha da Task disse "`npm test` exited with 1 (expected 0): }". A linha de evidência traz o resto; a regra da causa (§2.2) não foi alterada.
+- Um clique em Approve decide, sem segunda confirmação. A pessoa pode ver a evidência antes, mas a tela não exige que a abra.

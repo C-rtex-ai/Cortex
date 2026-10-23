@@ -82,11 +82,11 @@ describe("Edit agent dialog", () => {
   });
 
   it("offers Terminal only when the agent's runtime has an interactive terminal", async () => {
-    const codex = makeAgent({ display_name: "beta", runtime_id: "codex", state: "CREATED" });
-    const core = new FakeCore({ agents: [agentIn("CREATED"), codex] });
+    const plain = makeAgent({ display_name: "beta", runtime_id: "plain", state: "CREATED" });
+    const core = new FakeCore({ agents: [agentIn("CREATED"), plain] });
     core.runtimes.push({
-      runtime_id: "codex",
-      display_name: "Codex",
+      runtime_id: "plain",
+      display_name: "Plain CLI",
       model_hint: null,
       capabilities: ["interrupt", "streaming", "turn_completion"],
       health: "available",
@@ -102,8 +102,44 @@ describe("Edit agent dialog", () => {
     const without = await openDialog(user, "beta");
     const option = without.getByRole("option", { name: "Terminal" });
     expect(option).toBeDisabled();
-    expect(option).toHaveAttribute("title", "Codex has no interactive terminal.");
+    expect(option).toHaveAttribute("title", "Plain CLI has no interactive terminal.");
     expect(without.getByRole("option", { name: "Structured" })).toBeEnabled();
+  });
+
+  it("saves Terminal for a Codex or an OpenCode agent, whose runtimes declare an interactive terminal too", async () => {
+    const codex = makeAgent({ display_name: "beta", runtime_id: "codex", state: "STOPPED" });
+    const opencode = makeAgent({ display_name: "gamma", runtime_id: "opencode", state: "STOPPED" });
+    const core = new FakeCore({ agents: [codex, opencode] });
+    core.runtimes.push(
+      {
+        runtime_id: "codex",
+        display_name: "Codex",
+        model_hint: null,
+        capabilities: ["interactive_terminal", "interrupt", "streaming", "turn_completion"],
+        health: "available",
+      },
+      {
+        runtime_id: "opencode",
+        display_name: "OpenCode",
+        model_hint: null,
+        capabilities: ["interactive_terminal", "interrupt", "streaming", "turn_completion"],
+        health: "available",
+      },
+    );
+    const { user } = await renderApp(core);
+
+    for (const agent of [codex, opencode]) {
+      const dialog = await openDialog(user, agent.display_name);
+      expect(dialog.getByRole("option", { name: "Terminal" })).toBeEnabled();
+      await user.selectOptions(dialog.getByRole("combobox", { name: "Interaction" }), "Terminal");
+      await user.click(dialog.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+
+    expect(core.callsTo("updateAgentConfig")).toEqual([
+      [codex.agent_id, { interaction: "terminal" }],
+      [opencode.agent_id, { interaction: "terminal" }],
+    ]);
   });
 
   it("saves the mode, closes, and shows it on the front line and the back row of the card", async () => {

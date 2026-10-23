@@ -1,0 +1,61 @@
+# crates/cortex-domain/src/agent.rs
+
+- MAX_ENTRIES · constant · L11-L11 — const MAX_ENTRIES: usize = 32;
+- MAX_KEY_CHARS · constant · L12-L12 — const MAX_KEY_CHARS: usize = 64;
+- MAX_VALUE_CHARS · constant · L13-L13 — const MAX_VALUE_CHARS: usize = 1024;
+- AgentConfig · struct · L20-L20 — pub struct AgentConfig(BTreeMap<String, String>);
+- parse · function · L23-L40 — pub fn parse(
+- get · function · L42-L44 — pub fn get(&self, key: &str) -> Option<&str>
+- iter · function · L46-L50 — pub fn iter(&self) -> impl Iterator<Item = (&str, &str)>
+- is_empty · function · L52-L54 — pub fn is_empty(&self) -> bool
+- Error · type · L58-L58 — type Error = String;
+- try_from · function · L60-L86 — fn try_from(entries: BTreeMap<String, String>) -> Result<Self, String>
+- LifecyclePolicy · enum · L93-L96 — pub enum LifecyclePolicy
+- AgentOrigin · enum · L102-L105 — pub enum AgentOrigin
+- InteractionMode · enum · L114-L118 — pub enum InteractionMode
+- exit_remediation · function · L123-L130 — pub fn exit_remediation(self) -> &'static str
+- AgentFailure · struct · L137-L140 — pub struct AgentFailure
+- MAX_MESSAGE_CHARS · constant · L143-L143 — const MAX_MESSAGE_CHARS: usize = 1024;
+- from_error · function · L145-L154 — pub fn from_error(error: &CortexError) -> Self
+- code · function · L156-L158 — pub fn code(&self) -> &str
+- message · function · L160-L162 — pub fn message(&self) -> &str
+- AgentDraft · struct · L167-L173 — pub struct AgentDraft
+- Agent · struct · L180-L203 — pub struct Agent
+- create · function · L206-L222 — pub fn create(agent_id: AgentId, draft: AgentDraft, now: Timestamp) -> Self
+- not_found_error · function · L225-L233 — pub fn not_found_error(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
+- agent_id · function · L235-L237 — pub fn agent_id(&self) -> &AgentId
+- display_name · function · L239-L241 — pub fn display_name(&self) -> &DisplayName
+- project_id · function · L243-L245 — pub fn project_id(&self) -> &ProjectId
+- runtime_id · function · L247-L249 — pub fn runtime_id(&self) -> &RuntimeId
+- config · function · L251-L253 — pub fn config(&self) -> &AgentConfig
+- interaction · function · L255-L257 — pub fn interaction(&self) -> InteractionMode
+- state · function · L259-L261 — pub fn state(&self) -> AgentState
+- lifecycle_policy · function · L263-L265 — pub fn lifecycle_policy(&self) -> LifecyclePolicy
+- origin · function · L267-L269 — pub fn origin(&self) -> AgentOrigin
+- created_at · function · L271-L273 — pub fn created_at(&self) -> Timestamp
+- updated_at · function · L275-L277 — pub fn updated_at(&self) -> Timestamp
+- last_failure · function · L280-L282 — pub fn last_failure(&self) -> Option<&AgentFailure>
+- current_execution_id · function · L285-L287 — pub fn current_execution_id(&self) -> Option<&ExecutionId>
+- with_state · function · L292-L306 — pub(crate) fn with_state(
+- with_definition · function · L309-L328 — pub(crate) fn with_definition(
+- tests · module · L332-L590 — mod tests
+- FixedId · struct · L336-L336 — struct FixedId;
+- new_id · function · L339-L341 — fn new_id(&self) -> String
+- correlation_id · function · L344-L346 — fn correlation_id() -> CorrelationId
+- entries · function · L348-L353 — fn entries<const N: usize>(pairs: [(&str, &str); N]) -> BTreeMap<String, String>
+- name · function · L355-L357 — fn name(raw: &str) -> DisplayName
+- draft · function · L359-L367 — fn draft() -> AgentDraft
+- agent · function · L369-L375 — fn agent() -> Agent
+- config_error · function · L377-L379 — fn config_error(config: BTreeMap<String, String>) -> CortexError
+- a_new_agent_is_created_persistent_user_owned_and_not_started · function · L382-L392 — fn a_new_agent_is_created_persistent_user_owned_and_not_started()
+- the_not_found_error_is_a_user_error_that_names_the_agent_and_says_how_to_recover · function · L395-L406 — fn the_not_found_error_is_a_user_error_that_names_the_agent_and_says_how_to_recover()
+- changing_the_state_returns_a_new_snapshot_and_keeps_the_old_one · function · L409-L423 — fn changing_the_state_returns_a_new_snapshot_and_keeps_the_old_one()
+- renaming_keeps_the_identity_and_the_previous_snapshot_is_unchanged · function · L426-L441 — fn renaming_keeps_the_identity_and_the_previous_snapshot_is_unchanged()
+- replacing_only_the_config_keeps_the_name · function · L444-L452 — fn replacing_only_the_config_keeps_the_name()
+- round_trips_through_json_with_every_field · function · L455-L472 — fn round_trips_through_json_with_every_field()
+- a_busy_agent_keeps_its_execution_and_leaving_busy_clears_it · function · L475-L494 — fn a_busy_agent_keeps_its_execution_and_leaving_busy_clears_it()
+- the_interaction_mode_is_chosen_at_creation_changed_by_an_update_and_defaults_when_absent · function · L497-L532 — fn the_interaction_mode_is_chosen_at_creation_changed_by_an_update_and_defaults_when_absent()
+- config_accepts_the_documented_limits · function · L535-L546 — fn config_accepts_the_documented_limits()
+- config_rejects_bad_entries_naming_the_offending_key · function · L549-L571 — fn config_rejects_bad_entries_naming_the_offending_key()
+- config_is_validated_when_deserialized · function · L574-L583 — fn config_is_validated_when_deserialized()
+- policy_and_origin_reject_unknown_values · function · L586-L589 — fn policy_and_origin_reject_unknown_values()

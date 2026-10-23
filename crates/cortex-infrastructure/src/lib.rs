@@ -14,6 +14,7 @@ pub mod locator;
 pub mod logger;
 pub mod oauth_store;
 mod orphans;
+pub mod planner;
 pub mod policies;
 pub mod processes;
 mod pty;

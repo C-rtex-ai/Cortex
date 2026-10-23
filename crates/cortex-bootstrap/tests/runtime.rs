@@ -506,6 +506,73 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
     core.shutdown().unwrap();
 }
 
+/// The terminal mode on an installed CLI, as for Claude Code above: its own
+/// interface comes up in a pseudoconsole, takes a resize, refuses structured
+/// input and is stopped, with no process left. Nothing is typed, so no model
+/// is called. `drawn` says whether the bytes read so far are the interface.
+fn real_terminal_comes_up_resizes_and_stops(runtime_id: &str, drawn: impl Fn(&[u8]) -> bool) {
+    let setup = Setup::new();
+    let (core, project) = boot_production(&setup);
+    let (events, _subscription) = record_events(&core);
+    let agent = core
+        .api()
+        .create_agent(CreateAgentRequest {
+            display_name: "Terminal".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: runtime_id.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Terminal,
+        })
+        .unwrap();
+    let id = agent.agent_id();
+
+    let ready = core.api().start_agent(id).unwrap();
+
+    assert_eq!(ready.state(), AgentState::Ready);
+    let pid = started_pid(&events);
+    assert!(pid_is_running(pid));
+    let session = core.api().agent_terminal(id).unwrap().unwrap().session_id;
+    wait_until("the interface to be drawn", || {
+        drawn(&core.api().read_terminal(id, &session, None).unwrap().data)
+    });
+    core.api().resize_terminal(id, &session, 100, 30).unwrap();
+    assert_eq!(
+        core.api()
+            .send_to_agent(id, "never sent")
+            .unwrap_err()
+            .code(),
+        "runtime.unsupported_in_terminal_mode"
+    );
+
+    let stopped = core.api().stop_agent(id).unwrap();
+
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    assert!(!pid_is_running(pid), "the CLI outlived its session");
+    assert!(core.api().list_processes().unwrap().is_empty());
+    core.shutdown().unwrap();
+}
+
+/// Codex's TUI (ADR 0006): started with `--no-daemon`, so it is the only
+/// process and not a client of a shared background server that would outlive
+/// it. After this test no `codex.exe` of Cortex's should be left (check
+/// `Get-Process codex` if other Codex windows are closed).
+#[test]
+#[ignore = "starts the installed Codex CLI interactively (nothing is typed); run with --ignored"]
+fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("codex", |bytes| {
+        String::from_utf8_lossy(bytes).contains("Codex")
+    });
+}
+
+/// OpenCode's TUI (ADR 0006): OpenCode 2 is started with `--standalone`, so
+/// its server is inside the tree Cortex ends, not the shared background
+/// service. It paints the whole screen, so a kilobyte of drawing is the sign.
+#[test]
+#[ignore = "starts the installed OpenCode CLI interactively (nothing is typed); run with --ignored"]
+fn real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("opencode", |bytes| bytes.len() >= 1024);
+}
+
 /// The final text of the first `session.turn_completed` seen, if any.
 fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String> {
     let events = events.lock().unwrap_or_else(PoisonError::into_inner);

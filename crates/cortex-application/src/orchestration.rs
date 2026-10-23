@@ -23,6 +23,7 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
+use cortex_domain::execution::Execution;
 use cortex_domain::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
 };
@@ -37,6 +38,7 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
     ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
+    parse_goal,
 };
 use cortex_domain::time::Timestamp;
 use cortex_domain::verification::{Approver, parse_note};
@@ -98,6 +100,8 @@ pub struct ObjectiveView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskView {
     pub task: Task,
+    /// Its Executions, in attempt order.
+    pub executions: Vec<Execution>,
     /// Why a `CREATED` or `READY` Task does not run; `None` otherwise, and
     /// for a `READY` Task about to be dispatched.
     pub waiting: Option<Waiting>,
@@ -195,6 +199,52 @@ impl CortexApi {
                 ),
             );
             self.view(objective, correlation_id)
+        })
+    }
+
+    /// Asks the planner to split `goal` into the Tasks of an Objective of the
+    /// project (F14, ADR 0021) and returns its draft, checked by every rule
+    /// of `create_objective`. Nothing is stored: the Objective exists only
+    /// once `create_objective` gets the draft. No lock of the Core is held
+    /// while the planner runs, which may take minutes.
+    pub fn plan_objective(
+        &self,
+        project_id: &ProjectId,
+        goal: &str,
+    ) -> Result<ObjectiveDraft, CortexError> {
+        self.plan_objective_as(&CallContext::DESKTOP, project_id, goal)
+    }
+
+    /// `plan_objective` for `context`, a control action: it starts a runtime
+    /// session.
+    pub fn plan_objective_as(
+        &self,
+        context: &CallContext,
+        project_id: &ProjectId,
+        goal: &str,
+    ) -> Result<ObjectiveDraft, CortexError> {
+        self.run_use_case_as(context, Action::PlanObjective, |correlation_id| {
+            let goal = parse_goal(goal, correlation_id)?;
+            let project = self
+                .projects
+                .get(project_id, correlation_id)?
+                .ok_or_else(|| project_not_found(project_id, correlation_id))?;
+            let answer = self.planner.propose(goal, &project, correlation_id)?;
+            let draft = ObjectiveDraft::from_plan(&answer, project_id.clone(), correlation_id)?;
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "orchestrator.objective_planned",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str())
+                .field(
+                    "tasks",
+                    u32::try_from(draft.tasks.len()).unwrap_or(u32::MAX),
+                ),
+            );
+            Ok(draft)
         })
     }
 
@@ -314,17 +364,20 @@ impl CortexApi {
     pub fn approve_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
-        self.approve_task_as(&CallContext::DESKTOP, task_id, note)
+        self.approve_task_as(&CallContext::DESKTOP, task_id, seen, note)
     }
 
     /// `approve_task` for `context`, a control action: the desktop and the
-    /// MCP decide alike, and Agents and hooks are refused.
+    /// MCP decide alike, and Agents and hooks are refused. `seen` is the
+    /// attempt the caller looked at (see `Orchestrator::approve_task`).
     pub fn approve_task_as(
         &self,
         context: &CallContext,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::ApproveTask, |correlation_id| {
@@ -332,7 +385,7 @@ impl CortexApi {
             let approver = approver_of(context);
             let objective =
                 self.orchestrator
-                    .approve_task(task_id, &approver, note, correlation_id)?;
+                    .approve_task(task_id, seen, &approver, note, correlation_id)?;
             self.log_decision("approve", task_id, &approver, correlation_id);
             task_view(
                 self.view(objective, correlation_id)?,
@@ -346,9 +399,10 @@ impl CortexApi {
     pub fn retry_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
-        self.retry_task_as(&CallContext::DESKTOP, task_id, note)
+        self.retry_task_as(&CallContext::DESKTOP, task_id, seen, note)
     }
 
     /// `retry_task` for `context`, a control action.
@@ -356,6 +410,7 @@ impl CortexApi {
         &self,
         context: &CallContext,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         note: Option<&str>,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::RetryTask, |correlation_id| {
@@ -363,7 +418,7 @@ impl CortexApi {
             let approver = approver_of(context);
             let objective =
                 self.orchestrator
-                    .retry_task(task_id, &approver, note, correlation_id)?;
+                    .retry_task(task_id, seen, &approver, note, correlation_id)?;
             self.log_decision("retry", task_id, &approver, correlation_id);
             task_view(
                 self.view(objective, correlation_id)?,
@@ -580,6 +635,11 @@ impl DispatchFacts {
                         message: reason.message(),
                     }),
                     task: task.clone(),
+                    executions: objective
+                        .executions_of(task.task_id())
+                        .into_iter()
+                        .cloned()
+                        .collect(),
                 })
                 .collect(),
             objective: objective.clone(),
@@ -900,8 +960,8 @@ impl Orchestration {
         candidate: ResultText,
     ) -> Option<Result<(), CortexError>> {
         let correlation_id = &event.correlation_id;
-        let task = match self.running_task(execution_id, correlation_id) {
-            Ok(Some(task)) => task,
+        let (task, attempt) = match self.running_task(execution_id, correlation_id) {
+            Ok(Some(running)) => running,
             Ok(None) => return Some(Ok(())),
             Err(error) => return Some(Err(error)),
         };
@@ -911,10 +971,6 @@ impl Orchestration {
                     .complete_without_verification(execution_id, candidate, correlation_id)
                     .map(drop),
             );
-        };
-        // Not `?`: `None` would mean the Verifier holds the Agent.
-        let Some(attempt) = task.running_attempt() else {
-            return Some(Ok(()));
         };
         match self.orchestrator.begin_verification(
             execution_id,
@@ -940,22 +996,23 @@ impl Orchestration {
         }
     }
 
-    /// The Task whose running attempt is `execution_id`.
+    /// The running Execution `execution_id` and its Task.
     fn running_task(
         &self,
         execution_id: &ExecutionId,
         correlation_id: &CorrelationId,
-    ) -> Result<Option<Task>, CortexError> {
+    ) -> Result<Option<(Task, Execution)>, CortexError> {
         Ok(self
             .orchestrator
             .list(correlation_id)?
             .iter()
-            .flat_map(Objective::tasks)
-            .find(|task| {
-                task.running_attempt()
-                    .is_some_and(|attempt| attempt.execution_id() == execution_id)
-            })
-            .cloned())
+            .find_map(|objective| {
+                let execution = objective
+                    .execution(execution_id)
+                    .filter(|execution| execution.is_running())?;
+                let task = objective.task(execution.task_id())?;
+                Some((task.clone(), execution.clone()))
+            }))
     }
 
     /// The Agent left `BUSY` without the turn's end: stopped (the attempt is
@@ -1067,8 +1124,8 @@ impl Orchestration {
         let mut recorded = true;
         for attempt in objectives
             .iter()
-            .flat_map(|objective| objective.tasks())
-            .filter_map(Task::running_attempt)
+            .flat_map(Objective::executions)
+            .filter(|execution| execution.is_running())
         {
             let agent = agents
                 .iter()
@@ -1376,9 +1433,8 @@ impl Orchestration {
             .ok()
             .and_then(|objective| {
                 objective
-                    .task(task_id)
-                    .and_then(Task::running_attempt)
-                    .map(|attempt| attempt.execution_id() == execution_id)
+                    .running_execution(task_id)
+                    .map(|execution| execution.execution_id() == execution_id)
             })
             .unwrap_or(false)
     }

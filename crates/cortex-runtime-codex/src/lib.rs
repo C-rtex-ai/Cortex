@@ -54,6 +54,19 @@
 //! as a failure (the process exited) before the single `Exited`, which
 //! `stop` reports last.
 //!
+//! Terminal mode (ADR 0006), verified against codex-cli 0.160.0 and 0.163.0:
+//! `codex --no-daemon [--model <model>] [-c developer_instructions=<index>]`
+//! in the Project root, which is the CLI's own interactive interface (no
+//! `exec`, no `--json`). It is one process for the whole session, unlike the
+//! per-turn runs above, and the terminal is the whole interface: readiness is
+//! the first byte the console prints (the sign-in screen is the CLI's own when
+//! it is signed out), and the sandbox and approval prompts are the CLI's own,
+//! answered by the user there. `--no-daemon` is required: without it the TUI
+//! is only a client of a shared background `codex app-server` that outlives it,
+//! so the agent's commands would run outside the process tree Cortex owns and
+//! ends. The session itself (first byte, input, resize, stop) is the shared
+//! `cortex_domain::terminal_session`.
+//!
 //! The executable is `codex.exe` (configured, or the first one in `PATH`). An
 //! npm install only provides a `.cmd` shim, which would need a shell (Plan
 //! §47.5): a configured path that is not an `.exe` is refused.
@@ -78,13 +91,14 @@ use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
     RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
-    capability_missing, turn_in_progress,
+    turn_in_progress,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder,
 };
 use cortex_domain::skill::{SkillRef, skill_index};
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::Value;
 
@@ -128,6 +142,13 @@ const MAX_THREAD_ID_CHARS: usize = 128;
 /// Tool calls of one turn whose start is remembered, to report each once. A
 /// turn past it stops reporting new calls instead of repeating known ones.
 const MAX_TRACKED_CALLS: usize = 1024;
+/// How a terminal session names this CLI when it fails to start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "Codex",
+    remediation: "Run `codex` in a terminal in the project directory to check that it starts, then start the agent again.",
+};
+/// Keeps the TUI's server inside the process tree Cortex owns (see the module docs).
+const NO_DAEMON_FLAG: &str = "--no-daemon";
 const LOGIN_REMEDIATION: &str = "Run `codex login` in a terminal, then start the agent again.";
 const RESTART_REMEDIATION: &str = "Start the agent again.";
 const UNRESPONSIVE_REMEDIATION: &str = "Run `codex login status` in a terminal to check that Codex answers, then start the agent again.";
@@ -238,8 +259,10 @@ impl AgentRuntime for CodexRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt) and its events arrive as items
-        // complete. There is no interactive terminal in this adapter.
+        // complete. A terminal session is not per turn: it is the CLI's own
+        // TUI, one process for the session.
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -296,11 +319,7 @@ impl AgentRuntime for CodexRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
         let Some(cd) = request.working_dir.to_str().map(str::to_owned) else {
@@ -337,6 +356,41 @@ impl AgentRuntime for CodexRuntime {
         });
         shared.start_probe(correlation_id)?;
         Ok(Box::new(CodexSession { shared }))
+    }
+}
+
+impl CodexRuntime {
+    /// The CLI's own interface in a console: no login check, no protocol (the
+    /// TUI asks for a sign-in itself), so the session is ready when it draws.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let mut args = vec![NO_DAEMON_FLAG.to_owned()];
+        args.extend(model_arguments(&request.config, correlation_id)?);
+        args.extend(skill_arguments(&request.skills));
+        let executable = self.resolve_executable(correlation_id)?;
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable,
+                args,
+                working_dir: request.working_dir,
+                environment: request.environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
     }
 }
 

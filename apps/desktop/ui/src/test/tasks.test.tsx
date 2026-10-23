@@ -1,7 +1,16 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { FakeCore, deferred, errorDto, makeAgent, makeAttempt, makeObjective, makeProject } from "./fakeCore";
+import {
+  FakeCore,
+  deferred,
+  errorDto,
+  makeAgent,
+  makeAttempt,
+  makeObjective,
+  makeProject,
+  makeVerification,
+} from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
 async function openTasks(core: FakeCore) {
@@ -726,5 +735,84 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
 
     expect(core.callsTo("retryTask")).toHaveLength(1);
     await waitFor(() => expect(within(row("Fix the slug")).getByText("READY")).toBeInTheDocument());
+  });
+
+  /** A Task blocked by a failed `npm test`, with the attempt that ran it. */
+  function failed() {
+    const alpha = makeAgent({ display_name: "alpha" });
+    const core = new FakeCore({ agents: [alpha] });
+    core.objectives = [
+      makeObjective(
+        [
+          {
+            title: "Fix the slug",
+            status: "BLOCKED",
+            cause: { code: "verification.failed", message: "npm test exited with 1 (expected 0)" },
+            attempts: [
+              makeAttempt(alpha.agent_id, { outcome: "FAILED", verification: makeVerification() }),
+            ],
+          },
+        ],
+        { title: "Slug" },
+      ),
+    ];
+    return { core, task: core.objectives[0].tasks[0] };
+  }
+
+  it("shows what the check did and the agent reported, and approves the attempt it showed", async () => {
+    const { core, task } = failed();
+    const { user } = await openTasks(core);
+    const summary = await screen.findByText("Verification · npm test exit 1 (expected 0)");
+    expect(screen.queryByText("I changed slug.js")).not.toBeVisible();
+
+    await user.click(summary);
+
+    expect(screen.getByText("npm test (expected exit 0, timeout 120 s)")).toBeVisible();
+    expect(screen.getByText("failed · 1.9 s")).toBeVisible();
+    expect(screen.getByText("AssertionError: 'ação-rápida' == 'acao-rapida'")).toBeVisible();
+    expect(screen.getByText("I changed slug.js")).toBeVisible();
+
+    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Approve task Fix the slug" }));
+
+    expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
+    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    expect(await screen.findByText("Verification · npm test exit 1 (expected 0) · 1 decision")).toBeInTheDocument();
+    await user.click(screen.getByText(/1 decision/));
+    expect(screen.getByText(/^approve · desktop · user · /)).toBeInTheDocument();
+  });
+
+  it("shows the Core's refusal when the task moved on from the attempt shown, and decides nothing", async () => {
+    const { core, task } = failed();
+    const { user } = await openTasks(core);
+    await screen.findByText("Verification · npm test exit 1 (expected 0)");
+    // The Core got a newer attempt that the screen has not read yet.
+    core.objectives[0].tasks[0].attempts.push(makeAttempt(task.attempts[0].agent_id, { attempt_number: 2 }));
+
+    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Retry task Fix the slug" }));
+
+    expect(await screen.findByText("The task has moved on from the attempt you looked at")).toBeInTheDocument();
+    expect(core.objectives[0].tasks[0].decisions).toEqual([]);
+    expect(core.objectives[0].tasks[0].status).toBe("BLOCKED");
+  });
+
+  it("holds the buttons of a task while its decision is in flight, so a second click cannot repeat it", async () => {
+    const { core } = failed();
+    const answer = deferred<void>();
+    const approveTask = core.approveTask.bind(core);
+    core.approveTask = async (taskId, executionId) => {
+      await answer.promise;
+      return approveTask(taskId, executionId);
+    };
+    const { user } = await openTasks(core);
+    const button = await screen.findByRole("button", { name: "Approve task Fix the slug" });
+
+    await user.click(button);
+
+    expect(button).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry task Fix the slug" })).toBeDisabled();
+    await user.click(button);
+    answer.resolve();
+    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    expect(core.callsTo("approveTask")).toHaveLength(1);
   });
 });

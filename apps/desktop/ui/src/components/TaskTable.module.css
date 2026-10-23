@@ -40,8 +40,9 @@
   color: var(--text-secondary);
 }
 
-/* The routing decision of an attempt, under the row of its Task. */
-.routing {
+/* The routing decision of an attempt, or the evidence of a Task, under its row. */
+.routing,
+.detailRow {
   padding: 2px 16px 4px;
   border-bottom: 1px solid var(--surface);
 }

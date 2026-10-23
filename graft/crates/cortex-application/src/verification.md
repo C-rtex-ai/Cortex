@@ -1,0 +1,45 @@
+# crates/cortex-application/src/verification.rs
+
+- MODULE · constant · L32-L32 — const MODULE: &str = "application.verification";
+- VERIFY_STOP_GRACE · constant · L34-L34 — const VERIFY_STOP_GRACE: Duration = Duration::from_secs(2);
+- MAX_LINE_BYTES · constant · L36-L36 — const MAX_LINE_BYTES: usize = 8 * 1024;
+- MAX_MEMORY_TAIL_BYTES · constant · L38-L38 — const MAX_MEMORY_TAIL_BYTES: usize = 64 * 1024;
+- TRUNCATION_MARKER · constant · L39-L39 — const TRUNCATION_MARKER: &str = " [... truncated]";
+- fingerprint · function · L43-L48 — pub(crate) fn fingerprint(spec: &VerificationSpec) -> String
+- snapshot · function · L51-L59 — pub(crate) fn snapshot(spec: &VerificationSpec) -> SpecSnapshot
+- Run · struct · L62-L69 — pub(crate) struct Run
+- Verifications · struct · L73-L81 — pub(crate) struct Verifications
+- Jobs · struct · L83-L86 — struct Jobs
+- Job · struct · L88-L92 — struct Job
+- JobState · struct · L95-L100 — struct JobState
+- new · function · L103-L118 — pub(crate) fn new(
+- spec_for · function · L121-L123 — pub(crate) fn spec_for(&self, project_id: &ProjectId) -> Option<VerificationSpec>
+- set_spec · function · L126-L132 — pub(crate) fn set_spec(&self, project_id: ProjectId, spec: Option<VerificationSpec>)
+- start · function · L137-L182 — pub(crate) fn start(self: &Arc<Self>, run: Run) -> bool
+- cancel · function · L187-L195 — pub(crate) fn cancel(&self, execution_id: &ExecutionId) -> bool
+- runs_for · function · L200-L205 — pub(crate) fn runs_for(&self, task_id: &TaskId) -> bool
+- stop_accepting · function · L208-L210 — pub(crate) fn stop_accepting(&self)
+- wait_empty · function · L213-L220 — pub(crate) fn wait_empty(&self, timeout: Duration) -> bool
+- leave · function · L222-L225 — fn leave(&self, execution_id: &ExecutionId)
+- run · function · L227-L254 — fn run(&self, api: &Arc<CortexApi>, job: &Arc<Job>, run: Run)
+- execute · function · L258-L355 — fn execute(
+- end_tree · function · L359-L381 — fn end_tree(
+- release · function · L383-L394 — fn release(&self, api: &Arc<CortexApi>, run: &Run, cid: &CorrelationId)
+- finish · function · L397-L413 — fn finish(
+- not_run · function · L415-L425 — fn not_run(reason: String) -> VerificationOutcome
+- record · function · L429-L434 — fn record(level: LogLevel, event: &'static str, run: &Run, cid: &CorrelationId) -> LogRecord
+- Ended · enum · L438-L442 — enum Ended
+- is_cancelled · function · L445-L447 — fn is_cancelled(&self) -> bool
+- wait · function · L450-L469 — fn wait(&self, deadline: Instant) -> Ended
+- tails · function · L471-L474 — fn tails(&self) -> (OutputTail, OutputTail)
+- JobObserver · struct · L478-L481 — struct JobObserver
+- on_output · function · L484-L500 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L502-L502 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L504-L507 — fn on_exit(&self, exit: &ProcessExit)
+- Tail · struct · L512-L517 — struct Tail
+- push · function · L520-L533 — fn push(&mut self, raw_bytes: usize, line: String)
+- persisted · function · L536-L549 — fn persisted(&self) -> OutputTail
+- lock · function · L552-L554 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L557-L609 — mod tests
+- the_fingerprint_names_the_spec_and_changes_with_it · function · L561-L579 — fn the_fingerprint_names_the_spec_and_changes_with_it()
+- a_tail_keeps_whole_recent_lines_and_says_what_it_dropped · function · L582-L608 — fn a_tail_keeps_whole_recent_lines_and_says_what_it_dropped()

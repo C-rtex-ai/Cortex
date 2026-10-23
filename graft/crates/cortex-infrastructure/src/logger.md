@@ -1,0 +1,33 @@
+# crates/cortex-infrastructure/src/logger.rs
+
+- ACTIVE_FILE_NAME · constant · L15-L15 — const ACTIVE_FILE_NAME: &str = "cortex.log";
+- MODULE · constant · L16-L16 — const MODULE: &str = "infrastructure.logger";
+- REDACTED · constant · L17-L17 — const REDACTED: &str = "[REDACTED]";
+- FileLogger · struct · L23-L27 — pub struct FileLogger
+- open · function · L30-L59 — pub fn open(
+- log · function · L63-L77 — fn log(&self, record: LogRecord)
+- LogFiles · struct · L80-L87 — struct LogFiles
+- rotate · function · L92-L106 — fn rotate(&mut self) -> io::Result<()>
+- truncate · function · L108-L113 — fn truncate(&mut self) -> io::Result<()>
+- truncate_after_failed_rotation · function · L118-L135 — fn truncate_after_failed_rotation(
+- append · function · L137-L142 — fn append(&mut self, line: &str)
+- report_write_failure · function · L145-L153 — fn report_write_failure(&mut self, error: &io::Error)
+- rotated_path · function · L155-L157 — fn rotated_path(&self, index: u32) -> PathBuf
+- open_for_append · function · L164-L172 — fn open_for_append(path: &Path) -> io::Result<(File, u64)>
+- render · function · L174-L196 — fn render(record: &LogRecord, at: Timestamp) -> String
+- tests · module · L199-L393 — mod tests
+- FixedClock · struct · L208-L208 — struct FixedClock;
+- now · function · L211-L213 — fn now(&self) -> Timestamp
+- FixedId · struct · L216-L216 — struct FixedId;
+- new_id · function · L219-L221 — fn new_id(&self) -> String
+- logger · function · L224-L232 — fn logger(dir: &Path, settings: LoggingConfig) -> FileLogger
+- record · function · L234-L241 — fn record(level: LogLevel, event: &'static str) -> LogRecord
+- lines · function · L243-L249 — fn lines(path: &Path) -> Vec<Value>
+- writes_one_structured_json_line_per_record · function · L252-L273 — fn writes_one_structured_json_line_per_record()
+- a_value_marked_as_secret_never_reaches_the_log · function · L276-L289 — fn a_value_marked_as_secret_never_reaches_the_log()
+- records_below_the_configured_level_are_discarded · function · L292-L308 — fn records_below_the_configured_level_are_discarded()
+- rotation_keeps_the_log_bounded · function · L311-L334 — fn rotation_keeps_the_log_bounded()
+- a_single_log_file_is_truncated_instead_of_rotated · function · L337-L355 — fn a_single_log_file_is_truncated_instead_of_rotated()
+- failed_rotation_still_keeps_the_log_bounded · function · L359-L392 — fn failed_rotation_still_keeps_the_log_bounded()
+- FILE_SHARE_READ · constant · L362-L362 — const FILE_SHARE_READ: u32 = 0x1;
+- FILE_SHARE_WRITE · constant · L363-L363 — const FILE_SHARE_WRITE: u32 = 0x2;

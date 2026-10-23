@@ -1,0 +1,47 @@
+# crates/cortex-application/src/runtime/tests.rs
+
+- SETUP_EVENTS · constant · L18-L18 — const SETUP_EVENTS: usize = 1;
+- fixture_with_agent · function · L20-L23 — fn fixture_with_agent() -> (Fixture, Agent)
+- fixture_with_agents · function · L26-L43 — fn fixture_with_agents(fixture: Fixture, count: usize) -> (Fixture, Vec<Agent>)
+- fixture_with_agents_in · function · L46-L62 — fn fixture_with_agents_in(fixture: &Fixture, count: usize) -> Vec<Agent>
+- stopping_agent · function · L66-L73 — fn stopping_agent(fixture: &Fixture, agent: &Agent)
+- correlation · function · L75-L77 — fn correlation() -> CorrelationId
+- runtime · function · L79-L81 — fn runtime(fixture: &Fixture) -> Arc<FakeRuntime>
+- state · function · L83-L85 — fn state(fixture: &Fixture, agent: &Agent) -> AgentState
+- types_after · function · L88-L96 — fn types_after(fixture: &Fixture, skip: usize) -> Vec<&'static str>
+- texts · function · L98-L100 — fn texts(slice: &OutputSlice) -> Vec<&str>
+- start_then_stop_moves_agent_and_session_through_their_states_in_order · function · L103-L146 — fn start_then_stop_moves_agent_and_session_through_their_states_in_order()
+- a_duplicate_start_returns_the_current_agent_and_changes_nothing · function · L149-L162 — fn a_duplicate_start_returns_the_current_agent_and_changes_nothing()
+- start_restart_and_stop_of_an_agent_that_is_stopping_each_follow_their_own_rule · function · L165-L188 — fn start_restart_and_stop_of_an_agent_that_is_stopping_each_follow_their_own_rule()
+- stopping_twice_is_harmless_and_so_is_stopping_an_agent_at_rest · function · L191-L226 — fn stopping_twice_is_harmless_and_so_is_stopping_an_agent_at_rest()
+- a_failure_at_any_start_step_leaves_no_process_and_the_agent_failed_with_its_cause · function · L229-L260 — fn a_failure_at_any_start_step_leaves_no_process_and_the_agent_failed_with_its_cause()
+- a_stop_during_the_startup_ends_it_and_the_start_reports_the_conflict · function · L263-L284 — fn a_stop_during_the_startup_ends_it_and_the_start_reports_the_conflict()
+- an_exit_right_after_the_handshake_fails_the_start_instead_of_leaving_a_ready_agent_without_runtime · function · L287-L306 — fn an_exit_right_after_the_handshake_fails_the_start_instead_of_leaving_a_ready_agent_without_runtime()
+- a_restart_during_a_start_is_never_overwritten_by_the_start_it_cut_short · function · L313-L336 — fn a_restart_during_a_start_is_never_overwritten_by_the_start_it_cut_short()
+- concurrent_starts_of_one_agent_open_one_session_and_succeed_even_at_the_limit · function · L339-L371 — fn concurrent_starts_of_one_agent_open_one_session_and_succeed_even_at_the_limit()
+- THREADS · constant · L340-L340 — const THREADS: usize = 16;
+- concurrent_stops_end_the_agent_once_and_none_is_an_error · function · L374-L410 — fn concurrent_stops_end_the_agent_once_and_none_is_an_error()
+- THREADS · constant · L375-L375 — const THREADS: usize = 8;
+- a_restart_keeps_the_identity_and_config_and_opens_a_new_session_and_process · function · L413-L468 — fn a_restart_keeps_the_identity_and_config_and_opens_a_new_session_and_process()
+- a_restart_starts_an_agent_that_is_at_rest · function · L471-L494 — fn a_restart_starts_an_agent_that_is_at_rest()
+- an_unrequested_exit_loses_the_session_and_crashes_the_agent_even_with_code_0 · function · L497-L518 — fn an_unrequested_exit_loses_the_session_and_crashes_the_agent_even_with_code_0()
+- events_of_an_earlier_session_never_reach_the_current_one · function · L521-L534 — fn events_of_an_earlier_session_never_reach_the_current_one()
+- the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session · function · L537-L647 — fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session()
+- input_reaches_a_ready_agent_and_its_output_is_read_by_cursor · function · L650-L683 — fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor()
+- the_shutdown_stops_every_running_agent_and_opens_no_session_after · function · L686-L722 — fn the_shutdown_stops_every_running_agent_and_opens_no_session_after()
+- the_shutdown_stops_run_in_parallel · function · L727-L749 — fn the_shutdown_stops_run_in_parallel()
+- STOP · constant · L728-L728 — const STOP: Duration = Duration::from_millis(300);
+- the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones · function · L754-L775 — fn the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones()
+- a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process · function · L778-L797 — fn a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process()
+- concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched · function · L800-L856 — fn concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched()
+- LIMIT · constant · L801-L801 — const LIMIT: usize = 2;
+- AGENTS · constant · L802-L802 — const AGENTS: usize = 8;
+- every_way_a_session_ends_frees_its_slot_for_the_next_start · function · L861-L894 — fn every_way_a_session_ends_frees_its_slot_for_the_next_start()
+- the_processes_view_lists_what_the_process_manager_reports_even_while_draining · function · L897-L924 — fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining()
+- turn_events · function · L927-L940 — fn turn_events(fixture: &Fixture) -> Vec<(&'static str, serde_json::Value)>
+- latest_session · function · L943-L950 — fn latest_session(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntimeSession>
+- the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready · function · L953-L976 — fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready()
+- interrupting_ends_the_running_turn_and_keeps_the_session · function · L979-L1005 — fn interrupting_ends_the_running_turn_and_keeps_the_session()
+- interrupting_a_runtime_without_the_capability_is_refused_explicitly · function · L1008-L1024 — fn interrupting_a_runtime_without_the_capability_is_refused_explicitly()
+- interrupting_an_agent_that_is_not_ready_is_a_state_conflict · function · L1027-L1035 — fn interrupting_an_agent_that_is_not_ready_is_a_state_conflict()
+- a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns · function · L1038-L1069 — fn a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns()

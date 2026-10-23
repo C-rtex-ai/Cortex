@@ -116,3 +116,63 @@ As três lacunas eram só de cobertura: os testes passaram sem mudança de códi
 - sem `cmd` nas extensões do resolvedor, `npm_test_passing_completes_the_task` falha (`NotRun`).
 
 **Não executado nesta sessão:** a validação no app (roteiro do Plan §7 com verificação) e a repetição real do WP-06 (D-09; DA-2 não autorizado).
+
+## Execução da sessão 05 da sprint (F14, 2026-10-21)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-21, terminada às 16:30 (UTC-03:00) |
+| HEAD | `d96f1049b6b59d24a25ad959b9b8226a0c8bd7b1` (`feat/wp07-verificacao-evidencia`), com as alterações desta sessão no working tree |
+| SO | Windows 11 Pro 10.0.26300 |
+| cargo / rustc | 1.98.1 (797e8a9bc 2026-08-05) / 1.98.1 (48a229cea 2026-09-01) |
+
+Um bloco só começou depois de o anterior passar.
+
+| Bloco | Comando | Saída | Tempo | Contagens |
+| --- | --- | --- | --- | --- |
+| 1 | `cargo test -p cortex-application --lib idle::` (sem alteração de código) | 0 | 6 s | 10 passaram, 233 filtrados (243 no crate) |
+| 1 | `idle::tests::an_agent_busy_with_a_task_is_not_released --exact`, binário direto, 12 jobs do PowerShell × 60 vezes em paralelo | 0 | 21 s | 720 de 720 passaram |
+| 2 | `cargo test -p cortex-domain --lib task::` | 0 | não medido | 16 passaram (4 novos), 252 filtrados |
+| 3 | `cargo test -p cortex-infrastructure --lib planner::` | 0 | não medido | 5 passaram (5 novos), 139 filtrados |
+| 4 | `cargo test -p cortex-domain --lib` | 0 | 17 s | 268 passaram |
+| 4 | `cargo test -p cortex-application --lib` | 0 | 18 s | 246 passaram (3 novos) |
+| 4 | `cargo test -p cortex-mcp` | 0 | 16 s | 69 passaram (1 novo; o teste de `docs/reference.md` cobre a ferramenta nova) |
+| 4 | `cargo test -p cortex-bootstrap --test tasks_mcp --test mcp` | 0 | 15 s | `mcp` 32 passaram; `tasks_mcp` 5 passaram (1 novo) |
+| fim | `cargo test --workspace --no-fail-fast` | 0 | 188 s | 36 suítes: 1087 passaram, 0 falharam, 8 ignorados |
+| fim | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 18 s | 0 diagnósticos |
+| fim | `rustfmt --check --edition 2024` nos 14 arquivos `.rs` alterados ou novos (os três `lib.rs` pela entrada padrão, sem seguir os módulos) | 0 | < 1 s | sem diferença |
+| 5 | Execução real do planner | — | — | Não executada: DA-2 pendente (não autorizado no índice) |
+
+- **Bloco 1.** O laço de espera de `4976afc` espera a Task `RUNNING`, não só o Agent `BUSY`. Passou sozinho e sob carga, com a mesma receita que mostrou a corrida antes da correção (35 de 720 falhas no `7db5b94`).
+- **Bloco 3.** O teste de timeout usa 200 ms e o runtime falso em `FakeTurns::Hold`. A sessão é parada e nenhum processo falso fica vivo. "Sem Task criada" é verificado no caso de uso (bloco 4: `a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing`), porque o adapter não conhece o repositório.
+- **Bloco 4.** `objectives.json` é comparado byte a byte antes e depois de `plan_objective`, por HTTP real no servidor MCP. Depois, o mesmo `draft`, sem mudança, cria o Objective por `create_objective`.
+- **Os 8 ignorados** são os testes com CLI real, como na sessão 04. As 1087 incluem os 14 testes novos desta sessão e os do adapter do OpenCode 2, que entraram no merge `d96f104`.
+- **Mutações.** Cada regra nova foi quebrada de propósito e depois restaurada byte a byte (hash conferido):
+  - sem `draft.validate` em `ObjectiveDraft::from_plan`, `a_planner_draft_obeys_every_rule_of_creation` falha;
+  - sem `self.planner.stop()` no desligamento, `only_the_user_may_plan_and_the_shutdown_stops_the_planner` falha;
+  - sem `session.stop` em `RuntimePlanner::propose`, 4 dos 5 testes de `planner::` falham.
+
+  Os três conjuntos voltaram a passar depois da restauração.
+- **Formatação.** `cargo fmt -p` e `rustfmt` num `lib.rs` reformatam também módulos de outras sessões (`verification.rs`, `runtimes.rs`, `setup.rs`). Esses arquivos foram restaurados do `HEAD`, e a checagem rodou só nos arquivos desta sessão.
+
+## Execução da sessão 05 da sprint (2026-10-22)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-22, a partir das 13:00 (UTC-03:00) |
+| Árvore | `feat/s05-verification-flow` sobre `43d8f50`; as alterações da sessão 05 sem commit na hora das medições |
+| SO / cargo / node | Windows 11 Pro 10.0.26300 / 1.98.1 / v24.20.0 |
+
+| # | Comando | Saída | Contagens |
+| --- | --- | --- | --- |
+| 1 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 diagnósticos |
+| 2 | `cargo test --workspace --exclude cortex-desktop --no-fail-fast` (1ª) | 101 | 1041 passaram, **1 falhou**, 8 ignorados |
+| 3 | o mesmo (2ª, sem alteração) | 0 | 1042 passaram, 0 falharam, 8 ignorados |
+| 4 | `cargo test -p cortex-desktop` | 0 | 49 + 1 passaram |
+| 5 | `cargo test -p cortex-bootstrap --test verification`, 3 vezes seguidas | 0 | 8 passaram em cada |
+| 6 | `npm run typecheck` e `npm test` (`apps/desktop/ui`) | 0 | 500 testes passaram |
+| 7 | `rustfmt --edition 2024 --check` nos 3 arquivos `.rs` com testes novos | 0 | sem diferença (o `cargo fmt --all --check` ainda aponta `runtimes.rs`, `setup.rs`, os `tests.rs` de `codex` e `opencode` e uma quebra de linha em `domain/src/verification.rs`, todos anteriores) |
+
+**A falha da execução 2.** `cancelling_during_the_verification_leaves_no_process` (`cortex-bootstrap`, `tests/verification.rs`): "the agent was never released", depois de 20 s. É um teste com processos reais (`cmd` + `ping` e consulta ao SO). Passou nas três execuções seguintes do binário (3 a 4 s cada) e na 2ª do workspace. Não foi investigado: pode ser a mesma corrida de inicialização de processo registrada acima para `orphans`, sob a carga do workspace (a execução levou 35 s no lugar de 3). Não mexe no código desta sessão (o caminho de cancelamento não foi alterado).
+
+Os testes novos: 1 de domínio, 2 de aplicação, 1 de MCP de ponta a ponta, 1 de leitura de decisão antiga, 3 de UI e 2 linhas do IPC.

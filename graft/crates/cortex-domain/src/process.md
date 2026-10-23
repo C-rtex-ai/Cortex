@@ -1,0 +1,23 @@
+# crates/cortex-domain/src/process.rs
+
+- ProcessState · enum · L26-L35 — pub enum ProcessState
+- MACHINE · constant · L38-L38 — pub const MACHINE: &'static str = "process_lifecycle";
+- as_str · function · L40-L51 — pub fn as_str(self) -> &'static str
+- transition_to · function · L55-L71 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
+- ProcessExit · struct · L76-L81 — pub struct ProcessExit
+- OutputStream · enum · L85-L88 — pub enum OutputStream
+- as_str · function · L91-L96 — pub fn as_str(self) -> &'static str
+- ProcessOwner · struct · L102-L105 — pub struct ProcessOwner
+- ProcessIo · enum · L109-L116 — pub enum ProcessIo
+- EnvVar · struct · L123-L126 — pub struct EnvVar
+- eq · function · L129-L131 — fn eq(&self, other: &Self) -> bool
+- ProcessSpec · struct · L141-L154 — pub struct ProcessSpec
+- SpawnOptions · struct · L160-L169 — pub struct SpawnOptions
+- ProcessSnapshot · struct · L174-L184 — pub struct ProcessSnapshot
+- OrphanReconciliation · struct · L189-L195 — pub struct OrphanReconciliation
+- tests · module · L198-L285 — mod tests
+- ALL · constant · L201-L210 — const ALL: [ProcessState; 8] = [
+- VALID · constant · L212-L228 — const VALID: [(ProcessState, ProcessState); 15] = [
+- accepts_exactly_the_documented_transitions · function · L231-L250 — fn accepts_exactly_the_documented_transitions()
+- an_environment_variable_never_shows_its_value · function · L253-L271 — fn an_environment_variable_never_shows_its_value()
+- an_ended_process_never_runs_again · function · L274-L284 — fn an_ended_process_never_runs_again()

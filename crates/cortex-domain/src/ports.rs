@@ -278,6 +278,26 @@ pub trait ObjectiveRepository: Send + Sync {
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
 }
 
+/// The planner of F14 (ADR 0021): asks the reference runtime, with no person
+/// in the loop, to split a goal into the Tasks of an Objective of `project`.
+/// It creates nothing and checks nothing: it returns the runtime's raw
+/// answer, which the caller reads with [`crate::task::ObjectiveDraft::from_plan`].
+pub trait PlannerPort: Send + Sync {
+    /// Blocks until the answer, a failure or the planner's timeout
+    /// (`planner.timed_out`); never call it holding a Core lock.
+    fn propose(
+        &self,
+        goal: &str,
+        project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError>;
+
+    /// The Core is stopping: every `propose` in progress returns
+    /// `planner.cancelled` and ends its runtime session, and later ones fail
+    /// at once.
+    fn stop(&self);
+}
+
 /// Finds skill folders (ADR 0014): the global skills directory and the
 /// `.cortex/skills` folder of each Project. Reads only; never changes a skill.
 pub trait SkillSourcePort: Send + Sync {

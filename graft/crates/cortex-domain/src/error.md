@@ -1,0 +1,26 @@
+# crates/cortex-domain/src/error.rs
+
+- ErrorCategory · enum · L8-L15 — pub enum ErrorCategory
+- ErrorCause · type · L17-L17 — type ErrorCause = Box<dyn StdError + Send + Sync + 'static>;
+- CortexError · struct · L24-L31 — pub struct CortexError
+- new · function · L34-L48 — pub fn new(
+- with_remediation · function · L50-L53 — pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self
+- with_cause · function · L55-L58 — pub fn with_cause(mut self, cause: impl Into<ErrorCause>) -> Self
+- code · function · L60-L62 — pub fn code(&self) -> &'static str
+- category · function · L64-L66 — pub fn category(&self) -> ErrorCategory
+- message · function · L68-L70 — pub fn message(&self) -> &str
+- remediation · function · L72-L74 — pub fn remediation(&self) -> Option<&str>
+- correlation_id · function · L76-L78 — pub fn correlation_id(&self) -> &CorrelationId
+- fmt · function · L82-L84 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- source · function · L88-L92 — fn source(&self) -> Option<&(dyn StdError + 'static)>
+- InvalidStateTransition · struct · L98-L102 — pub struct InvalidStateTransition
+- CODE · constant · L105-L105 — pub const CODE: &'static str = "state.invalid_transition";
+- into_internal_error · function · L109-L117 — pub fn into_internal_error(self, correlation_id: &CorrelationId) -> CortexError
+- fmt · function · L121-L127 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- tests · module · L133-L226 — mod tests
+- FixedId · struct · L139-L139 — struct FixedId;
+- new_id · function · L142-L144 — fn new_id(&self) -> String
+- correlation_id · function · L147-L149 — fn correlation_id() -> CorrelationId
+- preserves_the_original_cause · function · L152-L168 — fn preserves_the_original_cause()
+- preserves_causes_across_wrapped_errors · function · L171-L203 — fn preserves_causes_across_wrapped_errors()
+- invalid_transition_keeps_machine_states_and_cause · function · L206-L225 — fn invalid_transition_keeps_machine_states_and_cause()

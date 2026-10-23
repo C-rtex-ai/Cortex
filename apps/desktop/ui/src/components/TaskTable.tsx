@@ -4,10 +4,20 @@ import { toErrorDto } from "../api/errors";
 import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
 import { useTasks } from "../state/TasksProvider";
-import { agentName, excerpt, isApprovable, isOpenTask, lastAttempt, routedAttempts, taskDetail } from "../taskView";
+import {
+  agentName,
+  excerpt,
+  hasEvidence,
+  isApprovable,
+  isOpenTask,
+  lastAttempt,
+  routedAttempts,
+  taskDetail,
+} from "../taskView";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import { RoutingDecision } from "./RoutingDecision";
+import { TaskEvidence } from "./TaskEvidence";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
 
@@ -26,11 +36,11 @@ export function TaskTable() {
   const { state } = useAgents();
   const [actionError, setActionError] = useState<ErrorDto | null>(null);
 
-  /** Runs a decision about `task`; a refusal shows above the table. */
-  const decide = async (action: (taskId: string) => Promise<void>, task: TaskDto) => {
+  /** Runs a decision about `task`, as of the attempt shown; a refusal shows above the table. */
+  const decide = async (action: (taskId: string, executionId?: string) => Promise<void>, task: TaskDto) => {
     setActionError(null);
     try {
-      await action(task.task_id);
+      await action(task.task_id, lastAttempt(task)?.execution_id);
     } catch (reason) {
       setActionError(toErrorDto(reason));
     }
@@ -123,6 +133,13 @@ export function TaskTable() {
                   ) : null}
                 </span>
               </div>
+              {hasEvidence(task) ? (
+                <div role="row" className={styles.detailRow}>
+                  <div role="cell" aria-colspan={6}>
+                    <TaskEvidence task={task} />
+                  </div>
+                </div>
+              ) : null}
               {routedAttempts(task).map(({ attempt, routing }) => (
                 <div key={attempt.execution_id} role="row" className={styles.routing}>
                   <div role="cell" aria-colspan={6}>

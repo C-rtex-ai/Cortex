@@ -36,8 +36,10 @@ export const tauriClient: CortexClient = {
   listObjectives: () => call("list_objectives"),
   createObjective: (request) => call("create_objective", { request }),
   cancelTask: (taskId) => call("cancel_task", { taskId }),
-  approveTask: (taskId, note) => call("approve_task", { taskId, note: note ?? null }),
-  retryTask: (taskId, note) => call("retry_task", { taskId, note: note ?? null }),
+  approveTask: (taskId, executionId, note) =>
+    call("approve_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
+  retryTask: (taskId, executionId, note) =>
+    call("retry_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
   cancelObjective: (objectiveId) => call("cancel_objective", { objectiveId }),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),

@@ -7,20 +7,28 @@ import { card, renderApp } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
-/** Runtimes the Core may list besides Claude Code: neither Codex nor OpenCode declares an interactive terminal; OpenCode is not installed here. */
+/** Runtimes the Core may list besides Claude Code: Codex and OpenCode declare an interactive terminal too; OpenCode is not installed here. */
 const CODEX: RuntimeDto = {
   runtime_id: "codex",
   display_name: "Codex",
   model_hint: "Model passed to Codex as --model",
-  capabilities: ["streaming", "turn_completion"],
+  capabilities: ["interactive_terminal", "streaming", "turn_completion"],
   health: "available",
 };
 const OPENCODE: RuntimeDto = {
   runtime_id: "opencode",
   display_name: "OpenCode",
   model_hint: "provider/model, as listed by opencode models",
-  capabilities: ["streaming"],
+  capabilities: ["interactive_terminal", "streaming"],
   health: "unavailable",
+};
+/** A runtime that declares no interactive terminal, which the dialog must not offer Terminal mode for. */
+const PLAIN: RuntimeDto = {
+  runtime_id: "plain",
+  display_name: "Plain CLI",
+  model_hint: null,
+  capabilities: ["streaming", "turn_completion"],
+  health: "available",
 };
 
 async function openDialog(user: User) {
@@ -92,8 +100,8 @@ describe("Add agent dialog", () => {
     expect(within(within(dialog).getByRole("combobox", { name: "Model" })).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Default",
     ]);
-    // Codex declares no interactive terminal, so the Terminal mode is not offered for it.
-    expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeDisabled();
+    // Codex declares an interactive terminal, so the Terminal mode is offered for it.
+    expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeEnabled();
 
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "reviewer");
     await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
@@ -119,14 +127,35 @@ describe("Add agent dialog", () => {
 
   it("drops Terminal mode when the runtime chosen has no interactive terminal", async () => {
     const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
-    core.runtimes = [...core.runtimes, CODEX];
+    core.runtimes = [...core.runtimes, PLAIN];
     const { user } = await renderApp(core);
     const dialog = await openDialog(user);
 
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "Interaction" }), "Terminal");
-    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Runtime" }), "codex");
+    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Runtime" }), "plain");
 
     expect(within(dialog).getByRole("combobox", { name: "Interaction" })).toHaveValue("structured");
+    expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeDisabled();
+  });
+
+  it("keeps Terminal mode when the runtime chosen has an interactive terminal too", async () => {
+    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
+    core.runtimes = [...core.runtimes, CODEX, OPENCODE];
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+
+    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Interaction" }), "Terminal");
+    for (const runtime of ["codex", "opencode"]) {
+      await user.selectOptions(within(dialog).getByRole("combobox", { name: "Runtime" }), runtime);
+      expect(within(dialog).getByRole("combobox", { name: "Interaction" })).toHaveValue("terminal");
+    }
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "tui");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(core.callsTo("createAgent")).toEqual([
+      [{ display_name: "tui", project_id: "p1", runtime_id: "opencode", config: {}, interaction: "terminal" }],
+    ]);
   });
 
   it("creates a terminal-mode Agent when Terminal is chosen, and says what that means", async () => {

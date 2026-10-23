@@ -1,0 +1,104 @@
+# crates/cortex-infrastructure/src/processes.rs
+
+- MODULE · constant · L56-L56 — const MODULE: &str = "infrastructure.processes";
+- SOURCE · constant · L57-L57 — const SOURCE: &str = "ProcessManager";
+- MAX_LINE_BYTES · constant · L59-L59 — const MAX_LINE_BYTES: usize = 1024 * 1024;
+- TERMINAL_CHUNK_BYTES · constant · L61-L61 — const TERMINAL_CHUNK_BYTES: usize = 16 * 1024;
+- MAX_COMMAND_CHARS · constant · L63-L63 — const MAX_COMMAND_CHARS: usize = 200;
+- KILLED_EXIT_CODE · constant · L65-L65 — const KILLED_EXIT_CODE: u32 = 1;
+- KILL_TIMEOUT · constant · L67-L67 — const KILL_TIMEOUT: Duration = Duration::from_secs(10);
+- TREE_EMPTY_TIMEOUT · constant · L69-L69 — const TREE_EMPTY_TIMEOUT: Duration = Duration::from_secs(2);
+- STDIN_RETRY_INTERVAL · constant · L71-L71 — const STDIN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+- CLOSE_STDIN_TIMEOUT · constant · L73-L73 — const CLOSE_STDIN_TIMEOUT: Duration = Duration::from_secs(5);
+- LocalProcesses · struct · L75-L85 — pub struct LocalProcesses
+- new · function · L88-L105 — pub fn new(
+- publish · function · L107-L124 — fn publish(
+- emit · function · L126-L135 — fn emit(&self, event_type: &'static str, payload: Value, correlation_id: &CorrelationId)
+- forget_record · function · L139-L157 — fn forget_record(&self, process: &Shared, correlation_id: &CorrelationId)
+- contain_this_process · function · L168-L180 — pub fn contain_this_process() -> Result<(), String>
+- CONTAINMENT · constant · L169-L169 — static CONTAINMENT: OnceLock<Result<job::Job, String>> = OnceLock::new();
+- spawn · function · L183-L196 — fn spawn(
+- processes · function · L198-L205 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L207-L270 — fn reconcile_orphans(
+- run · function · L277-L394 — fn run(
+- clone_parts · function · L396-L405 — fn clone_parts(&self) -> Self
+- Shared · struct · L409-L427 — struct Shared
+- Tracking · struct · L429-L441 — struct Tracking
+- tracking · function · L444-L446 — fn tracking(&self) -> MutexGuard<'_, Tracking>
+- snapshot · function · L448-L458 — fn snapshot(&self) -> ProcessSnapshot
+- wait_exit · function · L460-L467 — fn wait_exit(&self, timeout: Duration) -> Option<ProcessExit>
+- force_end · function · L471-L480 — fn force_end(&self) -> io::Result<()>
+- close_stdin · function · L487-L501 — fn close_stdin(&self, deadline: Instant) -> bool
+- request_exit · function · L508-L518 — fn request_exit(self: &Arc<Self>, deadline: Instant)
+- close_console · function · L520-L524 — fn close_console(&self)
+- LocalProcess · struct · L528-L528 — struct LocalProcess(Arc<Shared>);
+- process_id · function · L531-L533 — fn process_id(&self) -> &ProcessId
+- write_stdin · function · L535-L557 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- close_stdin · function · L559-L585 — fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L587-L616 — fn resize_terminal(
+- stop · function · L618-L655 — fn stop(
+- drop · function · L660-L664 — fn drop(&mut self)
+- Observer · struct · L673-L681 — struct Observer
+- CALLBACK_OUTPUT · constant · L683-L683 — const CALLBACK_OUTPUT: (&str, u8) = ("on_output", 1);
+- CALLBACK_TERMINAL_OUTPUT · constant · L684-L684 — const CALLBACK_TERMINAL_OUTPUT: (&str, u8) = ("on_terminal_output", 2);
+- CALLBACK_EXIT · constant · L685-L685 — const CALLBACK_EXIT: (&str, u8) = ("on_exit", 4);
+- on_output · function · L688-L690 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L692-L696 — fn on_terminal_output(&self, bytes: &[u8])
+- on_exit · function · L698-L700 — fn on_exit(&self, exit: &ProcessExit)
+- guard · function · L704-L723 — fn guard(&self, (callback, bit): (&'static str, u8), call: impl FnOnce())
+- panic_reason · function · L730-L735 — fn panic_reason(panic: &(dyn Any + Send)) -> String
+- Waiter · struct · L737-L742 — struct Waiter
+- run · function · L745-L805 — fn run(self, mut main: Main, readers: Vec<JoinHandle<()>>, started: &Receiver<()>)
+- warn · function · L807-L814 — fn warn(&self, event: &'static str, reason: String)
+- Launched · struct · L818-L826 — struct Launched
+- Streams · enum · L829-L836 — enum Streams
+- Main · enum · L839-L842 — enum Main
+- pid · function · L845-L850 — fn pid(&self) -> u32
+- resume · function · L853-L858 — fn resume(&self) -> io::Result<()>
+- wait · function · L861-L866 — fn wait(&mut self) -> Option<i32>
+- discard · function · L869-L874 — fn discard(&mut self)
+- launch_piped · function · L878-L937 — fn launch_piped(
+- launch_in_console · function · L943-L992 — fn launch_in_console(
+- spawn_reader · function · L994-L1011 — fn spawn_reader(
+- spawn_terminal_reader · function · L1016-L1035 — fn spawn_terminal_reader(
+- read_line · function · L1039-L1063 — fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool>
+- advance · function · L1076-L1079 — fn advance(from: ProcessState, to: ProcessState) -> ProcessState
+- discard · function · L1082-L1085 — fn discard(child: &mut Child)
+- lock · function · L1087-L1089 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- try_lock · function · L1093-L1099 — fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>>
+- command_line · function · L1102-L1117 — fn command_line(spec: &ProcessSpec) -> String
+- unreadable_records · function · L1121-L1137 — fn unreadable_records(error: CortexError, correlation_id: &CorrelationId) -> CortexError
+- validate_environment · function · L1143-L1163 — fn validate_environment(
+- spawn_failed · function · L1165-L1184 — fn spawn_failed(
+- job_failed · function · L1186-L1197 — fn job_failed(spec: &ProcessSpec, error: io::Error, correlation_id: &CorrelationId) -> CortexError
+- record_failed · function · L1199-L1217 — fn record_failed(
+- kill_failed · function · L1219-L1230 — fn kill_failed(process: &Shared, correlation_id: &CorrelationId) -> CortexError
+- job · module · L1233-L1424 — pub(crate) mod job
+- EMPTY_CHECK_INTERVAL · constant · L1261-L1261 — const EMPTY_CHECK_INTERVAL: Duration = Duration::from_millis(10);
+- Job · struct · L1263-L1263 — pub(crate) struct Job(OwnedHandle);
+- new · function · L1266-L1291 — pub(crate) fn new() -> io::Result<Self>
+- assign · function · L1294-L1296 — pub(crate) fn assign(&self, child: &Child) -> io::Result<()>
+- assign_current_process · function · L1299-L1305 — pub(crate) fn assign_current_process(&self) -> io::Result<()>
+- assign_handle · function · L1308-L1315 — pub(crate) fn assign_handle(&self, process: BorrowedHandle<'_>) -> io::Result<()>
+- terminate · function · L1318-L1324 — pub(crate) fn terminate(&self, exit_code: u32) -> io::Result<()>
+- wait_empty · function · L1327-L1336 — pub(crate) fn wait_empty(&self, timeout: Duration) -> bool
+- active_processes · function · L1338-L1355 — fn active_processes(&self) -> io::Result<u32>
+- raw · function · L1357-L1359 — fn raw(&self) -> HANDLE
+- create_suspended · function · L1364-L1366 — pub(crate) fn create_suspended(command: &mut Command)
+- raw_arguments · function · L1370-L1372 — pub(crate) fn raw_arguments(command: &mut Command, line: &str)
+- resume · function · L1376-L1423 — pub(crate) fn resume(child: &Child) -> io::Result<()>
+- job · module · L1427-L1483 — pub(crate) mod job
+- Job · struct · L1441-L1441 — pub(crate) struct Job;
+- new · function · L1444-L1449 — pub(crate) fn new() -> io::Result<Self>
+- assign · function · L1451-L1453 — pub(crate) fn assign(&self, _child: &Child) -> io::Result<()>
+- assign_current_process · function · L1455-L1457 — pub(crate) fn assign_current_process(&self) -> io::Result<()>
+- assign_handle · function · L1459-L1461 — pub(crate) fn assign_handle(&self, _process: Handle<'_>) -> io::Result<()>
+- terminate · function · L1463-L1465 — pub(crate) fn terminate(&self, _exit_code: u32) -> io::Result<()>
+- wait_empty · function · L1467-L1469 — pub(crate) fn wait_empty(&self, _timeout: Duration) -> bool
+- create_suspended · function · L1472-L1472 — pub(crate) fn create_suspended(_command: &mut Command) {}
+- raw_arguments · function · L1476-L1478 — pub(crate) fn raw_arguments(command: &mut Command, line: &str)
+- resume · function · L1480-L1482 — pub(crate) fn resume(_child: &Child) -> io::Result<()>
+- tests · module · L1486-L1548 — mod tests
+- a_long_line_is_cut_and_the_next_one_is_read_whole · function · L1490-L1504 — fn a_long_line_is_cut_and_the_next_one_is_read_whole()
+- try_lock_takes_a_free_or_poisoned_lock_and_leaves_a_held_one · function · L1507-L1526 — fn try_lock_takes_a_free_or_poisoned_lock_and_leaves_a_held_one()
+- the_transitions_the_manager_makes_are_valid · function · L1529-L1547 — fn the_transitions_the_manager_makes_are_valid()

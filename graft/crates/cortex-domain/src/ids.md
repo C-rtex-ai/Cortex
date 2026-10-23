@@ -1,0 +1,22 @@
+# crates/cortex-domain/src/ids.rs
+
+- CorrelationId · struct · L12-L12 — pub struct CorrelationId(String);
+- generate · function · L15-L17 — pub fn generate(ids: &dyn IdPort) -> Self
+- as_str · function · L19-L21 — pub fn as_str(&self) -> &str
+- fmt · function · L25-L27 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- opaque_id · function · L33-L60 — macro_rules! opaque_id
+- RUNTIME_ID_RULE · constant · L101-L102 — const RUNTIME_ID_RULE: &str =
+- RuntimeId · struct · L108-L108 — pub struct RuntimeId(String);
+- parse · function · L111-L121 — pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError>
+- as_str · function · L123-L125 — pub fn as_str(&self) -> &str
+- Error · type · L129-L129 — type Error = String;
+- try_from · function · L131-L144 — fn try_from(raw: String) -> Result<Self, String>
+- fmt · function · L148-L150 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- tests · module · L154-L234 — mod tests
+- FixedId · struct · L157-L157 — struct FixedId;
+- new_id · function · L160-L162 — fn new_id(&self) -> String
+- correlation_id · function · L165-L167 — fn correlation_id() -> CorrelationId
+- opaque_ids_round_trip_as_plain_strings · function · L170-L186 — fn opaque_ids_round_trip_as_plain_strings()
+- runtime_id_accepts_slugs · function · L189-L200 — fn runtime_id_accepts_slugs()
+- runtime_id_rejects_everything_else_with_a_user_error · function · L203-L224 — fn runtime_id_rejects_everything_else_with_a_user_error()
+- runtime_id_is_validated_when_deserialized · function · L227-L233 — fn runtime_id_is_validated_when_deserialized()

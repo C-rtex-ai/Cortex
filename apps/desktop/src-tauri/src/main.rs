@@ -19,8 +19,8 @@ use std::thread;
 use std::time::Duration;
 
 use cortex_application::CortexError;
-use cortex_bootstrap::BootOptions;
-use tauri::{Manager, RunEvent, Runtime};
+use cortex_bootstrap::{BootOptions, WindowStep};
+use tauri::{Manager, RunEvent, Runtime, WindowEvent};
 
 use crate::state::CoreState;
 
@@ -31,6 +31,12 @@ const MAIN_WINDOW: &str = "main";
 /// a second; a cold one (first profile, antivirus, runtime update) a few
 /// seconds more, so this only ever ends a start that is stuck.
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the app may take to exit after its main window was asked to close.
+/// A healthy close takes well under a second even on a loaded machine; this
+/// only ever ends one whose `Destroyed` event never came (QA F-02, 2026-10-22:
+/// the window gone, the process alive).
+const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Desktop entrypoint: starts the Core through the composition root, runs the
 /// window until it is closed, then shuts down the Core that runs then (a
@@ -52,6 +58,7 @@ fn main() -> ExitCode {
     let window_missing = Arc::new(AtomicBool::new(false));
     let setup_window_missing = Arc::clone(&window_missing);
     let guard_state = core_state.clone();
+    let close_state = core_state.clone();
     // Armed before the event loop; the `setup` hook disarms it (see there).
     // Not armed without the WebView2 runtime: a release build then shows
     // Tauri's own dialog (with the download link) from inside that call, and
@@ -141,16 +148,60 @@ fn main() -> ExitCode {
             })
             .build(tauri::generate_context!())
             .map(|app| {
-                app.run_return(move |app, event| {
+                // Armed by the first close request of the main window, ended by
+                // `Exit`, where the Core drains. The app leaves only when the
+                // runtime tells it the last window is destroyed; if that never
+                // comes, this is what ends it.
+                let mut closing: Option<mpsc::Sender<()>> = None;
+                app.run_return(move |app, event| match event {
+                    RunEvent::WindowEvent {
+                        label,
+                        event: WindowEvent::CloseRequested { .. },
+                        ..
+                    } => {
+                        let state = app.state::<CoreState>();
+                        state.window_step(WindowStep::CloseRequested, Some(&label));
+                        if label == MAIN_WINDOW {
+                            closing.get_or_insert_with(|| {
+                                let state = close_state.clone();
+                                guard_window_closing(WINDOW_CLOSE_TIMEOUT, move || {
+                                    eprintln!(
+                                        "Cortex closed its window but the app did not exit: leaving"
+                                    );
+                                    state.window_close_stalled(
+                                        u32::try_from(WINDOW_CLOSE_TIMEOUT.as_secs())
+                                            .unwrap_or(u32::MAX),
+                                    );
+                                    shutdown(&state);
+                                    std::process::exit(1);
+                                })
+                            });
+                        }
+                    }
+                    RunEvent::WindowEvent {
+                        label,
+                        event: WindowEvent::Destroyed,
+                        ..
+                    } => {
+                        let state = app.state::<CoreState>();
+                        state.window_step(WindowStep::Destroyed, Some(&label));
+                    }
+                    RunEvent::ExitRequested { .. } => {
+                        let state = app.state::<CoreState>();
+                        state.window_step(WindowStep::ExitRequested, None);
+                    }
                     // `Exit` is also the last event on Windows logoff/shutdown
                     // (WM_ENDSESSION); the OS ends the process right after it.
-                    if let RunEvent::Exit = event {
+                    RunEvent::Exit => {
+                        // Before the drain, which may take longer than the guard.
+                        closing = None;
                         let state = app.state::<CoreState>();
                         state.release_events();
                         if !shutdown(&state) {
                             window_shutdown_failed.set(true);
                         }
                     }
+                    _ => {}
                 })
             })
     }));
@@ -193,18 +244,36 @@ fn guard_window_opening(
     timeout: Duration,
     on_timeout: impl FnOnce() + Send + 'static,
 ) -> mpsc::Sender<()> {
-    let (opened, wait) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("cortex-window-guard".to_owned())
-        .spawn(move || {
-            if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
-                on_timeout();
-            }
-        });
+    guard_deadline("cortex-window-guard", timeout, on_timeout)
+}
+
+/// Runs `on_timeout` on its own thread unless the returned sender is used (or
+/// dropped) within `timeout`. Armed when the main window is asked to close; the
+/// `Exit` event drops the sender. In the failure it guards against, the loop is
+/// idle (no window is left for it to wait on), so nothing inside it can end the
+/// app.
+fn guard_window_closing(
+    timeout: Duration,
+    on_timeout: impl FnOnce() + Send + 'static,
+) -> mpsc::Sender<()> {
+    guard_deadline("cortex-window-close-guard", timeout, on_timeout)
+}
+
+fn guard_deadline(
+    name: &str,
+    timeout: Duration,
+    on_timeout: impl FnOnce() + Send + 'static,
+) -> mpsc::Sender<()> {
+    let (done, wait) = mpsc::channel();
+    let spawned = thread::Builder::new().name(name.to_owned()).spawn(move || {
+        if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
+            on_timeout();
+        }
+    });
     if let Err(error) = spawned {
-        eprintln!("Cortex could not start its window guard: {error}");
+        eprintln!("Cortex could not start {name}: {error}");
     }
-    opened
+    done
 }
 
 fn shutdown(state: &CoreState) -> bool {
@@ -254,14 +323,29 @@ mod tests {
         assert!(window_is_open(&app));
     }
 
-    /// The guard with a `timeout`, and a channel that hears when it fired. A
-    /// guard that stays quiet drops its action, which closes the channel.
-    fn guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    /// A guard armed with `arm` and a `timeout`, and a channel that hears when
+    /// it fired. A guard that stays quiet drops its action, which closes the
+    /// channel.
+    fn armed(
+        arm: impl FnOnce(Duration, Box<dyn FnOnce() + Send>) -> mpsc::Sender<()>,
+        timeout: Duration,
+    ) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
         let (fired, heard) = mpsc::channel();
-        let opened = guard_window_opening(timeout, move || {
-            let _ = fired.send(());
-        });
-        (opened, heard)
+        let done = arm(
+            timeout,
+            Box::new(move || {
+                let _ = fired.send(());
+            }),
+        );
+        (done, heard)
+    }
+
+    fn guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+        armed(guard_window_opening, timeout)
+    }
+
+    fn close_guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+        armed(guard_window_closing, timeout)
     }
 
     #[test]
@@ -287,6 +371,24 @@ mod tests {
         // app is already on its way out through another path.
         let (opened, heard) = guard(Duration::from_millis(300));
         drop(opened);
+        assert_eq!(
+            heard.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn the_close_guard_fires_when_the_app_does_not_exit_after_the_close() {
+        let (closing, heard) = close_guard(Duration::from_millis(50));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(10)), Ok(()));
+        drop(closing);
+    }
+
+    #[test]
+    fn the_close_guard_stays_quiet_once_the_app_exits() {
+        // `Exit` drops the sender before the drain, however long that takes.
+        let (closing, heard) = close_guard(Duration::from_millis(300));
+        drop(closing);
         assert_eq!(
             heard.recv_timeout(Duration::from_secs(10)),
             Err(mpsc::RecvTimeoutError::Disconnected)

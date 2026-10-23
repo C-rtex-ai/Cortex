@@ -1,0 +1,34 @@
+# crates/cortex-infrastructure/src/oauth_store.rs
+
+- OAUTH_RECORD · constant · L24-L24 — pub const OAUTH_RECORD: &str = "mcp_oauth";
+- SCHEMA_VERSION · constant · L25-L25 — const SCHEMA_VERSION: u32 = 1;
+- SECRET_CHARS · constant · L27-L27 — const SECRET_CHARS: usize = 64;
+- MAX_ID_CHARS · constant · L28-L28 — const MAX_ID_CHARS: usize = 128;
+- StoredRecords · struct · L35-L38 — struct StoredRecords
+- StoredClient · struct · L42-L50 — struct StoredClient
+- StoredRefreshToken · struct · L54-L58 — struct StoredRefreshToken
+- FileOAuthStore · struct · L62-L64 — pub struct FileOAuthStore
+- new · function · L67-L69 — pub fn new(storage: Arc<FileStorage>) -> Self
+- file · function · L71-L73 — fn file(&self) -> PathBuf
+- load · function · L77-L102 — fn load(&self, correlation_id: &CorrelationId) -> Result<OAuthRecords, CortexError>
+- save · function · L104-L146 — fn save(
+- into_records · function · L151-L223 — fn into_records(stored: StoredRecords) -> Result<OAuthRecords, String>
+- is_identifier · function · L225-L227 — fn is_identifier(value: &str) -> bool
+- is_secret · function · L229-L234 — fn is_secret(value: &str) -> bool
+- invalid · function · L236-L247 — fn invalid(file: &Path, reason: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L250-L448 — mod tests
+- SECRET_A · constant · L261-L261 — const SECRET_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+- SECRET_B · constant · L262-L262 — const SECRET_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+- FixedId · struct · L264-L264 — struct FixedId;
+- new_id · function · L267-L269 — fn new_id(&self) -> String
+- cid · function · L272-L274 — fn cid() -> CorrelationId
+- store · function · L276-L281 — fn store(dir: &Path) -> FileOAuthStore
+- write_record · function · L283-L285 — fn write_record(dir: &Path, contents: &Value)
+- client · function · L287-L299 — fn client(method: &str, secret: Option<&str>) -> Value
+- record · function · L301-L303 — fn record(clients: Vec<Value>, refresh_tokens: Vec<Value>) -> Value
+- refresh · function · L305-L307 — fn refresh(token: &str, client_id: &str) -> Value
+- nothing_is_stored_until_the_first_save · function · L310-L318 — fn nothing_is_stored_until_the_first_save()
+- clients_and_refresh_tokens_survive_a_save_and_a_new_load · function · L321-L375 — fn clients_and_refresh_tokens_survive_a_save_and_a_new_load()
+- a_record_that_is_not_valid_names_the_file_to_delete_and_hides_the_values · function · L378-L421 — fn a_record_that_is_not_valid_names_the_file_to_delete_and_hides_the_values()
+- a_malformed_file_is_the_same_error_with_the_storage_cause · function · L424-L436 — fn a_malformed_file_is_the_same_error_with_the_storage_cause()
+- a_record_with_a_client_and_no_tokens_is_valid · function · L439-L447 — fn a_record_with_a_client_and_no_tokens_is_valid()

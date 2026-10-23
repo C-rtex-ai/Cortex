@@ -1,0 +1,26 @@
+# crates/cortex-infrastructure/src/lib.rs
+
+- clock · module · L5-L5 — pub mod clock;
+- commands · module · L6-L6 — pub mod commands;
+- config · module · L7-L7 — pub mod config;
+- dirs · module · L8-L8 — pub mod dirs;
+- event_bus · module · L9-L9 — pub mod event_bus;
+- filesystem · module · L10-L10 — pub mod filesystem;
+- ids · module · L11-L11 — pub mod ids;
+- instance_lock · module · L12-L12 — pub mod instance_lock;
+- locator · module · L13-L13 — pub mod locator;
+- logger · module · L14-L14 — pub mod logger;
+- oauth_store · module · L15-L15 — pub mod oauth_store;
+- orphans · module · L16-L16 — mod orphans;
+- planner · module · L17-L17 — pub mod planner;
+- policies · module · L18-L18 — pub mod policies;
+- processes · module · L19-L19 — pub mod processes;
+- pty · module · L20-L20 — mod pty;
+- repositories · module · L21-L21 — pub mod repositories;
+- runtimes · module · L22-L22 — pub mod runtimes;
+- secrets · module · L23-L23 — pub mod secrets;
+- skills · module · L24-L24 — pub mod skills;
+- storage · module · L25-L25 — pub mod storage;
+- verification · module · L26-L26 — pub mod verification;
+- windows_cmd · module · L27-L27 — pub mod windows_cmd;
+- workspaces · module · L28-L28 — pub mod workspaces;

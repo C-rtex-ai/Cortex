@@ -122,7 +122,7 @@ fn an_objective_runs_on_an_existing_agent_and_ends_with_the_turn_result() {
     let text = result.text.as_deref().unwrap();
     assert!(text.starts_with("echo: Cortex task \"Task a\""), "{text}");
     assert!(text.contains("Do a."));
-    let attempt = &view.task.attempts()[0];
+    let attempt = &view.executions[0];
     assert_eq!(attempt.agent_id(), agent.agent_id());
     assert_eq!(attempt.runtime_id().as_str(), TURN_RUNTIME);
     assert_eq!(attempt.outcome(), Some(AttemptOutcome::Completed));
@@ -175,8 +175,8 @@ fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
     let c_view = wait_status(&fixture, &c, TaskState::Running);
 
     let agents = [
-        b_view.task.attempts()[0].agent_id().clone(),
-        c_view.task.attempts()[0].agent_id().clone(),
+        b_view.executions[0].agent_id().clone(),
+        c_view.executions[0].agent_id().clone(),
     ];
     assert!(agents.contains(first.agent_id()) && agents.contains(second.agent_id()));
     assert_eq!(agent_state(&fixture, &first), AgentState::Busy);
@@ -249,10 +249,10 @@ fn a_failed_turn_is_retried_by_a_new_attempt_and_the_task_completes() {
     let id = task_id(&created, 0);
 
     let retrying = wait_for(&fixture, &id, |view| {
-        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        view.executions.len() == 1 && view.task.status() == TaskState::Ready
     });
     assert_eq!(retrying.waiting.unwrap().code, "waiting.retry_backoff");
-    let first = retrying.task.attempts()[0].clone();
+    let first = retrying.executions[0].clone();
     assert_eq!(first.outcome(), Some(AttemptOutcome::Failed));
     assert_eq!(first.failure_class(), Some(FailureClass::Retryable));
     assert_eq!(first.cause().unwrap().code, "runtime.turn_runtime_error");
@@ -261,12 +261,8 @@ fn a_failed_turn_is_retried_by_a_new_attempt_and_the_task_completes() {
     skip_backoff(&fixture);
     let done = wait_status(&fixture, &id, TaskState::Completed);
 
-    assert_eq!(done.task.attempts().len(), 2);
-    assert_eq!(
-        done.task.attempts()[0],
-        first,
-        "the first attempt is immutable"
-    );
+    assert_eq!(done.executions.len(), 2);
+    assert_eq!(done.executions[0], first, "the first attempt is immutable");
 }
 
 #[test]
@@ -277,16 +273,12 @@ fn exhausted_retries_fail_the_task_and_its_dependents() {
     let a = task_id(&created, 0);
 
     wait_for(&fixture, &a, |view| {
-        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        view.executions.len() == 1 && view.task.status() == TaskState::Ready
     });
     skip_backoff(&fixture);
     let failed = wait_status(&fixture, &a, TaskState::Failed);
 
-    assert_eq!(
-        failed.task.attempts().len(),
-        2,
-        "max_retries 1: two attempts"
-    );
+    assert_eq!(failed.executions.len(), 2, "max_retries 1: two attempts");
     assert_eq!(failed.task.cause().unwrap().code, "task.retries_exhausted");
     let dependent = fixture.api.get_task(&task_id(&created, 1)).unwrap();
     assert_eq!(dependent.task.status(), TaskState::Failed);
@@ -311,7 +303,7 @@ fn the_death_of_the_process_crashes_the_attempt_and_the_agent_and_the_task_waits
     session_of(&fixture, TURN_RUNTIME, 0).exit_by_itself(1);
 
     let view = wait_for(&fixture, &id, |view| view.task.status() == TaskState::Ready);
-    let attempt = &view.task.attempts()[0];
+    let attempt = &view.executions[0];
     assert_eq!(attempt.outcome(), Some(AttemptOutcome::Crashed));
     assert_eq!(attempt.cause().unwrap().code, "runtime.exited_unexpectedly");
     assert_eq!(agent_state(&fixture, &agent), AgentState::Crashed);
@@ -335,13 +327,12 @@ fn a_failed_send_ends_the_attempt_and_releases_the_agent() {
     let created = objective(&fixture, vec![task("a", &[])]);
     let id = task_id(&created, 0);
     let view = wait_for(&fixture, &id, |view| {
-        view.task
-            .attempts()
+        view.executions
             .first()
             .is_some_and(|attempt| !attempt.is_running())
     });
 
-    let attempt = &view.task.attempts()[0];
+    let attempt = &view.executions[0];
     assert_eq!(attempt.outcome(), Some(AttemptOutcome::Failed));
     assert_eq!(attempt.cause().unwrap().code, "runtime.send_failed");
     assert_eq!(attempt.failure_class(), Some(FailureClass::Retryable));
@@ -373,7 +364,7 @@ fn cancelling_a_running_task_interrupts_its_turn_releases_the_agent_and_cancels_
 
     assert_eq!(cancelled.task.status(), TaskState::Cancelled);
     assert_eq!(
-        cancelled.task.attempts()[0].outcome(),
+        cancelled.executions[0].outcome(),
         Some(AttemptOutcome::Cancelled)
     );
     assert!(!session_of(&fixture, TURN_RUNTIME, 0).turn_running());
@@ -425,10 +416,15 @@ fn stopping_a_busy_agent_cancels_the_attempt_and_the_task_waits_again() {
     let view = fixture.api.get_task(&id).unwrap();
     assert_eq!(view.task.status(), TaskState::Ready);
     assert_eq!(
-        view.task.attempts()[0].outcome(),
+        view.executions[0].outcome(),
         Some(AttemptOutcome::Cancelled)
     );
-    assert_eq!(view.task.failures(), 0);
+    assert!(
+        view.executions
+            .iter()
+            .all(|execution| !execution.is_failure()),
+        "a cancelled attempt spends no retry"
+    );
     assert_eq!(view.waiting.unwrap().code, "waiting.no_available_agent");
 }
 
@@ -470,7 +466,7 @@ fn a_busy_agent_takes_no_manual_input_and_a_manual_turn_delays_the_dispatch() {
         done.task.result().unwrap().text.as_deref(),
         Some("task done")
     );
-    assert_eq!(done.task.attempts().len(), 1, "one attempt, never two");
+    assert_eq!(done.executions.len(), 1, "one attempt, never two");
 }
 
 #[test]
@@ -481,10 +477,7 @@ fn a_per_turn_runtime_runs_a_task_and_records_the_turn_process() {
     let created = objective(&fixture, vec![task("a", &[])]);
     let view = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
 
-    assert_eq!(
-        view.task.attempts()[0].runtime_id().as_str(),
-        PER_TURN_RUNTIME
-    );
+    assert_eq!(view.executions[0].runtime_id().as_str(), PER_TURN_RUNTIME);
 }
 
 #[test]
@@ -572,11 +565,9 @@ fn the_shutdown_cancels_running_attempts_and_dispatches_nothing_more() {
         TaskState::Ready,
         "the task waits for the next run"
     );
-    assert_eq!(task.attempts().len(), 1);
-    assert_eq!(
-        task.attempts()[0].outcome(),
-        Some(AttemptOutcome::Cancelled)
-    );
+    let executions = stored[0].executions_of(task.task_id());
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[0].outcome(), Some(AttemptOutcome::Cancelled));
     assert_eq!(
         fixture
             .agents
@@ -653,17 +644,18 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
     assert_eq!(report.agents_crashed, [agent.agent_id().clone()]);
     assert_eq!(report.tasks_reconciled, std::slice::from_ref(&id));
     assert!(again.tasks_reconciled.is_empty());
-    let task = fixture
+    let objective = fixture
         .api
         .orchestrator
         .objective_of(&id, &startup)
         .unwrap();
-    let task = task.task(&id).unwrap();
+    let task = objective.task(&id).unwrap();
+    let executions = objective.executions_of(&id);
     assert_eq!(task.status(), TaskState::Ready);
-    assert_eq!(task.attempts().len(), 1, "no attempt is duplicated");
-    assert_eq!(task.attempts()[0].outcome(), Some(AttemptOutcome::Crashed));
+    assert_eq!(executions.len(), 1, "no attempt is duplicated");
+    assert_eq!(executions[0].outcome(), Some(AttemptOutcome::Crashed));
     assert_eq!(
-        task.attempts()[0].cause().unwrap().code,
+        executions[0].cause().unwrap().code,
         "recovery.cortex_restart"
     );
     let crashed = fixture.agents.get(agent.agent_id(), &startup).unwrap();
@@ -692,7 +684,7 @@ fn a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_agai
     let view = wait_for(&fixture, &id, |view| {
         view.task.status() != TaskState::Running
     });
-    let attempt = &view.task.attempts()[0];
+    let attempt = &view.executions[0];
     assert_eq!(attempt.outcome(), Some(AttemptOutcome::Crashed));
     assert_eq!(attempt.cause().unwrap().code, "orchestrator.attempt_lost");
     assert_eq!(
@@ -799,13 +791,13 @@ fn the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_a
     let id = task_id(&created, 0);
     for attempts in 1..=2 {
         wait_for(&fixture, &id, |view| {
-            view.task.attempts().len() == attempts && view.task.status() == TaskState::Ready
+            view.executions.len() == attempts && view.task.status() == TaskState::Ready
         });
         skip_backoff(&fixture);
     }
     let failed = wait_status(&fixture, &id, TaskState::Failed);
     assert_eq!(
-        failed.task.attempts().len(),
+        failed.executions.len(),
         3,
         "max_retries 2 from the behavior: three attempts"
     );
@@ -823,7 +815,7 @@ fn a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry() {
     let created = objective(&fixture, vec![task("a", &[])]);
     let failed = wait_status(&fixture, &task_id(&created, 0), TaskState::Failed);
 
-    assert_eq!(failed.task.attempts().len(), 1);
+    assert_eq!(failed.executions.len(), 1);
     assert_eq!(
         failed.task.cause().unwrap().code,
         "runtime.turn_runtime_error"
@@ -861,13 +853,13 @@ fn the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_othe
 
     let tested = objective(&fixture, vec![test]);
     let done = wait_status(&fixture, &task_id(&tested, 0), TaskState::Completed);
-    assert_eq!(done.task.attempts()[0].agent_id(), preferred.agent_id());
+    assert_eq!(done.executions[0].agent_id(), preferred.agent_id());
 
     wait_agent(&fixture, &preferred, AgentState::Ready);
     let implemented = objective(&fixture, vec![task("i", &[])]);
     let done = wait_status(&fixture, &task_id(&implemented, 0), TaskState::Completed);
     assert_eq!(
-        done.task.attempts()[0].agent_id(),
+        done.executions[0].agent_id(),
         first.agent_id(),
         "without a preference, the trivial rule of S8"
     );
@@ -882,7 +874,7 @@ fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_st
     let created = objective(&fixture, vec![task("a", &[])]);
     let done = wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
 
-    let attempt = &done.task.attempts()[0];
+    let attempt = &done.executions[0];
     let decision = attempt.routing().expect("the attempt keeps its decision");
     assert_eq!(decision.task_id, *done.task.task_id());
     assert_eq!(
@@ -935,8 +927,7 @@ fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_st
             .orchestrator
             .get(done.task.objective_id(), &cid())
             .unwrap()
-            .tasks()[0]
-            .attempts()[0]
+            .executions()[0]
             .routing(),
         Some(decision),
         "the decision is persisted with the objective"
@@ -963,7 +954,7 @@ fn a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_
     let routed = objective(&fixture, vec![task("a", &[])]);
     let done = wait_status(&fixture, &task_id(&routed, 0), TaskState::Completed);
     assert_eq!(
-        done.task.attempts()[0].agent_id(),
+        done.executions[0].agent_id(),
         agent.agent_id(),
         "its live Session proves the runtime runs"
     );
@@ -1000,7 +991,7 @@ fn a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule() {
 
     let view = fixture.api.get_task(&id).unwrap();
     assert_eq!(view.task.status(), TaskState::Ready);
-    assert!(view.task.attempts().is_empty(), "never dispatched");
+    assert!(view.executions.is_empty(), "never dispatched");
     let waiting = view.waiting.unwrap();
     assert_eq!(waiting.code, "waiting.not_routable");
     assert!(
@@ -1022,12 +1013,12 @@ fn a_failed_attempt_is_retried_on_the_configured_fallback_runtime() {
     let created = objective(&fixture, vec![task("a", &[])]);
     let id = task_id(&created, 0);
     wait_for(&fixture, &id, |view| {
-        view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+        view.executions.len() == 1 && view.task.status() == TaskState::Ready
     });
     skip_backoff(&fixture);
     let done = wait_status(&fixture, &id, TaskState::Completed);
 
-    let attempts = done.task.attempts();
+    let attempts = &done.executions;
     assert_eq!(attempts[0].agent_id(), failing.agent_id());
     assert_eq!(attempts[1].agent_id(), fallback.agent_id());
     let retry = attempts[1].routing().unwrap();
@@ -1159,8 +1150,7 @@ mod verification {
     use crate::context::{CallContext, Caller, Origin};
 
     fn attempt_verification(view: &TaskView, index: usize) -> Option<VerificationStatus> {
-        view.task
-            .attempts()
+        view.executions
             .get(index)
             .and_then(|attempt| attempt.verification())
             .map(|record| record.status)
@@ -1280,10 +1270,7 @@ mod verification {
             *agent.agent_id(),
             "the attempt's Session owns it (I7)"
         );
-        assert_eq!(
-            launched.owner.session_id,
-            *done.task.attempts()[0].session_id()
-        );
+        assert_eq!(launched.owner.session_id, *done.executions[0].session_id());
         wait_agent(&fixture, &agent, AgentState::Ready);
         assert_eq!(releases(&fixture, &agent), 1, "released exactly once");
         assert_eq!(fixture.processes.alive(), 0);
@@ -1302,18 +1289,18 @@ mod verification {
         let a = task_id(&created, 0);
 
         wait_for(&fixture, &a, |view| {
-            view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+            view.executions.len() == 1 && view.task.status() == TaskState::Ready
         });
         skip_backoff(&fixture);
         let blocked = wait_status(&fixture, &a, TaskState::Blocked);
 
         assert_eq!(
-            blocked.task.attempts().len(),
+            blocked.executions.len(),
             2,
             "one retry, then a person decides"
         );
         assert_eq!(blocked.task.cause().unwrap().code, "verification.failed");
-        let record = blocked.task.attempts()[0].verification().unwrap();
+        let record = blocked.executions[0].verification().unwrap();
         let stderr = &record.stderr.as_ref().unwrap().text;
         assert!(
             stderr.contains("[REDACTED]") && !stderr.contains("ghp_"),
@@ -1435,10 +1422,7 @@ mod verification {
         session_of(&fixture, TURN_RUNTIME, 0).exit_by_itself(1);
 
         let view = wait_status(&fixture, &a, TaskState::Ready);
-        assert_eq!(
-            view.task.attempts()[0].outcome(),
-            Some(AttemptOutcome::Crashed)
-        );
+        assert_eq!(view.executions[0].outcome(), Some(AttemptOutcome::Crashed));
         assert_eq!(
             attempt_verification(&view, 0),
             Some(VerificationStatus::Aborted)
@@ -1459,7 +1443,7 @@ mod verification {
         );
         let after = fixture.api.get_task(&a).unwrap();
         assert_eq!(after.task.status(), TaskState::Ready);
-        assert_eq!(after.task.attempts().len(), 1, "no Agent runs it again");
+        assert_eq!(after.executions.len(), 1, "no Agent runs it again");
     }
 
     /// ADR 0020 §2.2: a check longer than `idle.release_after_secs` keeps the
@@ -1520,7 +1504,7 @@ mod verification {
         let a = task_id(&created, 0);
 
         let retried = wait_for(&fixture, &a, |view| {
-            view.task.attempts().len() == 1 && view.task.status() == TaskState::Ready
+            view.executions.len() == 1 && view.task.status() == TaskState::Ready
         });
 
         assert_eq!(
@@ -1528,7 +1512,7 @@ mod verification {
             Some(VerificationStatus::TimedOut)
         );
         assert_eq!(
-            retried.task.attempts()[0].cause().unwrap().code,
+            retried.executions[0].cause().unwrap().code,
             "verification.timed_out"
         );
         assert!(retried.task.result().is_none(), "it never completes");
@@ -1544,7 +1528,7 @@ mod verification {
         let blocked = wait_status(&fixture, &a, TaskState::Blocked);
 
         assert_eq!(
-            blocked.task.attempts().len(),
+            blocked.executions.len(),
             2,
             "one retry, then a person decides"
         );
@@ -1580,7 +1564,7 @@ mod verification {
         let blocked = wait_status(&fixture, &a, TaskState::Blocked);
 
         assert_eq!(
-            blocked.task.attempts().len(),
+            blocked.executions.len(),
             1,
             "a command that cannot run is not retried"
         );
@@ -1626,7 +1610,7 @@ mod verification {
             TaskState::Ready,
             "the Agent's stop ended the attempt; a person or an Agent runs it again"
         );
-        assert_eq!(view.task.attempts().len(), 1, "no second attempt started");
+        assert_eq!(view.executions.len(), 1, "no second attempt started");
         assert_eq!(
             attempt_verification(&view, 0),
             Some(VerificationStatus::Cancelled),
@@ -1733,7 +1717,7 @@ mod verification {
             attempt_verification(view, 0) == Some(VerificationStatus::Running)
                 && fixture.verification_gate.held() == 1
         });
-        let refs = held.task.attempts()[0].process_refs().to_vec();
+        let refs = held.executions[0].process_refs().to_vec();
 
         // `RUNNING` is stored; the next write is the reference, and the hanging
         // check makes no other until it ends.
@@ -1757,7 +1741,7 @@ mod verification {
             Some(VerificationStatus::Running)
         );
         assert_eq!(
-            running.task.attempts()[0].process_refs(),
+            running.executions[0].process_refs(),
             refs.as_slice(),
             "the attempt does not name the check's process"
         );
@@ -1775,7 +1759,7 @@ mod verification {
             attempt_verification(&cancelled, 0),
             Some(VerificationStatus::Cancelled)
         );
-        let attempt = &cancelled.task.attempts()[0];
+        let attempt = &cancelled.executions[0];
         assert_eq!(attempt.process_refs(), refs.as_slice());
         assert_eq!(
             attempt.verification().unwrap().process_id,
@@ -1808,7 +1792,7 @@ mod verification {
         );
         let refused = fixture
             .api
-            .approve_task_as(&as_agent, &a, None)
+            .approve_task_as(&as_agent, &a, None, None)
             .unwrap_err();
         assert_eq!(
             refused.code(),
@@ -1816,7 +1800,10 @@ mod verification {
             "an agent never approves work"
         );
 
-        let approved = fixture.api.approve_task(&a, Some("looked at it")).unwrap();
+        let approved = fixture
+            .api
+            .approve_task(&a, None, Some("looked at it"))
+            .unwrap();
         assert_eq!(approved.task.status(), TaskState::Completed);
         let decision = &approved.task.decisions()[0];
         assert_eq!(
@@ -1834,7 +1821,10 @@ mod verification {
                 client_id: "chatgpt".to_owned(),
             },
         );
-        let retried = fixture.api.retry_task_as(&as_client, &b, None).unwrap();
+        let retried = fixture
+            .api
+            .retry_task_as(&as_client, &b, None, None)
+            .unwrap();
         let decision = &retried.task.decisions()[0];
         assert_eq!(
             (
@@ -1852,4 +1842,246 @@ mod verification {
             "every decision is in the log too"
         );
     }
+
+    #[test]
+    fn approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log() {
+        let fixture = Fixture::new();
+        fixture.processes.set_exit(FakeExit::Code(1));
+        let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+        fixture.processes.set_output(vec![(
+            OutputStream::Stderr,
+            format!("AssertionError with token {secret}"),
+        )]);
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        let created = objective(&fixture, vec![task("a", &[])]);
+        let a = task_id(&created, 0);
+        wait_for(&fixture, &a, |view| {
+            view.executions.len() == 1 && view.task.status() == TaskState::Ready
+        });
+        skip_backoff(&fixture);
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+        let seen = blocked.executions.last().unwrap().execution_id().clone();
+
+        let approved = fixture
+            .api
+            .approve_task(&a, Some(&seen), Some("flaky on this machine"))
+            .unwrap();
+
+        assert_eq!(approved.task.status(), TaskState::Completed);
+        let decision = &approved.task.decisions()[0];
+        assert_eq!(decision.blocked_cause, "verification.failed");
+        let kept = serde_json::to_string(&approved.task).unwrap();
+        let logged = format!("{:?}", fixture.log.records());
+        for text in [&kept, &logged] {
+            assert!(!text.contains(secret), "the secret was kept: {text}");
+        }
+        assert!(kept.contains("[REDACTED]"), "the evidence is still there");
+    }
+
+    #[test]
+    fn a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice() {
+        let fixture = Fixture::new();
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        unverified(&fixture);
+        let created = objective(&fixture, vec![task("a", &[]), task("b", &[])]);
+        let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+        wait_status(&fixture, &a, TaskState::Blocked);
+        wait_status(&fixture, &b, TaskState::Blocked);
+        let seen = |id: &TaskId| {
+            let view = fixture.api.get_task(id).unwrap();
+            view.executions.last().unwrap().execution_id().clone()
+        };
+        let (seen_a, seen_b) = (seen(&a), seen(&b));
+        let client = CallContext::new(
+            Origin::Mcp,
+            Caller::Client {
+                client_id: "chatgpt".to_owned(),
+            },
+        );
+
+        let approved = fixture
+            .api
+            .approve_task_as(&client, &a, Some(&seen_a), None)
+            .unwrap();
+        assert_eq!(approved.task.status(), TaskState::Completed);
+        assert_eq!(
+            approved.task.decisions()[0].execution_id.as_ref(),
+            Some(&seen_a),
+            "the decision names the attempt it resolved"
+        );
+        let again = fixture
+            .api
+            .approve_task_as(&CallContext::DESKTOP, &a, Some(&seen_a), None)
+            .unwrap();
+        assert_eq!(again.task.status(), TaskState::Completed);
+        assert_eq!(again.task.decisions().len(), 1, "the repeat adds nothing");
+        assert_eq!(
+            fixture
+                .api
+                .approve_task_as(&client, &a, None, None)
+                .unwrap_err()
+                .code(),
+            "task.state_conflict",
+            "without the attempt a repeat is not told from a mistake"
+        );
+
+        // `a` is not `b`'s attempt, and `b` is blocked on its own.
+        let wrong_attempt = fixture
+            .api
+            .approve_task(&b, Some(&seen_a), None)
+            .unwrap_err();
+        assert_eq!(wrong_attempt.code(), "task.state_conflict");
+        assert!(
+            fixture
+                .api
+                .get_task(&b)
+                .unwrap()
+                .task
+                .decisions()
+                .is_empty()
+        );
+
+        fixture.api.retry_task(&b, Some(&seen_b), None).unwrap();
+        let repeated = fixture.api.retry_task(&b, Some(&seen_b), None).unwrap();
+        assert_eq!(
+            repeated.task.decisions().len(),
+            1,
+            "one retry, however often it was asked"
+        );
+    }
+}
+
+const PLAN: &str = r#"{
+  "title": "Login",
+  "tasks": [
+    {"key": "page", "title": "Add the page", "description": "A login form.", "priority": "high"},
+    {"key": "tests", "title": "Test the page", "type": "test", "depends_on": ["page"]}
+  ]
+}"#;
+
+/// What `create_objective` gets when a client passes the draft unchanged.
+fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
+    CreateObjectiveRequest {
+        project_id: draft.project_id,
+        title: draft.title,
+        tasks: draft
+            .tasks
+            .into_iter()
+            .map(|task| CreateTaskRequest {
+                key: task.key,
+                title: task.title,
+                description: task.description,
+                task_type: Some(task.task_type.as_str().to_owned()),
+                priority: Some(task.priority.as_str().to_owned()),
+                depends_on: task.depends_on,
+                assigned_agent_id: task.assigned_agent_id,
+                requirements: task.requirements,
+                max_retries: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_planned_draft_stores_nothing_until_create_objective_gets_it() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    fixture.planner.answer(Ok(PLAN));
+
+    let draft = fixture
+        .api
+        .plan_objective(&project_id, "  Add a login page.\n")
+        .unwrap();
+
+    assert_eq!(fixture.planner.goals(), ["Add a login page."]);
+    assert_eq!(draft.project_id, project_id);
+    assert_eq!(draft.title, "Login");
+    assert_eq!(draft.tasks.len(), 2);
+    assert_eq!(draft.tasks[1].depends_on, ["page"]);
+    assert!(fixture.objectives.list(&cid()).unwrap().is_empty());
+
+    let created = fixture.api.create_objective(request_of(draft)).unwrap();
+
+    assert_eq!(created.objective.title(), "Login");
+    let statuses: Vec<_> = created
+        .tasks
+        .iter()
+        .map(|view| view.task.status())
+        .collect();
+    assert_eq!(statuses, [TaskState::Ready, TaskState::Created]);
+    assert_eq!(created.tasks[1].task.dependencies(), [task_id(&created, 0)]);
+    assert_eq!(fixture.objectives.list(&cid()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    let cycle = r#"{"title": "T", "tasks": [
+        {"key": "a", "title": "A", "depends_on": ["b"]},
+        {"key": "b", "title": "B", "depends_on": ["a"]}]}"#;
+    let extra = format!("Here is the plan:\n{PLAN}");
+    let cases = [
+        (Err("planner.timed_out"), "planner.timed_out"),
+        (Ok(extra.as_str()), "planner.invalid_plan"),
+        (Ok(cycle), "task.dependency_cycle"),
+    ];
+
+    for (outcome, code) in cases {
+        fixture.planner.answer(outcome);
+        let error = fixture
+            .api
+            .plan_objective(&project_id, "Add a login page.")
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+    let asked = fixture.planner.goals().len();
+    let blank = fixture.api.plan_objective(&project_id, " \n ").unwrap_err();
+    assert_eq!(blank.code(), "validation.invalid_objective");
+    let unknown = fixture
+        .api
+        .plan_objective(&ProjectId::from_string("nope"), "Add a login page.")
+        .unwrap_err();
+    assert_eq!(unknown.code(), "project.not_found");
+
+    assert_eq!(fixture.planner.goals().len(), asked, "never asked");
+    assert!(fixture.objectives.list(&cid()).unwrap().is_empty());
+}
+
+#[test]
+fn only_the_user_may_plan_and_the_shutdown_stops_the_planner() {
+    let fixture = Fixture::new();
+    let project_id = project(&fixture).project_id().clone();
+    fixture.planner.answer(Ok(PLAN));
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let callers = [
+        CallContext::new(
+            crate::Origin::Mcp,
+            crate::Caller::Agent {
+                agent_id: agent.agent_id().clone(),
+                session_id: cortex_domain::ids::SessionId::from_string("session"),
+            },
+        ),
+        CallContext::hook(cortex_domain::hook::HookOrigin::new(vec!["h".to_owned()])),
+    ];
+    for caller in callers {
+        let denied = fixture
+            .api
+            .plan_objective_as(&caller, &project_id, "Add a login page.")
+            .unwrap_err();
+        assert_eq!(denied.code(), "permission.denied");
+    }
+    assert!(fixture.planner.goals().is_empty());
+
+    let shutdown = cid();
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Draining, &shutdown)
+        .unwrap();
+    assert!(!fixture.planner.stopped());
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Stopped, &shutdown)
+        .unwrap();
+    assert!(fixture.planner.stopped());
 }

@@ -745,25 +745,26 @@ impl CortexApi {
         };
         if event.event_type.starts_with("task.") {
             facts.failure_code = text("cause_code").map(str::to_owned);
-            let task = text("task_id").and_then(|task_id| {
+            let found = text("task_id").and_then(|task_id| {
                 let task_id = TaskId::from_string(task_id);
                 let objective = self
                     .orchestrator
                     .objective_of(&task_id, correlation_id)
                     .ok()?;
-                objective.task(&task_id).cloned()
+                Some((objective, task_id))
             });
-            if let Some(task) = task {
+            if let Some((objective, task_id)) = &found
+                && let Some(task) = objective.task(task_id)
+            {
                 facts.project_id = Some(task.project_id().clone());
                 facts.task_type = Some(task.task_type());
                 // The attempt the event names: by the time the worker reads
                 // the Task, a retry may already run on another Agent.
                 let attempt = match text("execution_id") {
-                    Some(execution_id) => task
-                        .attempts()
-                        .iter()
-                        .find(|attempt| attempt.execution_id().as_str() == execution_id),
-                    None => task.attempts().last(),
+                    Some(execution_id) => objective
+                        .execution(&ExecutionId::from_string(execution_id))
+                        .filter(|execution| execution.task_id() == task_id),
+                    None => objective.last_execution(task_id),
                 };
                 if let Some(attempt) = attempt {
                     facts.agent_id = Some(attempt.agent_id().clone());
@@ -865,10 +866,10 @@ impl CortexApi {
 
 /// The Task one of whose attempts is `execution_id`.
 fn task_of<'a>(objectives: &'a [Objective], execution_id: &ExecutionId) -> Option<&'a Task> {
-    objectives.iter().flat_map(Objective::tasks).find(|task| {
-        task.attempts()
-            .iter()
-            .any(|attempt| attempt.execution_id() == execution_id)
+    objectives.iter().find_map(|objective| {
+        objective
+            .execution(execution_id)
+            .and_then(|execution| objective.task(execution.task_id()))
     })
 }
 

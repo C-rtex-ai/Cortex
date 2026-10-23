@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, event_types};
+use crate::execution::Execution;
 use crate::ids::{
     AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, TaskId,
 };
@@ -24,8 +25,8 @@ use crate::routing::{
     RoutingPolicy,
 };
 use crate::task::{
-    Attempt, AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective,
-    ObjectiveDraft, REQUIRED_CAPABILITY, ResultText, Task, TaskResult, TaskState,
+    AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
+    REQUIRED_CAPABILITY, ResultText, Task, TaskResult, TaskState,
 };
 use crate::time::Timestamp;
 use crate::verification::{
@@ -138,9 +139,11 @@ impl Orchestrator {
             .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
     }
 
-    /// `READY → RUNNING` with a new attempt, if the Task is still `READY` and
-    /// past its backoff. `Ok(None)` means it no longer is (cancelled, or
-    /// another dispatch took it): nothing changed. Publishes `task.started`.
+    /// `READY → RUNNING` with a new Execution, if the Task is still `READY`
+    /// and past its backoff. `Ok(None)` means it no longer is (cancelled, or
+    /// another dispatch took it): nothing changed. An `execution_id` already
+    /// used by any Objective is refused (`execution.duplicate_id`): a retry
+    /// is a new Execution. Publishes `task.started`.
     pub fn start_attempt(
         &self,
         task_id: &TaskId,
@@ -150,7 +153,20 @@ impl Orchestrator {
         let updated = {
             let _guard = lock(&self.mutation);
             let now = self.clock.now();
-            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let objectives = self.objectives.list(correlation_id)?;
+            if objectives
+                .iter()
+                .any(|objective| objective.execution(&start.execution_id).is_some())
+            {
+                return Err(Execution::duplicate_id_error(
+                    &start.execution_id,
+                    correlation_id,
+                ));
+            }
+            let mut objective = objectives
+                .into_iter()
+                .find(|objective| objective.task(task_id).is_some())
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             let task = objective
                 .task_mut(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
@@ -160,9 +176,13 @@ impl Orchestrator {
             let from = task
                 .move_to(TaskState::Running, None, now)
                 .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
-            task.push_attempt(start, now);
-            let task: &Task = task;
-            let attempt = task.attempts().last().expect("an attempt was just pushed");
+            let execution_id = start.execution_id.clone();
+            objective.start_execution(task_id, start, now, correlation_id)?;
+            let (Some(task), Some(attempt)) =
+                (objective.task(task_id), objective.execution(&execution_id))
+            else {
+                return Err(Task::not_found_error(task_id, correlation_id));
+            };
             let mut fields = json!({
                 "execution_id": attempt.execution_id().as_str(),
                 "attempt_number": attempt.attempt_number(),
@@ -207,13 +227,12 @@ impl Orchestrator {
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
         let _guard = lock(&self.mutation);
-        let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+        let Some((mut objective, _)) = self.running(execution_id, correlation_id)? else {
             return Ok(());
         };
         let added = objective
-            .task_mut(&task_id)
-            .and_then(|task| task.running_attempt_mut(execution_id))
-            .is_some_and(|attempt| attempt.add_process(process_id));
+            .running_execution_mut(execution_id)
+            .is_some_and(|execution| execution.add_process(process_id));
         if added {
             self.objectives.update(&objective, correlation_id)?;
         }
@@ -279,19 +298,20 @@ impl Orchestrator {
                 return Ok(false);
             };
             let now = self.clock.now();
-            let task = objective
-                .task_mut(&task_id)
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            let attempt = task
-                .running_attempt_mut(execution_id)
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            if attempt.verification().is_some() {
+            let started = objective
+                .running_execution_mut(execution_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?
+                .set_verification(VerificationRecord::pending(spec, candidate_result));
+            if !started {
                 return Ok(false);
             }
-            attempt.set_verification(VerificationRecord::pending(spec, candidate_result));
-            let task: &Task = task;
-            let change =
-                Change::verification(task, execution_id, event_types::VERIFICATION_STARTED);
+            let change = Change::verification(
+                &objective,
+                &task_id,
+                execution_id,
+                event_types::VERIFICATION_STARTED,
+                correlation_id,
+            )?;
             self.objectives.update(&objective, correlation_id)?;
             self.enqueue(vec![change], now, correlation_id);
         }
@@ -308,14 +328,13 @@ impl Orchestrator {
         correlation_id: &CorrelationId,
     ) -> Result<bool, CortexError> {
         let _guard = lock(&self.mutation);
-        let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
+        let Some((mut objective, _)) = self.running(execution_id, correlation_id)? else {
             return Ok(false);
         };
         let now = self.clock.now();
         let Some(record) = objective
-            .task_mut(&task_id)
-            .and_then(|task| task.running_attempt_mut(execution_id))
-            .and_then(Attempt::verification_mut)
+            .running_execution_mut(execution_id)
+            .and_then(Execution::open_verification_mut)
             .filter(|record| record.status == VerificationStatus::Pending)
         else {
             return Ok(false);
@@ -356,12 +375,9 @@ impl Orchestrator {
                 return Ok(None);
             };
             let now = self.clock.now();
-            let task = objective
-                .task_mut(&task_id)
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            let Some(record) = task
-                .running_attempt_mut(execution_id)
-                .and_then(Attempt::verification_mut)
+            let Some(record) = objective
+                .running_execution_mut(execution_id)
+                .and_then(Execution::open_verification_mut)
                 .filter(|record| record.status.is_open())
             else {
                 return Ok(None);
@@ -382,9 +398,13 @@ impl Orchestrator {
             record.cause.clone_from(&cause);
             record.finished_at = Some(now);
             let candidate = record.candidate_result.clone();
-            let task: &Task = task;
-            let finished =
-                Change::verification(task, execution_id, event_types::VERIFICATION_FINISHED);
+            let finished = Change::verification(
+                &objective,
+                &task_id,
+                execution_id,
+                event_types::VERIFICATION_FINISHED,
+                correlation_id,
+            )?;
             let (end, evidence) = match outcome.status {
                 VerificationStatus::Passed => (
                     AttemptEnd {
@@ -459,17 +479,16 @@ impl Orchestrator {
                 return Ok(None);
             };
             let now = self.clock.now();
-            let attempt = objective
-                .task_mut(&task_id)
-                .and_then(|task| task.running_attempt_mut(execution_id))
-                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?;
-            if attempt.verification().is_some() {
+            let recorded = objective
+                .running_execution_mut(execution_id)
+                .ok_or_else(|| Task::not_found_error(&task_id, correlation_id))?
+                .set_verification(VerificationRecord::not_configured(
+                    candidate_result.clone(),
+                    now,
+                ));
+            if !recorded {
                 return Ok(None);
             }
-            attempt.set_verification(VerificationRecord::not_configured(
-                candidate_result.clone(),
-                now,
-            ));
             let mut changes = Vec::new();
             end_attempt(
                 &mut objective,
@@ -498,9 +517,15 @@ impl Orchestrator {
     /// with the candidate result of its last attempt and the approval as its
     /// evidence, and the decision recorded. Only a Task blocked by its
     /// verification may be approved; `task.state_conflict` otherwise.
+    ///
+    /// `seen` is the attempt the person looked at. When given, a Task whose
+    /// last attempt is another one is refused (`task.state_conflict`), and
+    /// asking again for an approval already recorded for it returns the Task
+    /// as it is, with no second decision.
     pub fn approve_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         approver: &Approver,
         note: Option<String>,
         correlation_id: &CorrelationId,
@@ -510,9 +535,14 @@ impl Orchestrator {
             let mut objective = self.objective_of(task_id, correlation_id)?;
             let now = self.clock.now();
             let task = objective
-                .task_mut(task_id)
+                .task(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            if already_decided(task, DecisionKind::Approve, seen) {
+                return Ok(objective);
+            }
             let blocked_cause = blocked_cause_of(task, "approved", correlation_id)?;
+            let last = objective.last_execution(task_id);
+            check_seen(task, last, seen, correlation_id)?;
             if !blocked_cause.starts_with(VERIFICATION_CAUSE_PREFIX) {
                 return Err(CortexError::new(
                     "task.state_conflict",
@@ -526,9 +556,7 @@ impl Orchestrator {
                 )
                 .with_remediation("Retry the task or cancel it."));
             }
-            let last = task
-                .last_attempt()
-                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let last = last.ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             let execution_id = last.execution_id().clone();
             let candidate = last
                 .verification()
@@ -537,14 +565,19 @@ impl Orchestrator {
                     text: None,
                     truncated: false,
                 });
-            task.push_decision(decision(
+            let record = decision(
                 DecisionKind::Approve,
                 task,
+                Some(&execution_id),
                 &blocked_cause,
                 approver,
                 note,
                 now,
-            ));
+            );
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            task.push_decision(record);
             task.set_result(TaskResult {
                 execution_id,
                 text: candidate.text,
@@ -573,10 +606,12 @@ impl Orchestrator {
     /// A person asks for a new attempt of the `BLOCKED` Task (ADR 0020
     /// §2.5): `READY` at once, the decision recorded. The retry policy no
     /// longer protects it: a failure of what follows blocks it again.
-    /// `task.state_conflict` unless it is `BLOCKED`.
+    /// `task.state_conflict` unless it is `BLOCKED`. `seen` works as in
+    /// [`Self::approve_task`].
     pub fn retry_task(
         &self,
         task_id: &TaskId,
+        seen: Option<&ExecutionId>,
         approver: &Approver,
         note: Option<String>,
         correlation_id: &CorrelationId,
@@ -586,17 +621,27 @@ impl Orchestrator {
             let mut objective = self.objective_of(task_id, correlation_id)?;
             let now = self.clock.now();
             let task = objective
-                .task_mut(task_id)
+                .task(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            if already_decided(task, DecisionKind::Retry, seen) {
+                return Ok(objective);
+            }
             let blocked_cause = blocked_cause_of(task, "retried", correlation_id)?;
-            task.push_decision(decision(
+            let last = objective.last_execution(task_id);
+            check_seen(task, last, seen, correlation_id)?;
+            let record = decision(
                 DecisionKind::Retry,
                 task,
+                last.map(Execution::execution_id),
                 &blocked_cause,
                 approver,
                 note,
                 now,
-            ));
+            );
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            task.push_decision(record);
             let from = task
                 .move_to(
                     TaskState::Ready,
@@ -733,11 +778,12 @@ impl Orchestrator {
     }
 
     /// Boot reconciliation (TODO 8.9, Plan §31.3): no Session survives a
-    /// restart, so the running attempt of every `RUNNING` Task ends `CRASHED`
-    /// with `recovery.cortex_restart` (retryable) and the retry policy
-    /// decides, as for any crash; a `RUNNING` Task without a running attempt
-    /// goes back to `READY`. Returns the Tasks it changed. Idempotent. Only the
-    /// boot recovery calls it, while the Core is `STARTING`.
+    /// restart, so the running Execution of every `RUNNING` Task ends
+    /// `CRASHED` with `recovery.cortex_restart` (retryable) and the retry
+    /// policy decides, as for any crash; a `RUNNING` Task without a running
+    /// Execution goes back to `READY`. Returns the Tasks it changed.
+    /// Idempotent. Only the boot recovery calls it, while the Core is
+    /// `STARTING`.
     pub fn reconcile_after_restart(
         &self,
         correlation_id: &CorrelationId,
@@ -748,10 +794,10 @@ impl Orchestrator {
                 if task.status() != TaskState::Running {
                     continue;
                 }
-                let finished = match task.running_attempt() {
-                    Some(attempt) => self
+                let finished = match objective.running_execution(task.task_id()) {
+                    Some(execution) => self
                         .finish_attempt(
-                            attempt.execution_id(),
+                            execution.execution_id(),
                             AttemptEnd {
                                 outcome: AttemptOutcome::Crashed,
                                 cause: Some(Cause::new(
@@ -783,10 +829,13 @@ impl Orchestrator {
             let _guard = lock(&self.mutation);
             let mut objective = self.objective_of(task_id, correlation_id)?;
             let now = self.clock.now();
+            if objective.running_execution(task_id).is_some() {
+                return Ok(false);
+            }
             let Some(task) = objective.task_mut(task_id) else {
                 return Ok(false);
             };
-            if task.status() != TaskState::Running || task.running_attempt().is_some() {
+            if task.status() != TaskState::Running {
                 return Ok(false);
             }
             let from = task
@@ -807,7 +856,7 @@ impl Orchestrator {
         Ok(true)
     }
 
-    /// The Objective and Task whose attempt `execution_id` is running.
+    /// The Objective and Task whose Execution `execution_id` is running.
     fn running(
         &self,
         execution_id: &ExecutionId,
@@ -815,13 +864,9 @@ impl Orchestrator {
     ) -> Result<Option<(Objective, TaskId)>, CortexError> {
         for objective in self.objectives.list(correlation_id)? {
             let found = objective
-                .tasks()
-                .iter()
-                .find(|task| {
-                    task.running_attempt()
-                        .is_some_and(|attempt| attempt.execution_id() == execution_id)
-                })
-                .map(|task| task.task_id().clone());
+                .execution(execution_id)
+                .filter(|execution| execution.is_running())
+                .map(|execution| execution.task_id().clone());
             if let Some(task_id) = found {
                 return Ok(Some((objective, task_id)));
             }
@@ -873,8 +918,8 @@ impl Change {
 
     /// `routing.decision` for the attempt `decision` started (Plan §22.5):
     /// what was considered, excluded and selected, and why. The full record
-    /// stays in the attempt.
-    fn routed(task: &Task, attempt: &Attempt, decision: &RoutingDecision) -> Self {
+    /// stays in the Execution.
+    fn routed(task: &Task, attempt: &Execution, decision: &RoutingDecision) -> Self {
         let route = &decision.route;
         let choice = |choice: &RouteChoice| {
             json!({
@@ -918,16 +963,23 @@ impl Change {
         }
     }
 
-    /// `verification.started` or `verification.finished` for the attempt
-    /// `execution_id` of `task` (ADR 0020): its status, exit code, duration
-    /// and fingerprint; never its output nor its command line.
-    fn verification(task: &Task, execution_id: &ExecutionId, event_type: &'static str) -> Self {
-        let record = task
-            .attempts()
-            .iter()
-            .find(|attempt| attempt.execution_id() == execution_id)
-            .and_then(Attempt::verification);
-        Self {
+    /// `verification.started` or `verification.finished` for the Execution
+    /// `execution_id` of the Task `task_id` (ADR 0020): its status, exit
+    /// code, duration and fingerprint; never its output nor its command line.
+    fn verification(
+        objective: &Objective,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        event_type: &'static str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        let task = objective
+            .task(task_id)
+            .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+        let record = objective
+            .execution(execution_id)
+            .and_then(Execution::verification);
+        Ok(Self {
             event_type,
             payload: with_origin(
                 task,
@@ -941,7 +993,7 @@ impl Change {
                     "fingerprint": record.and_then(VerificationRecord::fingerprint),
                 }),
             ),
-        }
+        })
     }
 
     /// The event of `task`, which just moved from `from`.
@@ -994,6 +1046,7 @@ pub fn task_state_event_type(state: TaskState) -> &'static str {
 /// person asked for the attempt: a person can still decide.
 fn next_after(
     task: &Task,
+    failures: u32,
     end: &AttemptEnd,
     has_evidence: bool,
 ) -> (TaskState, Option<Cause>, &'static str) {
@@ -1016,7 +1069,7 @@ fn next_after(
             )
         };
     }
-    let (next, cause, reason) = retry_decision(task, end);
+    let (next, cause, reason) = retry_decision(task, failures, end);
     if next != TaskState::Failed {
         return (next, cause, reason);
     }
@@ -1041,8 +1094,13 @@ fn next_after(
     }
 }
 
-/// What the retry policy alone decides after `end` (Plan §15.3, I-T12).
-fn retry_decision(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &'static str) {
+/// What the retry policy alone decides after `end`, the Task having had
+/// `failures` failed or crashed Executions (Plan §15.3, I-T12).
+fn retry_decision(
+    task: &Task,
+    failures: u32,
+    end: &AttemptEnd,
+) -> (TaskState, Option<Cause>, &'static str) {
     match end.outcome {
         AttemptOutcome::Completed => (TaskState::Completed, None, "attempt completed"),
         AttemptOutcome::Cancelled => (
@@ -1058,7 +1116,7 @@ fn retry_decision(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &
                     end.cause.clone(),
                     "the retry policy does not retry this class of failure",
                 )
-            } else if retryable && task.failures() <= task.retry_policy().max_retries {
+            } else if retryable && failures <= task.retry_policy().max_retries {
                 (TaskState::Ready, end.cause.clone(), "retry after a failure")
             } else if retryable {
                 let last = end
@@ -1070,8 +1128,7 @@ fn retry_decision(task: &Task, end: &AttemptEnd) -> (TaskState, Option<Cause>, &
                     Some(Cause::new(
                         "task.retries_exhausted",
                         format!(
-                            "{} attempt(s) failed, the retry policy allows {} retr{}{last}",
-                            task.failures(),
+                            "{failures} attempt(s) failed, the retry policy allows {} retr{}{last}",
                             task.retry_policy().max_retries,
                             if task.retry_policy().max_retries == 1 {
                                 "y"
@@ -1108,15 +1165,19 @@ fn end_attempt(
     changes: &mut Vec<Change>,
     correlation_id: &CorrelationId,
 ) -> Result<(), CortexError> {
+    let execution = objective
+        .running_execution_mut(execution_id)
+        .filter(|execution| execution.task_id() == task_id)
+        .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+    execution
+        .finish(end, now)
+        .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+    let attempt_number = execution.attempt_number();
+    let failures = objective.failures(task_id);
     let task = objective
         .task_mut(task_id)
         .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
-    let attempt = task
-        .running_attempt_mut(execution_id)
-        .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
-    attempt.finish(end, now);
-    let attempt_number = attempt.attempt_number();
-    let (next, cause, reason) = next_after(task, end, evidence.is_some());
+    let (next, cause, reason) = next_after(task, failures, end, evidence.is_some());
     if next == TaskState::Completed {
         let result = end.result.clone().unwrap_or(ResultText {
             text: None,
@@ -1133,7 +1194,7 @@ fn end_attempt(
         .move_to(next, cause, now)
         .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
     if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
-        let delay = task.retry_policy().delay_after(task.failures());
+        let delay = task.retry_policy().delay_after(failures);
         task.set_not_before(Some(Timestamp::from_unix_millis(
             now.as_unix_millis()
                 .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)),
@@ -1245,9 +1306,48 @@ fn blocked_cause_of(
         .unwrap_or_default())
 }
 
+/// A person asking again for a decision already recorded for the attempt
+/// they saw (`seen`) repeats it: the Task has nothing new to do.
+fn already_decided(task: &Task, kind: DecisionKind, seen: Option<&ExecutionId>) -> bool {
+    seen.is_some_and(|seen| {
+        task.decisions().iter().any(|decision| {
+            decision.decision == kind && decision.execution_id.as_ref() == Some(seen)
+        })
+    })
+}
+
+/// `task.state_conflict` when the person saw an attempt (`seen`) that is no
+/// longer the Task's `last`: they would decide on a result they did not read.
+fn check_seen(
+    task: &Task,
+    last: Option<&Execution>,
+    seen: Option<&ExecutionId>,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let Some(seen) = seen else {
+        return Ok(());
+    };
+    if last.is_some_and(|last| last.execution_id() == seen) {
+        return Ok(());
+    }
+    Err(CortexError::new(
+        "task.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Task \"{}\" ({}) has moved on from the attempt {seen}",
+            task.title(),
+            task.task_id()
+        ),
+        correlation_id,
+    )
+    .with_remediation("Refresh the task list and decide again."))
+}
+
+/// The decision of a person about `task`, whose last attempt was `last`.
 fn decision(
     kind: DecisionKind,
     task: &Task,
+    last: Option<&ExecutionId>,
     blocked_cause: &str,
     approver: &Approver,
     note: Option<String>,
@@ -1257,6 +1357,7 @@ fn decision(
         decision: kind,
         task_id: task.task_id().clone(),
         objective_id: task.objective_id().clone(),
+        execution_id: last.cloned(),
         blocked_cause: blocked_cause.to_owned(),
         approver: approver.clone(),
         decided_at: now,
@@ -1335,48 +1436,59 @@ fn cancel_one(
     interrupted: &mut Vec<InterruptedAttempt>,
     correlation_id: &CorrelationId,
 ) -> Result<(), CortexError> {
-    let Some(task) = objective.task_mut(task_id) else {
+    let Some(task) = objective.task(task_id) else {
         return Ok(());
     };
     if task.status().is_terminal() {
         return Ok(());
     }
-    if task.status() == TaskState::Blocked
-        && let Some(approver) = approver
+    let record = match approver {
+        Some(approver) if task.status() == TaskState::Blocked => {
+            let blocked_cause = task
+                .cause()
+                .map(|cause| cause.code.clone())
+                .unwrap_or_default();
+            Some(decision(
+                DecisionKind::Cancel,
+                task,
+                objective
+                    .last_execution(task_id)
+                    .map(Execution::execution_id),
+                &blocked_cause,
+                approver,
+                None,
+                now,
+            ))
+        }
+        _ => None,
+    };
+    if let Some(execution_id) = objective
+        .running_execution(task_id)
+        .map(|execution| execution.execution_id().clone())
+        && let Some(execution) = objective.running_execution_mut(&execution_id)
     {
-        let blocked_cause = task
-            .cause()
-            .map(|cause| cause.code.clone())
-            .unwrap_or_default();
-        let record = decision(
-            DecisionKind::Cancel,
-            task,
-            &blocked_cause,
-            approver,
-            None,
-            now,
-        );
-        task.push_decision(record);
-    }
-    if let Some(execution_id) = task
-        .running_attempt()
-        .map(|attempt| attempt.execution_id().clone())
-        && let Some(attempt) = task.running_attempt_mut(&execution_id)
-    {
-        attempt.finish(
-            &AttemptEnd {
-                outcome: AttemptOutcome::Cancelled,
-                cause: Some(cause.clone()),
-                failure_class: None,
-                result: None,
-            },
-            now,
-        );
+        execution
+            .finish(
+                &AttemptEnd {
+                    outcome: AttemptOutcome::Cancelled,
+                    cause: Some(cause.clone()),
+                    failure_class: None,
+                    result: None,
+                },
+                now,
+            )
+            .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
         interrupted.push(InterruptedAttempt {
             task_id: task_id.clone(),
             execution_id,
-            agent_id: attempt.agent_id().clone(),
+            agent_id: execution.agent_id().clone(),
         });
+    }
+    let Some(task) = objective.task_mut(task_id) else {
+        return Ok(());
+    };
+    if let Some(record) = record {
+        task.push_decision(record);
     }
     let from = task
         .move_to(TaskState::Cancelled, Some(cause), now)
@@ -1474,12 +1586,12 @@ pub fn plan_dispatch(
     policy: impl Fn(&Task) -> RoutingPolicy,
 ) -> Vec<Assignment> {
     let mut running = running_tasks(objectives);
-    let mut due: Vec<&Task> = objectives
+    let mut due: Vec<(&Objective, &Task)> = objectives
         .iter()
-        .flat_map(|objective| objective.tasks())
-        .filter(|task| task.is_due(now))
+        .flat_map(|objective| objective.tasks().iter().map(move |task| (objective, task)))
+        .filter(|(_, task)| task.is_due(now))
         .collect();
-    due.sort_by(|a, b| {
+    due.sort_by(|(_, a), (_, b)| {
         b.priority()
             .rank()
             .cmp(&a.priority().rank())
@@ -1488,13 +1600,14 @@ pub fn plan_dispatch(
     });
     let mut taken: HashSet<AgentId> = HashSet::new();
     let mut assignments = Vec::new();
-    for task in due {
+    for (objective, task) in due {
         if running >= max_parallel {
             break;
         }
         let policy = policy(task);
         let route = routing::decide(&RouteRequest {
             task,
+            executions: &objective.executions_of(task.task_id()),
             candidates,
             policy: &policy,
             taken: &taken,
@@ -1649,6 +1762,7 @@ pub fn wait_reason(
     }
     let route = routing::decide(&RouteRequest {
         task,
+        executions: &objective.executions_of(task.task_id()),
         candidates,
         policy,
         taken: &HashSet::new(),
@@ -1790,6 +1904,17 @@ mod tests {
                 .clone()
         }
 
+        /// The Executions of the `index`th Task, as stored.
+        fn attempts(&self, objective: &Objective, index: usize) -> Vec<Execution> {
+            attempts(
+                &self
+                    .orchestrator
+                    .get(objective.objective_id(), &cid())
+                    .unwrap(),
+                index,
+            )
+        }
+
         fn start(&self, task: &Task, agent: &str) -> ExecutionId {
             let execution_id = ExecutionId::generate(&self.executions);
             self.orchestrator
@@ -1839,6 +1964,15 @@ mod tests {
 
     fn cid() -> CorrelationId {
         CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    /// The Executions of the `index`th Task of `objective`, in attempt order.
+    fn attempts(objective: &Objective, index: usize) -> Vec<Execution> {
+        objective
+            .executions_of(objective.tasks()[index].task_id())
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
@@ -2010,7 +2144,10 @@ mod tests {
                 exit_code: 0,
             })
         );
-        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Completed));
+        assert_eq!(
+            attempts(&updated, 0)[0].outcome(),
+            Some(AttemptOutcome::Completed)
+        );
         assert_eq!(updated.tasks()[1].status(), TaskState::Ready);
         assert_eq!(updated.tasks()[2].status(), TaskState::Ready);
         assert_eq!(
@@ -2060,7 +2197,7 @@ mod tests {
         assert_eq!(task.status(), TaskState::Ready);
         assert_eq!(task.not_before(), Some(Timestamp::from_unix_millis(6_000)));
         assert!(!task.is_due(Timestamp::from_unix_millis(5_999)));
-        let first_attempt = task.attempts()[0].clone();
+        let first_attempt = attempts(&after, 0)[0].clone();
 
         fixture.clock.set(6_000);
         let second = fixture.start(&fixture.task(&objective, 0), "agent-2");
@@ -2068,14 +2205,23 @@ mod tests {
 
         let task = &done.tasks()[0];
         assert_eq!(task.status(), TaskState::Completed);
-        assert_eq!(task.attempts().len(), 2);
+        let executions = attempts(&done, 0);
+        assert_eq!(executions.len(), 2);
         assert_eq!(
-            task.attempts()[0],
-            first_attempt,
+            executions[0], first_attempt,
             "the first attempt never changes"
         );
-        assert_eq!(task.attempts()[1].attempt_number(), 2);
-        assert_eq!(task.attempts()[1].agent_id().as_str(), "agent-2");
+        assert_eq!(executions[1].attempt_number(), 2);
+        assert_eq!(executions[1].agent_id().as_str(), "agent-2");
+        assert_ne!(
+            executions[1].execution_id(),
+            first_attempt.execution_id(),
+            "a retry is a new Execution"
+        );
+        assert_eq!(
+            executions[1].parent_execution_id(),
+            Some(first_attempt.execution_id())
+        );
     }
 
     #[test]
@@ -2142,9 +2288,9 @@ mod tests {
         let task = &after.tasks()[0];
         assert_eq!(task.status(), TaskState::Ready);
         assert_eq!(task.not_before(), None);
-        assert_eq!(task.failures(), 0);
+        assert_eq!(after.failures(task.task_id()), 0);
         assert_eq!(
-            task.attempts()[0].outcome(),
+            attempts(&after, 0)[0].outcome(),
             Some(AttemptOutcome::Cancelled)
         );
         assert_eq!(task.cause().unwrap().code, "agent.stopped");
@@ -2193,7 +2339,7 @@ mod tests {
         let tasks = cancellation.objective.tasks();
         assert_eq!(tasks[0].status(), TaskState::Cancelled);
         assert_eq!(
-            tasks[0].attempts()[0].outcome(),
+            attempts(&cancellation.objective, 0)[0].outcome(),
             Some(AttemptOutcome::Cancelled)
         );
         assert_eq!(tasks[1].status(), TaskState::Cancelled);
@@ -2266,14 +2412,41 @@ mod tests {
         assert_eq!(reconciled, [a.task_id().clone()]);
         assert!(again.is_empty(), "a second run finds nothing to change");
         assert_eq!(a.status(), TaskState::Ready);
-        assert_eq!(a.attempts().len(), 1, "no attempt is duplicated");
-        assert_eq!(a.attempts()[0].execution_id(), &execution);
-        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Crashed));
+        let executions = fixture.attempts(&objective, 0);
+        assert_eq!(executions.len(), 1, "no attempt is duplicated");
+        assert_eq!(executions[0].execution_id(), &execution);
+        assert_eq!(executions[0].outcome(), Some(AttemptOutcome::Crashed));
         assert_eq!(
-            a.attempts()[0].cause().unwrap().code,
+            executions[0].cause().unwrap().code,
             "recovery.cortex_restart"
         );
         assert_eq!(fixture.task(&objective, 1).status(), TaskState::Ready);
+    }
+
+    #[test]
+    fn a_start_that_reuses_an_execution_id_is_refused_and_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let other = fixture.create(vec![draft("c", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.finish(&execution, stopped());
+        let before = fixture.orchestrator.list(&cid()).unwrap();
+        fixture.bus.clear();
+
+        for task in [
+            fixture.task(&objective, 0),
+            fixture.task(&objective, 1),
+            fixture.task(&other, 0),
+        ] {
+            let error = fixture
+                .orchestrator
+                .start_attempt(task.task_id(), start(&execution, "agent-2"), &cid())
+                .unwrap_err();
+            assert_eq!(error.code(), "execution.duplicate_id");
+        }
+
+        assert_eq!(fixture.orchestrator.list(&cid()).unwrap(), before);
+        assert!(fixture.bus.published().is_empty());
     }
 
     #[test]
@@ -2540,7 +2713,7 @@ mod tests {
 
         let task = &after.tasks()[0];
         assert_eq!(task.status(), TaskState::Failed);
-        assert_eq!(task.attempts().len(), 1);
+        assert_eq!(attempts(&after, 0).len(), 1);
         assert_eq!(
             fixture.bus.published().last().unwrap().payload["reason"],
             "the retry policy does not retry this class of failure"
@@ -2648,7 +2821,10 @@ mod tests {
         assert_eq!(a.status(), TaskState::Blocked);
         assert_eq!(a.cause().unwrap().code, NOT_CONFIGURED);
         assert_eq!(a.result(), None, "BLOCKED has no result (I-T2)");
-        assert_eq!(a.attempts()[0].outcome(), Some(AttemptOutcome::Completed));
+        assert_eq!(
+            attempts(&ended, 0)[0].outcome(),
+            Some(AttemptOutcome::Completed)
+        );
         assert_eq!(ended.tasks()[1].status(), TaskState::Created, "b waits");
         assert_eq!(ended.status(), ObjectiveStatus::Blocked);
         assert_eq!(
@@ -2671,7 +2847,8 @@ mod tests {
 
         let a = &ended.tasks()[0];
         assert_eq!(a.status(), TaskState::Blocked);
-        let record = a.attempts()[0].verification().unwrap();
+        let executions = attempts(&ended, 0);
+        let record = executions[0].verification().unwrap();
         assert_eq!(record.status, VerificationStatus::NotConfigured);
         assert_eq!(record.candidate_result, Some(result("my answer")));
         let reason = wait_reason(
@@ -2712,7 +2889,8 @@ mod tests {
             "the retry policy allows one more"
         );
         assert!(a.not_before().is_some(), "after the backoff");
-        let attempt = &a.attempts()[0];
+        let executions = attempts(&after, 0);
+        let attempt = &executions[0];
         assert_eq!(attempt.outcome(), Some(AttemptOutcome::Failed));
         assert_eq!(attempt.failure_class(), Some(FailureClass::Retryable));
         let cause = attempt.cause().unwrap();
@@ -2788,9 +2966,13 @@ mod tests {
 
         let a = &ended.tasks()[0];
         assert_eq!(a.status(), TaskState::Blocked);
-        assert_eq!(a.attempts().len(), 1, "a permanent failure is not retried");
         assert_eq!(
-            a.attempts()[0].failure_class(),
+            attempts(&ended, 0).len(),
+            1,
+            "a permanent failure is not retried"
+        );
+        assert_eq!(
+            attempts(&ended, 0)[0].failure_class(),
             Some(FailureClass::UserActionRequired)
         );
         assert_eq!(a.cause().unwrap().message, "npm was not found in PATH");
@@ -2813,7 +2995,8 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let attempt = &ended.tasks()[0].attempts()[0];
+        let executions = attempts(&ended, 0);
+        let attempt = &executions[0];
         assert_eq!(attempt.cause().unwrap().code, "verification.timed_out");
         assert_eq!(
             attempt.verification().unwrap().status,
@@ -2843,7 +3026,10 @@ mod tests {
         let task = &cancellation.objective.tasks()[0];
         assert_eq!(task.status(), TaskState::Cancelled);
         assert_eq!(
-            task.attempts()[0].verification().unwrap().status,
+            attempts(&cancellation.objective, 0)[0]
+                .verification()
+                .unwrap()
+                .status,
             VerificationStatus::Cancelled
         );
         assert_eq!(
@@ -2898,7 +3084,7 @@ mod tests {
             .unwrap();
 
         let status = |index: usize| {
-            fixture.task(&objective, index).attempts()[0]
+            fixture.attempts(&objective, index)[0]
                 .verification()
                 .unwrap()
                 .status
@@ -2934,6 +3120,7 @@ mod tests {
             .orchestrator
             .approve_task(
                 a.task_id(),
+                Some(&execution),
                 &person(),
                 Some("checked by hand".to_owned()),
                 &cid(),
@@ -2972,13 +3159,98 @@ mod tests {
 
         let again = fixture
             .orchestrator
-            .approve_task(a.task_id(), &person(), None, &cid())
+            .approve_task(a.task_id(), None, &person(), None, &cid())
             .unwrap_err();
         assert_eq!(
             again.code(),
             "task.state_conflict",
             "only a BLOCKED task is approved"
         );
+    }
+
+    #[test]
+    fn a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let (a, b) = (fixture.task(&objective, 0), fixture.task(&objective, 1));
+        let first = fixture.start(&a, "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&first, result("one"), &cid())
+            .unwrap();
+        let decide = |approve: bool, task: &Task, seen: Option<&ExecutionId>| {
+            if approve {
+                fixture
+                    .orchestrator
+                    .approve_task(task.task_id(), seen, &person(), None, &cid())
+            } else {
+                fixture
+                    .orchestrator
+                    .retry_task(task.task_id(), seen, &person(), None, &cid())
+            }
+        };
+
+        let elsewhere = ExecutionId::from_string("elsewhere");
+        let wrong = decide(true, &a, Some(&elsewhere)).unwrap_err();
+        assert_eq!(wrong.code(), "task.state_conflict", "not the attempt seen");
+        assert!(fixture.task(&objective, 0).decisions().is_empty());
+
+        let retried = decide(false, &a, Some(&first)).unwrap();
+        let task = &retried.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(task.decisions()[0].decision, DecisionKind::Retry);
+        assert_eq!(task.decisions()[0].execution_id.as_ref(), Some(&first));
+        fixture.bus.clear();
+        let repeated = decide(false, &a, Some(&first)).unwrap();
+        assert_eq!(repeated.tasks()[0].decisions().len(), 1, "recorded once");
+        assert_eq!(repeated.tasks()[0].status(), TaskState::Ready);
+        assert!(fixture.types().is_empty(), "a repeat publishes nothing");
+
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&second, result("two"), &cid())
+            .unwrap();
+        let stale_retry = decide(false, &a, Some(&first)).unwrap();
+        let task = &stale_retry.tasks()[0];
+        assert_eq!(
+            task.status(),
+            TaskState::Blocked,
+            "the new block is untouched"
+        );
+        assert_eq!(task.decisions().len(), 1);
+        let stale_approval = decide(true, &a, Some(&first)).unwrap_err();
+        assert_eq!(stale_approval.code(), "task.state_conflict");
+        assert_eq!(fixture.task(&objective, 0).decisions().len(), 1);
+
+        let approved = decide(true, &a, Some(&second)).unwrap();
+        let task = &approved.tasks()[0];
+        assert_eq!(task.status(), TaskState::Completed);
+        assert_eq!(task.result().unwrap().text.as_deref(), Some("two"));
+        assert_eq!(task.decisions()[1].decision, DecisionKind::Approve);
+        assert_eq!(task.decisions()[1].execution_id.as_ref(), Some(&second));
+        fixture.bus.clear();
+        let repeated = decide(true, &a, Some(&second)).unwrap();
+        assert_eq!(repeated.tasks()[0].decisions().len(), 2, "recorded once");
+        assert!(fixture.types().is_empty(), "a repeat publishes nothing");
+
+        let not_blocked = decide(true, &b, Some(&second)).unwrap_err();
+        assert_eq!(
+            not_blocked.code(),
+            "task.state_conflict",
+            "b was never blocked"
+        );
+        let unknown = fixture
+            .orchestrator
+            .approve_task(
+                &TaskId::from_string("nowhere"),
+                None,
+                &person(),
+                None,
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(unknown.code(), "task.not_found");
     }
 
     #[test]
@@ -2991,7 +3263,7 @@ mod tests {
 
         let retried = fixture
             .orchestrator
-            .retry_task(a.task_id(), &person(), None, &cid())
+            .retry_task(a.task_id(), None, &person(), None, &cid())
             .unwrap();
         let task = &retried.tasks()[0];
         assert_eq!(task.status(), TaskState::Ready);
@@ -3018,7 +3290,7 @@ mod tests {
         assert_eq!(blocked.tasks()[1].status(), TaskState::Created);
         let refused = fixture
             .orchestrator
-            .approve_task(task.task_id(), &person(), None, &cid())
+            .approve_task(task.task_id(), None, &person(), None, &cid())
             .unwrap_err();
         assert_eq!(
             refused.code(),
@@ -3074,7 +3346,7 @@ mod tests {
                 .unwrap(),
             "a repeated turn end does not restart it"
         );
-        let record = fixture.task(&objective, 0).attempts()[0]
+        let record = fixture.attempts(&objective, 0)[0]
             .verification()
             .unwrap()
             .clone();
