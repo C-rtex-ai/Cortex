@@ -1,0 +1,443 @@
+//! Scheduler of the Task graph (sprint session 07, ADR 0023). For every Task
+//! of every Objective it gives one typed decision: start it now on an Agent,
+//! let it wait and say why, or nothing left to decide. A Task goes to the
+//! Router only when it is `READY`, past its backoff, and every Task it
+//! depends on is `COMPLETED`, which takes evidence (ADR 0020). The due Tasks
+//! go in a fixed order: the priority as a credit of waiting time, then the
+//! age, then the id. It reads the stored Objectives, what the Application
+//! knows of the Agents, and `now`: no I/O, no lock, no clock of its own and
+//! no randomness, so the same facts always give the same decisions. The graph
+//! was validated when the Objective was created (keys, no cycle) and is only
+//! read here; the Orchestrator still owns every transition, and the
+//! Application starts what this decides.
+
+use std::collections::HashSet;
+
+use crate::ids::{AgentId, CorrelationId, RuntimeId, TaskId};
+use crate::lifecycle::AgentState;
+use crate::orchestrator::VERIFICATION_CAUSE_PREFIX;
+use crate::routing::{self, ExclusionCode, Route, RouteRequest, RoutingMode, RoutingPolicy};
+use crate::task::{Cause, Objective, REQUIRED_CAPABILITY, Task, TaskState};
+use crate::time::Timestamp;
+
+/// The waiting time one level of priority is worth (ADR 0023): a Task goes
+/// before one of a higher level once it has been ready longer by this much
+/// per level between them. A `low` Task ready for 10 min passes a `high` one
+/// that just became ready, so no stream of higher Tasks starves it.
+pub const PRIORITY_CREDIT_MILLIS: i64 = 5 * 60 * 1_000;
+
+/// What the dispatch rule knows about an Agent. The Application layer reads it
+/// from the Agent Manager, the Session registry and the runtime registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub agent_id: AgentId,
+    pub project_id: crate::ids::ProjectId,
+    pub runtime_id: RuntimeId,
+    pub state: AgentState,
+    /// The Agent runs in structured mode: a terminal Agent takes no input
+    /// from Cortex and reports no turn.
+    pub structured: bool,
+    /// What its runtime declares.
+    pub capabilities: Vec<&'static str>,
+    /// Its Session is `ACTIVE` with no attempt bound and no turn running.
+    pub idle: bool,
+    /// An adapter is registered for its runtime.
+    pub runtime_registered: bool,
+    /// Why its runtime's last health check said it cannot run; `None` when
+    /// it can, or its health is not known yet.
+    pub runtime_unavailable: Option<String>,
+}
+
+impl Candidate {
+    /// Whether the Agent could ever run `task`: same project, structured, and
+    /// a runtime that reports the end of a turn and declares every
+    /// requirement of the Task.
+    pub fn eligible_for(&self, task: &Task) -> bool {
+        self.project_id == *task.project_id()
+            && self.structured
+            && self.missing_capabilities(task).is_empty()
+    }
+
+    /// What `task` needs that its runtime does not declare: `turn_completion`
+    /// and the Task's requirements.
+    pub fn missing_capabilities(&self, task: &Task) -> Vec<String> {
+        std::iter::once(REQUIRED_CAPABILITY)
+            .chain(task.requirements().iter().map(String::as_str))
+            .filter(|required| !self.capabilities.contains(required))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether it can take an attempt now.
+    pub fn available(&self) -> bool {
+        self.state == AgentState::Ready && self.idle
+    }
+}
+
+/// A Task to start now, on the Agent the Router chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    pub task_id: TaskId,
+    pub agent_id: AgentId,
+    /// The Router's decision that chose `agent_id`.
+    pub route: Route,
+}
+
+/// What the scheduler decided for one Task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Eligible: start an attempt now.
+    Dispatch(Assignment),
+    /// Not now: a dependency, its backoff, a capable or free Agent, the
+    /// parallel limit, or a person (`BLOCKED`).
+    Wait(WaitReason),
+    /// An attempt of it runs.
+    Running,
+    /// `COMPLETED`: its dependents may run.
+    Completed,
+    /// A terminal failure: `FAILED` or `CANCELLED`, never to run again. The
+    /// Orchestrator already ended its dependents the same way (ADR 0011).
+    Ended { cause: Cause },
+}
+
+/// One decision of a round of the scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDecision {
+    pub task_id: TaskId,
+    pub decision: Decision,
+    /// The round that decided it: the dispatcher's, or the read's.
+    pub correlation_id: CorrelationId,
+}
+
+/// The decision for every Task of `objectives`: first the due Tasks whose
+/// dependencies are all `COMPLETED`, in the order they were offered to the
+/// Router, then every other Task as stored. The Router (TODO S12) chooses
+/// the Agent of each, one Task per Agent, while fewer than `max_parallel`
+/// Tasks run; a Task it finds no Agent for waits and never holds up the
+/// ones after it. No spawn.
+///
+/// `policy` is the routing policy of a Task, resolved from the behaviors of
+/// its project (mode, rules, fallbacks and the preferred runtime of TODO
+/// 11.3, which never excludes anyone).
+pub fn schedule(
+    objectives: &[Objective],
+    candidates: &[Candidate],
+    max_parallel: usize,
+    now: Timestamp,
+    policy: impl Fn(&Task) -> RoutingPolicy,
+    correlation_id: &CorrelationId,
+) -> Vec<TaskDecision> {
+    let mut due: Vec<(&Objective, &Task)> = Vec::new();
+    let mut others = Vec::new();
+    for objective in objectives {
+        for task in objective.tasks() {
+            match standing(objective, task, now) {
+                Some(decision) => others.push((task.task_id().clone(), decision)),
+                None => due.push((objective, task)),
+            }
+        }
+    }
+    due.sort_by_key(|&(_, task)| queue_key(task));
+    let mut running = running_tasks(objectives);
+    let mut taken: HashSet<AgentId> = HashSet::new();
+    let mut decided = Vec::with_capacity(due.len() + others.len());
+    for (objective, task) in due {
+        let route = routing::decide(&RouteRequest {
+            task,
+            executions: &objective.executions_of(task.task_id()),
+            candidates,
+            policy: &policy(task),
+            taken: &taken,
+        });
+        let decision = match route
+            .selected
+            .as_ref()
+            .map(|choice| choice.agent_id.clone())
+        {
+            None => Decision::Wait(not_routed(task, candidates, &route)),
+            Some(_) if running >= max_parallel => Decision::Wait(WaitReason::ParallelLimit {
+                limit: max_parallel,
+            }),
+            Some(agent_id) => {
+                taken.insert(agent_id.clone());
+                running += 1;
+                Decision::Dispatch(Assignment {
+                    task_id: task.task_id().clone(),
+                    agent_id,
+                    route,
+                })
+            }
+        };
+        decided.push((task.task_id().clone(), decision));
+    }
+    decided
+        .into_iter()
+        .chain(others)
+        .map(|(task_id, decision)| TaskDecision {
+            task_id,
+            decision,
+            correlation_id: correlation_id.clone(),
+        })
+        .collect()
+}
+
+/// Whether every Task `task` depends on is `COMPLETED` (with evidence, ADR
+/// 0020): only then may it start.
+pub(crate) fn dependencies_completed(objective: &Objective, task: &Task) -> bool {
+    task.dependencies().iter().all(|dependency| {
+        objective
+            .task(dependency)
+            .is_some_and(|dependency| dependency.status() == TaskState::Completed)
+    })
+}
+
+/// The decision of a Task the Router is not asked about; `None` for a due
+/// Task whose dependencies are all `COMPLETED`.
+fn standing(objective: &Objective, task: &Task, now: Timestamp) -> Option<Decision> {
+    match task.status() {
+        TaskState::Created | TaskState::Ready => {}
+        TaskState::Running => return Some(Decision::Running),
+        TaskState::Completed => return Some(Decision::Completed),
+        TaskState::Failed | TaskState::Cancelled => {
+            return Some(Decision::Ended {
+                cause: task.cause().cloned().unwrap_or_else(|| {
+                    Cause::new(
+                        "task.ended",
+                        format!("The task is {}", task.status().as_str()),
+                    )
+                }),
+            });
+        }
+        TaskState::Blocked => {
+            return Some(Decision::Wait(WaitReason::Blocked {
+                cause: task
+                    .cause()
+                    .cloned()
+                    .unwrap_or_else(|| Cause::new("task.blocked", "The task is blocked")),
+            }));
+        }
+    }
+    // A `READY` Task is checked too: the Orchestrator makes it `READY` only
+    // once its dependencies completed, and the scheduler does not take that
+    // on trust.
+    if task.status() == TaskState::Created || !dependencies_completed(objective, task) {
+        return Some(Decision::Wait(dependency_wait(objective, task)));
+    }
+    task.not_before()
+        .filter(|until| *until > now)
+        .map(|until| Decision::Wait(WaitReason::Backoff { until }))
+}
+
+/// What a Task waits for among the Tasks it depends on: the first `BLOCKED`
+/// one, which only a person moves (ADR 0020: no cascade), or how many have
+/// not completed.
+fn dependency_wait(objective: &Objective, task: &Task) -> WaitReason {
+    let pending: Vec<Option<&Task>> = task
+        .dependencies()
+        .iter()
+        .map(|dependency| objective.task(dependency))
+        .filter(|dependency| dependency.is_none_or(|d| d.status() != TaskState::Completed))
+        .collect();
+    match pending
+        .iter()
+        .flatten()
+        .find(|dependency| dependency.status() == TaskState::Blocked)
+    {
+        Some(blocked) => WaitReason::DependencyBlocked {
+            task_id: blocked.task_id().clone(),
+            title: blocked.title().to_owned(),
+        },
+        None => WaitReason::Dependencies {
+            pending: pending.len(),
+        },
+    }
+}
+
+/// The place of a due Task in the queue (ADR 0023): when it became ready,
+/// moved earlier by the credit of its priority, then when it was created,
+/// then its id. A `READY` Task changes only by leaving `READY`, so its
+/// `updated_at` is when it became `READY`; after a failure it is ready once
+/// its backoff ends. Only stored instants count, so the place of a waiting
+/// Task never moves, and `now` is not part of it.
+fn queue_key(task: &Task) -> (i64, Timestamp, &str) {
+    let ready_since = task
+        .not_before()
+        .map_or(task.updated_at(), |at| at.max(task.updated_at()));
+    (
+        ready_since.as_unix_millis() - i64::from(task.priority().rank()) * PRIORITY_CREDIT_MILLIS,
+        task.created_at(),
+        task.task_id().as_str(),
+    )
+}
+
+/// The Tasks `RUNNING` now, in every Objective.
+fn running_tasks(objectives: &[Objective]) -> usize {
+    objectives
+        .iter()
+        .flat_map(|objective| objective.tasks())
+        .filter(|task| task.status() == TaskState::Running)
+        .count()
+}
+
+/// Why a `CREATED`, `READY` or `BLOCKED` Task does not run (TODO 8.5: the
+/// reason is visible). The scheduler decides it from the same facts as the
+/// dispatch, so it always agrees with what the dispatcher does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitReason {
+    /// Some dependency is not `COMPLETED` yet.
+    Dependencies { pending: usize },
+    /// A dependency is `BLOCKED`: a person must decide about it first.
+    DependencyBlocked { task_id: TaskId, title: String },
+    /// A failed attempt is followed by a pause.
+    Backoff { until: Timestamp },
+    /// `max_parallel_tasks` Tasks run already, or take the free places in
+    /// this round.
+    ParallelLimit { limit: usize },
+    /// The assigned Agent does not exist any more.
+    AssignedAgentMissing { agent_id: AgentId },
+    /// The assigned Agent can never run it (another project, terminal mode, a
+    /// runtime without a requirement or without turn completion).
+    AssignedAgentIneligible { agent_id: AgentId },
+    /// The assigned Agent is not `READY`, or its Session is busy.
+    AgentUnavailable {
+        agent_id: AgentId,
+        state: AgentState,
+    },
+    /// No Agent of the project could ever run it.
+    NoEligibleAgent,
+    /// Eligible Agents exist, none is `READY` and free.
+    NoAvailableAgent,
+    /// The Router excludes every Agent for a reason the user can change (a
+    /// `deny` rule, an unavailable runtime, manual routing without an
+    /// assigned Agent): its explanation.
+    NotRoutable { reason: String },
+    /// `BLOCKED` (ADR 0020): a person must approve, retry or cancel it.
+    Blocked { cause: Cause },
+}
+
+impl WaitReason {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Dependencies { .. } => "waiting.dependencies",
+            Self::DependencyBlocked { .. } => "waiting.dependency_blocked",
+            Self::Backoff { .. } => "waiting.retry_backoff",
+            Self::ParallelLimit { .. } => "waiting.parallel_limit",
+            Self::AssignedAgentMissing { .. } => "waiting.assigned_agent_missing",
+            Self::AssignedAgentIneligible { .. } => "waiting.assigned_agent_ineligible",
+            Self::AgentUnavailable { .. } => "waiting.agent_unavailable",
+            Self::NoEligibleAgent => "waiting.no_eligible_agent",
+            Self::NoAvailableAgent => "waiting.no_available_agent",
+            Self::NotRoutable { .. } => "waiting.not_routable",
+            Self::Blocked { .. } => "waiting.blocked",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Dependencies { pending } => {
+                format!("Waiting for {pending} task(s) it depends on to complete")
+            }
+            Self::DependencyBlocked { task_id, title } => format!(
+                "Waiting for \"{title}\" ({task_id}), a task it depends on that is BLOCKED: a person must decide about it first"
+            ),
+            Self::Backoff { until } => {
+                format!("Waiting to retry after a failure, until {}", until.to_rfc3339())
+            }
+            Self::ParallelLimit { limit } => {
+                format!("{limit} task(s) already run or are starting, the most at once (orchestrator.max_parallel_tasks)")
+            }
+            Self::AssignedAgentMissing { agent_id } => {
+                format!("Its assigned agent {agent_id} no longer exists; cancel the task")
+            }
+            Self::AssignedAgentIneligible { agent_id } => format!(
+                "Its assigned agent {agent_id} cannot run it (another project, terminal mode, or a runtime without what the task requires)"
+            ),
+            Self::AgentUnavailable { agent_id, state } => match state {
+                AgentState::Ready => format!("Its agent {agent_id} is still busy with another turn"),
+                AgentState::Busy => format!("Its agent {agent_id} is working on another task"),
+                other => format!("Its agent {agent_id} is {}; start it", other.as_str()),
+            },
+            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn".to_owned(),
+            Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
+            Self::NotRoutable { reason } => format!("The router finds no agent for it: {reason}"),
+            Self::Blocked { cause } => {
+                let options = if cause.code.starts_with(VERIFICATION_CAUSE_PREFIX) {
+                    "approve it, retry it or cancel it"
+                } else {
+                    "retry it or cancel it"
+                };
+                format!("Blocked ({}): {}. A person must decide: {options}", cause.code, cause.message)
+            }
+        }
+    }
+}
+
+/// The wait reason of a Task the Router found no Agent for.
+fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReason {
+    if let Some(agent_id) = task.assigned_agent_id() {
+        let Some(candidate) = candidates.iter().find(|c| c.agent_id == *agent_id) else {
+            return WaitReason::AssignedAgentMissing {
+                agent_id: agent_id.clone(),
+            };
+        };
+        let exclusion = route
+            .excluded
+            .iter()
+            .find(|exclusion| exclusion.agent_id == *agent_id);
+        return match exclusion {
+            Some(exclusion) if exclusion.code.is_momentary() => WaitReason::AgentUnavailable {
+                agent_id: agent_id.clone(),
+                state: candidate.state,
+            },
+            Some(exclusion)
+                if matches!(
+                    exclusion.code,
+                    ExclusionCode::DeniedByRule | ExclusionCode::RuntimeUnavailable
+                ) =>
+            {
+                WaitReason::NotRoutable {
+                    reason: exclusion.message.clone(),
+                }
+            }
+            _ => WaitReason::AssignedAgentIneligible {
+                agent_id: agent_id.clone(),
+            },
+        };
+    }
+    if route.mode == RoutingMode::Manual {
+        return WaitReason::NotRoutable {
+            reason: "routing mode is manual and the task names no agent; assign one".to_owned(),
+        };
+    }
+    if route
+        .excluded
+        .iter()
+        .any(|exclusion| exclusion.code.is_momentary())
+    {
+        return WaitReason::NoAvailableAgent;
+    }
+    let changeable: Vec<&str> = route
+        .excluded
+        .iter()
+        .filter(|exclusion| {
+            matches!(
+                exclusion.code,
+                ExclusionCode::DeniedByRule | ExclusionCode::RuntimeUnavailable
+            )
+        })
+        .map(|exclusion| exclusion.message.as_str())
+        .collect();
+    match changeable.first() {
+        Some(first) => WaitReason::NotRoutable {
+            reason: if changeable.len() > 1 {
+                format!("{first} (and {} more)", changeable.len() - 1)
+            } else {
+                (*first).to_owned()
+            },
+        },
+        None => WaitReason::NoEligibleAgent,
+    }
+}
+
+#[cfg(test)]
+mod tests;

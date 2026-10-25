@@ -12,7 +12,7 @@ use cortex_domain::testing::{FakeRuntimeSession, FakeTurns, SequentialIds};
 
 use super::*;
 use crate::fixture::{Fixture, PARALLEL_TASKS, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
-use cortex_domain::ports::ObjectiveRepository;
+use cortex_domain::ports::{EventBusPort, ObjectiveRepository};
 
 use crate::Project;
 
@@ -191,6 +191,86 @@ fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
     }
     wait_status(&fixture, &b, TaskState::Completed);
     wait_status(&fixture, &c, TaskState::Completed);
+}
+
+fn prioritized(key: &str, priority: &str) -> CreateTaskRequest {
+    CreateTaskRequest {
+        priority: Some(priority.to_owned()),
+        ..task(key, &[])
+    }
+}
+
+#[test]
+fn the_dispatcher_starts_the_task_the_scheduler_ranks_first_so_an_old_one_does_not_starve() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let busy = objective(&fixture, vec![task("busy", &[])]);
+    wait_status(&fixture, &task_id(&busy, 0), TaskState::Running);
+    let low = task_id(&objective(&fixture, vec![prioritized("low", "low")]), 0);
+    // Two levels of priority are worth 10 min of waiting (ADR 0023).
+    fixture.clock.advance(11 * 60_000);
+    let high = task_id(&objective(&fixture, vec![prioritized("high", "high")]), 0);
+    assert_eq!(
+        fixture.api.get_task(&high).unwrap().waiting.unwrap().code,
+        "waiting.no_available_agent"
+    );
+
+    session_of(&fixture, TURN_RUNTIME, 0).complete_turn("done");
+
+    let started = wait_status(&fixture, &low, TaskState::Running);
+    assert_eq!(started.executions[0].agent_id(), agent.agent_id());
+    let passed = fixture.api.get_task(&high).unwrap();
+    assert_eq!(passed.task.status(), TaskState::Ready);
+    assert_eq!(passed.waiting.unwrap().code, "waiting.no_available_agent");
+}
+
+#[test]
+fn repeated_facts_and_wake_ups_start_nothing_twice() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+    let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+    wait_status(&fixture, &a, TaskState::Running);
+    let replay = |kinds: &[&str]| {
+        for event in fixture.bus.published() {
+            if kinds.contains(&event.event_type) {
+                fixture.bus.publish(event);
+            }
+        }
+        fixture.api.dispatcher.wait_quiet();
+    };
+
+    replay(&["task.ready", "agent.state_changed"]);
+    assert_eq!(fixture.api.get_task(&a).unwrap().executions.len(), 1);
+    session_of(&fixture, TURN_RUNTIME, 0).complete_turn("done");
+    wait_status(&fixture, &b, TaskState::Running);
+    // The end of a's turn again, among the rest: a late fact.
+    replay(&[
+        "session.turn_completed",
+        "task.ready",
+        "agent.state_changed",
+    ]);
+
+    let a = fixture.api.get_task(&a).unwrap();
+    assert_eq!(a.task.status(), TaskState::Completed);
+    assert_eq!(a.executions.len(), 1);
+    let b = fixture.api.get_task(&b).unwrap();
+    assert_eq!(b.task.status(), TaskState::Running);
+    assert_eq!(b.executions.len(), 1);
+    assert_eq!(
+        fixture
+            .api
+            .get_agent(agent.agent_id())
+            .unwrap()
+            .current_execution_id(),
+        Some(b.executions[0].execution_id()),
+        "the repeated end of a's turn does not release b's agent"
+    );
+    assert_eq!(
+        session_of(&fixture, TURN_RUNTIME, 0).inputs().len(),
+        2,
+        "each task was sent once"
+    );
 }
 
 #[test]
@@ -1346,6 +1426,30 @@ mod verification {
         );
         assert!(fixture.processes.launches().is_empty(), "nothing ran");
         wait_agent(&fixture, &agent, AgentState::Ready);
+    }
+
+    #[test]
+    fn a_dependent_of_a_blocked_task_says_so_and_runs_only_once_a_person_approves() {
+        let fixture = Fixture::new();
+        let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+        unverified(&fixture);
+        let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+        let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+
+        wait_status(&fixture, &a, TaskState::Blocked);
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        fixture.api.dispatcher.wait_quiet();
+
+        let held = fixture.api.get_task(&b).unwrap();
+        assert_eq!(held.task.status(), TaskState::Created);
+        assert!(held.executions.is_empty(), "a free agent does not take it");
+        let reason = held.waiting.unwrap();
+        assert_eq!(reason.code, "waiting.dependency_blocked");
+        assert!(reason.message.contains("\"Task a\""), "{}", reason.message);
+
+        fixture.api.approve_task(&a, None, None).unwrap();
+        let ran = wait_for(&fixture, &b, |view| view.executions.len() == 1);
+        assert_eq!(ran.executions[0].agent_id(), agent.agent_id());
     }
 
     #[test]

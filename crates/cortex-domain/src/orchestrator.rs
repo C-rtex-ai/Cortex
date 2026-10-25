@@ -1,11 +1,12 @@
 //! Orchestrator: the only owner of the Task Lifecycle (Plan §5.6, §9.3,
 //! §16.7; TODO 8.2, 8.5, 8.7). It decides, deterministically and without an
 //! LLM, which Task becomes `READY`, what happens when an attempt ends (the
-//! retry policy), how a failure or a cancellation propagates to the
-//! dependents, and which `READY` Task goes to which `READY` Agent (the trivial
-//! rule of V1.5, until the Router of S12). It never starts, instructs or stops
-//! anything: the Application layer does that through the Agent Manager, the
-//! Session registry and the runtime adapters, and reports back the facts.
+//! retry policy), and how a failure or a cancellation propagates to the
+//! dependents; which `READY` Task goes to which `READY` Agent is the
+//! [`crate::scheduler`]'s decision (ADR 0023). It never starts, instructs or
+//! stops anything: the Application layer does that through the Agent
+//! Manager, the Session registry and the runtime adapters, and reports back
+//! the facts.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,18 +16,13 @@ use serde_json::{Value, json};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, event_types};
 use crate::execution::Execution;
-use crate::ids::{
-    AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, TaskId,
-};
-use crate::lifecycle::AgentState;
+use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
 use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
-use crate::routing::{
-    self, ExclusionCode, Route, RouteChoice, RouteRequest, RoutingDecision, RoutingMode,
-    RoutingPolicy,
-};
+use crate::routing::{RouteChoice, RoutingDecision};
+use crate::scheduler;
 use crate::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
-    REQUIRED_CAPABILITY, ResultText, Task, TaskResult, TaskState,
+    ResultText, Task, TaskResult, TaskState,
 };
 use crate::time::Timestamp;
 use crate::verification::{
@@ -139,9 +135,10 @@ impl Orchestrator {
             .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
     }
 
-    /// `READY → RUNNING` with a new Execution, if the Task is still `READY`
-    /// and past its backoff. `Ok(None)` means it no longer is (cancelled, or
-    /// another dispatch took it): nothing changed. An `execution_id` already
+    /// `READY → RUNNING` with a new Execution, if the Task is still `READY`,
+    /// past its backoff, and every Task it depends on is `COMPLETED`.
+    /// `Ok(None)` means it no longer is (cancelled, or another dispatch took
+    /// it): nothing changed. An `execution_id` already
     /// used by any Objective is refused (`execution.duplicate_id`): a retry
     /// is a new Execution. Publishes `task.started`.
     pub fn start_attempt(
@@ -167,12 +164,16 @@ impl Orchestrator {
                 .into_iter()
                 .find(|objective| objective.task(task_id).is_some())
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            // A dependent never starts before every Task it depends on is
+            // `COMPLETED`, whatever made it `READY` (ADR 0023).
+            if !objective.task(task_id).is_some_and(|task| {
+                task.is_due(now) && scheduler::dependencies_completed(&objective, task)
+            }) {
+                return Ok(None);
+            }
             let task = objective
                 .task_mut(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
-            if !task.is_due(now) {
-                return Ok(None);
-            }
             let from = task
                 .move_to(TaskState::Running, None, now)
                 .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
@@ -1512,336 +1513,6 @@ fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError {
     .with_remediation("A task that ended stays as it is; create a new objective to redo it.")
 }
 
-/// What the dispatch rule knows about an Agent. The Application layer reads it
-/// from the Agent Manager, the Session registry and the runtime registry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub agent_id: AgentId,
-    pub project_id: crate::ids::ProjectId,
-    pub runtime_id: RuntimeId,
-    pub state: AgentState,
-    /// The Agent runs in structured mode: a terminal Agent takes no input
-    /// from Cortex and reports no turn.
-    pub structured: bool,
-    /// What its runtime declares.
-    pub capabilities: Vec<&'static str>,
-    /// Its Session is `ACTIVE` with no attempt bound and no turn running.
-    pub idle: bool,
-    /// An adapter is registered for its runtime.
-    pub runtime_registered: bool,
-    /// Why its runtime's last health check said it cannot run; `None` when
-    /// it can, or its health is not known yet.
-    pub runtime_unavailable: Option<String>,
-}
-
-impl Candidate {
-    /// Whether the Agent could ever run `task`: same project, structured, and
-    /// a runtime that reports the end of a turn and declares every
-    /// requirement of the Task.
-    pub fn eligible_for(&self, task: &Task) -> bool {
-        self.project_id == *task.project_id()
-            && self.structured
-            && self.missing_capabilities(task).is_empty()
-    }
-
-    /// What `task` needs that its runtime does not declare: `turn_completion`
-    /// and the Task's requirements.
-    pub fn missing_capabilities(&self, task: &Task) -> Vec<String> {
-        std::iter::once(REQUIRED_CAPABILITY)
-            .chain(task.requirements().iter().map(String::as_str))
-            .filter(|required| !self.capabilities.contains(required))
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// Whether it can take an attempt now.
-    pub fn available(&self) -> bool {
-        self.state == AgentState::Ready && self.idle
-    }
-}
-
-/// One decision of the dispatch rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Assignment {
-    pub task_id: TaskId,
-    pub agent_id: AgentId,
-    /// The Router's decision that chose `agent_id`.
-    pub route: Route,
-}
-
-/// The dispatch rule of V1.5 (TODO 8.5): the `READY` Tasks past their
-/// backoff, highest priority first, then oldest, then by id; the Router
-/// (TODO S12) chooses the Agent of each, one Task per Agent, while fewer
-/// than `max_parallel` Tasks run. FIFO within a priority; no spawn: a Task
-/// the Router finds no Agent for waits.
-///
-/// `policy` is the routing policy of a Task, resolved from the behaviors of
-/// its project (mode, rules, fallbacks and the preferred runtime of TODO
-/// 11.3, which never excludes anyone).
-pub fn plan_dispatch(
-    objectives: &[Objective],
-    candidates: &[Candidate],
-    max_parallel: usize,
-    now: Timestamp,
-    policy: impl Fn(&Task) -> RoutingPolicy,
-) -> Vec<Assignment> {
-    let mut running = running_tasks(objectives);
-    let mut due: Vec<(&Objective, &Task)> = objectives
-        .iter()
-        .flat_map(|objective| objective.tasks().iter().map(move |task| (objective, task)))
-        .filter(|(_, task)| task.is_due(now))
-        .collect();
-    due.sort_by(|(_, a), (_, b)| {
-        b.priority()
-            .rank()
-            .cmp(&a.priority().rank())
-            .then(a.created_at().cmp(&b.created_at()))
-            .then(a.task_id().as_str().cmp(b.task_id().as_str()))
-    });
-    let mut taken: HashSet<AgentId> = HashSet::new();
-    let mut assignments = Vec::new();
-    for (objective, task) in due {
-        if running >= max_parallel {
-            break;
-        }
-        let policy = policy(task);
-        let route = routing::decide(&RouteRequest {
-            task,
-            executions: &objective.executions_of(task.task_id()),
-            candidates,
-            policy: &policy,
-            taken: &taken,
-        });
-        if let Some(selected) = &route.selected {
-            taken.insert(selected.agent_id.clone());
-            running += 1;
-            assignments.push(Assignment {
-                task_id: task.task_id().clone(),
-                agent_id: selected.agent_id.clone(),
-                route,
-            });
-        }
-    }
-    assignments
-}
-
-/// The Tasks `RUNNING` now, in every Objective.
-pub fn running_tasks(objectives: &[Objective]) -> usize {
-    objectives
-        .iter()
-        .flat_map(|objective| objective.tasks())
-        .filter(|task| task.status() == TaskState::Running)
-        .count()
-}
-
-/// Why a `CREATED` or `READY` Task does not run (TODO 8.5: the reason is
-/// visible). Computed when read, from the same facts as the dispatch rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WaitReason {
-    /// Some dependency is not `COMPLETED` yet.
-    Dependencies { pending: usize },
-    /// A failed attempt is followed by a pause.
-    Backoff { until: Timestamp },
-    /// `max_parallel_tasks` Tasks run already.
-    ParallelLimit { limit: usize },
-    /// The assigned Agent does not exist any more.
-    AssignedAgentMissing { agent_id: AgentId },
-    /// The assigned Agent can never run it (another project, terminal mode, a
-    /// runtime without a requirement or without turn completion).
-    AssignedAgentIneligible { agent_id: AgentId },
-    /// The assigned Agent is not `READY`, or its Session is busy.
-    AgentUnavailable {
-        agent_id: AgentId,
-        state: AgentState,
-    },
-    /// No Agent of the project could ever run it.
-    NoEligibleAgent,
-    /// Eligible Agents exist, none is `READY` and free.
-    NoAvailableAgent,
-    /// The Router excludes every Agent for a reason the user can change (a
-    /// `deny` rule, an unavailable runtime, manual routing without an
-    /// assigned Agent): its explanation.
-    NotRoutable { reason: String },
-    /// `BLOCKED` (ADR 0020): a person must approve, retry or cancel it.
-    Blocked { cause: Cause },
-}
-
-impl WaitReason {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Dependencies { .. } => "waiting.dependencies",
-            Self::Backoff { .. } => "waiting.retry_backoff",
-            Self::ParallelLimit { .. } => "waiting.parallel_limit",
-            Self::AssignedAgentMissing { .. } => "waiting.assigned_agent_missing",
-            Self::AssignedAgentIneligible { .. } => "waiting.assigned_agent_ineligible",
-            Self::AgentUnavailable { .. } => "waiting.agent_unavailable",
-            Self::NoEligibleAgent => "waiting.no_eligible_agent",
-            Self::NoAvailableAgent => "waiting.no_available_agent",
-            Self::NotRoutable { .. } => "waiting.not_routable",
-            Self::Blocked { .. } => "waiting.blocked",
-        }
-    }
-
-    pub fn message(&self) -> String {
-        match self {
-            Self::Dependencies { pending } => {
-                format!("Waiting for {pending} task(s) it depends on to complete")
-            }
-            Self::Backoff { until } => {
-                format!("Waiting to retry after a failure, until {}", until.to_rfc3339())
-            }
-            Self::ParallelLimit { limit } => {
-                format!("{limit} task(s) already run, the most at once (orchestrator.max_parallel_tasks)")
-            }
-            Self::AssignedAgentMissing { agent_id } => {
-                format!("Its assigned agent {agent_id} no longer exists; cancel the task")
-            }
-            Self::AssignedAgentIneligible { agent_id } => format!(
-                "Its assigned agent {agent_id} cannot run it (another project, terminal mode, or a runtime without what the task requires)"
-            ),
-            Self::AgentUnavailable { agent_id, state } => match state {
-                AgentState::Ready => format!("Its agent {agent_id} is still busy with another turn"),
-                AgentState::Busy => format!("Its agent {agent_id} is working on another task"),
-                other => format!("Its agent {agent_id} is {}; start it", other.as_str()),
-            },
-            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn".to_owned(),
-            Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
-            Self::NotRoutable { reason } => format!("The router finds no agent for it: {reason}"),
-            Self::Blocked { cause } => {
-                let options = if cause.code.starts_with(VERIFICATION_CAUSE_PREFIX) {
-                    "approve it, retry it or cancel it"
-                } else {
-                    "retry it or cancel it"
-                };
-                format!("Blocked ({}): {}. A person must decide: {options}", cause.code, cause.message)
-            }
-        }
-    }
-}
-
-/// Why `task` (of `objective`) waits; `None` when it is not waiting
-/// (running, ended, or about to be dispatched). A `BLOCKED` Task waits for a
-/// person. The Agent part is the
-/// Router's own decision for it, so the reason always agrees with the
-/// dispatch.
-pub fn wait_reason(
-    objective: &Objective,
-    task: &Task,
-    candidates: &[Candidate],
-    policy: &RoutingPolicy,
-    running: usize,
-    max_parallel: usize,
-    now: Timestamp,
-) -> Option<WaitReason> {
-    match task.status() {
-        TaskState::Created => {
-            let pending = task
-                .dependencies()
-                .iter()
-                .filter(|dependency| {
-                    objective
-                        .task(dependency)
-                        .is_none_or(|d| d.status() != TaskState::Completed)
-                })
-                .count();
-            return Some(WaitReason::Dependencies { pending });
-        }
-        TaskState::Ready => {}
-        TaskState::Blocked => {
-            return Some(WaitReason::Blocked {
-                cause: task
-                    .cause()
-                    .cloned()
-                    .unwrap_or_else(|| Cause::new("task.blocked", "The task is blocked")),
-            });
-        }
-        _ => return None,
-    }
-    if let Some(until) = task.not_before().filter(|until| *until > now) {
-        return Some(WaitReason::Backoff { until });
-    }
-    let route = routing::decide(&RouteRequest {
-        task,
-        executions: &objective.executions_of(task.task_id()),
-        candidates,
-        policy,
-        taken: &HashSet::new(),
-    });
-    if route.selected.is_none() {
-        return Some(not_routed(task, candidates, &route));
-    }
-    (running >= max_parallel).then_some(WaitReason::ParallelLimit {
-        limit: max_parallel,
-    })
-}
-
-/// The wait reason of a Task the Router found no Agent for.
-fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReason {
-    if let Some(agent_id) = task.assigned_agent_id() {
-        let Some(candidate) = candidates.iter().find(|c| c.agent_id == *agent_id) else {
-            return WaitReason::AssignedAgentMissing {
-                agent_id: agent_id.clone(),
-            };
-        };
-        let exclusion = route
-            .excluded
-            .iter()
-            .find(|exclusion| exclusion.agent_id == *agent_id);
-        return match exclusion {
-            Some(exclusion) if exclusion.code.is_momentary() => WaitReason::AgentUnavailable {
-                agent_id: agent_id.clone(),
-                state: candidate.state,
-            },
-            Some(exclusion)
-                if matches!(
-                    exclusion.code,
-                    ExclusionCode::DeniedByRule | ExclusionCode::RuntimeUnavailable
-                ) =>
-            {
-                WaitReason::NotRoutable {
-                    reason: exclusion.message.clone(),
-                }
-            }
-            _ => WaitReason::AssignedAgentIneligible {
-                agent_id: agent_id.clone(),
-            },
-        };
-    }
-    if route.mode == RoutingMode::Manual {
-        return WaitReason::NotRoutable {
-            reason: "routing mode is manual and the task names no agent; assign one".to_owned(),
-        };
-    }
-    if route
-        .excluded
-        .iter()
-        .any(|exclusion| exclusion.code.is_momentary())
-    {
-        return WaitReason::NoAvailableAgent;
-    }
-    let changeable: Vec<&str> = route
-        .excluded
-        .iter()
-        .filter(|exclusion| {
-            matches!(
-                exclusion.code,
-                ExclusionCode::DeniedByRule | ExclusionCode::RuntimeUnavailable
-            )
-        })
-        .map(|exclusion| exclusion.message.as_str())
-        .collect();
-    match changeable.first() {
-        Some(first) => WaitReason::NotRoutable {
-            reason: if changeable.len() > 1 {
-                format!("{first} (and {} more)", changeable.len() - 1)
-            } else {
-                (*first).to_owned()
-            },
-        },
-        None => WaitReason::NoEligibleAgent,
-    }
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -2480,221 +2151,6 @@ mod tests {
         assert!(fixture.bus.published().is_empty());
     }
 
-    fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate {
-        Candidate {
-            agent_id: AgentId::from_string(agent),
-            project_id: ProjectId::from_string("project-1"),
-            runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
-            state,
-            structured: true,
-            capabilities: vec!["interrupt", "turn_completion"],
-            idle,
-            runtime_registered: true,
-            runtime_unavailable: None,
-        }
-    }
-
-    #[test]
-    fn the_dispatch_rule_orders_by_priority_then_age_and_respects_the_parallel_limit() {
-        let fixture = Fixture::new();
-        let mut low = draft("low", &[]);
-        low.priority = TaskPriority::Low;
-        let mut high = draft("high", &[]);
-        high.priority = TaskPriority::High;
-        let first = fixture.create(vec![low, draft("normal", &[])]);
-        fixture.clock.advance(10);
-        let second = fixture.create(vec![high]);
-        let objectives = fixture.orchestrator.list(&cid()).unwrap();
-        let agents = [
-            candidate("a1", AgentState::Ready, true),
-            candidate("a2", AgentState::Ready, true),
-            candidate("a3", AgentState::Ready, true),
-        ];
-
-        let plan = plan_dispatch(&objectives, &agents, 2, fixture.clock.now(), |_| {
-            RoutingPolicy::default()
-        });
-
-        let planned: Vec<(TaskId, AgentId)> = plan
-            .iter()
-            .map(|assignment| (assignment.task_id.clone(), assignment.agent_id.clone()))
-            .collect();
-        assert_eq!(
-            planned,
-            [
-                (
-                    second.tasks()[0].task_id().clone(),
-                    AgentId::from_string("a1")
-                ),
-                (
-                    first.tasks()[1].task_id().clone(),
-                    AgentId::from_string("a2")
-                ),
-            ]
-        );
-        assert_eq!(
-            plan[0]
-                .route
-                .selected
-                .as_ref()
-                .map(|choice| choice.agent_id.as_str()),
-            Some("a1"),
-            "the assignment carries the Router's decision"
-        );
-        let low = &first.tasks()[0];
-        assert_eq!(
-            wait_reason(
-                &first,
-                low,
-                &agents,
-                &RoutingPolicy::default(),
-                2,
-                2,
-                fixture.clock.now()
-            ),
-            Some(WaitReason::ParallelLimit { limit: 2 })
-        );
-    }
-
-    #[test]
-    fn an_assigned_task_waits_for_its_agent_and_the_reason_says_why() {
-        let fixture = Fixture::new();
-        let mut assigned = draft("a", &[]);
-        assigned.assigned_agent_id = Some(AgentId::from_string("a2"));
-        let objective = fixture.create(vec![assigned, draft("b", &["a"])]);
-        let objectives = fixture.orchestrator.list(&cid()).unwrap();
-        let task = &objective.tasks()[0];
-        let now = fixture.clock.now();
-
-        let busy = [
-            candidate("a1", AgentState::Ready, true),
-            candidate("a2", AgentState::Busy, false),
-        ];
-        assert!(plan_dispatch(&objectives, &busy, 4, now, |_| RoutingPolicy::default()).is_empty());
-        assert_eq!(
-            wait_reason(
-                &objective,
-                task,
-                &busy,
-                &RoutingPolicy::default(),
-                1,
-                4,
-                now
-            ),
-            Some(WaitReason::AgentUnavailable {
-                agent_id: AgentId::from_string("a2"),
-                state: AgentState::Busy,
-            })
-        );
-        assert_eq!(
-            wait_reason(
-                &objective,
-                &objective.tasks()[1],
-                &busy,
-                &RoutingPolicy::default(),
-                1,
-                4,
-                now
-            ),
-            Some(WaitReason::Dependencies { pending: 1 })
-        );
-        assert_eq!(
-            wait_reason(
-                &objective,
-                task,
-                &busy[..1],
-                &RoutingPolicy::default(),
-                0,
-                4,
-                now
-            ),
-            Some(WaitReason::AssignedAgentMissing {
-                agent_id: AgentId::from_string("a2"),
-            })
-        );
-
-        let free = [candidate("a2", AgentState::Ready, true)];
-        assert_eq!(
-            plan_dispatch(&objectives, &free, 4, now, |_| RoutingPolicy::default()).len(),
-            1
-        );
-        assert_eq!(
-            wait_reason(
-                &objective,
-                task,
-                &free,
-                &RoutingPolicy::default(),
-                0,
-                4,
-                now
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible()
-     {
-        let fixture = Fixture::new();
-        let mut needs_streaming = draft("a", &[]);
-        needs_streaming.requirements = vec!["streaming".to_owned()];
-        let objective = fixture.create(vec![needs_streaming]);
-        let task = &objective.tasks()[0];
-        let now = fixture.clock.now();
-        let mut terminal = candidate("terminal", AgentState::Ready, true);
-        terminal.structured = false;
-        let mut elsewhere = candidate("elsewhere", AgentState::Ready, true);
-        elsewhere.project_id = ProjectId::from_string("project-2");
-        let mut no_turns = candidate("no-turns", AgentState::Ready, true);
-        no_turns.capabilities = vec!["streaming"];
-        let without_streaming = candidate("plain", AgentState::Ready, true);
-        let ineligible = [terminal, elsewhere, no_turns, without_streaming];
-
-        assert!(
-            plan_dispatch(
-                std::slice::from_ref(&objective),
-                &ineligible,
-                4,
-                now,
-                |_| RoutingPolicy::default()
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            wait_reason(
-                &objective,
-                task,
-                &ineligible,
-                &RoutingPolicy::default(),
-                0,
-                4,
-                now
-            ),
-            Some(WaitReason::NoEligibleAgent)
-        );
-
-        let mut able = candidate("able", AgentState::Stopped, false);
-        able.capabilities = vec!["streaming", "turn_completion"];
-        assert_eq!(
-            wait_reason(
-                &objective,
-                task,
-                &[able.clone()],
-                &RoutingPolicy::default(),
-                0,
-                4,
-                now
-            ),
-            Some(WaitReason::NoAvailableAgent)
-        );
-        able.state = AgentState::Ready;
-        able.idle = true;
-        assert_eq!(
-            plan_dispatch(&[objective], &[able], 4, now, |_| RoutingPolicy::default()).len(),
-            1
-        );
-    }
-
     #[test]
     fn a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once() {
         let fixture = Fixture::new();
@@ -2775,41 +2231,6 @@ mod tests {
     }
 
     #[test]
-    fn the_preferred_runtime_goes_first_and_never_excludes_another_candidate() {
-        let fixture = Fixture::new();
-        let mut test = draft("test", &[]);
-        test.task_type = TaskType::Test;
-        fixture.create(vec![test]);
-        let objectives = fixture.orchestrator.list(&cid()).unwrap();
-        let mut on_codex = candidate("a2", AgentState::Ready, true);
-        on_codex.runtime_id = RuntimeId::try_from("codex".to_owned()).unwrap();
-        let agents = [candidate("a1", AgentState::Ready, true), on_codex];
-        let now = fixture.clock.now();
-        let codex = RuntimeId::try_from("codex".to_owned()).unwrap();
-        let opencode = RuntimeId::try_from("opencode".to_owned()).unwrap();
-
-        let preferring = |runtime: Option<RuntimeId>| RoutingPolicy {
-            preferred_runtime: runtime,
-            ..RoutingPolicy::default()
-        };
-        let preferred = plan_dispatch(&objectives, &agents, 4, now, |task| {
-            preferring((task.task_type() == TaskType::Test).then(|| codex.clone()))
-        });
-        let unavailable = plan_dispatch(&objectives, &agents, 4, now, |_| {
-            preferring(Some(opencode.clone()))
-        });
-        let none = plan_dispatch(&objectives, &agents, 4, now, |_| RoutingPolicy::default());
-
-        assert_eq!(preferred[0].agent_id.as_str(), "a2");
-        assert_eq!(
-            unavailable[0].agent_id.as_str(),
-            "a1",
-            "a preference never excludes"
-        );
-        assert_eq!(none[0].agent_id.as_str(), "a1");
-    }
-
-    #[test]
     fn a_turn_without_evidence_never_completes_the_task() {
         let fixture = Fixture::new();
         let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
@@ -2851,16 +2272,17 @@ mod tests {
         let record = executions[0].verification().unwrap();
         assert_eq!(record.status, VerificationStatus::NotConfigured);
         assert_eq!(record.candidate_result, Some(result("my answer")));
-        let reason = wait_reason(
-            &ended,
-            a,
+        let decided = scheduler::schedule(
+            std::slice::from_ref(&ended),
             &[],
-            &RoutingPolicy::default(),
-            0,
             2,
             Timestamp::from_unix_millis(1_000),
-        )
-        .unwrap();
+            |_| crate::routing::RoutingPolicy::default(),
+            &cid(),
+        );
+        let scheduler::Decision::Wait(reason) = &decided[0].decision else {
+            panic!("a BLOCKED task waits: {decided:?}");
+        };
         assert_eq!(reason.code(), "waiting.blocked");
         assert!(
             reason.message().contains("approve it"),

@@ -1,0 +1,742 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
+use crate::orchestrator::Orchestrator;
+use crate::ports::{ClockPort, IdPort, ObjectiveRepository};
+use crate::task::{
+    AttemptEnd, AttemptOutcome, AttemptStart, FailureClass, ObjectiveDraft, ResultText,
+    RetryPolicy, TaskDraft, TaskPriority, TaskType,
+};
+use crate::testing::{FakeClock, InMemoryObjectiveRepository, RecordingEventBus, SequentialIds};
+use crate::verification::{
+    Approver, OutputTail, SpecSnapshot, VerificationOutcome, VerificationStatus,
+};
+
+const MINUTE: i64 = 60_000;
+
+fn cid() -> CorrelationId {
+    CorrelationId::generate(&SequentialIds::new("corr"))
+}
+
+/// Objectives made and moved by the real Orchestrator, so the scheduler
+/// reads what it records.
+struct Graph {
+    orchestrator: Orchestrator,
+    repository: Arc<InMemoryObjectiveRepository>,
+    clock: Arc<FakeClock>,
+    executions: SequentialIds,
+}
+
+impl Graph {
+    fn new() -> Self {
+        let repository = Arc::new(InMemoryObjectiveRepository::new());
+        let clock = Arc::new(FakeClock::new(1_000));
+        Self {
+            orchestrator: Orchestrator::new(
+                repository.clone(),
+                Arc::new(RecordingEventBus::new()),
+                clock.clone(),
+                Arc::new(SequentialIds::new("id")),
+            ),
+            repository,
+            clock,
+            executions: SequentialIds::new("exec"),
+        }
+    }
+
+    fn create(&self, tasks: Vec<TaskDraft>) -> Objective {
+        self.orchestrator
+            .create(
+                ObjectiveDraft {
+                    project_id: ProjectId::from_string("project-1"),
+                    title: "Objective".to_owned(),
+                    tasks,
+                    origin: None,
+                },
+                &cid(),
+            )
+            .unwrap()
+    }
+
+    fn objectives(&self) -> Vec<Objective> {
+        self.orchestrator.list(&cid()).unwrap()
+    }
+
+    /// The decisions now, with the default routing policy.
+    fn schedule(&self, agents: &[Candidate], max_parallel: usize) -> Vec<TaskDecision> {
+        schedule(
+            &self.objectives(),
+            agents,
+            max_parallel,
+            self.clock.now(),
+            |_| RoutingPolicy::default(),
+            &cid(),
+        )
+    }
+
+    fn start(&self, task_id: &TaskId, agent: &str) -> ExecutionId {
+        let execution_id = ExecutionId::from_string(self.executions.new_id());
+        self.orchestrator
+            .start_attempt(
+                task_id,
+                AttemptStart {
+                    execution_id: execution_id.clone(),
+                    agent_id: AgentId::from_string(agent),
+                    runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+                    session_id: SessionId::from_string("session-1"),
+                    process_refs: vec![ProcessId::from_string("process-1")],
+                    routing: None,
+                },
+                &cid(),
+            )
+            .unwrap()
+            .expect("the task is due");
+        execution_id
+    }
+
+    /// The turn ended with a result; the verification is `RUNNING`.
+    fn verify(&self, execution_id: &ExecutionId) {
+        let spec = SpecSnapshot {
+            command: vec!["npm".to_owned(), "test".to_owned()],
+            expected_exit_code: 0,
+            timeout_secs: 600,
+            env_allow: Vec::new(),
+            fingerprint: "sha256:spec".to_owned(),
+        };
+        assert!(
+            self.orchestrator
+                .begin_verification(execution_id, spec, result("done"), &cid())
+                .unwrap()
+        );
+        assert!(
+            self.orchestrator
+                .mark_verification_running(execution_id, &cid())
+                .unwrap()
+        );
+    }
+
+    /// The turn ended and its verification passed: `COMPLETED`.
+    fn complete(&self, execution_id: &ExecutionId) {
+        self.verify(execution_id);
+        self.pass(execution_id);
+    }
+
+    /// The running verification passed.
+    fn pass(&self, execution_id: &ExecutionId) {
+        let passed = VerificationOutcome {
+            status: VerificationStatus::Passed,
+            exit_code: Some(0),
+            duration_ms: Some(1_200),
+            process_id: Some(ProcessId::from_string("verify-1")),
+            stdout: Some(OutputTail {
+                text: "ok".to_owned(),
+                truncated: false,
+                total_bytes: 2,
+            }),
+            stderr: None,
+            cause: None,
+        };
+        self.orchestrator
+            .finish_verification(execution_id, passed, &cid())
+            .unwrap()
+            .expect("the attempt was running");
+    }
+
+    fn fail(&self, execution_id: &ExecutionId) -> Option<Objective> {
+        self.orchestrator
+            .finish_attempt(
+                execution_id,
+                AttemptEnd {
+                    outcome: AttemptOutcome::Failed,
+                    cause: Some(Cause::new("runtime.turn_failed", "the runtime said no")),
+                    failure_class: Some(FailureClass::Fatal),
+                    result: None,
+                },
+                &cid(),
+            )
+            .unwrap()
+    }
+}
+
+fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
+    TaskDraft {
+        key: key.to_owned(),
+        title: format!("Task {key}"),
+        description: String::new(),
+        task_type: TaskType::default(),
+        priority: TaskPriority::default(),
+        depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
+        assigned_agent_id: None,
+        requirements: Vec::new(),
+        retry_policy: RetryPolicy::default(),
+    }
+}
+
+fn prioritized(key: &str, priority: TaskPriority) -> TaskDraft {
+    TaskDraft {
+        priority,
+        ..draft(key, &[])
+    }
+}
+
+fn result(text: &str) -> ResultText {
+    ResultText {
+        text: Some(text.to_owned()),
+        truncated: false,
+    }
+}
+
+fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate {
+    Candidate {
+        agent_id: AgentId::from_string(agent),
+        project_id: crate::ids::ProjectId::from_string("project-1"),
+        runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+        state,
+        structured: true,
+        capabilities: vec!["interrupt", "turn_completion"],
+        idle,
+        runtime_registered: true,
+        runtime_unavailable: None,
+    }
+}
+
+fn free(agents: &[&str]) -> Vec<Candidate> {
+    agents
+        .iter()
+        .map(|agent| candidate(agent, AgentState::Ready, true))
+        .collect()
+}
+
+fn id(objective: &Objective, index: usize) -> TaskId {
+    objective.tasks()[index].task_id().clone()
+}
+
+/// The decision about `task_id`.
+fn decision<'a>(decided: &'a [TaskDecision], task_id: &TaskId) -> &'a Decision {
+    &decided
+        .iter()
+        .find(|decided| decided.task_id == *task_id)
+        .expect("every task is decided")
+        .decision
+}
+
+fn waiting<'a>(decided: &'a [TaskDecision], task_id: &TaskId) -> &'a WaitReason {
+    match decision(decided, task_id) {
+        Decision::Wait(reason) => reason,
+        other => panic!("{task_id} does not wait: {other:?}"),
+    }
+}
+
+/// The Tasks to start and their Agents, in dispatch order.
+fn dispatched(decided: &[TaskDecision]) -> Vec<(TaskId, AgentId)> {
+    decided
+        .iter()
+        .filter_map(|decided| match &decided.decision {
+            Decision::Dispatch(assignment) => {
+                Some((assignment.task_id.clone(), assignment.agent_id.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn on(task_id: &TaskId, agent: &str) -> (TaskId, AgentId) {
+    (task_id.clone(), AgentId::from_string(agent))
+}
+
+#[test]
+fn the_dispatch_rule_orders_by_priority_then_age_and_respects_the_parallel_limit() {
+    let graph = Graph::new();
+    let first = graph.create(vec![
+        prioritized("low", TaskPriority::Low),
+        draft("normal", &[]),
+    ]);
+    graph.clock.advance(10);
+    let second = graph.create(vec![prioritized("high", TaskPriority::High)]);
+
+    let decided = graph.schedule(&free(&["a1", "a2", "a3"]), 2);
+
+    assert_eq!(
+        dispatched(&decided),
+        [on(&id(&second, 0), "a1"), on(&id(&first, 1), "a2")]
+    );
+    let Decision::Dispatch(assignment) = &decided[0].decision else {
+        panic!("the first decision starts the high task: {decided:?}");
+    };
+    assert_eq!(
+        assignment
+            .route
+            .selected
+            .as_ref()
+            .map(|choice| choice.agent_id.as_str()),
+        Some("a1"),
+        "the assignment carries the Router's decision"
+    );
+    assert_eq!(
+        waiting(&decided, &id(&first, 0)),
+        &WaitReason::ParallelLimit { limit: 2 },
+        "the places the others take count, though nothing runs yet"
+    );
+    assert!(
+        decided
+            .iter()
+            .all(|decided| decided.correlation_id == cid())
+    );
+}
+
+#[test]
+fn an_assigned_task_waits_for_its_agent_and_the_reason_says_why() {
+    let graph = Graph::new();
+    let mut assigned = draft("a", &[]);
+    assigned.assigned_agent_id = Some(AgentId::from_string("a2"));
+    let objective = graph.create(vec![assigned, draft("b", &["a"])]);
+    let (a, b) = (id(&objective, 0), id(&objective, 1));
+
+    let busy = [
+        candidate("a1", AgentState::Ready, true),
+        candidate("a2", AgentState::Busy, false),
+    ];
+    let decided = graph.schedule(&busy, 4);
+    assert!(dispatched(&decided).is_empty());
+    assert_eq!(
+        waiting(&decided, &a),
+        &WaitReason::AgentUnavailable {
+            agent_id: AgentId::from_string("a2"),
+            state: AgentState::Busy,
+        }
+    );
+    assert_eq!(
+        waiting(&decided, &b),
+        &WaitReason::Dependencies { pending: 1 }
+    );
+    assert_eq!(
+        waiting(&graph.schedule(&busy[..1], 4), &a),
+        &WaitReason::AssignedAgentMissing {
+            agent_id: AgentId::from_string("a2"),
+        }
+    );
+
+    let decided = graph.schedule(&free(&["a2"]), 4);
+    assert_eq!(dispatched(&decided), [on(&a, "a2")]);
+}
+
+#[test]
+fn only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible() {
+    let graph = Graph::new();
+    let mut needs_streaming = draft("a", &[]);
+    needs_streaming.requirements = vec!["streaming".to_owned()];
+    let objective = graph.create(vec![needs_streaming]);
+    let task = id(&objective, 0);
+    let mut terminal = candidate("terminal", AgentState::Ready, true);
+    terminal.structured = false;
+    let mut elsewhere = candidate("elsewhere", AgentState::Ready, true);
+    elsewhere.project_id = ProjectId::from_string("project-2");
+    let mut no_turns = candidate("no-turns", AgentState::Ready, true);
+    no_turns.capabilities = vec!["streaming"];
+    let without_streaming = candidate("plain", AgentState::Ready, true);
+    let ineligible = [terminal, elsewhere, no_turns, without_streaming];
+
+    let decided = graph.schedule(&ineligible, 4);
+    assert!(dispatched(&decided).is_empty());
+    assert_eq!(waiting(&decided, &task), &WaitReason::NoEligibleAgent);
+
+    let mut able = candidate("able", AgentState::Stopped, false);
+    able.capabilities = vec!["streaming", "turn_completion"];
+    assert_eq!(
+        waiting(&graph.schedule(std::slice::from_ref(&able), 4), &task),
+        &WaitReason::NoAvailableAgent
+    );
+    able.state = AgentState::Ready;
+    able.idle = true;
+    assert_eq!(dispatched(&graph.schedule(&[able], 4)).len(), 1);
+}
+
+#[test]
+fn the_preferred_runtime_goes_first_and_never_excludes_another_candidate() {
+    let graph = Graph::new();
+    let mut test = draft("test", &[]);
+    test.task_type = TaskType::Test;
+    graph.create(vec![test]);
+    let objectives = graph.objectives();
+    let mut on_codex = candidate("a2", AgentState::Ready, true);
+    on_codex.runtime_id = RuntimeId::try_from("codex".to_owned()).unwrap();
+    let agents = [candidate("a1", AgentState::Ready, true), on_codex];
+    let now = graph.clock.now();
+    let codex = RuntimeId::try_from("codex".to_owned()).unwrap();
+    let opencode = RuntimeId::try_from("opencode".to_owned()).unwrap();
+    let preferring = |runtime: Option<RuntimeId>| RoutingPolicy {
+        preferred_runtime: runtime,
+        ..RoutingPolicy::default()
+    };
+    let first = |policy: &dyn Fn(&Task) -> RoutingPolicy| {
+        dispatched(&schedule(&objectives, &agents, 4, now, policy, &cid()))[0]
+            .1
+            .clone()
+    };
+
+    let preferred =
+        first(&|task| preferring((task.task_type() == TaskType::Test).then(|| codex.clone())));
+    let unavailable = first(&|_| preferring(Some(opencode.clone())));
+    let none = first(&|_| RoutingPolicy::default());
+
+    assert_eq!(preferred.as_str(), "a2");
+    assert_eq!(unavailable.as_str(), "a1", "a preference never excludes");
+    assert_eq!(none.as_str(), "a1");
+}
+
+#[test]
+fn a_fan_out_runs_in_parallel_and_the_fan_in_waits_for_every_branch() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![
+        draft("a", &[]),
+        draft("b", &["a"]),
+        draft("c", &["a"]),
+        draft("d", &["b", "c"]),
+    ]);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|index| id(&objective, index));
+    let agents = free(&["a1", "a2"]);
+
+    let decided = graph.schedule(&agents, 4);
+    assert_eq!(dispatched(&decided), [on(&a, "a1")]);
+    assert_eq!(
+        waiting(&decided, &d),
+        &WaitReason::Dependencies { pending: 2 }
+    );
+
+    let running = graph.start(&a, "a1");
+    assert_eq!(
+        decision(&graph.schedule(&agents, 4), &a),
+        &Decision::Running
+    );
+    graph.verify(&running);
+    assert_eq!(
+        waiting(&graph.schedule(&agents, 4), &b),
+        &WaitReason::Dependencies { pending: 1 },
+        "a turn that ended is not a completion until its verification passes"
+    );
+    graph.pass(&running);
+
+    let decided = graph.schedule(&agents, 4);
+    assert_eq!(decision(&decided, &a), &Decision::Completed);
+    assert_eq!(
+        dispatched(&decided),
+        [on(&b, "a1"), on(&c, "a2")],
+        "the branches run at once, on two agents"
+    );
+    let on_b = graph.start(&b, "a1");
+    let on_c = graph.start(&c, "a2");
+    graph.complete(&on_b);
+    assert_eq!(
+        waiting(&graph.schedule(&agents, 4), &d),
+        &WaitReason::Dependencies { pending: 1 },
+        "the fan-in waits for its last branch"
+    );
+    graph.complete(&on_c);
+    assert_eq!(dispatched(&graph.schedule(&agents, 4)), [on(&d, "a1")]);
+}
+
+#[test]
+fn an_old_task_passes_newer_higher_ones_once_its_credit_is_spent() {
+    let graph = Graph::new();
+    let low = graph.create(vec![prioritized("low", TaskPriority::Low)]);
+    graph.clock.advance(9 * MINUTE);
+    let early_high = graph.create(vec![prioritized("early", TaskPriority::High)]);
+    graph.clock.advance(2 * MINUTE);
+    let late_high = graph.create(vec![prioritized("late", TaskPriority::High)]);
+    let normal = graph.create(vec![prioritized("normal", TaskPriority::Normal)]);
+    let (low, early_high, late_high, normal) = (
+        id(&low, 0),
+        id(&early_high, 0),
+        id(&late_high, 0),
+        id(&normal, 0),
+    );
+
+    let four = free(&["a1", "a2", "a3", "a4"]);
+
+    // Ready at 0, 9, 11 and 11 min, less a credit of 0, 10, 10 and 5 min:
+    // -1 (early high), 0 (low), 1 (late high), 6 (normal).
+    let all = dispatched(&graph.schedule(&four, 4));
+    assert_eq!(
+        all,
+        [
+            on(&early_high, "a1"),
+            on(&low, "a2"),
+            on(&late_high, "a3"),
+            on(&normal, "a4"),
+        ]
+    );
+
+    let decided = graph.schedule(&free(&["a1"]), 4);
+    assert_eq!(dispatched(&decided), [on(&early_high, "a1")]);
+    assert_eq!(
+        waiting(&decided, &low),
+        &WaitReason::NoAvailableAgent,
+        "a task that loses the free agent says so, as the dispatcher decided"
+    );
+
+    graph.clock.advance(60 * MINUTE);
+    assert_eq!(
+        dispatched(&graph.schedule(&four, 4)),
+        all,
+        "the order reads stored instants only: time passing never reorders it"
+    );
+}
+
+#[test]
+fn a_retried_task_queues_from_the_end_of_its_backoff() {
+    let graph = Graph::new();
+    let mut retried = draft("retried", &[]);
+    retried.retry_policy = RetryPolicy {
+        max_retries: 1,
+        ..RetryPolicy::default()
+    };
+    let first = graph.create(vec![retried]);
+    let retried = id(&first, 0);
+    let running = graph.start(&retried, "a1");
+    graph.clock.advance(MINUTE);
+    let second = graph.create(vec![draft("waiting", &[])]);
+    graph
+        .orchestrator
+        .finish_attempt(
+            &running,
+            AttemptEnd {
+                outcome: AttemptOutcome::Failed,
+                cause: Some(Cause::new("runtime.turn_failed", "try again")),
+                failure_class: Some(FailureClass::Retryable),
+                result: None,
+            },
+            &cid(),
+        )
+        .unwrap()
+        .unwrap();
+
+    let Some(until) = graph.objectives()[0].tasks()[0].not_before() else {
+        panic!("a retry waits for its backoff");
+    };
+    assert_eq!(
+        waiting(&graph.schedule(&free(&["a1"]), 4), &retried),
+        &WaitReason::Backoff { until }
+    );
+    graph.clock.set(until.as_unix_millis());
+    assert_eq!(
+        dispatched(&graph.schedule(&free(&["a1"]), 4)),
+        [on(&id(&second, 0), "a1")],
+        "the task that waited since before the retry goes first"
+    );
+}
+
+#[test]
+fn ties_break_by_creation_then_id_and_the_same_facts_give_the_same_decisions() {
+    let graph = Graph::new();
+    let together = graph.create(vec![draft("x", &[]), draft("y", &[]), draft("z", &[])]);
+    let mut ids: Vec<TaskId> = (0..3).map(|index| id(&together, index)).collect();
+    ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let agents = free(&["a1", "a2", "a3"]);
+
+    let decided = graph.schedule(&agents, 4);
+    assert_eq!(
+        dispatched(&decided)
+            .into_iter()
+            .map(|(task_id, _)| task_id)
+            .collect::<Vec<_>>(),
+        ids,
+        "same priority, same instant: the id decides"
+    );
+    assert_eq!(graph.schedule(&agents, 4), decided, "the same facts again");
+
+    graph.create(vec![draft("w", &[]), draft("v", &["w"])]);
+    let mut objectives = graph.objectives();
+    let read = |objectives: &[Objective]| {
+        schedule(
+            objectives,
+            &agents,
+            4,
+            graph.clock.now(),
+            |_| RoutingPolicy::default(),
+            &cid(),
+        )
+    };
+    let forward = read(&objectives);
+    objectives.reverse();
+    let backward = read(&objectives);
+    assert_eq!(dispatched(&forward), dispatched(&backward));
+    for decided in &forward {
+        assert_eq!(
+            decision(&backward, &decided.task_id),
+            &decided.decision,
+            "the order the objectives are read in changes nothing"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_fact_changes_no_decision() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![draft("a", &[]), draft("b", &["a"])]);
+    let a = id(&objective, 0);
+    let running = graph.start(&a, "a1");
+    graph.fail(&running).expect("the first end is recorded");
+    let once = graph.schedule(&free(&["a1"]), 4);
+
+    assert_eq!(graph.fail(&running), None, "a late fact is ignored");
+    assert_eq!(graph.schedule(&free(&["a1"]), 4), once);
+    assert!(
+        graph
+            .orchestrator
+            .start_attempt(
+                &a,
+                AttemptStart {
+                    execution_id: ExecutionId::from_string("exec-again"),
+                    agent_id: AgentId::from_string("a1"),
+                    runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+                    session_id: SessionId::from_string("session-1"),
+                    process_refs: Vec::new(),
+                    routing: None,
+                },
+                &cid(),
+            )
+            .unwrap()
+            .is_none(),
+        "a dispatch repeated after the end starts nothing"
+    );
+}
+
+#[test]
+fn a_failed_or_cancelled_dependency_ends_its_dependents_and_a_blocked_one_holds_them() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![
+        draft("fails", &[]),
+        draft("after-failure", &["fails"]),
+        draft("cancelled", &[]),
+        draft("after-cancel", &["cancelled"]),
+        draft("blocks", &[]),
+        draft("after-block", &["blocks"]),
+    ]);
+    let [
+        fails,
+        after_failure,
+        cancelled,
+        after_cancel,
+        blocks,
+        after_block,
+    ] = [0, 1, 2, 3, 4, 5].map(|index| id(&objective, index));
+    let failing = graph.start(&fails, "a1");
+    graph.fail(&failing);
+    graph
+        .orchestrator
+        .cancel_task(&cancelled, "not needed", None, &cid())
+        .unwrap();
+    let blocking = graph.start(&blocks, "a2");
+    graph
+        .orchestrator
+        .complete_without_verification(&blocking, result("trust me"), &cid())
+        .unwrap()
+        .unwrap();
+
+    let decided = graph.schedule(&free(&["a1", "a2"]), 4);
+
+    assert!(dispatched(&decided).is_empty(), "{decided:?}");
+    let ended = |task_id: &TaskId| match decision(&decided, task_id) {
+        Decision::Ended { cause } => cause.code.clone(),
+        other => panic!("{task_id} has not ended: {other:?}"),
+    };
+    assert_eq!(ended(&fails), "runtime.turn_failed");
+    assert_eq!(ended(&after_failure), "task.dependency_failed");
+    assert_eq!(ended(&cancelled), "task.cancelled");
+    assert_eq!(ended(&after_cancel), "task.dependency_cancelled");
+    assert_eq!(waiting(&decided, &blocks).code(), "waiting.blocked");
+    let held = waiting(&decided, &after_block);
+    assert_eq!(
+        held,
+        &WaitReason::DependencyBlocked {
+            task_id: blocks.clone(),
+            title: "Task blocks".to_owned(),
+        },
+        "no cascade: the dependent waits for a person (ADR 0020)"
+    );
+    assert!(
+        held.message().contains("\"Task blocks\""),
+        "{}",
+        held.message()
+    );
+
+    graph
+        .orchestrator
+        .approve_task(
+            &blocks,
+            None,
+            &Approver {
+                origin: "desktop".to_owned(),
+                caller: "user".to_owned(),
+            },
+            None,
+            &cid(),
+        )
+        .unwrap();
+    assert_eq!(
+        dispatched(&graph.schedule(&free(&["a1"]), 4)),
+        [on(&after_block, "a1")],
+        "an approval is evidence: the dependent may run"
+    );
+}
+
+#[test]
+fn a_ready_task_whose_dependency_has_not_completed_never_starts() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![draft("a", &[]), draft("b", &["a"])]);
+    let (a, b) = (id(&objective, 0), id(&objective, 1));
+    graph.start(&a, "a1");
+    // A `READY` dependent the Orchestrator would never write: a file edited
+    // by hand, or a bug elsewhere.
+    let mut stored = serde_json::to_value(&graph.objectives()[0]).unwrap();
+    stored["tasks"][1]["status"] = "READY".into();
+    let doctored: Objective = serde_json::from_value(stored).unwrap();
+    graph.repository.update(&doctored, &cid()).unwrap();
+
+    let decided = graph.schedule(&free(&["a2"]), 4);
+    assert!(dispatched(&decided).is_empty());
+    assert_eq!(
+        waiting(&decided, &b),
+        &WaitReason::Dependencies { pending: 1 }
+    );
+    let refused = graph
+        .orchestrator
+        .start_attempt(
+            &b,
+            AttemptStart {
+                execution_id: ExecutionId::from_string("exec-early"),
+                agent_id: AgentId::from_string("a2"),
+                runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
+                session_id: SessionId::from_string("session-2"),
+                process_refs: Vec::new(),
+                routing: None,
+            },
+            &cid(),
+        )
+        .unwrap();
+    assert!(refused.is_none(), "the Orchestrator refuses it too");
+    assert_eq!(graph.objectives()[0], doctored, "nothing changed");
+}
+
+#[test]
+fn a_task_pinned_to_an_agent_that_cannot_run_it_never_holds_up_the_others() {
+    let graph = Graph::new();
+    let mut pinned = draft("pinned", &[]);
+    pinned.priority = TaskPriority::High;
+    pinned.assigned_agent_id = Some(AgentId::from_string("terminal"));
+    let objective = graph.create(vec![pinned, draft("free", &[])]);
+    let mut terminal = candidate("terminal", AgentState::Ready, true);
+    terminal.structured = false;
+    let agents = [terminal, candidate("worker", AgentState::Ready, true)];
+
+    let decided = graph.schedule(&agents, 4);
+
+    assert_eq!(
+        waiting(&decided, &id(&objective, 0)),
+        &WaitReason::AssignedAgentIneligible {
+            agent_id: AgentId::from_string("terminal"),
+        }
+    );
+    assert_eq!(dispatched(&decided), [on(&id(&objective, 1), "worker")]);
+}
