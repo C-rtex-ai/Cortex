@@ -1,812 +1,1023 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta name="google-site-verification" content="fb2lIZIe_WIryfrLohv_Xg9Lli4fXyKdZ6uKnx9zTeI"/>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0D0F0E" />
-    <title>Cortex</title>
-    <meta
-      name="description"
-      content="Cortex is a Windows desktop app that runs Claude Code, Codex and OpenCode as processes it owns, shows the state each agent is really in, and runs tasks across them. In early development."
-    />
-    <link rel="icon" href="/favicon.ico" sizes="any" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Cortex" />
-    <meta property="og:title" content="Cortex: a control plane for coding agents" />
-    <meta
-      property="og:description"
-      content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development."
-    />
-    <meta property="og:image" content="/og.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <script type="module" src="/src/main.js"></script>
-  </head>
-  <body id="top">
-    <a class="skip" href="#main">Skip to content</a>
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google-site-verification" content="fb2lIZIe_WIryfrLohv_Xg9Lli4fXyKdZ6uKnx9zTeI"/>
+<script src="/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<title>Cortex: more agents won't fix a coordination problem</title>
+<meta name="description" content="Cortex is a Windows desktop app that runs Claude Code, Codex and OpenCode as processes it owns, shows the state each agent is really in, and runs tasks across them. In early development.">
+<meta name="theme-color" content="#0D0F0E">
+<meta property="og:title" content="More agents won't fix a coordination problem. Cortex">
+<meta property="og:image" content="/og.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/beta/beta.css">
+<style>
+html{scroll-behavior:smooth}
+html,body{margin:0;background:#0D0F0E;color:#F2F3F2;font-family:'Inter',system-ui,sans-serif;-webkit-font-smoothing:antialiased;scrollbar-color:#2A2E2B #0D0F0E}
+*{box-sizing:border-box}
+a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
+::selection{background:#315C46;color:#F2F3F2}
+:focus-visible{outline:2px solid #5E9E7A;outline-offset:2px}
+@keyframes cxblink{50%{opacity:0}}
+@keyframes cxpop{from{opacity:0;transform:scale(0.2)}to{opacity:1;transform:scale(1)}}
+@keyframes cxfill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes cxfillv{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes cxrun{from{left:-28%}to{left:100%}}
+@keyframes cxrunv{from{top:-28%}to{top:100%}}
+@keyframes cxhead{from{opacity:0}to{opacity:1}}
+@keyframes cxnudge{0%,74%{transform:translateX(0)}86%{transform:translateX(4px)}100%{transform:translateX(0)}}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}*{transition-duration:0s!important;animation:none!important}}
+</style>
+</helmet>
+<div style="background:#0D0F0E;color:#F2F3F2;overflow-x:clip">
 
-    <header class="nav">
-      <div class="wrap nav-row">
-        <a class="brand" href="#top" aria-label="Cortex, back to top">
-          <span class="mark" aria-hidden="true"></span>
-          <span class="wordmark">CORTEX</span>
-        </a>
-        <nav class="nav-links" aria-label="Sections">
-          <a href="#run">Run</a>
-          <a href="#runtimes">Runtimes</a>
-          <a href="#mcp">MCP</a>
-          <a href="#architecture">Architecture</a>
-          <a href="#decisions">Decisions</a>
-          <a href="#beta">Beta</a>
-          <a href="/docs/">Docs</a>
-        </nav>
-        <a class="btn btn-sm nav-cta" href="#status">What works today</a>
-        <details class="menu">
-          <summary>Menu</summary>
-          <nav class="menu-list" aria-label="Sections, menu">
-            <a href="#run">Run</a>
-            <a href="#runtimes">Runtimes</a>
-            <a href="#mcp">MCP</a>
-            <a href="#architecture">Architecture</a>
-            <a href="#decisions">Decisions</a>
-            <a href="#status">What works today</a>
-            <a href="#beta">Beta</a>
-            <a href="/docs/">Docs</a>
-          </nav>
-        </details>
+<header ref="{{ barRef }}" style="position:fixed;top:0;left:0;right:0;z-index:80;height:56px;display:flex;align-items:center;gap:28px;padding:0 clamp(16px,3vw,40px);border-bottom:1px solid transparent;transition:background-color .35s,border-color .35s">
+  <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2">
+    <img src="/assets/logo.png" alt="" style="width:20px;height:20px;display:block">
+    <span style="font-size:13px;font-weight:600;letter-spacing:0.18em">CORTEX</span>
+  </a>
+  <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}">
+    <span style="font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87;white-space:nowrap">WINDOWS · v0.1.0 · EARLY DEVELOPMENT</span>
+    <nav aria-label="Sections" style="margin-left:auto;display:flex;gap:24px;font-size:14px">
+      <a href="#runtimes" style="color:#A5AAA6">Runtimes</a>
+      <a href="#status" style="color:#A5AAA6">What works today</a>
+      <a href="/docs/" style="color:#A5AAA6">Docs</a>
+    </nav>
+  </sc-if>
+  <a href="#beta" style="margin-left:auto;height:34px;padding:0 14px;display:flex;align-items:center;background:#315C46;color:#F3F6F4;border-radius:6px;font-size:14px;font-weight:600;flex:none" style-hover="background:#3B7055;color:#F3F6F4">Join the beta</a>
+</header>
+
+<main id="main">
+<section id="top" ref="{{ sceneRef }}" aria-label="More agents won't fix a coordination problem" data-screen-label="01 Scene" style="position:relative;height:430svh">
+  <div ref="{{ stageRef }}" style="position:sticky;top:0;height:100svh;overflow:hidden">
+    <div onClick="{{ unfocus }}" style="position:absolute;inset:0;z-index:0"></div>
+
+    <div ref="{{ shotRef }}" style="position:absolute;left:0;top:0;width:1280px;height:800px;transform-origin:0 0;opacity:0;z-index:1;border:1px solid #2A2E2B;border-radius:6px;overflow:hidden;background:#0D0F0E;box-shadow:0 60px 120px -40px #000">
+      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" alt="The Cortex Agents screen during the recorded run: agent cards on three runtimes, one showing Claude Code's own interface, and the Orchestrator panel with the objective Charge invoice tax exactly once, completed." style="display:block;width:1280px;height:800px">
+      <div ref="{{ markRef }}" style="position:absolute;inset:0;opacity:0">
+        <sc-for list="{{ markers }}" as="mk" hint-placeholder-count="5">
+          <button type="button" onClick="{{ mk.click }}" aria-label="{{ mk.aria }}" aria-pressed="{{ mk.on }}" style="position:absolute;left:{{ mk.x }};top:{{ mk.y }};width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #0D0F0E;background:{{ mk.bg }};color:{{ mk.c }};font-family:'Archivo',sans-serif;font-weight:700;font-size:14px;cursor:pointer;display:grid;place-items:center;padding:0;box-shadow:0 0 0 1px {{ mk.ring }}">{{ mk.n }}</button>
+        </sc-for>
+        <sc-if value="{{ hasTip }}" hint-placeholder-val="{{ false }}">
+          <div style="position:absolute;left:{{ tip.x }};top:{{ tip.y }};width:300px;padding:12px 14px;background:#0D0F0E;border:1px solid #4A4F4B;border-radius:6px;font-size:13px;line-height:1.5;color:#A5AAA6;pointer-events:none">
+            <strong style="display:block;color:#F2F3F2;font-weight:600;margin-bottom:4px">{{ tip.title }}</strong>{{ tip.text }}
+          </div>
+        </sc-if>
       </div>
-    </header>
+    </div>
 
-    <main id="main">
-      <!-- Hero -->
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="wrap hero-head">
-          <p class="meta">
-            <span>Windows desktop app</span>
-            <span class="mono">v0.1.0</span>
-            <span>Early development</span>
-          </p>
-          <h1 id="hero-title">A control plane for the coding agents on&nbsp;your&nbsp;machine.</h1>
-          <div class="hero-side">
-            <p class="lede">
-              Cortex is a desktop app that starts Claude Code, Codex and OpenCode as processes it owns, shows whether each
-              agent is ready, busy or crashed, and runs tasks across them where one agent's result feeds the next. Any MCP
-              client you configure can drive the same core.
-            </p>
-            <div class="actions">
-              <a class="btn btn-primary" href="#run">See a real run</a>
-              <a class="btn" href="#status">What works today</a>
-            </div>
+    <sc-for list="{{ wins }}" as="w" hint-placeholder-count="3">
+      <div ref="{{ w.ref }}" role="group" aria-label="{{ w.aria }}" style="position:absolute;left:0;top:0;width:320px;height:220px;opacity:0;display:flex;flex-direction:column;background:#151816;border:1px solid {{ w.border }};border-radius:6px;overflow:hidden;box-shadow:0 40px 90px -30px rgba(0,0,0,0.85);will-change:transform;transition:border-color .2s">
+        <button type="button" onClick="{{ w.toggle }}" aria-pressed="{{ w.pressed }}" aria-label="{{ w.toggleLabel }}" style="all:unset;box-sizing:border-box;height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #2A2E2B;background:#151816;cursor:pointer;min-width:0" style-hover="background:#1C201D">
+          <sc-if value="{{ w.isC }}" hint-placeholder-val="{{ false }}"><img src="/assets/agents/claude.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none"></sc-if>
+          <sc-if value="{{ w.isX }}" hint-placeholder-val="{{ false }}"><img src="/assets/agents/openai.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none"></sc-if>
+          <sc-if value="{{ w.isO }}" hint-placeholder-val="{{ false }}"><img src="/assets/agents/opencode-logo-dark.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none"></sc-if>
+          <span style="font-size:12.5px;font-weight:600;white-space:nowrap;color:#F2F3F2">{{ w.name }}</span>
+          <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#868B87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.sub }}</span>
+          <span style="margin-left:auto;flex:none;display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.05em;text-transform:uppercase;white-space:nowrap;color:{{ w.stC }}"><span style="width:7px;height:7px;border-radius:50%;border:1px solid {{ w.stC }};background:{{ w.stDot }}"></span>{{ w.status }}</span>
+        </button>
+        <div onClick="{{ w.focus }}" style="flex:1;min-height:0;overflow:{{ w.ov }};display:flex;flex-direction:column-reverse;background:#0D0F0E;padding:12px 14px;font-family:'JetBrains Mono',monospace;font-size:{{ winFs }};line-height:1.6;cursor:{{ w.cur }}">
+          <div>
+            <sc-for list="{{ w.lines }}" as="l" hint-placeholder-count="4">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:{{ l.mt }}"><sc-for list="{{ l.segs }}" as="s" hint-placeholder-count="1"><span style="color:{{ s.c }};background:{{ s.bg }};border-radius:2px">{{ s.t }}</span></sc-for><sc-if value="{{ l.cur }}" hint-placeholder-val="{{ false }}">{{ cursorEl }}</sc-if></div>
+            </sc-for>
           </div>
         </div>
-
-        <figure class="plate">
-          <div class="plate-bar">
-            <span class="mono">Fig. 1</span>
-            <span class="mono plate-spec">Agents screen · 1280 × 800 · real app, example project</span>
-          </div>
-          <div class="plate-frame">
-            <a class="plate-link" href="/shots/fig-agents@2x.webp">
-              <img
-                src="/shots/fig-agents@1x.webp"
-                srcset="/shots/fig-agents@1x.webp 1280w, /shots/fig-agents@2x.webp 2560w"
-                sizes="(min-width: 1416px) 1318px, calc(100vw - 50px)"
-                width="1280"
-                height="800"
-                fetchpriority="high"
-                alt="The Cortex Agents screen: five agent cards on three runtimes, one of them showing the Claude Code interface, and the Orchestrator panel with a completed three-task objective."
-              />
-              <span class="sr-only">(full-size image)</span>
-            </a>
-            <ol class="markers" aria-hidden="true">
-              <li data-n="1" style="--x: 40.4%; --y: 19%">1</li>
-              <li data-n="2" style="--x: 37.6%; --y: 58.1%">2</li>
-              <li data-n="3" style="--x: 70.4%; --y: 21.2%">3</li>
-              <li data-n="4" style="--x: 73.2%; --y: 7.2%">4</li>
-              <li data-n="5" style="--x: 15.55%; --y: 48.8%">5</li>
-            </ol>
-          </div>
-          <figcaption>
-            <p class="plate-caption">
-              The Agents screen during a real run. The app and the agents' output are real; the project is a small example
-              service with two planted bugs.
-            </p>
-            <ol class="legend">
-              <li data-n="1">
-                <strong>State comes from Cortex's records.</strong>
-                READY, BUSY, STOPPED, CRASHED: the card shows what the component that owns the agent recorded, not text read
-                from a terminal.
-              </li>
-              <li data-n="2">
-                <strong>Three runtimes side by side.</strong>
-                Claude Code, Codex and OpenCode behind one adapter contract. The red line is Codex's own log on stderr, kept
-                apart from stdout.
-              </li>
-              <li data-n="3">
-                <strong>Terminal mode.</strong>
-                Claude Code's own interface runs inside the card, in a Windows pseudoconsole (ConPTY) that Cortex owns.
-              </li>
-              <li data-n="4">
-                <strong>One objective, three tasks.</strong>
-                Claude Code traced a bug; Cortex passed its result to Codex and OpenCode.
-              </li>
-              <li data-n="5">
-                <strong>Not built yet, so greyed out.</strong>
-                Context, Resources, Events, Tools, Skills, Hooks and Behaviours stay inert until they exist.
-              </li>
-            </ol>
-          </figcaption>
-        </figure>
-      </section>
-
-      <!-- 01 Problem -->
-      <section id="problem" class="sec" aria-labelledby="problem-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>01</span>Problem</p>
-            <h2 id="problem-title">Three agents, three terminals, and you in the middle.</h2>
-          </header>
-          <ul class="pains">
-            <li>
-              <h3>State lives in scrollback.</h3>
-              <p>Is it working, waiting for input or gone? You find out by reading each terminal in turn.</p>
-            </li>
-            <li>
-              <h3>Processes outlive the session.</h3>
-              <p>
-                Agent CLIs start shells and tools of their own. When a session ends badly, nothing records which processes
-                belonged to it.
-              </p>
-            </li>
-            <li>
-              <h3>You are the message bus.</h3>
-              <p>Chaining work means pasting one agent's answer into the next agent's prompt, by hand.</p>
-            </li>
-            <li>
-              <h3>Each CLI works its own way.</h3>
-              <p>
-                Starting it, sending an instruction, knowing a turn has ended and stopping it differ from one agent CLI to
-                the next.
-              </p>
-            </li>
-          </ul>
+        <div role="tablist" aria-label="{{ w.tabsLabel }}" style="height:30px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px;border-top:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;min-width:0">
+          <sc-for list="{{ w.tabs }}" as="t" hint-placeholder-count="3">
+            <button type="button" role="tab" aria-selected="{{ t.sel }}" onClick="{{ t.click }}" style="all:unset;cursor:pointer;padding:4px 8px;border-radius:4px;white-space:nowrap;color:{{ t.c }};background:{{ t.bg }}" style-hover="color:#F2F3F2">{{ t.label }}</button>
+          </sc-for>
+          <span style="margin-left:auto;padding-right:6px;color:#686D69;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.foot }}</span>
         </div>
-      </section>
+      </div>
+    </sc-for>
 
-      <!-- 02 Run -->
-      <section id="run" class="sec" aria-labelledby="run-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>02</span>A real run</p>
-            <h2 id="run-title">One objective, three runtimes.</h2>
-            <p>
-              A short script, acting as an MCP client, submitted the objective “Charge invoice tax exactly once” as three
-              tasks with their dependencies. Cortex did not plan them: it ran each one on the agent it was assigned to, in
-              dependency order, and passed the trace to the two tasks waiting on it.
-            </p>
-            <p>
-              All three agents worked read-only. In structured mode Cortex denies anything that would need approval, so they
-              read the project and answered; none of them edited a file.
-            </p>
-            <p class="note">An objective is a list of tasks; a task is one instruction for one agent; an attempt is one try at it.</p>
-          </header>
+    <svg aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:6">
+      <path ref="{{ hub0 }}" fill="none" stroke="#4A4F4B" stroke-width="1" stroke-dasharray="3 5" opacity="0"></path>
+      <path ref="{{ hub1 }}" fill="none" stroke="#4A4F4B" stroke-width="1" stroke-dasharray="3 5" opacity="0"></path>
+      <path ref="{{ hub2 }}" fill="none" stroke="#4A4F4B" stroke-width="1" stroke-dasharray="3 5" opacity="0"></path>
+      <path ref="{{ dep0 }}" fill="none" stroke="#5E9E7A" stroke-width="1.5" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1" opacity="0"></path>
+      <path ref="{{ dep1 }}" fill="none" stroke="#5E9E7A" stroke-width="1.5" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1" opacity="0"></path>
+    </svg>
+    <span ref="{{ dl0 }}" aria-hidden="true" style="position:absolute;left:0;top:0;opacity:0;z-index:7;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11px;padding:3px 7px;border:1px solid #315C46;background:#0D0F0E;border-radius:4px;color:#9FC7AF;white-space:nowrap">depends_on: ["trace"]</span>
+    <span ref="{{ dl1 }}" aria-hidden="true" style="position:absolute;left:0;top:0;opacity:0;z-index:7;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11px;padding:3px 7px;border:1px solid #315C46;background:#0D0F0E;border-radius:4px;color:#9FC7AF;white-space:nowrap">depends_on: ["trace"]</span>
+    <span ref="{{ chipRef }}" aria-hidden="true" style="position:absolute;left:0;top:0;opacity:0;z-index:9;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11px;padding:4px 8px;border-radius:4px;background:#F2F3F2;color:#0D0F0E;white-space:nowrap">copied: the trace, 5 lines</span>
 
-          <div class="run">
-            <div class="run-main">
-            <figure class="timeline">
-              <div class="tl-head" aria-hidden="true">
-                <span>Task</span>
-                <span>Agent · runtime</span>
-                <span class="tl-axis">
-                  <span style="--at: 0%">0 s</span>
-                  <span style="--at: 22.73%">5</span>
-                  <span style="--at: 45.45%">10</span>
-                  <span style="--at: 68.18%">15</span>
-                  <span style="--at: 90.91%">20</span>
-                </span>
-              </div>
-              <ol class="tl-rows">
-                <li class="tl-row">
-                  <span class="tl-task">Trace the invoice total</span>
-                  <span class="tl-agent">invoice-trace · Claude Code</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 0.09%; --len: 38.51%"><span class="tl-dur">8.5 s</span></span>
-                  </span>
-                </li>
-                <li class="tl-row">
-                  <span class="tl-task">Propose the smallest fix <em>after trace</em></span>
-                  <span class="tl-agent">fix-review · Codex</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 38.72%; --len: 50.46%"><span class="tl-dur">11.1 s</span></span>
-                  </span>
-                </li>
-                <li class="tl-row">
-                  <span class="tl-task">List the missing tests <em>after trace</em></span>
-                  <span class="tl-agent">test-plan · OpenCode</span>
-                  <span class="tl-track">
-                    <span class="tl-bar" style="--from: 59.21%; --len: 34.7%"><span class="tl-dur">7.6 s</span></span>
-                  </span>
-                </li>
-              </ol>
-              <figcaption class="tl-caption">
-                Each attempt's start and finish as Cortex recorded them, from the moment the objective was created. Each
-                task needed one attempt; the two follow-ups waited for the trace, then overlapped, and all three were
-                COMPLETED after 20.7 s. One run on one machine, not a runtime benchmark: tasks are started one after another,
-                and a bar starts when Cortex records the attempt, so the Codex bar includes the 4.5 s its turn took to start,
-                process launch included, while the OpenCode task waited.
-              </figcaption>
-            </figure>
+    <div ref="{{ youRef }}" aria-hidden="true" style="position:absolute;left:0;top:0;opacity:0;z-index:8;pointer-events:none;display:flex;align-items:center;gap:8px">
+      <span style="width:18px;height:18px;flex:none;border-radius:50%;border:1.5px solid #F2F3F2;background:#0D0F0E;display:grid;place-items:center"><span style="width:6px;height:6px;border-radius:50%;background:#F2F3F2"></span></span>
+      <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#E6E8E6;white-space:nowrap;background:#0D0F0E;padding:2px 6px;border-radius:3px">{{ youLabel }}</span>
+    </div>
 
-              <div class="run-details">
-                <details class="results">
-                  <summary>The request that started the run</summary>
-                  <pre><code>create_objective {
+    <h1 style="position:absolute;inset:0;margin:0;z-index:10;pointer-events:none;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:62%;letter-spacing:-0.022em;line-height:0.84;color:#F2F3F2;font-size:clamp(64px,11.8vw,180px);-webkit-text-stroke:0.085em #0D0F0E;paint-order:stroke fill">
+      <span ref="{{ h0 }}" style="position:absolute;white-space:nowrap;opacity:0">More agents</span>
+      <span ref="{{ h1 }}" style="position:absolute;white-space:nowrap;opacity:0">won't fix a</span>
+      <span ref="{{ h2 }}" style="position:absolute;white-space:nowrap;opacity:0">coordination</span>
+      <span ref="{{ h3 }}" style="position:absolute;white-space:nowrap;opacity:0">problem.</span>
+    </h1>
+    <p ref="{{ paraRef }}" style="position:absolute;left:0;top:0;margin:0;z-index:10;opacity:0;pointer-events:none;font-size:clamp(15px,1.25vw,19px);line-height:1.45;color:#A5AAA6;text-wrap:pretty"><span style="color:#F2F3F2">Your coding agents can work independently.</span> The hard part is making their work move in one direction.</p>
+    <p ref="{{ metaRef }}" style="position:absolute;left:0;top:0;margin:0;z-index:10;opacity:0;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.02em;color:#868B87;white-space:nowrap">Replays a run recorded in Cortex on 13 Oct 2026 · select a window to inspect it</p>
+
+    <div ref="{{ stmtRef }}" style="position:absolute;left:0;top:0;opacity:0;z-index:9;pointer-events:none">
+      <h2 style="margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(44px,5.6vw,96px);line-height:0.86;letter-spacing:-0.025em;color:#F2F3F2">One objective, three runtimes.</h2>
+      <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}">
+        <pre ref="{{ preRef }}" style="margin:28px 0 0;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.7;color:#A5AAA6;white-space:pre">create_objective {
   "title": "Charge invoice tax exactly once",
   "tasks": [
-    { "key": "trace", "title": "Trace the invoice total",
-      "assigned_agent_id": "&lt;invoice-trace&gt;" },
-    { "key": "fix", "title": "Propose the smallest fix",
-      "depends_on": ["trace"],
+    { "key": "trace", "assigned_agent_id": "&lt;invoice-trace&gt;" },
+    { "key": "fix",   <span style="color:#9FC7AF">"depends_on": ["trace"]</span>,
       "assigned_agent_id": "&lt;fix-review&gt;" },
-    { "key": "tests", "title": "List the missing tests",
-      "depends_on": ["trace"],
+    { "key": "tests", <span style="color:#9FC7AF">"depends_on": ["trace"]</span>,
       "assigned_agent_id": "&lt;test-plan&gt;" }
   ]
-}</code></pre>
-                  <p class="note">Abridged: each task also carried its instruction as <span class="mono">description</span>.</p>
-                </details>
-                <details class="results">
-                  <summary>The three results as text</summary>
-                  <dl>
-                    <dt>Trace the invoice total · Claude Code</dt>
-                    <dd>
-                      Tax is applied twice on POST /invoices, so the response is over-charged. For a 10,000-cent EU-DE
-                      order, the stored total is 11,900 and the response returns 14,161. (1) src/invoices/createInvoice.ts:25
-                      applies tax the first time, and the result is persisted. (2) src/routes/invoices.ts:15 applies it again
-                      in the HTTP response. (3) src/invoices/tax.ts:19-20, applyTax, is the shared helper, not a tax site on
-                      its own. (4) src/invoices/refund.ts:8 reads the stored totalCents, so refunds use the single-taxed
-                      value.
-                    </dd>
-                    <dt>Propose the smallest fix · Codex</dt>
-                    <dd>
-                      Remove the second tax application: src/routes/invoices.ts:15, change totalCents:
-                      applyTax(invoice.totalCents, region) to totalCents: invoice.totalCents.
-                    </dd>
-                    <dt>List the missing tests · OpenCode</dt>
-                    <dd>
-                      Double taxation: assert the POST /invoices response totalCents equals the stored total (11,900 for
-                      10,000 EU-DE). Double taxation: assert the response totalCents equals applyTax(subtotalCents, region)
-                      on the raw subtotal. Refund rounding: a full refund of subtotalCents returns exactly totalCents. Refund
-                      rounding: partial refunds whose ratios sum to 1 return the same cents as one full refund.
-                    </dd>
-                  </dl>
-                </details>
-              </div>
-            </div>
+}</pre>
+      </sc-if>
+      <p style="margin:22px 0 0;max-width:440px;font-size:15px;line-height:1.55;color:#A5AAA6;text-wrap:pretty">A short script, acting as an MCP client, submitted this. Cortex did not plan it: it ran each task on the agent it was assigned to, in dependency order, and passed the trace to the two tasks waiting on it.</p>
+    </div>
 
-            <div class="run-side">
-              <figure class="shot shot-panel">
-                <a href="/shots/fig-orchestrator@2x.webp">
-                  <img
-                    src="/shots/fig-orchestrator@2x.webp"
-                    width="332"
-                    height="560"
-                    loading="lazy"
-                    alt="The Orchestrator panel: the objective Charge invoice tax exactly once, COMPLETED, with the result of each of its three tasks."
-                  />
-                  <span class="sr-only">(full-size image)</span>
-                </a>
-                <figcaption><span class="mono">Fig. 2</span> The Orchestrator panel after the run.</figcaption>
-              </figure>
+    <p ref="{{ capRef }}" style="position:absolute;left:0;top:0;margin:0;opacity:0;z-index:9;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11.5px;line-height:1.5;color:#A5AAA6;max-width:820px">Fig. 1 · The Agents screen during the recorded run, in the real app. The agents' output is real; the project is a small example service with two planted bugs. Select a number to read the note.</p>
 
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 03 Runtimes -->
-      <section id="runtimes" class="sec" aria-labelledby="runtimes-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>03</span>Runtimes</p>
-            <h2 id="runtimes-title">Three CLIs behind one contract.</h2>
-            <p>
-              Cortex drives the CLIs already installed and signed in on your machine; it does not bundle them. Each adapter
-              translates one CLI: executable, flags, protocol, readiness, end of turn. Starting, stopping, limits and
-              recovery are the same for all three.
-            </p>
-          </header>
-
-          <div class="runtimes">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Runtime adapters">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Runtime</th>
-                    <th scope="col">Process</th>
-                    <th scope="col">Protocol</th>
-                    <th scope="col">Created from</th>
-                    <th scope="col">Modes</th>
-                    <th scope="col">In structured mode</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">Claude Code</th>
-                    <td>One per session</td>
-                    <td><span class="mono">stream-json</span><br />JSON lines over stdio</td>
-                    <td>New agent dialog or MCP</td>
-                    <td>Structured (default) or terminal</td>
-                    <td>
-                      Anything that would need approval is denied. Rules you allowed in Claude Code's own settings still
-                      apply.
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Codex</th>
-                    <td>One per instruction, resuming the same thread</td>
-                    <td><span class="mono">exec --json</span><br />JSON events on stdout</td>
-                    <td>MCP</td>
-                    <td>Structured</td>
-                    <td>Runs in a read-only sandbox: it can read and run read-only commands, not write.</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">OpenCode</th>
-                    <td>One per session</td>
-                    <td><span class="mono">ACP</span><br />Agent Client Protocol over stdio</td>
-                    <td>MCP</td>
-                    <td>Structured</td>
-                    <td>Edit, shell and web requests are refused.</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="runtimes-notes">
-              <p>
-                Terminal mode gives you Claude Code's own interface in the card. Cortex owns the pseudoconsole and the
-                process tree; the CLI's own permission rules apply, including an auto mode you turned on there, as in Fig. 3.
-                A terminal agent is driven only by you: it takes no tasks, MCP messages or interrupts, and Cortex keeps no
-                transcript of it.
-              </p>
-              <p class="note">
-                A missing CLI marks its runtime unavailable, with a fix; Cortex still starts. All three declare interrupt and
-                turn completion. The contract is built so another CLI can be added without changing the core; none is
-                scheduled.
-              </p>
-            </div>
-
-            <figure class="shot shot-terminal">
-              <img
-                src="/shots/fig-terminal@2x.webp"
-                width="368"
-                height="324"
-                loading="lazy"
-                alt="The pairing agent card in terminal mode: the Claude Code interface inside the card, answering that retries wait 2, 4 and 8 milliseconds instead of seconds, with its input box and auto-mode footer."
-              />
-              <figcaption><span class="mono">Fig. 3</span> Terminal mode: Claude Code's own interface in the card, about 43 × 12 characters.</figcaption>
-            </figure>
-          </div>
-        </div>
-      </section>
-
-      <!-- 04 MCP -->
-      <section id="mcp" class="sec" aria-labelledby="mcp-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>04</span>MCP</p>
-            <h2 id="mcp-title">Any MCP client can drive the same core.</h2>
-            <p>
-              Cortex hosts an MCP server on <span class="mono">127.0.0.1</span>, port 47821 by default. Claude Code, or any
-              MCP client you configure with your token, can list, create, start, message, interrupt and stop agents, submit
-              objectives, cancel tasks and follow every turn. The run above was submitted this way.
-            </p>
-            <p class="note">
-              Restarting or editing an agent, creating a project, the process list and terminals stay in the window. Events
-              are read by cursor with <span class="mono">poll_agent_events</span>, which keeps the latest 256; there are no
-              push notifications yet.
-            </p>
-          </header>
-
-          <div class="mcp">
-            <table class="callers">
-              <caption class="sr-only">Who can call the MCP server, with which credential, and what they may do</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Caller</th>
-                  <th scope="col">Credential</th>
-                  <th scope="col">May</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">You</th>
-                  <td>User token, stored unencrypted in your Cortex data folder</td>
-                  <td>Every tool</td>
-                </tr>
-                <tr>
-                  <th scope="row">An agent Cortex started</th>
-                  <td>A credential for its session, valid while the session lives</td>
-                  <td>Read only</td>
-                </tr>
-                <tr>
-                  <th scope="row">A remote client</th>
-                  <td>
-                    OAuth 2.1 with PKCE, through a tunnel you set up. You approve it by typing, in the Cortex window, the code
-                    its browser shows. Revocable.
-                  </td>
-                  <td>Acts as you</td>
-                </tr>
-              </tbody>
-            </table>
-            <p class="note">
-              Agents started by Cortex run as your Windows user, so the read-only credential limits what Cortex hands them,
-              not what they could read on disk. Remote access was verified with a test client against a simulated public
-              URL on one machine, not yet through a real tunnel or with ChatGPT.
-            </p>
-
-            <div class="tools" role="group" aria-labelledby="tools-title">
-              <p class="tools-title" id="tools-title">The 14 tools</p>
-              <div>
-                <p class="tools-head" id="tools-read">Read</p>
-                <ul class="mono" aria-labelledby="tools-read">
-                  <li>list_projects</li>
-                  <li>list_runtimes</li>
-                  <li>list_agents</li>
-                  <li>get_agent_status</li>
-                  <li>poll_agent_events</li>
-                  <li>list_tasks</li>
-                  <li>get_task_status</li>
-                </ul>
-              </div>
-              <div>
-                <p class="tools-head" id="tools-write">Write</p>
-                <ul class="mono" aria-labelledby="tools-write">
-                  <li>create_agent</li>
-                  <li>send_message</li>
-                  <li>create_objective</li>
-                </ul>
-              </div>
-              <div>
-                <p class="tools-head" id="tools-control">Control</p>
-                <ul class="mono" aria-labelledby="tools-control">
-                  <li>start_agent</li>
-                  <li>stop_agent</li>
-                  <li>interrupt_agent</li>
-                  <li>cancel_task</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 05 Architecture -->
-      <section id="architecture" class="sec paper" aria-labelledby="arch-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>05</span>Architecture</p>
-            <h2 id="arch-title">One way in. One owner for each piece of state.</h2>
-            <p>
-              Cortex is one Windows desktop process. The window and the MCP server are two surfaces over the same API: every
-              use case enters there, and agent, session, process and task state each have exactly one component allowed to
-              change them. Cortex has no cloud service, account or telemetry of its own; the agent CLIs talk to their own
-              providers. Because everything lives in that process, agents, tasks and the MCP server stop when you close the
-              window.
-            </p>
-          </header>
-
-          <div class="arch">
-            <ol class="stack" aria-label="Layers, from the surfaces down to Windows">
-              <li class="layer" data-layer="surfaces">
-                <p class="layer-name">Surfaces</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Desktop window</strong><span>React UI over Tauri IPC</span></li>
-                  <li class="node"><strong>MCP server</strong><span>127.0.0.1 · 14 tools · token or OAuth</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="api">
-                <p class="layer-name">API</p>
-                <ul class="nodes">
-                  <li class="node node-door">
-                    <strong>Cortex API</strong><span>Checks the caller and the permission, and tags each call with an ID for tracing</span>
-                  </li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="owners">
-                <p class="layer-name">State owners</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Agent Manager</strong><span>Agent state, from CREATED to CRASHED</span></li>
-                  <li class="node"><strong>Session Registry</strong><span>Sessions, turns, output buffers, process slots</span></li>
-                  <li class="node"><strong>Orchestrator</strong><span>Tasks, attempts, retries, dependencies</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="adapters">
-                <p class="layer-name">Runtime adapters</p>
-                <ul class="nodes">
-                  <li class="node"><strong>Claude Code</strong><span>One process · stream-json</span></li>
-                  <li class="node"><strong>Codex</strong><span>Process per turn · <code class="nw">exec --json</code></span></li>
-                  <li class="node"><strong>OpenCode</strong><span>One process · ACP</span></li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="processes">
-                <p class="layer-name">Processes</p>
-                <ul class="nodes">
-                  <li class="node">
-                    <strong>Process Manager</strong><span>One Job Object per process, a Windows handle that can end the whole tree · ConPTY for terminal mode · recorded before it runs</span>
-                  </li>
-                </ul>
-              </li>
-              <li class="layer" data-layer="os">
-                <p class="layer-name">Windows</p>
-                <ul class="nodes nodes-os">
-                  <li class="node"><strong class="mono">claude.exe</strong></li>
-                  <li class="node"><strong class="mono">codex.exe</strong></li>
-                  <li class="node"><strong class="mono">opencode.exe</strong></li>
-                  <li class="node node-ghost"><span>and the child processes they create</span></li>
-                </ul>
-              </li>
-            </ol>
-
-            <div class="rail">
-              <p class="layer-name" id="rail-title">Across layers</p>
-              <ul class="nodes nodes-rail" aria-labelledby="rail-title">
-                <li class="node">
-                  <strong>Event bus</strong><span>In process. Carries state changes to the window, the MCP event feed and the task dispatcher.</span>
-                </li>
-                <li class="node">
-                  <strong>Data folder</strong><span>JSON records written atomically: config, projects, agents, objectives, processes, MCP credentials.</span>
-                </li>
-                <li class="node">
-                  <strong>Recovery at startup</strong><span>Ends verified leftover processes and marks interrupted agents CRASHED, before the Core is READY.</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="path-wrap">
-            <h3 id="path-title">What happens when you press Enter in the console</h3>
-            <ol class="path" aria-labelledby="path-title">
-              <li data-layer="surfaces">The window sends the text over Tauri IPC; the host runs the call off the UI thread.</li>
-              <li data-layer="api">
-                The Cortex API admits the call, identifies the caller, checks permission and refuses an agent that is not
-                READY. A BUSY agent belongs to its task.
-              </li>
-              <li data-layer="owners">
-                The Session Registry records the turn, so a typed message and a task can never share one.
-              </li>
-              <li data-layer="adapters">
-                The Claude Code adapter writes one stream-json line to the CLI's stdin. Only adapters know flags and
-                protocols.
-              </li>
-              <li data-layer="processes">
-                <span class="mono">claude.exe</span> is already inside its own Job Object: it was created suspended,
-                recorded, then resumed.
-              </li>
-              <li data-layer="owners">
-                Output goes into a bounded per-agent buffer that the window reads by cursor. The end of the turn becomes the
-                event <span class="mono">session.turn_completed</span>, which tasks and MCP clients see.
-              </li>
-            </ol>
-          </div>
-        </div>
-      </section>
-
-      <!-- 06 Decisions -->
-      <section id="decisions" class="sec" aria-labelledby="decisions-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>06</span>Decisions</p>
-            <h2 id="decisions-title">Each decision, and the failure it prevents.</h2>
-          </header>
-          <ol class="decisions">
-            <li>
-              <p class="d-id mono">D-01</p>
-              <h3>A PID is never an identity.</h3>
-              <p>
-                Every process gets a Cortex ID and exactly one owning session. After a crash, a leftover process is ended
-                only if its PID, OS creation time and executable path all match the record.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> ending an unrelated program that was given a reused PID.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-02</p>
-              <h3>The process tree is owned before it runs.</h3>
-              <p>
-                Processes start suspended, join their own Job Object with kill-on-close, get recorded, and only then resume.
-                Claude Code and OpenCode are asked to stop first; Codex's per-turn process is ended at once. Then the whole
-                tree goes.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> child processes the agent creates escaping cleanup, or outliving Cortex itself.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-03</p>
-              <h3>Intent is written before effect.</h3>
-              <p>
-                If the process record cannot be written, the suspended process is killed. At startup, recovery ends verified
-                leftovers and marks agents that were running as CRASHED, with the cause. No session is silently resumed.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> an untracked process after a crash, and a READY badge on a runtime that died.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-04</p>
-              <h3>One writer per state machine.</h3>
-              <p>
-                Agent, session, process and task state each have one owner. A runtime fact applies only if the session it
-                describes is still current. Events are queued under the owner's lock and published after it is released.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a late exit overwriting a newer start, deadlocks and reordered events.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-05</p>
-              <h3>Capabilities are declared, never simulated.</h3>
-              <p>
-                Each adapter implements runtime contract version 2 and declares what it supports: interrupt, streaming, turn
-                completion, a terminal, one process per session or per turn. Anything undeclared fails with an explicit
-                error.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a window or MCP client relying on an operation the CLI cannot perform.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-06</p>
-              <h3>Boundaries are tests.</h3>
-              <p>
-                The test suite fails on a forbidden dependency between layers, and on any CLI name, flag or protocol message
-                outside the adapters.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> runtime-specific branches creeping into the core.</p>
-            </li>
-            <li>
-              <p class="d-id mono">D-07</p>
-              <h3>The MCP endpoint is treated as hostile.</h3>
-              <p>
-                The listener binds 127.0.0.1 and always checks Host, against DNS rebinding. Without a tunnel it checks Origin
-                too; with one, every MCP call needs a bearer token, which another site's page cannot send. The bearer is
-                resolved inside the core, and a remote client is approved only by typing, in the Cortex window, the code its
-                browser shows.
-              </p>
-              <p class="d-prevents"><span>Prevents</span> a web page or an unapproved remote client taking control of processes that run code on your machine.</p>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      <!-- 07 Status -->
-      <section id="status" class="sec" aria-labelledby="status-title">
-        <div class="wrap">
-          <header class="sec-head sec-head-wide">
-            <p class="idx"><span>07</span>Status</p>
-            <h2 id="status-title">What works today, and what does not yet.</h2>
-            <p>
-              As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on
-              Windows.
-            </p>
-          </header>
-
-          <div class="ledger">
-            <div class="ledger-col">
-              <h3><span class="status status-available">Available</span></h3>
-              <ul>
-                <li>Agents with an ID, a project and a runtime; definitions persist across restarts</li>
-                <li>Start, stop and restart, with buttons enabled only by the reported state</li>
-                <li>Structured and terminal interaction modes, chosen per agent</li>
-                <li>A console to send an instruction and read the output</li>
-                <li>Processes screen: PID, parent, command, owner, kind, start time</li>
-                <li>A cap on running agents: 6 by default, 1 to 32 in <span class="mono">config.json</span></li>
-                <li>Job Object ownership and recovery at startup</li>
-                <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
-                <li>MCP server with 14 tools</li>
-                <li><a href="/docs/">Documentation</a>: installation, user guide, command and MCP tool reference</li>
-                <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
-              </ul>
-            </div>
-            <div class="ledger-col">
-              <h3><span class="status status-limit">Known limits</span></h3>
-              <ul>
-                <li>Windows only: process ownership uses Job Objects and the terminal uses ConPTY. The installer is unsigned and not public; it is reserved for the beta testers below.</li>
-                <li>Claude Code, Codex and OpenCode must already be installed and signed in.</li>
-                <li>Agents, tasks and the MCP server run only while the Cortex window is open.</li>
-                <li>In structured mode agents read and answer; applying edits through Cortex is not available yet.</li>
-                <li>The New agent dialog creates Claude Code agents; Codex and OpenCode agents are created over MCP.</li>
-                <li>Edit changes only the interaction mode of a stopped agent. Agents cannot be removed from the window.</li>
-                <li>Terminal-mode agents take no tasks or MCP messages, and Cortex keeps no transcript of them.</li>
-                <li>You list the tasks; Cortex does not plan them. With no supervisor yet, a CLI that hangs keeps its task running until you cancel it.</li>
-                <li>A turn's result is cut at 4,096 characters before it reaches a dependent task or an MCP client.</li>
-                <li>Tokens are stored unencrypted in your data folder, and agents run as your Windows user.</li>
-                <li>No CPU or memory measurement; the Memory column shows a dash.</li>
-              </ul>
-            </div>
-            <div class="ledger-col">
-              <h3><span class="status">Planned</span></h3>
-              <p class="ledger-group">Next (V1.5)</p>
-              <ul>
-                <li>Messages between agents</li>
-                <li>Global skills, hooks and behaviours</li>
-                <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
-                <li>A command-line interface</li>
-                <li>A public, signed download of the installer</li>
-              </ul>
-              <p class="ledger-group">Later (V2)</p>
-              <ul>
-                <li>Scheduler and resource manager, with CPU and memory</li>
-                <li>Supervisor and timeouts</li>
-                <li>Git worktree isolation and file ownership</li>
-                <li>Loop detection and journal-based recovery</li>
-                <li>Permissions and autonomy modes</li>
-                <li>Execution timeline</li>
-              </ul>
-            </div>
-          </div>
-
-          <p class="closing-note">
-            There is no public build yet. The <a href="/docs/">documentation</a> covers installing, using and driving
-            Cortex over MCP; a limited beta below reserves the installer for 15 testers. Until then, follow the project on
-            <a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a>,
-            <a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a> and
-            <a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a>.
-          </p>
-        </div>
-      </section>
-
-      <!-- 08 Beta -->
-      <section id="beta" class="sec" aria-labelledby="beta-title">
-        <div class="wrap split">
-          <header class="sec-head">
-            <p class="idx"><span>08</span>Beta</p>
-            <h2 id="beta-title" tabindex="-1">Fifteen places in the first beta.</h2>
-            <p>
-              The first beta has 15 testers. You confirm your email with a 6-digit code that expires in 10 minutes. Your
-              place is held while you confirm, for at most 30 minutes, and becomes yours once the code is accepted. After
-              that, this page offers the Windows installer (x64, unsigned) with its version, size and SHA-256.
-            </p>
-            <p class="note">
-              Your name and email are stored only to run the beta. Registrations that are not confirmed are released within
-              30 minutes and deleted later.
-            </p>
-          </header>
-          <div id="beta-app" class="beta-app">
-            <p class="beta-nojs">Registration needs JavaScript. Turn it on in your browser and reload this page.</p>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="footer">
-      <div class="wrap footer-grid">
-        <div>
-          <a class="brand" href="#top" aria-label="Cortex, back to top">
-            <span class="mark" aria-hidden="true"></span>
-            <span class="wordmark">CORTEX</span>
-          </a>
-          <p class="footer-note">A control plane for coding agents. Windows, v0.1.0, early development.</p>
-          <nav aria-label="Social">
-            <ul class="footer-social">
-              <li><a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a></li>
-              <li><a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a></li>
-              <li><a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a></li>
-            </ul>
-          </nav>
-        </div>
-        <nav aria-label="Footer">
-          <ul class="footer-links">
-            <li><a href="#run">Run</a></li>
-            <li><a href="#runtimes">Runtimes</a></li>
-            <li><a href="#mcp">MCP</a></li>
-            <li><a href="#architecture">Architecture</a></li>
-            <li><a href="#decisions">Decisions</a></li>
-            <li><a href="#status">What works today</a></li>
-            <li><a href="#beta">Beta</a></li>
-            <li><a href="/docs/">Docs</a></li>
-          </ul>
-        </nav>
-        <p class="footer-legal">
-          Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not
-          affiliated with or endorsed by them.
-        </p>
+    <div ref="{{ dockRef }}" role="region" aria-label="Choose the next move" style="position:absolute;left:0;top:0;opacity:0;visibility:hidden;z-index:15;background:#0D0F0E;border:1px solid #2A2E2B;border-radius:8px;padding:16px 16px 14px;display:flex;flex-direction:column;gap:12px;box-shadow:0 30px 70px -30px #000">
+      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap">
+        <h2 style="margin:0;font-family:'Archivo',sans-serif;font-weight:750;font-stretch:78%;font-size:24px;letter-spacing:-0.015em;line-height:1">Choose the next move</h2>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:#868B87;white-space:nowrap">objective · charge invoice tax exactly once</span>
       </div>
-    </footer>
-  </body>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+        <sc-for list="{{ moves }}" as="mv" hint-placeholder-count="3">
+          <button type="button" aria-pressed="{{ mv.sel }}" onClick="{{ mv.pick }}" style="all:unset;box-sizing:border-box;cursor:pointer;min-height:52px;padding:9px 10px;border-radius:6px;border:1px solid {{ mv.bd }};background:{{ mv.bg }};display:flex;flex-direction:column;justify-content:center;gap:3px;transition:background-color .15s,border-color .15s" style-hover="border-color:#5E9E7A">
+            <span style="font-size:13px;font-weight:600;line-height:1.25;color:{{ mv.c }}">{{ mv.label }}</span>
+            <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}"><span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.35;color:{{ mv.c2 }}">{{ mv.sub }}</span></sc-if>
+          </button>
+        </sc-for>
+      </div>
+      <p aria-live="polite" style="margin:0;font-size:13px;line-height:1.5;color:#A5AAA6;text-wrap:pretty"><span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.05em;text-transform:uppercase;color:{{ noteTagC }};margin-right:8px">{{ noteTag }}</span>{{ moveNote }}</p>
+      <sc-if value="{{ isCoord }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#9FC7AF">
+          <span ref="{{ clockRef }}" style="white-space:nowrap">replay ×5 · t = 8.5 s</span>
+          <span style="flex:1;height:1px;background:#2A2E2B"></span>
+          <span style="color:#868B87;white-space:nowrap">all COMPLETED at 20.7 s</span>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="fig-title" data-screen-label="02 Figure notes" style="position:relative;padding:clamp(56px,7vw,96px) clamp(20px,4vw,48px) clamp(72px,9vw,128px)">
+  <div style="max-width:1360px;margin:0 auto;display:flex;flex-wrap:wrap;gap:40px 64px">
+    <div style="flex:1 1 280px;max-width:380px">
+      <p style="margin:0;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Fig. 1 · Agents screen · 1280 × 800</p>
+      <h2 id="fig-title" style="margin:16px 0 0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(40px,4.4vw,68px);line-height:0.9;letter-spacing:-0.025em">What the screen is showing.</h2>
+    </div>
+    <ol style="flex:3 1 560px;margin:0;padding:0;list-style:none;column-width:280px;column-gap:48px">
+      <sc-for list="{{ notes }}" as="nt" hint-placeholder-count="5">
+        <li style="break-inside:avoid;margin:0 0 28px">
+          <button type="button" onClick="{{ nt.click }}" onMouseEnter="{{ nt.enter }}" aria-pressed="{{ nt.on }}" style="all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:30px minmax(0,1fr);gap:14px;align-items:start">
+            <span style="width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-family:'Archivo',sans-serif;font-weight:700;font-size:14px;background:{{ nt.bg }};color:{{ nt.c }};transition:background-color .15s">{{ nt.n }}</span>
+            <span style="font-size:15px;line-height:1.55;color:#A5AAA6"><strong style="display:block;color:#F2F3F2;font-weight:600;margin-bottom:2px">{{ nt.title }}</strong>{{ nt.text }}</span>
+          </button>
+        </li>
+      </sc-for>
+    </ol>
+  </div>
+</section>
+
+<section id="what" aria-labelledby="what-title" data-screen-label="03 What Cortex is" style="padding:clamp(72px,9vw,140px) clamp(20px,4vw,48px);border-top:1px solid #1C201D">
+  <div style="max-width:1360px;margin:0 auto">
+    <p id="what-title" style="margin:0;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">What Cortex is</p>
+    <p style="margin:28px 0 0;max-width:1240px;font-family:'Archivo',sans-serif;font-weight:500;font-stretch:88%;font-size:clamp(28px,3.9vw,60px);line-height:1.08;letter-spacing:-0.02em;color:#868B87;text-wrap:pretty">Cortex is a <span style="color:#F2F3F2">Windows desktop app</span> that <span style="color:#F2F3F2">starts Claude Code, Codex and OpenCode as processes it owns</span>, <span style="color:#F2F3F2">shows whether each agent is ready, busy or crashed</span>, and <span style="color:#F2F3F2">runs tasks across them</span> where one agent's result feeds the next.</p>
+    <div style="margin-top:clamp(40px,5vw,72px);margin-left:auto;max-width:860px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px 48px;font-size:16px;line-height:1.6;color:#A5AAA6">
+      <p style="margin:0;text-wrap:pretty">Any MCP client you configure can drive the same core. The run above was submitted that way: one <span style="font-family:'JetBrains Mono',monospace;font-size:14px;color:#E6E8E6">create_objective</span> call with three tasks and their dependencies.</p>
+      <p style="margin:0;text-wrap:pretty">Cortex has no cloud service, account or telemetry of its own; the agent CLIs talk to their own providers. Agents, tasks and the MCP server stop when you close the window.</p>
+    </div>
+  </div>
+</section>
+
+<section id="runtimes" aria-labelledby="rt-title" data-screen-label="04 Runtimes" style="padding:clamp(72px,9vw,140px) clamp(20px,4vw,48px);border-top:1px solid #1C201D">
+  <div style="max-width:1360px;margin:0 auto">
+    <div style="display:flex;flex-wrap:wrap;gap:24px 64px;align-items:end">
+      <h2 id="rt-title" style="flex:2 1 520px;margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:64%;font-size:clamp(52px,7.4vw,124px);line-height:0.86;letter-spacing:-0.028em">Three CLIs behind one contract.</h2>
+      <p style="flex:1 1 320px;max-width:460px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Cortex drives the CLIs already installed and signed in on your machine; it does not bundle them. Each adapter translates one CLI: executable, flags, protocol, readiness, end of turn. Starting, stopping, limits and recovery are the same for all three.</p>
+    </div>
+
+    <div role="table" aria-label="Runtime adapters" style="margin-top:clamp(48px,6vw,88px);border-bottom:1px solid #2A2E2B">
+      <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
+        <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/claude.svg" alt="" style="width:28px;height:28px;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">Claude Code</span></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">stream-json</span>, JSON lines over stdio</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured (default) or terminal; created from the New agent dialog or MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Anything that would need approval is denied. Rules you allowed in Claude Code's own settings still apply.</p></div>
+      </div>
+      <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
+        <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/openai.svg" alt="" style="width:28px;height:28px;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">Codex</span></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">exec --json</span>, JSON events on stdout</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per instruction, resuming the same thread. Structured; created over MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Runs in a read-only sandbox: it can read and run read-only commands, not write.</p></div>
+      </div>
+      <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
+        <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/opencode-logo-dark.svg" alt="" style="width:28px;height:28px;object-fit:contain;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">OpenCode</span></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">ACP</span>, Agent Client Protocol over stdio</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured; created over MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Edit, shell and web requests are refused.</p></div>
+      </div>
+    </div>
+    <p style="margin:20px 0 0;max-width:760px;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">A missing CLI marks its runtime unavailable, with a fix; Cortex still starts. All three declare interrupt and turn completion. The contract is built so another CLI can be added without changing the core; none is scheduled.</p>
+
+    <div style="margin-top:clamp(72px,9vw,128px);display:flex;flex-wrap:wrap;align-items:center;gap:40px 72px">
+      <div style="flex:1 1 340px;max-width:500px">
+        <p style="margin:0;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Fig. 2 · Terminal mode</p>
+        <h3 style="margin:16px 0 0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(36px,3.8vw,58px);line-height:0.9;letter-spacing:-0.025em">Or keep the CLI's own interface.</h3>
+        <p style="margin:22px 0 0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Terminal mode gives you Claude Code's own interface in the card. Cortex owns the pseudoconsole and the process tree; the CLI's own permission rules apply, including an auto mode you turned on there.</p>
+        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">A terminal agent is driven only by you: it takes no tasks, MCP messages or interrupts, and Cortex keeps no transcript of it.</p>
+      </div>
+      <figure style="flex:1 1 420px;margin:0 calc(-1 * clamp(20px,4vw,48px)) 0 0;display:flex;justify-content:flex-end;min-width:0">
+        <img src="/shots/fig-terminal@2x.webp" width="736" height="648" loading="lazy" alt="The pairing agent card in terminal mode: the Claude Code interface inside the card, answering that retries wait 2, 4 and 8 milliseconds instead of seconds, with its input box and auto-mode footer." style="display:block;width:min(100%,640px);height:auto;border:1px solid #2A2E2B;border-right:0;border-radius:8px 0 0 8px">
+      </figure>
+    </div>
+
+    <div style="margin-top:clamp(72px,9vw,128px);display:flex;flex-wrap:wrap;gap:40px 72px;align-items:start">
+      <div style="flex:1 1 380px;max-width:560px">
+        <h3 style="margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(36px,3.8vw,58px);line-height:0.9;letter-spacing:-0.025em">Any MCP client can drive the same core.</h3>
+        <p style="margin:22px 0 0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Cortex hosts an MCP server on <span style="font-family:'JetBrains Mono',monospace;font-size:14px;color:#E6E8E6">127.0.0.1</span>, port 47821 by default. Claude Code, or any MCP client you configure with your token, can list, create, start, message, interrupt and stop agents, submit objectives, cancel tasks and follow every turn.</p>
+        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">Events are read by cursor with <span style="font-family:'JetBrains Mono',monospace;font-size:13px">poll_agent_events</span>, which keeps the latest 256; there are no push notifications yet. An agent Cortex started gets a read-only credential for its session.</p>
+      </div>
+      <figure style="flex:1 1 460px;margin:0;min-width:0">
+        <div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr))">
+        <div role="group" aria-label="Claude Code calling Cortex read tools, illustrative" style="grid-column:1 / 11;grid-row:1;margin-top:0px;position:relative;z-index:1;display:flex;flex-direction:column;background:#151816;border:1px solid #2A2E2B;border-radius:6px;overflow:hidden;box-shadow:0 40px 90px -30px rgba(0,0,0,0.85);min-width:0">
+          <div style="height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #2A2E2B;min-width:0">
+            <img src="/assets/agents/claude.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none">
+            <span style="font-size:12.5px;font-weight:600;white-space:nowrap;color:#F2F3F2">Claude Code</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#868B87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">mcp · cortex</span>
+            <span style="margin-left:auto;flex:none;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.06em;text-transform:uppercase;color:#9FC7AF;white-space:nowrap">read · 7</span>
+          </div>
+          <div style="flex:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 12px;border-bottom:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.4;color:#868B87">
+            <span style="color:#686D69">list_projects</span>
+            <span style="color:#686D69">list_runtimes</span>
+            <span style="color:#C9CCC9">list_agents</span>
+            <span style="color:#686D69">get_agent_status</span>
+            <span style="color:#C9CCC9">poll_agent_events</span>
+            <span style="color:#686D69">list_tasks</span>
+            <span style="color:#C9CCC9">get_task_status</span>
+          </div>
+          <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">&gt; </span><span style="color:#C9CCC9">What state is ledger-api in?</span></div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">list_agents</span><span style="color:#868B87"></span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ 5 agents, all READY</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">get_task_status</span><span style="color:#868B87">  trace</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ COMPLETED</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">poll_agent_events</span><span style="color:#868B87">  cursor 412</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ 3 new events, next cursor 415</div>
+            </div>
+          </div>
+        </div>
+        <div role="group" aria-label="Codex calling Cortex write tools, illustrative" style="grid-column:3 / 13;grid-row:2;margin-top:-16px;position:relative;z-index:2;display:flex;flex-direction:column;background:#151816;border:1px solid #2A2E2B;border-radius:6px;overflow:hidden;box-shadow:0 40px 90px -30px rgba(0,0,0,0.85);min-width:0">
+          <div style="height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #2A2E2B;min-width:0">
+            <img src="/assets/agents/openai.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none">
+            <span style="font-size:12.5px;font-weight:600;white-space:nowrap;color:#F2F3F2">Codex</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#868B87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">mcp · cortex</span>
+            <span style="margin-left:auto;flex:none;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.06em;text-transform:uppercase;color:#9FC7AF;white-space:nowrap">write · 3</span>
+          </div>
+          <div style="flex:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 12px;border-bottom:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.4;color:#868B87">
+            <span style="color:#C9CCC9">create_agent</span>
+            <span style="color:#C9CCC9">send_message</span>
+            <span style="color:#C9CCC9">create_objective</span>
+          </div>
+          <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">&gt; </span><span style="color:#C9CCC9">Set up the invoice tax objective.</span></div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">create_agent</span><span style="color:#868B87">  fix-review · codex</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ created</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">create_objective</span><span style="color:#868B87">  "Charge invoice tax exactly once"</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ 3 tasks; fix and tests depend on trace</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">send_message</span><span style="color:#868B87">  retry-debug</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ accepted</div>
+            </div>
+          </div>
+        </div>
+        <div role="group" aria-label="OpenCode calling Cortex control tools, illustrative" style="grid-column:1 / 10;grid-row:3;margin-top:-16px;position:relative;z-index:3;display:flex;flex-direction:column;background:#151816;border:1px solid #2A2E2B;border-radius:6px;overflow:hidden;box-shadow:0 40px 90px -30px rgba(0,0,0,0.85);min-width:0">
+          <div style="height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #2A2E2B;min-width:0">
+            <img src="/assets/agents/opencode-logo-dark.svg" alt="" style="width:14px;height:14px;object-fit:contain;display:block;flex:none">
+            <span style="font-size:12.5px;font-weight:600;white-space:nowrap;color:#F2F3F2">OpenCode</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#868B87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">mcp · cortex</span>
+            <span style="margin-left:auto;flex:none;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.06em;text-transform:uppercase;color:#9FC7AF;white-space:nowrap">control · 4</span>
+          </div>
+          <div style="flex:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 12px;border-bottom:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.4;color:#868B87">
+            <span style="color:#C9CCC9">start_agent</span>
+            <span style="color:#C9CCC9">stop_agent</span>
+            <span style="color:#C9CCC9">interrupt_agent</span>
+            <span style="color:#686D69">cancel_task</span>
+          </div>
+          <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">&gt; </span><span style="color:#C9CCC9">Stop retry-debug and restart test-plan.</span></div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">interrupt_agent</span><span style="color:#868B87">  retry-debug</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ turn interrupted</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">stop_agent</span><span style="color:#868B87">  retry-debug</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ STOPPED</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">●</span> <span style="color:#868B87">cortex ·</span> <span style="color:#F2F3F2;font-weight:500">start_agent</span><span style="color:#868B87">  test-plan</span></div>
+              <div style="white-space:pre-wrap;overflow-wrap:anywhere;color:#A5AAA6;padding-left:14px">└ READY</div>
+            </div>
+          </div>
+        </div>
+        </div>
+        <figcaption style="margin:18px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.55;color:#868B87;text-wrap:pretty">Illustrative sessions, not a recording: each CLI configured as an MCP client of Cortex. The 14 tool names and agent states are real; highlighted names are the ones called.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="status" aria-labelledby="status-title" data-screen-label="05 What works today" style="padding:clamp(72px,9vw,140px) clamp(20px,4vw,48px);border-top:1px solid #1C201D">
+  <div style="max-width:1360px;margin:0 auto">
+    <div style="display:flex;flex-wrap:wrap;gap:24px 64px;align-items:end">
+      <h2 id="status-title" style="flex:2 1 520px;margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:64%;font-size:clamp(52px,7.4vw,124px);line-height:0.86;letter-spacing:-0.028em">What works today, and what does not yet.</h2>
+      <p style="flex:1 1 300px;max-width:420px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on Windows.</p>
+    </div>
+    <div style="margin-top:clamp(48px,6vw,88px);display:grid;grid-template-columns:{{ statusCols }};gap:48px 40px;font-size:14.5px;line-height:1.55;color:#A5AAA6;position:relative">
+      <div>
+        <p style="margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #2A2E2B;display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:#F2F3F2"><span style="width:8px;height:8px;border-radius:50%;background:#5E9E7A"></span>Available</p>
+        <ul style="margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:9px">
+          <li>Agents with an ID, a project and a runtime; definitions persist across restarts</li>
+          <li>Start, stop and restart, with buttons enabled only by the reported state</li>
+          <li>Structured and terminal interaction modes, chosen per agent</li>
+          <li>A console to send an instruction and read the output</li>
+          <li>Processes screen: PID, parent, command, owner, kind, start time</li>
+          <li>A cap on running agents: 6 by default, 1 to 32 in <span style="font-family:'JetBrains Mono',monospace;font-size:13px">config.json</span></li>
+          <li>Job Object ownership and recovery at startup</li>
+          <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
+          <li>MCP server with 14 tools</li>
+          <li><a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">Documentation</a>: installation, user guide, command and MCP tool reference</li>
+          <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
+        </ul>
+      </div>
+      <div ref="{{ arrowCellRef }}" aria-hidden="true" style="display:flex;align-items:center;min-height:48px;min-width:0">{{ arrowEl }}</div>
+      <div>
+        <p style="margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #2A2E2B;display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:#F2F3F2"><span style="width:8px;height:8px;border-radius:50%;border:1.5px solid #A5AAA6"></span>Planned</p>
+        <p style="margin:0 0 8px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87">NEXT · V1.5</p>
+        <ul style="margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:9px">
+          <li>Messages between agents</li>
+          <li>Global skills, hooks and behaviours</li>
+          <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
+          <li>A command-line interface</li>
+          <li>A public, signed download of the installer</li>
+        </ul>
+        <p style="margin:24px 0 8px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87">LATER · V2</p>
+        <ul style="margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:9px">
+          <li>Scheduler and resource manager, with CPU and memory</li>
+          <li>Supervisor and timeouts</li>
+          <li>Git worktree isolation and file ownership</li>
+          <li>Loop detection and journal-based recovery</li>
+          <li>Permissions and autonomy modes</li>
+          <li>Execution timeline</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="beta" aria-labelledby="beta-title" data-screen-label="06 Beta" style="padding:clamp(72px,9vw,140px) clamp(20px,4vw,48px);border-top:1px solid #1C201D;scroll-margin-top:40px">
+  <div style="max-width:1360px;margin:0 auto;display:flex;flex-wrap:wrap;gap:48px 80px;align-items:start">
+    <div style="flex:1.3 1 440px;min-width:0">
+      <h2 id="beta-title" tabindex="-1" style="margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:62%;font-size:clamp(64px,10vw,168px);line-height:0.84;letter-spacing:-0.03em">Fifteen places in the first beta.</h2>
+      <p style="margin:36px 0 0;max-width:540px;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">You confirm your email with a 6-digit code that expires in 10 minutes. Your place is held while you confirm, for at most 30 minutes, and becomes yours once the code is accepted. After that, this page offers the Windows installer (x64, unsigned) with its version, size and SHA-256.</p>
+      <p style="margin:14px 0 0;max-width:540px;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">Your name and email are stored only to run the beta. Registrations that are not confirmed are released within 30 minutes and deleted later.</p>
+    </div>
+    <div style="flex:1 1 360px;max-width:520px;min-width:0">
+      <div id="beta-app" class="beta-app" ref="{{ betaRef }}">
+        <p class="beta-nojs">Registration needs JavaScript. Turn it on in your browser and reload this page.</p>
+      </div>
+      <p style="margin:18px 0 0;font-size:14px;line-height:1.6;color:#868B87">Until there is a public build, follow the project on <a href="https://instagram.com/_cortexai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">Instagram</a>, <a href="https://www.threads.com/@_cortexai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">Threads</a> and <a href="https://youtube.com/@withcortex-ai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">YouTube</a>, or read the <a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">documentation</a>.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer style="padding:40px clamp(20px,4vw,48px) 48px;border-top:1px solid #1C201D">
+  <div style="max-width:1360px;margin:0 auto;display:flex;flex-wrap:wrap;gap:20px 48px;align-items:center;font-size:13px;line-height:1.55;color:#868B87">
+    <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2"><img src="/assets/logo.png" alt="" style="width:18px;height:18px;display:block"><span style="font-size:12px;font-weight:600;letter-spacing:0.18em">CORTEX</span></a>
+    <span>A control plane for coding agents. Windows, v0.1.0, early development.</span>
+    <span style="flex:1 1 420px;max-width:620px;margin-left:auto">Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</span>
+  </div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { mobile: false, choice: null, focus: -1, tabs: [0, 0, 0], reveal: 1, resolved: false, pasteStep: 0, coordStep: 0, indStep: 0, marker: -1, arrowOn: false };
+
+  U = (() => {
+    const cl = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const sm = (a, b, v) => { const t = cl((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+    const eio = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const eo = (t) => 1 - Math.pow(1 - t, 3);
+    const lr = (a, b, t) => a + (b - a) * t;
+    const lrR = (A, B, t) => ({ x: lr(A.x, B.x, t), y: lr(A.y, B.y, t), w: lr(A.w, B.w, t), h: lr(A.h, B.h, t) });
+    return { cl, sm, eio, eo, lr, lrR };
+  })();
+
+  D = {
+    tracePrompt: 'Trace how an invoice total is computed, from POST /invoices to the HTTP response. List every place tax is applied, citing paths relative to the project root with line numbers. At most 5 lines. Read files only; do not edit or run anything.',
+    fixPrompt: 'Using the trace, propose the smallest change that applies tax exactly once. At most 4 lines, with paths relative to the project root. Do not edit files.',
+    testsPrompt: 'Using the trace above (open src/invoices/refund.ts with your read tool if you need it; do not run shell commands), list the tests that would catch double taxation and refund rounding errors. Reply with the list itself: one test per line, at most 4 lines. Do not edit files.',
+    trace: [
+      '● Tax is applied twice on POST /invoices, so the response is over-charged. For a 10,000-cent EU-DE order, the stored total is 11,900 and the response returns 14,161.',
+      '  1. src/invoices/createInvoice.ts:25 applies tax the first time, and the result is persisted.',
+      '  2. src/routes/invoices.ts:15 applies it again in the HTTP response.',
+      '  3. src/invoices/tax.ts:19-20, applyTax, is the shared helper, not a tax site on its own.',
+      '  4. src/invoices/refund.ts:8 reads the stored totalCents, so refunds use the single-taxed value.',
+    ],
+    fix: [
+      '● Remove the second tax application:',
+      '  src/routes/invoices.ts:15: change totalCents: applyTax(invoice.totalCents, region) to totalCents: invoice.totalCents.',
+    ],
+    tests: [
+      '● Double taxation: assert the POST /invoices response totalCents equals the stored total (11,900 for 10,000 EU-DE).',
+      '  Double taxation: assert the response totalCents equals applyTax(subtotalCents, region) on the raw subtotal.',
+      '  Refund rounding: a full refund of subtotalCents returns exactly totalCents.',
+      '  Refund rounding: partial refunds whose ratios sum to 1 return the same cents as one full refund.',
+    ],
+    proto: [
+      [['protocol', 'stream-json, JSON lines over stdio'], ['process', 'one per session'], ['modes', 'structured (default) or terminal'], ['structured', 'anything that would need approval is denied']],
+      [['protocol', 'exec --json, JSON events on stdout'], ['process', 'one per instruction, resuming the same thread'], ['modes', 'structured'], ['structured', 'read-only sandbox: reads, never writes']],
+      [['protocol', 'ACP, Agent Client Protocol over stdio'], ['process', 'one per session'], ['modes', 'structured'], ['structured', 'edit, shell and web requests are refused']],
+    ],
+    notes: [
+      { x: 517, y: 152, title: "State comes from Cortex's records.", text: 'READY, BUSY, STOPPED, CRASHED: the card shows what the component that owns the agent recorded, not text read from a terminal.' },
+      { x: 481, y: 465, title: 'Three runtimes side by side.', text: "Claude Code, Codex and OpenCode behind one adapter contract. The red line is Codex's own log on stderr, kept apart from stdout." },
+      { x: 901, y: 170, title: 'Terminal mode.', text: "Claude Code's own interface runs inside the card, in a Windows pseudoconsole (ConPTY) that Cortex owns." },
+      { x: 937, y: 58, title: 'One objective, three tasks.', text: 'Claude Code traced a bug; Cortex passed its result to Codex and OpenCode.' },
+      { x: 199, y: 390, title: 'Not built yet, so greyed out.', text: 'Context, Resources, Events, Tools, Skills, Hooks and Behaviours stay inert until they exist.' },
+    ],
+  };
+
+  sceneRef = React.createRef(); stageRef = React.createRef(); barRef = React.createRef(); shotRef = React.createRef(); markRef = React.createRef();
+  winRefs = [React.createRef(), React.createRef(), React.createRef()];
+  hRefs = [React.createRef(), React.createRef(), React.createRef(), React.createRef()];
+  paraRef = React.createRef(); metaRef = React.createRef(); youRef = React.createRef(); dockRef = React.createRef(); stmtRef = React.createRef(); capRef = React.createRef();
+  chipRef = React.createRef(); clockRef = React.createRef(); betaRef = React.createRef(); preRef = React.createRef(); arrowCellRef = React.createRef(); arrowRef = React.createRef();
+  hubRefs = [React.createRef(), React.createRef(), React.createRef()];
+  depRefs = [React.createRef(), React.createRef()];
+  dlRefs = [React.createRef(), React.createRef()];
+  ft = [0, 0, 0]; mx = 0; my = 0; tmx = 0; tmy = 0; ps = null; introT = null; choiceAt = 0;
+
+  componentDidMount() {
+    this.rmq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    this.rm = this.rmq.matches;
+    this.onRm = () => { this.rm = this.rmq.matches; this.ps = null; };
+    if (this.rmq.addEventListener) this.rmq.addEventListener('change', this.onRm);
+    this.onResize = () => this.measure();
+    window.addEventListener('resize', this.onResize);
+    this.onMove = (e) => { this.tmx = (e.clientX / window.innerWidth) * 2 - 1; this.tmy = (e.clientY / window.innerHeight) * 2 - 1; };
+    window.addEventListener('pointermove', this.onMove, { passive: true });
+    this.onKey = (e) => { if (e.key === 'Escape' && this.state.focus >= 0) this.setState({ focus: -1 }); };
+    window.addEventListener('keydown', this.onKey);
+    this.measure();
+    if (window.IntersectionObserver && this.arrowRef.current) {
+      this.io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { this.setState({ arrowOn: true }); this.io.disconnect(); } }, { threshold: 1, rootMargin: '0px 0px -12% 0px' });
+      this.io.observe(this.arrowRef.current);
+    } else this.setState({ arrowOn: true });
+    this.initRtMotion();
+    if (window.ResizeObserver && this.dockRef.current) { this.ro = new ResizeObserver(() => this.fitDock()); this.ro.observe(this.dockRef.current); }
+    const go = () => { if (this.introT == null) { this.measure(); this.introT = performance.now(); } };
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(go);
+    setTimeout(go, 1000);
+    this.loop = () => { if (this.dead) return; try { this.frame(); } catch (e) { } this.raf = requestAnimationFrame(this.loop); };
+    this.raf = requestAnimationFrame(this.loop);
+    import(new URL('beta/beta.js', document.baseURI).href).then((m) => {
+      if (this.dead || !this.betaRef.current) return;
+      this.beta = m.createBeta({ root: this.betaRef.current });
+      this.beta.start();
+    }).catch(() => { if (this.betaRef.current) this.betaRef.current.textContent = 'Registration could not load. Reload the page to try again.'; });
+  }
+
+  // Runtimes section: the heading, intro, table cells and footnote rise in as they enter the viewport and replay when scrolled back out below it.
+  initRtMotion() {
+    const rt = document.getElementById('runtimes');
+    const title = rt && rt.querySelector('#rt-title');
+    const table = rt && rt.querySelector('[role=table]');
+    if (this.rm || !title || !table) return;
+    const item = (el, y, d) => ({ el, y, d, on: false });
+    const items = [item(title, 56, 0), item(title.nextElementSibling, 28, 0.14)];
+    table.querySelectorAll('[role=row]').forEach((row) => [...row.children].forEach((c, i) => items.push(item(c, 28, i * 0.09))));
+    items.push(item(table.nextElementSibling, 20, 0.1));
+    const show = (it, on) => { it.on = on; it.el.style.opacity = on ? '1' : '0'; it.el.style.transform = on ? 'translate3d(0,0,0)' : `translate3d(0,${it.y}px,0)`; };
+    items.forEach((it) => show(it, false));
+    void document.body.offsetHeight;
+    items.forEach((it) => { it.el.style.transition = `opacity .7s ease ${it.d}s, transform .9s cubic-bezier(.16,1,.3,1) ${it.d}s`; });
+    const tick = () => { const vh = window.innerHeight; items.forEach((it) => { const t = it.el.getBoundingClientRect().top; if (!it.on && t < vh * 0.88) show(it, true); else if (it.on && t > vh) show(it, false); }); };
+    this.onRtScroll = tick;
+    window.addEventListener('scroll', this.onRtScroll, { passive: true });
+    window.addEventListener('resize', this.onRtScroll);
+    tick();
+  }
+
+  componentWillUnmount() {
+    this.dead = true;
+    cancelAnimationFrame(this.raf);
+    if (this.ro) this.ro.disconnect();
+    if (this.io) this.io.disconnect();
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('pointermove', this.onMove);
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('scroll', this.onRtScroll);
+    window.removeEventListener('resize', this.onRtScroll);
+    if (this.rmq && this.rmq.removeEventListener) this.rmq.removeEventListener('change', this.onRm);
+    if (this.beta) this.beta.destroy();
+  }
+
+  layout(W, H, m) {
+    const R = (x, y, w, h) => ({ x: x * W, y: y * H, w: w * W, h: h * H });
+    const L = { m };
+    if (!m) {
+      const F = Math.min(W * 0.118, H * 0.2), LH = F * 0.86, Y0 = Math.max(72, H * 0.12);
+      L.F = F;
+      L.lines = [
+        { side: 'l', x: W * 0.03, y: Y0, dir: -1, sp: 1.0, delay: 0 },
+        { side: 'r', x: W * 0.03, y: Y0 + LH, dir: 1, sp: 0.85, delay: 0.015 },
+        { side: 'l', x: W * 0.085, y: Y0 + 2 * LH, dir: -1, sp: 1.15, delay: 0.03 },
+        { side: 'r', x: W * 0.11, y: Y0 + 3 * LH, dir: 1, sp: 0.95, delay: 0.045 },
+      ];
+      L.para = { x: W * 0.70, y: Y0 + 2 * LH + F * 0.06, w: Math.min(W * 0.26, 400) };
+      L.meta = { x: W * 0.03, y: H - 34 };
+      L.K0 = [R(0.085, 0.30, 0.50, 0.57), R(0.645, 0.085, 0.40, 0.21), R(0.62, 0.80, 0.33, 0.32)];
+      L.K1 = [R(0.04, 0.13, 0.41, 0.555), R(0.61, 0.09, 0.35, 0.32), R(0.57, 0.52, 0.39, 0.36)];
+      L.K2 = [R(0.046, 0.122, 0.41, 0.555), R(0.603, 0.10, 0.35, 0.32), R(0.563, 0.53, 0.39, 0.36)];
+      L.K3 = [R(0.47, 0.09, 0.42, 0.37), R(0.42, 0.575, 0.27, 0.33), R(0.71, 0.575, 0.27, 0.33)];
+      L.you = { x: W * 0.515, y: H * 0.465 };
+      L.youAside = { x: W * 0.505, y: H * 0.935 };
+      L.dock = { x: W * 0.04, y: H * 0.715, w: W * 0.41 };
+      L.stmt = { x: W * 0.04, y: H * 0.15, w: W * 0.35 };
+      const fw = Math.min(W * 0.58, 860), fh = Math.min(H * 0.72, 640);
+      L.focusRect = { x: (W - fw) / 2, y: Math.max(64, (H - fh) / 2 + 10), w: fw, h: fh };
+      const s1 = Math.min((H * 0.86) / 540, (W * 0.42) / 332);
+      L.S1 = { s: s1, x: W * 0.955 - 1280 * s1, y: H * 0.075 - 46 * s1 };
+      const s2 = Math.min((W * 0.94) / 1280, (H - 140) / 800);
+      L.S2 = { s: s2, x: (W - 1280 * s2) / 2, y: 64 };
+      L.z0 = [4, 2, 3];
+    } else {
+      const F = Math.min(W * 0.178, H * 0.098), LH = F * 0.86, Y0 = Math.max(70, H * 0.1);
+      L.F = F;
+      L.lines = [
+        { side: 'l', x: W * 0.05, y: Y0, dir: -1, sp: 1.0, delay: 0 },
+        { side: 'r', x: W * 0.05, y: Y0 + LH, dir: 1, sp: 0.9, delay: 0.015 },
+        { side: 'l', x: W * 0.05, y: Y0 + 2 * LH, dir: -1, sp: 1.1, delay: 0.03 },
+        { side: 'r', x: W * 0.05, y: Y0 + 3 * LH, dir: 1, sp: 0.95, delay: 0.045 },
+      ];
+      L.para = { x: W * 0.05, y: Y0 + 3 * LH + F + H * 0.025, w: W * 0.86 };
+      L.meta = null;
+      L.K0 = [R(0.06, 0.53, 0.98, 0.40), R(0.50, 0.072, 0.62, 0.14), R(0.03, 0.87, 0.64, 0.22)];
+      L.K1 = [R(0.04, 0.08, 0.92, 0.30), R(0.04, 0.40, 0.80, 0.165), R(0.16, 0.583, 0.80, 0.165)];
+      L.K2 = [R(0.04, 0.084, 0.92, 0.30), R(0.04, 0.404, 0.80, 0.165), R(0.16, 0.587, 0.80, 0.165)];
+      L.K3 = [R(0.05, 0.30, 0.90, 0.25), R(0.05, 0.62, 0.44, 0.30), R(0.51, 0.62, 0.44, 0.30)];
+      L.you = { x: W * 0.9, y: H * 0.49 };
+      L.youAside = { x: W * 0.9, y: H * 0.39 };
+      L.dock = { x: W * 0.04, y: H * 0.765, w: W * 0.92 };
+      L.stmt = { x: W * 0.05, y: H * 0.085, w: W * 0.9 };
+      L.focusRect = R(0.03, 0.085, 0.94, 0.66);
+      const s1 = Math.min((W * 0.93) / 332, (H * 0.84) / 545);
+      L.S1 = { s: s1, x: W * 0.965 - 1280 * s1, y: H * 0.085 - 46 * s1 };
+      const s2 = Math.min((H * 0.62) / 800, 0.72);
+      L.S2 = { s: s2, x: W - 1280 * s2, y: H * 0.11 };
+      L.z0 = [4, 2, 5];
+    }
+    L.lag = [0, 0.12, 0.24];
+    L.depth = [10, 4, 7];
+    L.introDelay = [180, 420, 300];
+    return L;
+  }
+
+  measure() {
+    const st = this.stageRef.current;
+    if (!st) return;
+    const W = st.clientWidth, H = st.clientHeight;
+    if (!W || !H) return;
+    const m = W < 760;
+    this.W = W; this.H = H;
+    this.L = this.layout(W, H, m);
+    const L = this.L;
+    L.lines.forEach((ln, j) => {
+      const el = this.hRefs[j].current;
+      if (!el) return;
+      el.style.fontSize = L.F + 'px';
+      el.style.top = ln.y + 'px';
+      if (ln.side === 'l') { el.style.left = ln.x + 'px'; el.style.right = 'auto'; } else { el.style.right = ln.x + 'px'; el.style.left = 'auto'; }
+    });
+    const pa = this.paraRef.current;
+    if (pa) { pa.style.left = L.para.x + 'px'; pa.style.top = L.para.y + 'px'; pa.style.width = L.para.w + 'px'; }
+    const me = this.metaRef.current;
+    if (me) { me.style.display = L.meta ? 'block' : 'none'; if (L.meta) { me.style.left = L.meta.x + 'px'; me.style.top = L.meta.y + 'px'; } }
+    const dk = this.dockRef.current;
+    if (dk) dk.style.width = L.dock.w + 'px';
+    const sm = this.stmtRef.current;
+    if (sm) sm.style.width = L.stmt.w + 'px';
+    const all = [this.barRef, this.shotRef, this.markRef, this.paraRef, this.metaRef, this.youRef, this.dockRef, this.stmtRef, this.capRef, this.chipRef, ...this.winRefs, ...this.hRefs, ...this.hubRefs, ...this.depRefs, ...this.dlRefs];
+    all.forEach((r) => { if (r.current) r.current.__c = {}; });
+    const pre = this.preRef.current;
+    if (pre) pre.style.display = W >= 1100 ? 'block' : 'none';
+    this.fitDock();
+    if (m !== this.state.mobile) this.setState({ mobile: m });
+  }
+
+  fitDock() {
+    const L = this.L, dk = this.dockRef.current;
+    if (!L || !dk) return;
+    const dh = dk.offsetHeight || 200;
+    L.dock.y = this.H - dh - (L.m ? 12 : 24);
+    if (!L.m) {
+      if (!L.h0) L.h0 = [L.K1[0].h, L.K2[0].h];
+      L.K1[0].h = Math.max(160, Math.min(L.h0[0], L.dock.y - 18 - L.K1[0].y));
+      L.K2[0].h = Math.max(160, Math.min(L.h0[1], L.dock.y - 18 - L.K2[0].y));
+    }
+  }
+
+  quant(p) { return p < 0.16 ? 0 : p < 0.56 ? 0.4 : p < 0.7 ? 0.62 : p < 0.86 ? 0.765 : 1; }
+
+  shotAt(p) {
+    const { cl, eio, lr } = this.U, L = this.L;
+    if (p <= 0.765) return L.S1;
+    const t = eio(cl((p - 0.765) / (0.97 - 0.765), 0, 1));
+    return { s: lr(L.S1.s, L.S2.s, t), x: lr(L.S1.x, L.S2.x, t), y: lr(L.S1.y, L.S2.y, t) };
+  }
+
+  boxRect(i, S) {
+    const B = [[967, 68, 301, 184], [967, 256, 301, 132], [967, 394, 301, 179]][i];
+    return { x: S.x + B[0] * S.s, y: S.y + B[1] * S.s, w: B[2] * S.s, h: B[3] * S.s };
+  }
+
+  winRect(i, p, S) {
+    const { cl, eio, lrR } = this.U, L = this.L;
+    if (p <= 0.28) { const t = p / 0.28, lag = L.lag[i]; return lrR(L.K0[i], L.K1[i], eio(cl((t - lag) / (1 - lag), 0, 1))); }
+    if (p <= 0.5) return lrR(L.K1[i], L.K2[i], (p - 0.28) / 0.22);
+    if (p <= 0.62) return lrR(L.K2[i], L.K3[i], eio((p - 0.5) / 0.12));
+    if (p <= 0.72) return lrR(L.K3[i], this.boxRect(i, L.S1), eio((p - 0.62) / 0.1));
+    return this.boxRect(i, S);
+  }
+
+  syncDiscrete(p, now) {
+    const st = this.state, N = this.D.trace.length;
+    const reveal = p >= 0.245 ? N + 1 : Math.max(1, Math.min(N, 1 + Math.floor((p / 0.235) * N)));
+    const resolved = p > 0.515;
+    const el = st.choice ? (this.rm ? 1e9 : now - this.choiceAt) : 0;
+    let pasteStep = 0, coordStep = 0, indStep = 0;
+    if (st.choice === 'manual') pasteStep = el >= 2820 ? 2 : el >= 1320 ? 1 : 0;
+    if (st.choice === 'coordinated') { const c = 8.5 + (el / 1000) * 5; coordStep = c >= 20.66 ? 4 : c >= 19.62 ? 3 : c >= 13.03 ? 2 : 1; }
+    if (st.choice === 'independent') indStep = Math.min(4, 1 + Math.floor(el / 420));
+    const patch = {};
+    if (reveal !== st.reveal) patch.reveal = reveal;
+    if (resolved !== st.resolved) patch.resolved = resolved;
+    if (pasteStep !== st.pasteStep) patch.pasteStep = pasteStep;
+    if (coordStep !== st.coordStep) patch.coordStep = coordStep;
+    if (indStep !== st.indStep) patch.indStep = indStep;
+    if (st.focus >= 0 && p > 0.6) patch.focus = -1;
+    if (Object.keys(patch).length) this.setState(patch);
+    return el;
+  }
+
+  frame() {
+    const sc = this.sceneRef.current, L = this.L;
+    if (!sc || !L) return;
+    const { cl, sm, eo, lr, lrR } = this.U;
+    const W = this.W, H = this.H, m = L.m;
+    const r = sc.getBoundingClientRect();
+    const span = Math.max(1, r.height - H);
+    let pr = cl(-r.top / span, 0, 1);
+    if (window.__cxP != null) { pr = window.__cxP; this.ps = pr; }
+    if (this.rm) pr = this.quant(pr);
+    if (this.ps == null || this.rm) this.ps = pr;
+    else { this.ps += (pr - this.ps) * 0.16; if (Math.abs(pr - this.ps) < 0.0004) this.ps = pr; }
+    const p = this.ps;
+    const set = (ref, k, v) => { const e = ref && ref.current; if (!e) return; const c = e.__c || (e.__c = {}); if (c[k] !== v) { c[k] = v; e.style[k] = v; } };
+    const att = (ref, k, v) => { const e = ref && ref.current; if (!e) return; const c = e.__c || (e.__c = {}); if (c['@' + k] !== v) { c['@' + k] = v; e.setAttribute(k, v); } };
+    const past = r.bottom <= H + 2;
+    const solid = past || p > 0.6;
+    set(this.barRef, 'backgroundColor', solid ? '#0D0F0E' : 'rgba(13,15,14,0)');
+    set(this.barRef, 'borderBottomColor', solid ? '#1C201D' : 'transparent');
+    const off = r.bottom < -60;
+    if (off && this.wasOff) return;
+    this.wasOff = off;
+    const now = performance.now();
+    const intro = (d) => (this.rm ? 1 : this.introT == null ? 0 : eo(cl((now - this.introT - d) / 1000, 0, 1)));
+    this.mx += (this.tmx - this.mx) * 0.06; this.my += (this.tmy - this.my) * 0.06;
+    const par = m || this.rm ? 0 : 1 - sm(0.45, 0.6, p);
+    const el = this.syncDiscrete(p, now);
+    const st = this.state, ch = st.choice;
+
+    const S = this.shotAt(p);
+    set(this.shotRef, 'transform', `translate3d(${S.x.toFixed(1)}px,${S.y.toFixed(1)}px,0) scale(${S.s.toFixed(4)})`);
+    set(this.shotRef, 'opacity', sm(0.62, 0.7, p).toFixed(3));
+    const ct = this.U.eio(cl((p - 0.765) / (0.97 - 0.765), 0, 1));
+    set(this.shotRef, 'clipPath', `inset(${lr(40, 0, ct).toFixed(1)}px 0px ${lr(210, 0, ct).toFixed(1)}px ${lr(955, 0, ct).toFixed(1)}px round 6px)`);
+    const mo = sm(0.9, 0.97, p);
+    set(this.markRef, 'opacity', mo.toFixed(3));
+    set(this.markRef, 'pointerEvents', mo > 0.5 ? 'auto' : 'none');
+
+    const k = this.rm ? 1 : 0.14;
+    for (let i = 0; i < 3; i++) this.ft[i] += ((st.focus === i && p < 0.6 ? 1 : 0) - this.ft[i]) * k;
+    const ftMax = Math.max(...this.ft);
+    const rects = [];
+    for (let i = 0; i < 3; i++) {
+      let R = this.winRect(i, p, S);
+      if (this.ft[i] > 0.001) R = lrR(R, L.focusRect, this.ft[i]);
+      const d = L.depth[i], ix = intro(L.introDelay[i]);
+      const ox = this.mx * d * par, oy = this.my * d * par + (1 - ix) * (40 + d * 6);
+      const o = ix * (1 - sm(0.70, 0.76, p)) * (1 - 0.55 * Math.max(0, ftMax - this.ft[i]));
+      const z = st.focus === i && this.ft[i] > 0.02 ? 30 : p < 0.3 ? L.z0[i] : 3 + (i === 0 ? 1 : 0);
+      const ref = this.winRefs[i];
+      set(ref, 'transform', `translate3d(${(R.x + ox).toFixed(1)}px,${(R.y + oy).toFixed(1)}px,0)`);
+      set(ref, 'width', R.w.toFixed(1) + 'px');
+      set(ref, 'height', R.h.toFixed(1) + 'px');
+      set(ref, 'opacity', o.toFixed(3));
+      set(ref, 'zIndex', String(z));
+      set(ref, 'pointerEvents', o < 0.08 ? 'none' : 'auto');
+      rects.push({ x: R.x + ox, y: R.y + oy, w: R.w, h: R.h });
+    }
+
+    L.lines.forEach((ln, j) => {
+      const e = sm(0, 1, cl((p - ln.delay) / 0.24, 0, 1));
+      const ij = intro(60 + j * 90);
+      const dx = ln.dir * W * 0.7 * ln.sp * e - this.mx * 8 * par;
+      const dy = -H * 0.035 * e + (1 - ij) * L.F * 0.4 - this.my * 6 * par;
+      const ref = this.hRefs[j];
+      set(ref, 'transform', `translate3d(${dx.toFixed(1)}px,${dy.toFixed(1)}px,0)`);
+      set(ref, 'opacity', (ij * (1 - sm(0.1, 0.24, p))).toFixed(3));
+      set(ref, 'fontStretch', (62 + 46 * e).toFixed(1) + '%');
+    });
+    const pe = sm(0.015, 0.1, p), pi = intro(520);
+    set(this.paraRef, 'opacity', (pi * (1 - pe)).toFixed(3));
+    set(this.paraRef, 'transform', `translate3d(0,${(-30 * pe + (1 - pi) * 16).toFixed(1)}px,0)`);
+    set(this.metaRef, 'opacity', (intro(700) * (1 - sm(0.02, 0.1, p))).toFixed(3));
+
+    const aside = ch === 'coordinated' ? sm(0, 900, el) : 0;
+    const you = { x: lr(L.you.x, L.youAside.x, aside), y: lr(L.you.y, L.youAside.y, aside) };
+    const holdO = sm(0.13, 0.26, p) * (1 - sm(0.5, 0.55, p));
+    set(this.youRef, 'transform', `translate3d(${(you.x - 9).toFixed(1)}px,${(you.y - 9).toFixed(1)}px,0)`);
+    set(this.youRef, 'opacity', holdO.toFixed(3));
+    const near = (R, P) => ({ x: cl(P.x, R.x, R.x + R.w), y: cl(P.y, R.y, R.y + R.h) });
+    let tMan = ch === 'manual' ? (this.rm ? 1 : el / 3000) : -1;
+    for (let i = 0; i < 3; i++) {
+      const a = near(rects[i], you);
+      att(this.hubRefs[i], 'd', `M${you.x.toFixed(1)} ${you.y.toFixed(1)}L${a.x.toFixed(1)} ${a.y.toFixed(1)}`);
+      att(this.hubRefs[i], 'opacity', (holdO * (1 - aside) * 0.95).toFixed(3));
+      const hot = tMan >= 0 && tMan < 1 && (i === 0 || (i === 1 && tMan < 0.5) || (i === 2 && tMan >= 0.5));
+      att(this.hubRefs[i], 'stroke', hot ? '#C9CCC9' : '#4A4F4B');
+    }
+
+    const drawA = ch === 'coordinated' ? sm(0, 700, el) * sm(0.22, 0.28, p) : 0;
+    const draw = Math.max(drawA, sm(0.5, 0.58, p));
+    const depO = draw > 0.001 ? 1 - sm(0.69, 0.74, p) : 0;
+    const link = (A, B) => {
+      const ca = { x: A.x + A.w / 2, y: A.y + A.h / 2 }, cb = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
+      const dx = cb.x - ca.x, dy = cb.y - ca.y;
+      let a, b, c1, c2;
+      if (Math.abs(dx) > Math.abs(dy) * 1.1) {
+        const sx = dx > 0;
+        a = { x: sx ? A.x + A.w : A.x, y: cl(cb.y, A.y + 24, A.y + A.h - 24) };
+        b = { x: sx ? B.x : B.x + B.w, y: cl(ca.y, B.y + 24, B.y + B.h - 24) };
+        const kk = (b.x - a.x) * 0.5; c1 = { x: a.x + kk, y: a.y }; c2 = { x: b.x - kk, y: b.y };
+      } else {
+        const sy = dy > 0;
+        a = { x: cl(cb.x, A.x + 24, A.x + A.w - 24), y: sy ? A.y + A.h : A.y };
+        b = { x: cl(ca.x, B.x + 24, B.x + B.w - 24), y: sy ? B.y : B.y + B.h };
+        const kk = (b.y - a.y) * 0.5; c1 = { x: a.x, y: a.y + kk }; c2 = { x: b.x, y: b.y - kk };
+      }
+      const f = (v) => v.toFixed(1);
+      const t = 0.7, u = 1 - t, bz = (k) => u * u * u * a[k] + 3 * u * u * t * c1[k] + 3 * u * t * t * c2[k] + t * t * t * b[k];
+      return { d: `M${f(a.x)} ${f(a.y)}C${f(c1.x)} ${f(c1.y)} ${f(c2.x)} ${f(c2.y)} ${f(b.x)} ${f(b.y)}`, mid: { x: bz('x'), y: bz('y') } };
+    };
+    for (let j = 0; j < 2; j++) {
+      const lk = link(rects[0], rects[j + 1]);
+      att(this.depRefs[j], 'd', lk.d);
+      att(this.depRefs[j], 'stroke-dashoffset', (1 - draw).toFixed(3));
+      att(this.depRefs[j], 'opacity', depO.toFixed(3));
+      set(this.dlRefs[j], 'transform', `translate3d(${lk.mid.x.toFixed(1)}px,${lk.mid.y.toFixed(1)}px,0) translate(-50%,-50%)`);
+      set(this.dlRefs[j], 'opacity', (depO * sm(0.55, 1, draw)).toFixed(3));
+    }
+
+    let chipO = 0, cp = you;
+    if (tMan >= 0 && tMan < 1) {
+      const seg = tMan < 0.5 ? 0 : 1, q = seg === 0 ? cl((tMan - 0.04) / 0.4, 0, 1) : cl((tMan - 0.54) / 0.4, 0, 1);
+      const A = near(rects[0], you), B = near(rects[seg + 1], you);
+      cp = q < 0.5 ? { x: lr(A.x, you.x, q * 2), y: lr(A.y, you.y, q * 2) } : { x: lr(you.x, B.x, (q - 0.5) * 2), y: lr(you.y, B.y, (q - 0.5) * 2) };
+      chipO = (q > 0 && q < 1 ? 1 : 0) * holdO;
+    }
+    set(this.chipRef, 'transform', `translate3d(${cp.x.toFixed(1)}px,${cp.y.toFixed(1)}px,0) translate(-50%,-140%)`);
+    set(this.chipRef, 'opacity', chipO.toFixed(3));
+
+    const dockO = sm(0.26, 0.31, p) * (1 - sm(0.5, 0.54, p));
+    set(this.dockRef, 'transform', `translate3d(${L.dock.x.toFixed(1)}px,${(L.dock.y + (1 - dockO) * 24).toFixed(1)}px,0)`);
+    set(this.dockRef, 'opacity', dockO.toFixed(3));
+    set(this.dockRef, 'visibility', dockO < 0.02 ? 'hidden' : 'visible');
+
+    const so = sm(0.52, 0.58, p), sx = sm(0.77, 0.84, p);
+    set(this.stmtRef, 'transform', `translate3d(${(L.stmt.x - sx * W * 0.14).toFixed(1)}px,${(L.stmt.y + (1 - so) * 30).toFixed(1)}px,0)`);
+    set(this.stmtRef, 'opacity', (so * (1 - sx)).toFixed(3));
+
+    const co = sm(0.9, 0.97, p);
+    set(this.capRef, 'transform', `translate3d(${Math.max(16, S.x).toFixed(1)}px,${(S.y + 800 * S.s + 14).toFixed(1)}px,0)`);
+    set(this.capRef, 'opacity', co.toFixed(3));
+    if (this.capRef.current && m) set(this.capRef, 'maxWidth', (W - 32) + 'px');
+
+    if (ch === 'coordinated' && this.clockRef.current) {
+      const c = Math.min(20.7, 8.5 + (this.rm ? 1e9 : el / 1000) * 5);
+      const t = `replay ×5 · t = ${c.toFixed(1)} s`;
+      if (this.clockRef.current.textContent !== t) this.clockRef.current.textContent = t;
+    }
+  }
+
+  pick(id) {
+    this.choiceAt = performance.now();
+    this.setState({ choice: id, focus: -1, pasteStep: 0, coordStep: id === 'coordinated' ? 1 : 0, indStep: id === 'independent' ? 1 : 0 });
+  }
+
+  buildLines(i) {
+    const st = this.state, D = this.D;
+    const tab = st.tabs[i];
+    const coordWorld = st.resolved || st.choice === 'coordinated';
+    const step = st.resolved ? 4 : st.coordStep;
+    const hl = st.choice === 'independent' && !st.resolved;
+    const out = [];
+    const seg = (t, c, bg) => ({ t, c, bg: bg || 'transparent' });
+    const line = (segs, mt, cur) => ({ segs, mt: mt || '0px', cur: !!cur });
+    const txt = (t, c, mt) => line([seg(t, c)], mt);
+    const hlTxt = (t, c, mt) => {
+      if (!hl) return txt(t, c, mt);
+      const parts = t.split(/(src\/[\w/.]+\.ts(?::[\d-]+)?)/);
+      return line(parts.filter(Boolean).map((s) => (/^src\//.test(s) ? seg(s, '#F2F3F2', 'rgba(94,158,122,0.32)') : seg(s, c))), mt);
+    };
+    const prompt = (t, cur) => line([seg('> ', '#5E9E7A'), seg(t, '#C9CCC9')], '0px', cur);
+    const sys = (t) => txt(t, '#9FC7AF');
+    const dim = (t, mt) => txt(t, '#868B87', mt || '6px');
+    const first = (s) => s.split('. ')[0] + '. …';
+    if (tab === 1) {
+      out.push(txt('# the instruction, as written in the recorded run', '#868B87'));
+      out.push(txt([D.tracePrompt, D.fixPrompt, D.testsPrompt][i], '#E6E8E6', '6px'));
+      return out;
+    }
+    if (tab === 2) {
+      D.proto[i].forEach((kv, n) => out.push(line([seg(kv[0].padEnd(11, ' '), '#868B87'), seg(kv[1], '#E6E8E6')], n ? '2px' : '0px')));
+      out.push(dim('# each CLI starts, takes instructions, ends a turn and stops its own way', '10px'));
+      return out;
+    }
+    if (i === 0) {
+      if (coordWorld) out.push(sys('cortex · task trace → invoice-trace'));
+      out.push(prompt(first(D.tracePrompt)));
+      const n = Math.min(st.reveal, D.trace.length);
+      for (let k = 0; k < n; k++) out.push(hlTxt(D.trace[k], k === 0 ? '#F2F3F2' : '#E6E8E6', k === 0 ? '8px' : '2px'));
+      out.push(st.reveal > D.trace.length ? dim('✻ Worked for 8.5 s', '8px') : dim('✻ Tracing…', '8px'));
+      return out;
+    }
+    const isFix = i === 1;
+    const pr = isFix ? D.fixPrompt : D.testsPrompt;
+    const result = isFix ? D.fix : D.tests;
+    const pushResult = () => result.forEach((t, k) => out.push(txt(t, k === 0 ? '#F2F3F2' : '#E6E8E6', k === 0 ? '8px' : '2px')));
+    if (coordWorld) {
+      out.push(sys(isFix ? 'cortex · task fix → fix-review · trace received' : 'cortex · task tests → test-plan · trace received'));
+      out.push(prompt(first(pr)));
+      const done = isFix ? step >= 3 : step >= 4;
+      const busy = isFix ? true : step >= 2;
+      if (done) pushResult(); else out.push(dim(busy ? '  working…' : '  ready, waiting to be dispatched', '8px'));
+      return out;
+    }
+    if (st.choice === 'manual') {
+      const got = isFix ? st.pasteStep >= 1 : st.pasteStep >= 2;
+      if (got) { out.push(txt('‹pasted by you: the trace, 5 lines›', '#C9CCC9')); out.push(prompt(first(pr))); pushResult(); }
+      else { out.push(prompt(first(pr), true)); out.push(dim('  waiting for you to paste the trace', '8px')); }
+      return out;
+    }
+    if (st.choice === 'independent') {
+      out.push(prompt(isFix ? 'Propose the smallest change that applies tax exactly once. …' : 'List the tests that would catch double taxation and refund rounding errors. …'));
+      const reads = isFix ? ['src/routes/invoices.ts', 'src/invoices/createInvoice.ts', 'src/invoices/tax.ts'] : ['src/invoices/createInvoice.ts', 'src/invoices/refund.ts', 'src/invoices/tax.ts'];
+      for (let k = 0; k < Math.min(st.indStep, 3); k++) out.push(hlTxt('  reads ' + reads[k], '#C9CCC9', k ? '2px' : '8px'));
+      if (st.indStep >= 4) out.push(txt(isFix ? '  # tracing files Claude Code already traced' : '  # and the same files a third time', '#E3A595', '6px'));
+      return out;
+    }
+    out.push(prompt(st.focus === i ? pr : first(pr), true));
+    out.push(dim('  needs the trace, which is in another window', '8px'));
+    return out;
+  }
+
+  status(i) {
+    const st = this.state;
+    const ok = (t) => ({ t, c: '#9FC7AF', dot: '#5E9E7A' });
+    const busy = (t) => ({ t, c: '#E6E8E6', dot: '#E6E8E6' });
+    const idle = (t) => ({ t, c: '#868B87', dot: 'transparent' });
+    const coord = st.resolved || st.choice === 'coordinated';
+    const step = st.resolved ? 4 : st.coordStep;
+    if (i === 0) return coord ? ok('completed') : st.reveal > this.D.trace.length ? idle('done') : busy('working');
+    if (coord) return i === 1 ? (step >= 3 ? ok('completed') : busy('busy')) : step >= 4 ? ok('completed') : step >= 2 ? busy('busy') : idle('ready');
+    if (st.choice === 'manual') return (i === 1 ? st.pasteStep >= 1 : st.pasteStep >= 2) ? idle('done') : idle('idle');
+    if (st.choice === 'independent') return busy('working');
+    return idle('idle');
+  }
+
+  arrow(v, on) {
+    const h = React.createElement;
+    const A = (name, dur, delay, iter, ease) => ({ animationName: name, animationDuration: dur, animationDelay: delay, animationIterationCount: iter, animationFillMode: 'both', animationTimingFunction: ease || 'cubic-bezier(.65,0,.35,1)', animationPlayState: on ? 'running' : 'paused' });
+    const along = v ? 'height' : 'width', across = v ? 'width' : 'height';
+    return h('div', { ref: this.arrowRef, style: { display: 'flex', flexDirection: v ? 'column' : 'row', alignItems: 'center', width: v ? '20px' : '100%', height: v ? '64px' : '20px' } },
+      h('span', { key: 'd', style: { width: '9px', height: '9px', flex: 'none', borderRadius: '50%', background: '#5E9E7A', boxShadow: '0 0 0 4px #0D0F0E, 0 0 0 5px #315C46', ...A('cxpop', '.45s', '0s', 1, 'cubic-bezier(.34,1.56,.64,1)') } }),
+      h('span', { key: 't', style: { position: 'relative', flex: '1 1 auto', [across]: '1.5px', [along]: 'auto', margin: v ? '9px 0 3px' : '0 3px 0 9px', background: '#2A2E2B', borderRadius: '1px', overflow: 'hidden' } },
+        h('span', { key: 'f', style: { position: 'absolute', inset: 0, background: '#5E9E7A', transformOrigin: v ? '50% 0' : '0 50%', ...A(v ? 'cxfillv' : 'cxfill', '1s', '.2s', 1) } }),
+        h('span', { key: 'r', style: { position: 'absolute', [v ? 'left' : 'top']: 0, [v ? 'right' : 'bottom']: 0, [v ? 'top' : 'left']: '-28%', [along]: '28%', background: `linear-gradient(${v ? '180deg' : '90deg'}, rgba(207,226,214,0), #CFE2D6 70%, rgba(207,226,214,0))`, ...A(v ? 'cxrunv' : 'cxrun', '2.6s', '1.2s', 'infinite', 'cubic-bezier(.45,0,.25,1)') } })),
+      h('span', { key: 'c', style: { flex: 'none', display: 'block', width: '10px', height: '14px', transform: v ? 'rotate(90deg)' : 'none', ...A('cxhead', '.35s', '1s', 1, 'ease-out') } },
+        h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', style: { display: 'block', overflow: 'visible', ...A('cxnudge', '2.6s', '1.2s', 'infinite', 'ease-in-out') } },
+          h('path', { d: 'M1.5 1.5 L8.5 7 L1.5 12.5', fill: 'none', stroke: '#9FC7AF', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))));
+  }
+
+  renderVals() {
+    const st = this.state, D = this.D;
+    const names = ['Claude Code', 'Codex', 'OpenCode'];
+    const logos = ['assets/agents/claude.svg', 'assets/agents/openai.svg', 'assets/agents/opencode-logo-dark.svg'];
+    const agents = ['invoice-trace', 'fix-review', 'test-plan'];
+    const coord = st.resolved || st.choice === 'coordinated';
+    const tabNames = ['Output', 'Prompt', 'Protocol'];
+    const wins = [0, 1, 2].map((i) => {
+      const s = this.status(i), focused = st.focus === i;
+      let foot = '';
+      if (st.tabs[i] === 1) foot = 'from the run record';
+      else if (st.tabs[i] === 2) foot = 'runtime facts';
+      else if (i === 0 || coord) foot = 'recorded output, replayed';
+      else if (st.choice) foot = 'illustrative';
+      return {
+        ref: this.winRefs[i], name: names[i], logo: logos[i], isC: i === 0, isX: i === 1, isO: i === 2, sub: coord ? agents[i] : '~/ledger-api',
+        aria: `${names[i]} window`, status: s.t, stC: s.c, stDot: s.dot,
+        border: focused ? '#4A4F4B' : '#2A2E2B', pressed: focused ? 'true' : 'false',
+        toggleLabel: focused ? `Send the ${names[i]} window back` : `Bring the ${names[i]} window forward`,
+        toggle: (e) => { if (e) e.stopPropagation(); this.setState({ focus: focused ? -1 : i }); },
+        focus: (e) => { if (e) e.stopPropagation(); if (!focused) this.setState({ focus: i }); },
+        ov: focused ? 'auto' : 'hidden', cur: focused ? 'auto' : 'pointer',
+        lines: this.buildLines(i), tabsLabel: `${names[i]} views`, foot,
+        tabs: tabNames.map((label, n) => ({
+          label, sel: st.tabs[i] === n ? 'true' : 'false',
+          c: st.tabs[i] === n ? '#F2F3F2' : '#868B87', bg: st.tabs[i] === n ? '#2A2E2B' : 'transparent',
+          click: (e) => { if (e) e.stopPropagation(); const tabs = st.tabs.slice(); tabs[i] = n; this.setState({ tabs, focus: i }); },
+        })),
+      };
+    });
+    const moveDefs = [
+      { id: 'independent', label: 'Start them now', sub: 'each from its own prompt' },
+      { id: 'manual', label: 'Paste the trace yourself', sub: 'you carry it across' },
+      { id: 'coordinated', label: 'Declare the dependency', sub: 'fix and tests wait on trace' },
+    ];
+    const moves = moveDefs.map((mv) => {
+      const sel = st.choice === mv.id;
+      return { ...mv, sel: sel ? 'true' : 'false', pick: () => this.pick(mv.id), bg: sel ? '#315C46' : '#0D0F0E', bd: sel ? '#3B7055' : '#2A2E2B', c: sel ? '#F3F6F4' : '#F2F3F2', c2: sel ? '#CFE2D6' : '#868B87' };
+    });
+    const notesTxt = {
+      null: 'Claude Code has finished the trace. Codex and OpenCode need it before they can start.',
+      independent: 'Neither prompt carries the trace, so each agent goes back to the same files. Three traces of one bug, and nothing checks that they agree.',
+      manual: 'It works, with you as the message bus: you notice the trace is done, copy it, and paste it twice. If the trace changes, both copies are stale.',
+      coordinated: 'One create_objective call with three tasks; fix and tests declare depends_on: trace. Cortex ran the trace first and passed its result to both.',
+    };
+    const ch = st.choice;
+    const noteTag = ch === 'coordinated' ? 'recorded' : ch ? 'illustrative' : 'the situation';
+    let youLabel = 'you · watching three terminals';
+    if (ch === 'independent') youLabel = 'you · three traces to reconcile';
+    if (ch === 'manual') youLabel = st.pasteStep === 0 ? 'you · copying the trace' : st.pasteStep === 1 ? 'you · pasted once, once more' : 'you · two pastes by hand';
+    if (ch === 'coordinated') youLabel = 'you · nothing to carry';
+    const markers = D.notes.map((n, i) => {
+      const on = st.marker === i;
+      return { n: String(i + 1), x: n.x + 'px', y: n.y + 'px', on: on ? 'true' : 'false', aria: `Note ${i + 1}: ${n.title}`, bg: on ? '#5E9E7A' : '#F2F3F2', c: '#0D0F0E', ring: on ? '#5E9E7A' : '#0D0F0E', click: () => this.setState({ marker: on ? -1 : i }) };
+    });
+    const act = st.marker >= 0 ? D.notes[st.marker] : null;
+    const tip = act ? { x: Math.min(act.x + 22, 1280 - 320) + 'px', y: (act.y + 22) + 'px', title: act.title, text: act.text } : { x: '0px', y: '0px', title: '', text: '' };
+    const notes = D.notes.map((n, i) => {
+      const on = st.marker === i;
+      return { n: String(i + 1), title: n.title, text: n.text, on: on ? 'true' : 'false', bg: on ? '#5E9E7A' : '#F2F3F2', c: '#0D0F0E', click: () => this.setState({ marker: on ? -1 : i }), enter: () => { if (st.marker !== i) this.setState({ marker: i }); } };
+    });
+    return {
+      wide: !st.mobile, winFs: st.mobile ? '10.5px' : '12px',
+      sceneRef: this.sceneRef, stageRef: this.stageRef, barRef: this.barRef, shotRef: this.shotRef, markRef: this.markRef,
+      paraRef: this.paraRef, metaRef: this.metaRef, youRef: this.youRef, dockRef: this.dockRef, stmtRef: this.stmtRef, capRef: this.capRef,
+      chipRef: this.chipRef, clockRef: this.clockRef, betaRef: this.betaRef, preRef: this.preRef,
+      h0: this.hRefs[0], h1: this.hRefs[1], h2: this.hRefs[2], h3: this.hRefs[3],
+      hub0: this.hubRefs[0], hub1: this.hubRefs[1], hub2: this.hubRefs[2], dep0: this.depRefs[0], dep1: this.depRefs[1], dl0: this.dlRefs[0], dl1: this.dlRefs[1],
+      wins, moves, moveNote: notesTxt[ch || 'null'], noteTag, noteTagC: ch === 'coordinated' ? '#9FC7AF' : '#868B87',
+      isCoord: ch === 'coordinated', youLabel,
+      cursorEl: React.createElement('span', { style: { display: 'inline-block', width: '0.6em', height: '1.1em', marginLeft: '2px', verticalAlign: '-0.2em', background: '#C9CCC9', animation: 'cxblink 1.1s steps(1) infinite' } }),
+      unfocus: () => { if (st.focus >= 0) this.setState({ focus: -1 }); },
+      markers, hasTip: !!act, tip, notes,
+      arrowCellRef: this.arrowCellRef, arrowEl: this.arrow(st.mobile, st.arrowOn),
+      statusCols: st.mobile ? 'minmax(0,1fr)' : 'minmax(0,1fr) minmax(72px,0.5fr) minmax(0,1fr)',
+    };
+  }
+}
+</script>
+</body>
 </html>

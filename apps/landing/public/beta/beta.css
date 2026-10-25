@@ -1,0 +1,70 @@
+/* Beta registration styles, lifted from landing/src/landing.css (section "08 Beta", .btn, .status, .sr-only).
+   In the repo these resolve against @cortex-ui/styles/tokens.css; here the tokens are pinned to the brand values. */
+.beta-app {
+  --bg: #0D0F0E; --surface: #151816; --elevated: #1C201D; --border: #2A2E2B;
+  --text: #F2F3F2; --text-secondary: #A5AAA6; --text-disabled: #686D69;
+  --primary: #315C46; --primary-hover: #3B7055; --primary-text: #F3F6F4;
+  --healthy: #5E9E7A; --failure: #E3A595; --radius-sm: 6px; --radius-md: 10px;
+  --font-sans: "Inter", system-ui, sans-serif; --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --fg: var(--text); --fg-2: var(--text-secondary); --line: var(--border);
+  --line-strong: color-mix(in srgb, var(--text) 22%, var(--bg)); --panel: var(--surface);
+  min-width: 0; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md);
+  color: var(--fg); font: 400 15px/1.6 var(--font-sans);
+}
+.beta-app *, .beta-app *::before { box-sizing: border-box; }
+.beta-app p, .beta-app h3, .beta-app dl { margin: 0; }
+.beta-app .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.beta-app .mono { font-family: var(--font-mono); }
+.beta-app .btn { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease; }
+.beta-app .btn:hover { background: var(--surface); border-color: var(--line-strong); }
+.beta-app .btn-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+.beta-app .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.beta-app .btn-sm { height: 30px; padding: 0 12px; font-size: 13px; color: var(--text-secondary); }
+.beta-app .btn-sm:hover { color: var(--text); background: var(--elevated); }
+.beta-app .status { display: inline-flex; align-items: center; gap: 8px; color: var(--fg-2); font: 500 12px/1 var(--font-mono); letter-spacing: 0.02em; white-space: nowrap; }
+.beta-app .status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--text-secondary); }
+.beta-app .status-available { color: var(--fg); }
+.beta-app .status-available::before { background: var(--healthy); border-color: var(--healthy); }
+.beta-app .status-limit { color: var(--fg); }
+.beta-app .status-limit::before { border-radius: 1px; background: var(--text-secondary); }
+.beta-app :focus-visible { outline: 2px solid var(--healthy); outline-offset: 2px; }
+.beta-nojs, .beta-muted { color: var(--fg-2); font-size: 14px; }
+.beta-notice { color: var(--fg-2); font-size: 13px; }
+.beta-notice:not(:empty) { margin-bottom: 16px; }
+.beta-form { display: grid; gap: 16px; }
+.beta-form > p:not(.status) { color: var(--fg-2); font-size: 14px; }
+.beta-title { color: var(--fg); font-size: 18px; font-weight: 600; outline-offset: 4px; }
+.beta-avail { white-space: normal; }
+.beta-field { display: grid; gap: 6px; }
+.beta-field label { color: var(--fg-2); font-size: 13px; font-weight: 500; }
+.beta-input { width: 100%; height: 40px; padding: 0 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--fg); font: 400 15px/1.2 var(--font-sans); outline: none; }
+.beta-input:focus { border-color: var(--primary-hover); }
+.beta-input[inputmode="numeric"] { max-width: 14ch; font-family: var(--font-mono); letter-spacing: 0.2em; }
+.beta-input:hover { border-color: var(--line-strong); }
+.beta-input[aria-invalid="true"] { border-color: var(--failure); }
+.beta-field-error, .beta-error { color: var(--failure); font-size: 13px; }
+.beta-field-error:empty, .beta-error:empty, .beta-timer:empty { display: none; }
+.beta-error { padding-left: 10px; border-left: 2px solid var(--failure); }
+.beta-timer { font-family: var(--font-mono); font-size: 13px; }
+.beta-email { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+.beta-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.beta-app button.btn { font-family: inherit; cursor: pointer; }
+.beta-app button.btn:disabled { background: transparent; border-color: var(--border); color: var(--text-disabled); cursor: not-allowed; }
+.beta-app button.btn-primary:disabled { background: var(--elevated); }
+.beta-app button[aria-busy="true"] { cursor: progress; }
+.beta-link { padding: 0; background: none; border: 0; color: var(--fg); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.beta-link:hover { color: var(--healthy); }
+.beta-installer { border-top: 1px solid var(--line); padding-top: 12px; }
+.beta-installer > p:not(:empty) { margin: 0 0 8px; }
+.beta-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 14px; }
+.beta-facts dt { color: var(--fg-2); }
+.beta-facts dd { margin: 0; color: var(--fg); min-width: 0; }
+.beta-hash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.beta-hash, .beta-command { font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+.beta-command { color: var(--fg); }
+.beta-doc-link { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.beta-doc-link:hover { color: var(--healthy); }
+@media (max-width: 640px) {
+  .beta-app { padding: 16px; }
+  .beta-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
