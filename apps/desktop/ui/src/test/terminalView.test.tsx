@@ -97,9 +97,11 @@ class FakeResizeObserver {
   private entry = { callback: () => {}, disconnected: false };
   constructor(callback: () => void) {
     this.entry.callback = callback;
-    xterm.observers.push(this.entry);
   }
-  observe() {}
+  // Only the terminals' boxes, inside a card: the agent grid observes itself too.
+  observe(target: Element) {
+    if (target.closest('[role="group"]')) xterm.observers.push(this.entry);
+  }
   unobserve() {}
   disconnect() {
     this.entry.disconnected = true;
