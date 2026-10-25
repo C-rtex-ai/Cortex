@@ -1,9 +1,9 @@
-import type { AgentDto, ErrorDto, OutputLineDto, OutputSliceDto, ProjectDto, RuntimeDto } from "../api/types";
+import type { AgentDto, AgentWorkDto, ErrorDto, OutputLineDto, OutputSliceDto, ProjectDto, RuntimeDto } from "../api/types";
 
 /** Lines kept per Agent in the console; older ones are counted as dropped. */
 export const OUTPUT_LINE_LIMIT = 2000;
 
-export type CommandKind = "start" | "stop" | "restart" | "send";
+export type CommandKind = "start" | "stop" | "restart" | "send" | "remove";
 
 export interface AgentOutput {
   lines: OutputLineDto[];
@@ -29,6 +29,11 @@ export interface AgentsState {
   /** Error of the last command per Agent, until dismissed or superseded. */
   commandError: Record<string, ErrorDto>;
   output: Record<string, AgentOutput>;
+  /**
+   * The work each Agent reported, apart from the snapshots so that a refetched snapshot never overwrites a
+   * newer revision. Read it from here, not from `agent.work`, which only holds the snapshot's own copy.
+   */
+  work: Record<string, AgentWorkDto>;
 }
 
 export type AgentsAction =
@@ -44,7 +49,8 @@ export type AgentsAction =
   | { type: "commandStarted"; agentId: string; command: CommandKind }
   | { type: "commandFinished"; agentId: string; command: CommandKind; agent?: AgentDto; error?: ErrorDto }
   | { type: "commandErrorDismissed"; agentId: string }
-  | { type: "outputRead"; agentId: string; slice: OutputSliceDto };
+  | { type: "outputRead"; agentId: string; slice: OutputSliceDto }
+  | { type: "workChanged"; agentId: string; work: AgentWorkDto };
 
 export const initialAgentsState: AgentsState = {
   loaded: false,
@@ -57,6 +63,7 @@ export const initialAgentsState: AgentsState = {
   pending: {},
   commandError: {},
   output: {},
+  work: {},
 };
 
 const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
@@ -84,6 +91,21 @@ function upsertAgent(agents: AgentDto[], agent: AgentDto): AgentDto[] {
   const held = agents[index];
   if (held && isOlder(agent.updated_at, held.updated_at)) return agents;
   return agents.map((candidate, i) => (i === index ? agent : candidate));
+}
+
+/** Keeps the greatest revision: a stale or repeated report is ignored, and the same record is returned. */
+function acceptWork(
+  held: Record<string, AgentWorkDto>,
+  agentId: string,
+  work: AgentWorkDto,
+): Record<string, AgentWorkDto> {
+  const current = held[agentId];
+  if (current && work.revision <= current.revision) return held;
+  return { ...held, [agentId]: work };
+}
+
+function acceptSnapshots(held: Record<string, AgentWorkDto>, agents: AgentDto[]): Record<string, AgentWorkDto> {
+  return agents.reduce((work, agent) => acceptWork(work, agent.agent_id, agent.work), held);
 }
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -125,6 +147,7 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
         projects: action.projects,
         runtimes: action.runtimes,
         agents: action.agents.reduce(upsertAgent, state.agents),
+        work: acceptSnapshots(state.work, action.agents),
       };
     case "loadFailed":
       return { ...state, loadError: action.error };
@@ -138,7 +161,8 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
         : { ...state, projects: [...state.projects, action.project] };
     case "agentUpserted": {
       const agents = upsertAgent(state.agents, action.agent);
-      return agents === state.agents ? state : { ...state, agents };
+      const work = acceptWork(state.work, action.agent.agent_id, action.agent.work);
+      return agents === state.agents && work === state.work ? state : { ...state, agents, work };
     }
     case "agentRemoved":
       return {
@@ -148,6 +172,7 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
         pending: without(state.pending, action.agentId),
         commandError: without(state.commandError, action.agentId),
         output: without(state.output, action.agentId),
+        work: without(state.work, action.agentId),
       };
     case "selected":
       return { ...state, selectedId: action.agentId };
@@ -161,6 +186,7 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
       return {
         ...state,
         agents: action.agent ? upsertAgent(state.agents, action.agent) : state.agents,
+        work: action.agent ? acceptWork(state.work, action.agent.agent_id, action.agent.work) : state.work,
         pending: finishCommand(state.pending, action.agentId, action.command),
         commandError: action.error
           ? { ...state.commandError, [action.agentId]: action.error }
@@ -173,6 +199,10 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
       if (!state.agents.some((agent) => agent.agent_id === action.agentId)) return state;
       const next = appendOutput(state.output[action.agentId], action.slice);
       return next ? { ...state, output: { ...state.output, [action.agentId]: next } } : state;
+    }
+    case "workChanged": {
+      const work = acceptWork(state.work, action.agentId, action.work);
+      return work === state.work ? state : { ...state, work };
     }
   }
 }

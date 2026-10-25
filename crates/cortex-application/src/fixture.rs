@@ -3,27 +3,41 @@
 //! and drive an Agent into states the use cases cannot reach yet.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use cortex_domain::agent::{Agent, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::ids::CorrelationId;
+use cortex_domain::behavior::BehaviorCatalog;
+use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::hook::HookCatalog;
+use cortex_domain::ids::{CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
-use cortex_domain::ports::{LogPort, LogRecord, SecretPort};
+use cortex_domain::ports::{
+    LogPort, LogRecord, PlannerPort, PreparedCommand, ProcessHandle, ProcessObserver, ProcessPort,
+    SecretPort, VerificationCommandPort,
+};
+use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
+use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, InMemoryAgentRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
-    InMemoryProjectRepository, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
-    SequentialIds,
+    FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySetupRecord,
+    InMemorySkillApprovals, RecordingEventBus, SequentialIds,
 };
+use cortex_domain::verification::VerificationSpec;
 
-use crate::{ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig};
+use serde_json::Value;
+
+use crate::{
+    ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig, Project,
+};
 
 /// The structured-only runtime registered in the fixture.
 pub(crate) const RUNTIME: &str = "test-runtime";
@@ -92,14 +106,244 @@ impl LogPort for RecordingLog {
     }
 }
 
+/// The faults the fixture's Process Manager can be told to have, and what it
+/// saw. It wraps the fake one, which cannot refuse a spawn nor fail a `stop`.
+#[derive(Default)]
+pub(crate) struct ProcessFaults {
+    refuse_spawn: AtomicBool,
+    fail_stop: AtomicBool,
+    stops: AtomicUsize,
+}
+
+impl ProcessFaults {
+    /// While `true`, `spawn` fails and launches nothing.
+    pub(crate) fn refuse_spawn(&self, refuse: bool) {
+        self.refuse_spawn.store(refuse, Ordering::SeqCst);
+    }
+
+    /// While `true`, `stop` fails and leaves the process running until its
+    /// handle is dropped.
+    pub(crate) fn fail_stop(&self, fail: bool) {
+        self.fail_stop.store(fail, Ordering::SeqCst);
+    }
+
+    /// How many times `stop` was called on a launched process.
+    pub(crate) fn stops(&self) -> usize {
+        self.stops.load(Ordering::SeqCst)
+    }
+}
+
+struct FaultyProcessPort {
+    inner: Arc<FakeProcessPort>,
+    faults: Arc<ProcessFaults>,
+}
+
+impl ProcessPort for FaultyProcessPort {
+    fn spawn(
+        &self,
+        spec: ProcessSpec,
+        observer: Arc<dyn ProcessObserver>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if self.faults.refuse_spawn.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "process.spawn_failed",
+                ErrorCategory::Integration,
+                "Injected spawn failure",
+                correlation_id,
+            ));
+        }
+        let inner = self.inner.spawn(spec, observer, correlation_id)?;
+        Ok(Box::new(FaultyHandle {
+            inner,
+            faults: Arc::clone(&self.faults),
+        }))
+    }
+
+    fn processes(&self) -> Vec<ProcessSnapshot> {
+        self.inner.processes()
+    }
+
+    fn reconcile_orphans(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<OrphanReconciliation, CortexError> {
+        self.inner.reconcile_orphans(correlation_id)
+    }
+}
+
+struct FaultyHandle {
+    inner: Box<dyn ProcessHandle>,
+    faults: Arc<ProcessFaults>,
+}
+
+impl ProcessHandle for FaultyHandle {
+    fn process_id(&self) -> &ProcessId {
+        self.inner.process_id()
+    }
+
+    fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.inner.write_stdin(data, correlation_id)
+    }
+
+    fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.inner.close_stdin(correlation_id)
+    }
+
+    fn resize_terminal(
+        &self,
+        size: TerminalSize,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.inner.resize_terminal(size, correlation_id)
+    }
+
+    fn stop(
+        &self,
+        grace: Duration,
+        correlation_id: &CorrelationId,
+    ) -> Result<ProcessExit, CortexError> {
+        self.faults.stops.fetch_add(1, Ordering::SeqCst);
+        if self.faults.fail_stop.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "process.kill_failed",
+                ErrorCategory::Integration,
+                "Injected stop failure",
+                correlation_id,
+            ));
+        }
+        self.inner.stop(grace, correlation_id)
+    }
+}
+
+/// The fixture's planner: it answers what the test set, or fails with the
+/// code the test set (`planner.unavailable` until then), and records what
+/// it was asked.
+#[derive(Default)]
+pub(crate) struct FakePlanner {
+    outcome: Mutex<Option<Result<String, &'static str>>>,
+    goals: Mutex<Vec<String>>,
+    stopped: AtomicBool,
+}
+
+impl FakePlanner {
+    pub(crate) fn answer(&self, outcome: Result<&str, &'static str>) {
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(outcome.map(str::to_owned));
+    }
+
+    /// The goals `propose` got, oldest first.
+    pub(crate) fn goals(&self) -> Vec<String> {
+        self.goals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+impl PlannerPort for FakePlanner {
+    fn propose(
+        &self,
+        goal: &str,
+        _project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.goals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(goal.to_owned());
+        let outcome = self
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err("planner.unavailable"));
+        outcome.map_err(|code| {
+            CortexError::new(
+                code,
+                ErrorCategory::Integration,
+                "The fake planner failed",
+                correlation_id,
+            )
+        })
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The fixture's verification commands: the fake ones, which wait inside
+/// `prepare` while the gate is closed. A Verifier held there has marked its
+/// verification `RUNNING` and not yet checked for a cancellation.
+#[derive(Default)]
+pub(crate) struct VerificationGate {
+    inner: FakeVerificationCommands,
+    closed: Mutex<bool>,
+    changed: Condvar,
+    held: AtomicUsize,
+}
+
+/// A held `prepare` gives up after this, so a failed test leaves no thread
+/// waiting for ever.
+const GATE_PATIENCE: Duration = Duration::from_secs(10);
+
+impl VerificationGate {
+    pub(crate) fn close(&self) {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    pub(crate) fn open(&self) {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.changed.notify_all();
+    }
+
+    /// How many `prepare` calls reached the closed gate so far.
+    pub(crate) fn held(&self) -> usize {
+        self.held.load(Ordering::SeqCst)
+    }
+}
+
+impl VerificationCommandPort for VerificationGate {
+    fn prepare(
+        &self,
+        spec: &VerificationSpec,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<PreparedCommand, CortexError> {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            self.held.fetch_add(1, Ordering::SeqCst);
+            drop(
+                self.changed
+                    .wait_timeout_while(closed, GATE_PATIENCE, |closed| *closed)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+        self.inner.prepare(spec, working_dir, correlation_id)
+    }
+
+    fn secret_values(&self) -> Vec<Secret> {
+        self.inner.secret_values()
+    }
+}
+
 pub(crate) struct Fixture {
-    pub(crate) api: CortexApi,
+    pub(crate) api: Arc<CortexApi>,
     pub(crate) log: Arc<RecordingLog>,
     pub(crate) bus: Arc<RecordingEventBus>,
     pub(crate) projects: Arc<InMemoryProjectRepository>,
     pub(crate) agents: Arc<AgentManager>,
     pub(crate) runtimes: Arc<FakeRuntimeRegistry>,
     pub(crate) processes: Arc<FakeProcessPort>,
+    /// Faults for the Core's view of `processes`, and the `stop`s it saw.
+    pub(crate) process_faults: Arc<ProcessFaults>,
+    pub(crate) verification_gate: Arc<VerificationGate>,
+    pub(crate) planner: Arc<FakePlanner>,
     pub(crate) slots: Arc<ProcessSlots>,
     pub(crate) clock: Arc<FakeClock>,
     pub(crate) oauth: Arc<InMemoryOAuthStore>,
@@ -166,6 +410,23 @@ impl Fixture {
             Mcp::Off,
             Arc::default(),
             runtimes,
+            Policies::default(),
+        ))
+    }
+
+    /// Like `new`, with the fields of `hooks.json` and `behaviors.json` (each
+    /// `{"hooks": [...]}` / `{"behaviors": [...]}`) and `limit` process slots.
+    pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            limit,
+            Mcp::Off,
+            Arc::default(),
+            standard_runtimes(),
+            Policies {
+                hooks: HookCatalog::parse(hooks),
+                behaviors: BehaviorCatalog::parse(behaviors),
+            },
         ))
     }
 
@@ -175,18 +436,38 @@ impl Fixture {
             .api
             .advance_lifecycle(CorePhase::Ready, &startup)
             .unwrap();
+        // The first rounds of the dispatcher and of the idle monitor take an
+        // id: once they are over, the ids follow from what the test does.
+        fixture.api.dispatcher.wait_quiet();
+        fixture.api.idle_monitor.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
     }
 
-    /// A new structured Agent of `runtime_id`, in the fixture's Project
-    /// (created on first use).
+    /// The fixture's Project, created on first use with a verification that
+    /// passes (the fake process exits 0), so its Tasks complete on evidence
+    /// (ADR 0020).
+    pub(crate) fn project(&self) -> Project {
+        if let Some(project) = self.api.list_projects().unwrap().into_iter().next() {
+            return project;
+        }
+        let project = self.api.create_project("Cortex", &self.root).unwrap();
+        self.api.verifications.set_spec(
+            project.project_id().clone(),
+            Some(cortex_domain::verification::VerificationSpec {
+                command: vec!["check".to_owned(), "all".to_owned()],
+                expected_exit_code: 0,
+                timeout_secs: 60,
+                env_allow: Vec::new(),
+            }),
+        );
+        project
+    }
+
+    /// A new structured Agent of `runtime_id`, in the fixture's Project.
     pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent {
-        let project = match self.api.list_projects().unwrap().into_iter().next() {
-            Some(project) => project,
-            None => self.api.create_project("Cortex", &self.root).unwrap(),
-        };
+        let project = self.project();
         self.api
             .create_agent(CreateAgentRequest {
                 display_name: format!("Agent on {runtime_id}"),
@@ -209,11 +490,14 @@ impl Fixture {
         mcp: Mcp,
         oauth: Arc<InMemoryOAuthStore>,
     ) -> Self {
-        let runtimes = FakeRuntimeRegistry::with([RUNTIME])
-            .with_terminal(TERMINAL_RUNTIME)
-            .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
-            .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME));
-        Self::build_over(directories, limit, mcp, oauth, runtimes)
+        Self::build_over(
+            directories,
+            limit,
+            mcp,
+            oauth,
+            standard_runtimes(),
+            Policies::default(),
+        )
     }
 
     fn build_over(
@@ -222,6 +506,7 @@ impl Fixture {
         mcp: Mcp,
         oauth: Arc<InMemoryOAuthStore>,
         runtimes: FakeRuntimeRegistry,
+        policies: Policies,
     ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
@@ -246,6 +531,9 @@ impl Fixture {
         ));
         let runtimes = Arc::new(runtimes);
         let processes = Arc::new(FakeProcessPort::new());
+        let process_faults = Arc::new(ProcessFaults::default());
+        let verification_gate = Arc::new(VerificationGate::default());
+        let planner = Arc::new(FakePlanner::default());
         let objectives = Arc::new(InMemoryObjectiveRepository::new());
         let skill_source = Arc::new(FakeSkillSource::default());
         let commands = Arc::new(FakeCommands::default());
@@ -261,7 +549,10 @@ impl Fixture {
             agents: agents.clone(),
             sessions: sessions.clone(),
             runtimes: runtimes.clone(),
-            processes: processes.clone(),
+            processes: Arc::new(FaultyProcessPort {
+                inner: processes.clone(),
+                faults: process_faults.clone(),
+            }),
             events: bus.clone(),
             secrets: Arc::new(SequentialSecrets::default()),
             permissions: Arc::new(BasicPermissions),
@@ -282,6 +573,11 @@ impl Fixture {
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
             commands: commands.clone(),
             setup_record: setup_record.clone(),
+            hooks: policies.hooks,
+            behaviors: policies.behaviors,
+            verification: std::collections::HashMap::new(),
+            verification_commands: verification_gate.clone(),
+            planner: planner.clone(),
         });
         Self {
             api,
@@ -291,6 +587,9 @@ impl Fixture {
             agents,
             runtimes,
             processes,
+            process_faults,
+            verification_gate,
+            planner,
             slots,
             clock,
             oauth,
@@ -302,4 +601,18 @@ impl Fixture {
             setup_record,
         }
     }
+}
+
+/// The hooks and behaviors of a fixture; none unless it says otherwise.
+#[derive(Default)]
+struct Policies {
+    hooks: HookCatalog,
+    behaviors: BehaviorCatalog,
+}
+
+fn standard_runtimes() -> FakeRuntimeRegistry {
+    FakeRuntimeRegistry::with([RUNTIME])
+        .with_terminal(TERMINAL_RUNTIME)
+        .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
+        .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME))
 }

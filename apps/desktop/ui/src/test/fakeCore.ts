@@ -1,12 +1,17 @@
 import type { CortexClient } from "../api/client";
 import type {
+  AgentBehavioursDto,
   AgentDto,
   AgentSkillsDto,
+  AgentWorkDto,
+  BehavioursDto,
+  HooksDto,
   AgentState,
   ConnectedClientDto,
   CoreStatusDto,
   CortexEventDto,
   AttemptDto,
+  DecisionDto,
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
@@ -28,9 +33,12 @@ import type {
   SkillDto,
   SkillsDto,
   TaskDto,
+  VerificationDto,
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  WorkspaceSwitchDto,
+  WorkspacesDto,
 } from "../api/types";
 
 let clock = 0;
@@ -62,6 +70,21 @@ export function makeProject(overrides: Partial<ProjectDto> = {}): ProjectDto {
   };
 }
 
+/** What the Core reports for an Agent that has not worked yet. */
+export function makeWork(overrides: Partial<AgentWorkDto> = {}): AgentWorkDto {
+  return {
+    revision: 0,
+    turn: "idle",
+    phase: null,
+    progress: null,
+    session_id: null,
+    execution_id: null,
+    task_id: null,
+    updated_at: null,
+    ...overrides,
+  };
+}
+
 let agentCounter = 0;
 export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
   agentCounter += 1;
@@ -78,6 +101,7 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     updated_at: stamp,
     last_failure: null,
     current_execution_id: null,
+    work: makeWork(),
     ...overrides,
   };
 }
@@ -106,6 +130,7 @@ export function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     created_at: tick(),
     started_at: null,
     finished_at: null,
+    decisions: [],
     ...overrides,
   };
 }
@@ -124,6 +149,23 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     outcome: null,
     cause: null,
     failure_class: null,
+    routing: null,
+    verification: null,
+    ...overrides,
+  };
+}
+
+/** The record of a check that ran `npm test` and got exit code 1; the override changes what differs. */
+export function makeVerification(overrides: Partial<VerificationDto> = {}): VerificationDto {
+  return {
+    status: "FAILED",
+    spec: { command: ["npm", "test"], expected_exit_code: 0, timeout_secs: 120, env_allow: [], fingerprint: "f1" },
+    candidate_result: { text: "I changed slug.js", truncated: false },
+    duration_ms: 1900,
+    exit_code: 1,
+    stdout: null,
+    stderr: { text: "AssertionError: 'ação-rápida' == 'acao-rapida'", truncated: false, total_bytes: 44 },
+    cause: null,
     ...overrides,
   };
 }
@@ -137,6 +179,8 @@ const CANCELLED: Partial<TaskDto> = {
 
 /** The Objective's status as the Core derives it from its Tasks. */
 export function objectiveStatus(tasks: TaskDto[]): ObjectiveStatus {
+  const moving = tasks.some((task) => task.status === "READY" || task.status === "RUNNING");
+  if (!moving && tasks.some((task) => task.status === "BLOCKED")) return "BLOCKED";
   if (tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING")) {
     return "RUNNING";
   }
@@ -361,8 +405,17 @@ export class FakeCore implements CortexClient {
   skillConflicts: SkillConflictDto[] = [];
   /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
   effectiveSkills = new Map<string, AgentSkillsDto>();
+  /** What the Core read from `hooks.json` at boot, with its latest runs (newest first). */
+  hooks: HooksDto = { hooks: [], invalid: [], runs: [] };
+  /** What the Core read from `behaviors.json`; `effectiveBehaviours` holds what it decides for each Agent, by id. */
+  behaviours: Omit<BehavioursDto, "effective"> = { behaviors: [], invalid: [], ignored_permissions: [], conflicts: [] };
+  effectiveBehaviours = new Map<string, AgentBehavioursDto>();
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
   setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
+  /** What `listWorkspaces` answers; `switchWorkspace` keeps it current. */
+  workspaces: WorkspacesDto = { recent: [], remembered: true };
+  /** The Projects and Agents of the workspaces switched away from, by path, as each one keeps them. */
+  private otherWorkspaces = new Map<string, { projects: ProjectDto[]; agents: AgentDto[] }>();
   output = new Map<string, OutputLineDto[]>();
   calls: { method: string; args: unknown[] }[] = [];
   /** The latest terminal session of each Agent, by Agent id. */
@@ -413,9 +466,71 @@ export class FakeCore implements CortexClient {
     this.emit("agent.state_changed", { agent_id: agentId, from: current.state, to, reason: "test" });
   }
 
+  /**
+   * Moves the work an Agent reports in the Core and announces it like the real one: the event carries the whole
+   * snapshot after the change, and the Agent's own `updated_at` does not move.
+   */
+  reportWork(
+    agentId: string,
+    event: "agent.phase_changed" | "agent.progress_changed",
+    change: Partial<AgentWorkDto>,
+  ) {
+    const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
+    const current = this.agents[index];
+    if (!current) throw new Error(`unknown agent ${agentId}`);
+    const before = current.work;
+    const work: AgentWorkDto = { ...before, ...change, revision: before.revision + 1, updated_at: tick() };
+    this.agents[index] = { ...current, work };
+    const changed = event === "agent.phase_changed";
+    this.emit(event, {
+      agent_id: agentId,
+      session_id: work.session_id ?? "session-test",
+      runtime_id: current.runtime_id,
+      reason: "test",
+      revision: work.revision,
+      turn: work.turn,
+      phase: work.phase,
+      progress: work.progress,
+      execution_id: work.execution_id ?? undefined,
+      task_id: work.task_id ?? undefined,
+      from: changed ? before.phase : before.progress,
+      to: changed ? work.phase : work.progress,
+    });
+  }
+
   async coreStatus() {
     this.record("coreStatus");
     return this.status;
+  }
+
+  async listWorkspaces() {
+    this.record("listWorkspaces");
+    return { ...this.workspaces, recent: this.workspaces.recent.map((workspace) => ({ ...workspace })) };
+  }
+
+  /**
+   * Moves to `path` like the Core: the workspace left keeps its Projects and Agents (the running ones stopped) and
+   * heads the recent list; the target's come back, none for a new one.
+   */
+  async switchWorkspace(path: string): Promise<WorkspaceSwitchDto> {
+    this.record("switchWorkspace", path);
+    const previous = { path: this.status.data_dir ?? "", path_display: this.status.data_dir_display ?? "" };
+    const stopped = this.agents.map((agent) =>
+      agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY"
+        ? { ...agent, state: "STOPPED" as const, current_execution_id: null }
+        : agent,
+    );
+    this.otherWorkspaces.set(previous.path, { projects: this.projects, agents: stopped });
+    const target = this.otherWorkspaces.get(path);
+    this.otherWorkspaces.delete(path);
+    this.projects = target?.projects ?? [];
+    this.agents = target?.agents ?? [];
+    this.workspaces = {
+      ...this.workspaces,
+      recent: [previous, ...this.workspaces.recent.filter((workspace) => workspace.path !== path)],
+    };
+    this.status = { ...this.status, data_dir: path, data_dir_display: path };
+    return { status: this.status, error: null };
   }
 
   async listProjects() {
@@ -502,6 +617,33 @@ export class FakeCore implements CortexClient {
     return this.snapshot(agentId);
   }
 
+  /** The model names each runtime's list offers: what the Core returns, keyed by runtime id. */
+  modelLists: Record<string, string[]> = { "claude-code": ["sonnet", "opus", "haiku"] };
+
+  /** Like the Core: none for a runtime with no list, and the names of the list otherwise. */
+  async listRuntimeModels(runtimeId: string) {
+    this.record("listRuntimeModels", runtimeId);
+    if (!this.runtimes.some((candidate) => candidate.runtime_id === runtimeId)) {
+      throw errorDto("agent.runtime_not_registered", `Runtime "${runtimeId}" is not registered`);
+    }
+    return [...(this.modelLists[runtimeId] ?? [])];
+  }
+
+  /** Like the Core: refused while the Agent may have a live session; the Agent is gone afterwards and the Core announces it. */
+  async removeAgent(agentId: string) {
+    this.record("removeAgent", agentId);
+    const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
+    const current = this.agents[index];
+    if (!current) throw errorDto("agent.not_found", `No agent ${agentId}`);
+    if (["STARTING", "READY", "BUSY", "STOPPING"].includes(current.state)) {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state}`, {
+        remediation: "Stop the agent first.",
+      });
+    }
+    this.agents.splice(index, 1);
+    this.emit("agent.removed", { agent_id: agentId });
+  }
+
   /** Like the Core's restart: stops the Agent if it runs, then starts it again. */
   async restartAgent(agentId: string) {
     this.record("restartAgent", agentId);
@@ -564,6 +706,67 @@ export class FakeCore implements CortexClient {
     }
     if (task.status !== "CANCELLED") this.updateTask(taskId, CANCELLED);
     return structuredClone(this.findTask(taskId));
+  }
+
+  /** Approves a `BLOCKED` Task (only one blocked by its verification, as in the Core). */
+  async approveTask(taskId: string, executionId?: string | null) {
+    this.record("approveTask", taskId, executionId);
+    const task = this.findTask(taskId);
+    if (this.decided(task, "approve", executionId)) return structuredClone(task);
+    if (task.status !== "BLOCKED" || !task.cause?.code.startsWith("verification.")) {
+      throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
+    }
+    this.checkSeen(task, executionId);
+    this.updateTask(taskId, {
+      status: "COMPLETED",
+      cause: null,
+      waiting: null,
+      decisions: [...task.decisions, this.decision("approve", task)],
+    });
+    return structuredClone(this.findTask(taskId));
+  }
+
+  /** Asks for a new attempt of a `BLOCKED` Task. */
+  async retryTask(taskId: string, executionId?: string | null) {
+    this.record("retryTask", taskId, executionId);
+    const task = this.findTask(taskId);
+    if (this.decided(task, "retry", executionId)) return structuredClone(task);
+    if (task.status !== "BLOCKED") {
+      throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Refresh the task list." });
+    }
+    this.checkSeen(task, executionId);
+    this.updateTask(taskId, {
+      status: "READY",
+      cause: { code: "task.retried_by_user", message: "Retried" },
+      decisions: [...task.decisions, this.decision("retry", task)],
+    });
+    return structuredClone(this.findTask(taskId));
+  }
+
+  /** The Core's repeat rule: the decision is already recorded for the attempt the person looked at. */
+  private decided(task: TaskDto, kind: "approve" | "retry", executionId?: string | null): boolean {
+    return !!executionId && task.decisions.some((d) => d.decision === kind && d.execution_id === executionId);
+  }
+
+  /** The Core's stale rule: the person looked at an attempt that is no longer the Task's last. */
+  private checkSeen(task: TaskDto, executionId?: string | null) {
+    const last = task.attempts.at(-1);
+    if (executionId && last?.execution_id !== executionId) {
+      throw errorDto("task.state_conflict", "The task has moved on from the attempt you looked at", {
+        remediation: "Refresh the task list and decide again.",
+      });
+    }
+  }
+
+  private decision(kind: "approve" | "retry", task: TaskDto): DecisionDto {
+    return {
+      decision: kind,
+      execution_id: task.attempts.at(-1)?.execution_id ?? null,
+      blocked_cause: task.cause?.code ?? "",
+      approver: { origin: "desktop", caller: "user" },
+      decided_at: tick(),
+      note: null,
+    };
   }
 
   /** Cancels every Task of the Objective that has not ended. */
@@ -657,6 +860,24 @@ export class FakeCore implements CortexClient {
     }
     this.mcpClients.splice(index, 1);
     this.emit("mcp.client_revoked", { client_id: clientId });
+  }
+
+  async listHooks(): Promise<HooksDto> {
+    this.record("listHooks");
+    return structuredClone(this.hooks);
+  }
+
+  /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */
+  async listBehaviours(agentId: string | null): Promise<BehavioursDto> {
+    this.record("listBehaviours", agentId);
+    if (agentId !== null) this.snapshot(agentId);
+    return structuredClone({
+      ...this.behaviours,
+      effective:
+        agentId === null
+          ? null
+          : (this.effectiveBehaviours.get(agentId) ?? { agent_id: agentId, review_enforced: false, settings: [] }),
+    });
   }
 
   /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */

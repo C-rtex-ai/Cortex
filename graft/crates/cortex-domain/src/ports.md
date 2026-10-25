@@ -1,0 +1,79 @@
+# crates/cortex-domain/src/ports.rs
+
+- PreparedCommand · struct · L31-L39 — pub struct PreparedCommand
+- VerificationCommandPort · interface · L45-L59 — pub trait VerificationCommandPort: Send + Sync
+- prepare · function · L49-L54 — fn prepare(
+- secret_values · function · L58-L58 — fn secret_values(&self) -> Vec<Secret>;
+- ClockPort · interface · L62-L64 — pub trait ClockPort: Send + Sync
+- now · function · L63-L63 — fn now(&self) -> Timestamp;
+- IdPort · interface · L68-L70 — pub trait IdPort: Send + Sync
+- new_id · function · L69-L69 — fn new_id(&self) -> String;
+- SecretPort · interface · L75-L77 — pub trait SecretPort: Send + Sync
+- new_secret · function · L76-L76 — fn new_secret(&self) -> Secret;
+- LogLevel · enum · L82-L88 — pub enum LogLevel
+- as_str · function · L91-L99 — pub fn as_str(self) -> &'static str
+- LogValue · enum · L105-L109 — pub enum LogValue
+- from · function · L112-L114 — fn from(value: &str) -> Self
+- from · function · L118-L120 — fn from(value: String) -> Self
+- from · function · L124-L126 — fn from(value: u32) -> Self
+- from · function · L130-L132 — fn from(_: &Secret) -> Self
+- LogRecord · struct · L138-L144 — pub struct LogRecord
+- new · function · L147-L160 — pub fn new(
+- field · function · L162-L165 — pub fn field(mut self, name: &'static str, value: impl Into<LogValue>) -> Self
+- LogPort · interface · L170-L172 — pub trait LogPort: Send + Sync
+- log · function · L171-L171 — fn log(&self, record: LogRecord);
+- FilesystemPort · interface · L176-L206 — pub trait FilesystemPort: Send + Sync
+- create_dir_all · function · L177-L181 — fn create_dir_all(
+- is_directory · function · L185-L189 — fn is_directory(
+- read_file · function · L192-L196 — fn read_file(
+- write_file_atomic · function · L200-L205 — fn write_file_atomic(
+- StoragePort · interface · L212-L230 — pub trait StoragePort: Send + Sync
+- read_record · function · L215-L220 — fn read_record(
+- write_record · function · L223-L229 — fn write_record(
+- EventBusPort · interface · L235-L242 — pub trait EventBusPort: Send + Sync
+- publish · function · L236-L236 — fn publish(&self, event: Event);
+- subscribe · function · L241-L241 — fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription;
+- ProjectRepository · interface · L245-L256 — pub trait ProjectRepository: Send + Sync
+- insert · function · L247-L247 — fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- get · function · L249-L253 — fn get(
+- list · function · L255-L255 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>;
+- ObjectiveRepository · interface · L260-L279 — pub trait ObjectiveRepository: Send + Sync
+- insert · function · L262-L266 — fn insert(
+- update · function · L268-L272 — fn update(
+- get · function · L273-L277 — fn get(
+- list · function · L278-L278 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
+- PlannerPort · interface · L285-L299 — pub trait PlannerPort: Send + Sync
+- propose · function · L288-L293 — fn propose(
+- stop · function · L298-L298 — fn stop(&self);
+- SkillSourcePort · interface · L303-L309 — pub trait SkillSourcePort: Send + Sync
+- discover · function · L308-L308 — fn discover(&self, projects: &[Project]) -> SkillCatalog;
+- SkillApprovalRepository · interface · L312-L320 — pub trait SkillApprovalRepository: Send + Sync
+- list · function · L313-L313 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>;
+- save · function · L315-L319 — fn save(
+- SetupRecordRepository · interface · L324-L330 — pub trait SetupRecordRepository: Send + Sync
+- finished_at · function · L325-L326 — fn finished_at(&self, correlation_id: &CorrelationId)
+- finish · function · L329-L329 — fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- AgentRepository · interface · L334-L352 — pub trait AgentRepository: Send + Sync
+- insert · function · L336-L336 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- update · function · L339-L339 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- remove · function · L342-L343 — fn remove(&self, agent_id: &AgentId, correlation_id: &CorrelationId)
+- get · function · L345-L349 — fn get(
+- list · function · L351-L351 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>;
+- RuntimeRegistryPort · interface · L357-L367 — pub trait RuntimeRegistryPort: Send + Sync
+- runtime · function · L359-L359 — fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>>;
+- runtimes · function · L362-L362 — fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>>;
+- is_registered · function · L364-L366 — fn is_registered(&self, runtime_id: &RuntimeId) -> bool
+- ProcessPort · interface · L373-L402 — pub trait ProcessPort: Send + Sync
+- spawn · function · L381-L386 — fn spawn(
+- processes · function · L389-L389 — fn processes(&self) -> Vec<ProcessSnapshot>;
+- reconcile_orphans · function · L398-L401 — fn reconcile_orphans(
+- ProcessHandle · interface · L406-L451 — pub trait ProcessHandle: Send + Sync
+- process_id · function · L407-L407 — fn process_id(&self) -> &ProcessId;
+- write_stdin · function · L411-L411 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- close_stdin · function · L417-L427 — fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L431-L435 — fn resize_terminal(
+- stop · function · L446-L450 — fn stop(
+- ProcessObserver · interface · L457-L464 — pub trait ProcessObserver: Send + Sync
+- on_output · function · L459-L459 — fn on_output(&self, stream: OutputStream, line: &str);
+- on_terminal_output · function · L462-L462 — fn on_terminal_output(&self, bytes: &[u8]);
+- on_exit · function · L463-L463 — fn on_exit(&self, exit: &ProcessExit);

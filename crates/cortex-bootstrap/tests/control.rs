@@ -211,6 +211,74 @@ fn a_process_record_of_a_dead_process_is_cleaned_at_boot() {
     core.shutdown().unwrap();
 }
 
+/// A Cortex killed between the write of a record and its rename leaves the
+/// temporary file behind (I11): the next boot removes it, logs it and leaves
+/// everything else alone.
+#[test]
+fn a_partial_write_left_by_a_killed_cortex_is_removed_at_boot() {
+    let setup = Setup::new();
+    let dir = setup.data_dir();
+    let partial_name = ".agents.json.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp";
+    let partial = dir.join(partial_name);
+    let unrelated = dir.join(".notes.tmp");
+    fs::write(&partial, "{ half a record").unwrap();
+    fs::write(&unrelated, "mine").unwrap();
+
+    let core = setup.boot(&Arc::new(FakeRuntime::new(RUNTIME)));
+
+    assert!(!partial.exists(), "the leftover of the cut write is gone");
+    assert_eq!(fs::read_to_string(&unrelated).unwrap(), "mine");
+    let removed = setup.logged("storage.partial_write_removed");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0]["fields"]["file"], partial_name);
+    core.shutdown().unwrap();
+}
+
+/// The workspace history is written to the default data directory, which
+/// another instance may own: its temporary files are not this boot's to judge.
+#[test]
+fn the_temporary_file_of_the_workspace_history_is_left_alone() {
+    let setup = Setup::new();
+    let history = setup
+        .data_dir()
+        .join(".workspaces.json.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp");
+    fs::write(&history, "in flight").unwrap();
+
+    let core = setup.boot(&Arc::new(FakeRuntime::new(RUNTIME)));
+
+    assert_eq!(fs::read_to_string(&history).unwrap(), "in flight");
+    assert!(setup.logged("storage.partial_write_removed").is_empty());
+    core.shutdown().unwrap();
+}
+
+/// I12: a leftover that cannot be removed (here: held open by another program)
+/// is logged and never stops the start.
+#[cfg(windows)]
+#[test]
+fn a_partial_write_that_cannot_be_removed_never_stops_the_boot() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let setup = Setup::new();
+    let name = ".agents.json.01a1503f-685a-7502-b896-25ba0ca34a4c.tmp";
+    let held = setup.data_dir().join(name);
+    fs::write(&held, "{ half a record").unwrap();
+    // Shared for reading and writing but not for deleting: Windows refuses to
+    // delete the file while this handle lives.
+    let _handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&held)
+        .unwrap();
+
+    let core = setup.boot(&Arc::new(FakeRuntime::new(RUNTIME)));
+
+    assert!(held.exists(), "the file could not be removed");
+    let failed = setup.logged("storage.partial_write_not_removed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["fields"]["file"], name);
+    core.shutdown().unwrap();
+}
+
 #[test]
 fn a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory() {
     let setup = Setup::new();
@@ -432,6 +500,7 @@ mod real_processes {
                         session_id: request.session_id,
                         agent_id: request.agent_id,
                     },
+                    options: Default::default(),
                     io: ProcessIo::Pipes,
                 },
                 Arc::new(ForwardExit(events)),
@@ -620,6 +689,7 @@ mod real_processes {
                         session_id: request.session_id,
                         agent_id: request.agent_id,
                     },
+                    options: Default::default(),
                     io: ProcessIo::PseudoConsole(request.terminal_size),
                 },
                 Arc::new(ConsoleObserver {

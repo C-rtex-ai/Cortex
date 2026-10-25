@@ -1,0 +1,81 @@
+# crates/cortex-application/src/oauth/tests.rs
+
+- REDIRECT · constant · L16-L16 — const REDIRECT: &str = "https://chatgpt.com/connector/oauth/callback";
+- VERIFIER · constant · L18-L18 — const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+- CHALLENGE · constant · L19-L19 — const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+- SECOND · constant · L20-L20 — const SECOND: i64 = 1000;
+- MINUTE · constant · L21-L21 — const MINUTE: i64 = 60 * SECOND;
+- HOUR · constant · L22-L22 — const HOUR: i64 = 60 * MINUTE;
+- DAY · constant · L23-L23 — const DAY: i64 = 24 * HOUR;
+- registration · function · L27-L33 — fn registration(method: Option<&str>) -> ClientRegistration
+- register · function · L35-L40 — fn register(fixture: &Fixture, method: Option<&str>) -> RegisteredClient
+- authorization_request · function · L42-L53 — fn authorization_request(client: &RegisteredClient) -> AuthorizationRequest
+- begin · function · L56-L65 — fn begin(fixture: &Fixture, client: &RegisteredClient) -> Secret
+- with_code · function · L69-L77 — fn with_code(fixture: &Fixture, request_id: &str) -> AuthorizationDecision
+- approve · function · L79-L84 — fn approve(fixture: &Fixture, request_id: &Secret)
+- outcome · function · L86-L91 — fn outcome(fixture: &Fixture, request_id: &Secret) -> AuthorizationOutcome
+- granted_code · function · L93-L101 — fn granted_code(fixture: &Fixture, request_id: &Secret) -> Secret
+- approved_code · function · L104-L108 — fn approved_code(fixture: &Fixture, client: &RegisteredClient) -> Secret
+- client_auth · function · L111-L129 — fn client_auth(client: &RegisteredClient) -> ClientAuth
+- exchange_with · function · L131-L138 — fn exchange_with(client: ClientAuth, code: &Secret) -> CodeExchange
+- code_exchange · function · L140-L142 — fn code_exchange(client: &RegisteredClient, code: &Secret) -> CodeExchange
+- refresh_with · function · L144-L150 — fn refresh_with(client: ClientAuth, token: &Secret) -> RefreshExchange
+- refresh · function · L152-L160 — fn refresh(
+- connect · function · L163-L171 — fn connect(fixture: &Fixture, method: Option<&str>) -> (RegisteredClient, IssuedTokens)
+- authenticate · function · L173-L175 — fn authenticate(fixture: &Fixture, token: &Secret) -> Result<CallContext, CortexError>
+- code_of · function · L177-L179 — fn code_of<T: std::fmt::Debug>(result: Result<T, CortexError>) -> &'static str
+- events_of · function · L181-L189 — fn events_of(fixture: &Fixture, event_type: &str) -> Vec<Value>
+- logged · function · L191-L198 — fn logged(fixture: &Fixture, event: &str) -> Vec<LogRecord>
+- pending · function · L200-L202 — fn pending(fixture: &Fixture) -> Vec<PendingAuthorization>
+- the_challenge_of_the_rfc_7636_example_is_reproduced · function · L207-L212 — fn the_challenge_of_the_rfc_7636_example_is_reproduced()
+- base64url_encodes_without_padding_and_with_the_url_safe_alphabet · function · L215-L232 — fn base64url_encodes_without_padding_and_with_the_url_safe_alphabet()
+- a_verifier_is_43_to_128_characters_of_the_unreserved_set · function · L235-L247 — fn a_verifier_is_43_to_128_characters_of_the_unreserved_set()
+- a_registration_keeps_its_metadata_and_only_methods_with_a_secret_get_one · function · L252-L296 — fn a_registration_keeps_its_metadata_and_only_methods_with_a_secret_get_one()
+- a_registration_without_a_name_gets_the_default_and_a_name_is_trimmed · function · L299-L322 — fn a_registration_without_a_name_gets_the_default_and_a_name_is_trimmed()
+- a_registration_that_breaks_a_rule_is_refused_with_the_error_of_rfc_7591 · function · L325-L387 — fn a_registration_that_breaks_a_rule_is_refused_with_the_error_of_rfc_7591()
+- redirect_uris_are_https_or_loopback_http_without_fragment_or_user_information · function · L390-L428 — fn redirect_uris_are_https_or_loopback_http_without_fragment_or_user_information()
+- at_most_32_unapproved_clients_are_kept_and_one_being_authorized_stays · function · L431-L460 — fn at_most_32_unapproved_clients_are_kept_and_one_being_authorized_stays()
+- an_unknown_client_or_a_redirect_uri_it_did_not_register_is_an_error_not_a_redirect · function · L465-L488 — fn an_unknown_client_or_a_redirect_uri_it_did_not_register_is_an_error_not_a_redirect()
+- a_request_without_a_redirect_uri_uses_the_only_one_the_client_registered · function · L491-L522 — fn a_request_without_a_redirect_uri_uses_the_only_one_the_client_registered()
+- a_fault_in_the_request_sends_the_browser_back_with_the_rfc_error_and_the_state · function · L525-L587 — fn a_fault_in_the_request_sends_the_browser_back_with_the_rfc_error_and_the_state()
+- an_absent_resource_scope_or_state_is_fine_and_the_scope_may_repeat · function · L590-L606 — fn an_absent_resource_scope_or_state_is_fine_and_the_scope_may_repeat()
+- the_resource_is_the_mcp_url_public_or_local_and_any_other_is_refused · function · L609-L652 — fn the_resource_is_the_mcp_url_public_or_local_and_any_other_is_refused()
+- a_valid_request_waits_for_the_user_and_the_window_is_told · function · L655-L692 — fn a_valid_request_waits_for_the_user_and_the_window_is_told()
+- the_redirect_host_keeps_the_port · function · L695-L715 — fn the_redirect_host_keeps_the_port()
+- user_codes_use_the_unambiguous_alphabet_and_vary · function · L718-L736 — fn user_codes_use_the_unambiguous_alphabet_and_vary()
+- approving_returns_the_browser_with_a_code_and_the_state_and_connects_the_client · function · L739-L782 — fn approving_returns_the_browser_with_a_code_and_the_state_and_connects_the_client()
+- denying_returns_the_browser_with_access_denied_and_connects_nothing · function · L785-L829 — fn denying_returns_the_browser_with_access_denied_and_connects_nothing()
+- a_request_nobody_decides_expires_after_five_minutes · function · L832-L860 — fn a_request_nobody_decides_expires_after_five_minutes()
+- an_unknown_request_id_is_unknown_to_the_wait_page_and_to_the_window · function · L863-L878 — fn an_unknown_request_id_is_unknown_to_the_wait_page_and_to_the_window()
+- a_decision_can_be_delivered_again_until_its_code_expires · function · L881-L898 — fn a_decision_can_be_delivered_again_until_its_code_expires()
+- a_code_is_exchanged_once_and_only_for_120_seconds · function · L903-L947 — fn a_code_is_exchanged_once_and_only_for_120_seconds()
+- a_code_nobody_issued_is_an_invalid_grant_and_a_missing_one_an_invalid_request · function · L950-L969 — fn a_code_nobody_issued_is_an_invalid_grant_and_a_missing_one_an_invalid_request()
+- the_verifier_must_match_the_challenge_and_a_wrong_one_spends_the_code · function · L972-L1003 — fn the_verifier_must_match_the_challenge_and_a_wrong_one_spends_the_code()
+- the_code_is_bound_to_its_client_and_to_the_redirect_uri · function · L1006-L1037 — fn the_code_is_bound_to_its_client_and_to_the_redirect_uri()
+- each_client_authenticates_as_it_registered_and_only_so · function · L1040-L1133 — fn each_client_authenticates_as_it_registered_and_only_so()
+- public_for · function · L1136-L1142 — fn public_for(client: &RegisteredClient) -> RegisteredClient
+- a_client_nobody_approved_cannot_use_the_token_endpoint · function · L1145-L1157 — fn a_client_nobody_approved_cannot_use_the_token_endpoint()
+- an_access_token_authenticates_the_client_and_expires_after_an_hour · function · L1162-L1197 — fn an_access_token_authenticates_the_client_and_expires_after_an_hour()
+- a_client_caller_may_do_what_the_user_may_and_is_named_in_the_log · function · L1200-L1246 — fn a_client_caller_may_do_what_the_user_may_and_is_named_in_the_log()
+- a_token_whose_client_was_removed_from_the_store_is_no_longer_good · function · L1249-L1265 — fn a_token_whose_client_was_removed_from_the_store_is_no_longer_good()
+- at_most_256_access_tokens_are_kept_and_the_oldest_leaves · function · L1268-L1290 — fn at_most_256_access_tokens_are_kept_and_the_oldest_leaves()
+- a_client_has_one_request_waiting_and_a_full_table_refuses_instead_of_evicting · function · L1293-L1333 — fn a_client_has_one_request_waiting_and_a_full_table_refuses_instead_of_evicting()
+- approval_needs_the_code_of_the_browser_page_and_a_wrong_one_changes_nothing · function · L1336-L1363 — fn approval_needs_the_code_of_the_browser_page_and_a_wrong_one_changes_nothing()
+- a_name_with_invisible_or_reordering_characters_or_no_letter_is_refused · function · L1366-L1385 — fn a_name_with_invisible_or_reordering_characters_or_no_letter_is_refused()
+- an_empty_client_secret_is_no_secret_for_a_public_client · function · L1388-L1396 — fn an_empty_client_secret_is_no_secret_for_a_public_client()
+- a_refresh_token_is_traded_for_new_tokens_and_is_spent · function · L1401-L1445 — fn a_refresh_token_is_traded_for_new_tokens_and_is_spent()
+- a_spent_refresh_token_that_comes_again_revokes_every_token_of_the_client · function · L1448-L1479 — fn a_spent_refresh_token_that_comes_again_revokes_every_token_of_the_client()
+- a_spent_token_shown_by_another_client_or_an_unknown_one_revokes_nothing · function · L1482-L1500 — fn a_spent_token_shown_by_another_client_or_an_unknown_one_revokes_nothing()
+- a_refresh_token_is_good_for_30_days · function · L1503-L1518 — fn a_refresh_token_is_good_for_30_days()
+- a_refresh_request_needs_its_token_and_may_only_ask_for_the_known_scope · function · L1521-L1549 — fn a_refresh_request_needs_its_token_and_may_only_ask_for_the_known_scope()
+- revoking_a_client_ends_its_tokens_and_its_requests_and_is_announced · function · L1554-L1603 — fn revoking_a_client_ends_its_tokens_and_its_requests_and_is_announced()
+- revoking_a_client_that_is_not_connected_is_not_found · function · L1606-L1625 — fn revoking_a_client_that_is_not_connected_is_not_found()
+- approved_clients_and_refresh_tokens_survive_a_restart_but_access_tokens_do_not · function · L1630-L1661 — fn approved_clients_and_refresh_tokens_survive_a_restart_but_access_tokens_do_not()
+- a_connected_client_that_asks_again_keeps_its_date_and_its_secret · function · L1664-L1680 — fn a_connected_client_that_asks_again_keeps_its_date_and_its_secret()
+- a_store_that_cannot_be_read_fails_what_needs_it_and_is_read_again · function · L1683-L1709 — fn a_store_that_cannot_be_read_fails_what_needs_it_and_is_read_again()
+- a_store_that_cannot_be_written_approves_nothing_and_issues_nothing · function · L1712-L1768 — fn a_store_that_cannot_be_written_approves_nothing_and_issues_nothing()
+- the_failures_of_the_endpoints_share_the_throttle_of_refused_credentials · function · L1773-L1847 — fn the_failures_of_the_endpoints_share_the_throttle_of_refused_credentials()
+- the_use_cases_of_the_window_log_each_failure_like_any_desktop_use_case · function · L1850-L1877 — fn the_use_cases_of_the_window_log_each_failure_like_any_desktop_use_case()
+- nothing_secret_reaches_a_log_record_an_event_or_a_debug_print · function · L1880-L1937 — fn nothing_secret_reaches_a_log_record_an_event_or_a_debug_print()
+- by_post_with · function · L1939-L1945 — fn by_post_with(client: &RegisteredClient, secret: &str) -> ClientAuth
+- the_use_cases_of_a_stopped_core_are_refused · function · L1948-L1974 — fn the_use_cases_of_a_stopped_core_are_refused()

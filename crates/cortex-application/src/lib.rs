@@ -1,12 +1,15 @@
 //! Cortex Application layer (Plan §6.2): the Cortex API, single entry point of
 //! every surface (desktop UI, CLI, MCP). It depends only on the Domain.
 
+use std::collections::HashMap;
 use std::error::Error as _;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::event::event_types;
+use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::oauth::OAuthStore;
@@ -14,26 +17,35 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
-    ObjectiveRepository, ProcessPort, ProjectRepository, RuntimeRegistryPort, SecretPort,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository, RuntimeRegistryPort,
+    SecretPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    VerificationCommandPort,
 };
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
+use cortex_domain::verification::VerificationSpec;
 use serde_json::{Value, json};
 
 use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
+use crate::hooks::Hooks;
+use crate::idle::IdleMonitor;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
 use crate::setup::RuntimeSetupBoard;
+use crate::threads::{Spawn, os_thread};
+use crate::verification::Verifications;
 
 mod agent;
+mod behaviors;
 mod context;
 mod credentials;
 mod events;
 #[cfg(test)]
 mod fixture;
+mod hooks;
+mod idle;
 mod oauth;
 mod orchestration;
 mod project;
@@ -43,12 +55,21 @@ mod runtimes;
 mod setup;
 mod skills;
 mod terminal;
+mod threads;
+mod verification;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
+pub use behaviors::{AgentBehaviors, BehaviorsView};
 pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
+pub use cortex_domain::behavior::{
+    BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
+    InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
+};
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
+pub use cortex_domain::execution::{Execution, ExecutionState};
+pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
     AgentId, ExecutionId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
 };
@@ -57,19 +78,30 @@ pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::routing::{
+    Exclusion as RoutingExclusion, FallbackChains, RouteChoice, RoutingDecision, RoutingMode,
+    RoutingRule,
+};
 pub use cortex_domain::secret::Secret;
 pub use cortex_domain::skill::{
     ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
     SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
 };
 pub use cortex_domain::task::{
-    Attempt, AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
-    ObjectiveStatus, RetryPolicy, Task, TaskPriority, TaskResult, TaskState, TaskType,
+    AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
+    ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
+    TaskState, TaskType,
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
+pub use cortex_domain::verification::{
+    Approver, DecisionKind, Evidence, HumanDecision, MAX_NOTE_CHARS, VerificationRecord,
+    VerificationStatus, with_rfc3339_timestamps,
+};
+pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
+pub use hooks::{HookOutcome, HookRun, HooksView};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
     ClientAuth, ClientRedirect, ClientRegistration, CodeExchange, ConnectedClient, IssuedTokens,
@@ -135,6 +167,17 @@ pub struct ApiDependencies {
     pub commands: Arc<dyn CommandPort>,
     /// Whether the first-run setup was finished.
     pub setup_record: Arc<dyn SetupRecordRepository>,
+    /// The hooks of `hooks.json` (TODO 11.1, ADR 0016), valid or not.
+    pub hooks: HookCatalog,
+    /// The behaviors of `behaviors.json` (TODO 11.3), valid or not.
+    pub behaviors: BehaviorCatalog,
+    /// Each project's verification, from `config.json` (ADR 0020); a project
+    /// without one has its Tasks wait for a person's approval.
+    pub verification: HashMap<ProjectId, VerificationSpec>,
+    /// Resolves and prepares those commands.
+    pub verification_commands: Arc<dyn VerificationCommandPort>,
+    /// Turns a goal into a draft of Tasks (F14, ADR 0021).
+    pub planner: Arc<dyn PlannerPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -166,6 +209,9 @@ pub struct CortexApi {
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
     runtime_health: Arc<RuntimeHealthBoard>,
+    /// Starts the threads of the shutdown's runtime stops; tests replace it
+    /// with one the OS refuses.
+    stop_spawn: Mutex<Spawn>,
     /// Owner of the Task Lifecycle (ADR 0011).
     orchestrator: Arc<Orchestrator>,
     orchestration: OrchestrationConfig,
@@ -178,11 +224,38 @@ pub struct CortexApi {
     /// Owner of the runtime setup checks and install job (ADR 0015).
     runtime_setup: Arc<RuntimeSetupBoard>,
     setup_record: Arc<dyn SetupRecordRepository>,
+    /// The policies of `behaviors.json`, read by the use cases they affect.
+    behaviors: Arc<BehaviorCatalog>,
+    /// Keeps the hooks fed with events for the life of the API.
+    _hook_trigger: Subscription,
+    /// Runs the hooks while the Core is `READY` (ADR 0016).
+    hooks: Hooks,
+    /// Keeps the idle monitor woken when an Agent becomes `READY`.
+    _idle_wake: Subscription,
+    /// Releases idle `READY` Agents while the Core is `READY` (TODO 11.5).
+    idle_monitor: IdleMonitor,
+    /// The verifications of attempts (ADR 0020), shared with the facts.
+    verifications: Arc<Verifications>,
+    verification_commands: Arc<dyn VerificationCommandPort>,
+    planner: Arc<dyn PlannerPort>,
 }
 
 impl CortexApi {
-    /// Creates the API in `STARTING`; the composition root advances it.
-    pub fn new(deps: ApiDependencies) -> Self {
+    /// Creates the API in `STARTING`; the composition root advances it. The
+    /// API is shared: the hooks and the idle monitor run use cases on it from
+    /// their own threads.
+    pub fn new(deps: ApiDependencies) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self::build(deps, me))
+    }
+
+    fn build(deps: ApiDependencies, me: &Weak<Self>) -> Self {
+        report_policies(
+            deps.log.as_ref(),
+            &CorrelationId::generate(deps.ids.as_ref()),
+            &deps.hooks,
+            &deps.behaviors,
+        );
+        let behaviors = Arc::new(deps.behaviors);
         let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
         let feed = deps.events.subscribe(agent_events.clone());
         let runtime_health = Arc::new(RuntimeHealthBoard::new(
@@ -197,6 +270,7 @@ impl CortexApi {
             deps.clock.clone(),
             deps.ids.clone(),
         ));
+        let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
@@ -207,6 +281,9 @@ impl CortexApi {
             log: Arc::clone(&deps.log),
             config: deps.orchestration,
             signal: Arc::new(Signal::new()),
+            behaviors: Arc::clone(&behaviors),
+            health: Arc::clone(&runtime_health),
+            verifications: Arc::clone(&verifications),
         });
         let task_facts = deps
             .events
@@ -219,6 +296,22 @@ impl CortexApi {
             deps.ids.clone(),
             deps.log.clone(),
         ));
+        let hooks = Hooks::start(
+            deps.hooks,
+            me.clone(),
+            deps.events.clone(),
+            deps.log.clone(),
+            deps.ids.clone(),
+            deps.clock.clone(),
+        );
+        let hook_trigger = deps.events.subscribe(Arc::new(hooks.trigger()));
+        let idle_enabled = behaviors
+            .behaviors()
+            .iter()
+            .any(|behavior| behavior.enabled() && behavior.idle().is_some());
+        let idle_monitor =
+            IdleMonitor::start(idle_enabled, me.clone(), deps.log.clone(), deps.ids.clone());
+        let idle_wake = deps.events.subscribe(Arc::new(idle_monitor.waker()));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -246,6 +339,7 @@ impl CortexApi {
             agent_events,
             _agent_events_feed: feed,
             runtime_health,
+            stop_spawn: Mutex::new(os_thread),
             orchestrator,
             orchestration: deps.orchestration,
             dispatcher,
@@ -254,6 +348,14 @@ impl CortexApi {
             skill_approvals: deps.skill_approvals,
             runtime_setup,
             setup_record: deps.setup_record,
+            behaviors,
+            _hook_trigger: hook_trigger,
+            hooks,
+            _idle_wake: idle_wake,
+            idle_monitor,
+            verifications,
+            verification_commands: deps.verification_commands,
+            planner: deps.planner,
         }
     }
 
@@ -272,14 +374,23 @@ impl CortexApi {
     ///
     /// The dispatcher of Tasks follows the phase: it starts handing Tasks to
     /// Agents at `READY`, stops at `DRAINING` (once its round in progress is
-    /// over) and its thread ends before `STOPPED`.
+    /// over) and its thread ends before `STOPPED`. So do the hooks (events
+    /// published before `READY` or after `DRAINING` trigger none) and the
+    /// idle monitor.
     pub fn advance_lifecycle(
         &self,
         next: CorePhase,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
         if next == CorePhase::Stopped && self.phase() == CorePhase::Draining {
+            // The stops of the drain cancelled them; what is left dies with
+            // the Job when Cortex exits (ADR 0020).
+            self.verifications.wait_empty(SETUP_SHUTDOWN_GRACE);
+            // A planning in flight would hold the wait below for minutes.
+            self.planner.stop();
             self.dispatcher.stop();
+            self.hooks.stop();
+            self.idle_monitor.stop();
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -306,9 +417,16 @@ impl CortexApi {
         // the admission lock.
         drop(admission);
         match next {
-            CorePhase::Ready => self.dispatcher.resume(),
+            CorePhase::Ready => {
+                self.dispatcher.resume();
+                self.hooks.resume();
+                self.idle_monitor.resume();
+            }
             CorePhase::Draining => {
+                self.verifications.stop_accepting();
                 self.dispatcher.pause();
+                self.hooks.pause();
+                self.idle_monitor.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
             }
@@ -493,6 +611,100 @@ impl CortexApi {
     }
 }
 
+/// Records what the boot read of `hooks.json` and `behaviors.json` (ADR
+/// 0016): every invalid entry, every ignored permission request (never
+/// applied, I-S3), and every required review, declared until S19 applies it.
+fn report_policies(
+    log: &dyn LogPort,
+    correlation_id: &CorrelationId,
+    hooks: &HookCatalog,
+    behaviors: &BehaviorCatalog,
+) {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let nothing = hooks.hooks().is_empty()
+        && hooks.invalid().is_empty()
+        && behaviors.behaviors().is_empty()
+        && behaviors.invalid().is_empty()
+        && behaviors.ignored_permissions().is_empty();
+    if nothing {
+        return;
+    }
+    log.log(
+        LogRecord::new(
+            LogLevel::Info,
+            LIFECYCLE_MODULE,
+            "policies.loaded",
+            correlation_id,
+        )
+        .field("hooks", count(hooks.hooks().len()))
+        .field("invalid_hooks", count(hooks.invalid().len()))
+        .field("behaviors", count(behaviors.behaviors().len()))
+        .field("invalid_behaviors", count(behaviors.invalid().len())),
+    );
+    for (event, invalid) in [
+        ("hook.invalid", hooks.invalid()),
+        ("behavior.invalid", behaviors.invalid()),
+    ] {
+        for entry in invalid {
+            let mut record =
+                LogRecord::new(LogLevel::Warn, LIFECYCLE_MODULE, event, correlation_id)
+                    .field("problem", entry.problem.as_str());
+            if let Some(index) = entry.index {
+                record = record.field("index", count(index));
+            }
+            if let Some(name) = &entry.name {
+                record = record.field("name", name.as_str());
+            }
+            log.log(record);
+        }
+    }
+    for ignored in behaviors.ignored_permissions() {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                LIFECYCLE_MODULE,
+                "behavior.permission_ignored",
+                correlation_id,
+            )
+            .field("index", count(ignored.index))
+            .field("name", ignored.behavior.clone().unwrap_or_default())
+            .field("requested", ignored.requested.join(","))
+            .field("critical", ignored.critical.join(","))
+            .field(
+                "message",
+                "A behavior grants no permission; this request was ignored.",
+            ),
+        );
+    }
+    for conflict in behaviors.conflicts() {
+        log.log(
+            LogRecord::new(LogLevel::Warn, LIFECYCLE_MODULE, "behavior.conflict", correlation_id)
+                .field("field", conflict.field.as_str())
+                .field("level", conflict.level.as_str())
+                .field("behaviors", conflict.behaviors.join(","))
+                .field(
+                    "message",
+                    "Behaviors of one scope set different values: neither applies, the level below decides.",
+                ),
+        );
+    }
+    for name in behaviors.requiring_review() {
+        log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                LIFECYCLE_MODULE,
+                "behavior.review_not_enforced",
+                correlation_id,
+            )
+            .field("name", name)
+            .field(
+                "message",
+                "Review is declared but not applied until tasks can be REVIEWING (TODO S19).",
+            ),
+        );
+    }
+}
+
 /// The `api.command_failed` record of a use case.
 fn failure_record(
     operation: &str,
@@ -581,6 +793,10 @@ fn permission_denied(
         Caller::Client { client_id } => (
             format!("Client {client_id}"),
             "The permission policy denies this action to this client.",
+        ),
+        Caller::Hook { .. } => (
+            format!("Hook {}", caller.describe().trim_start_matches("hook:")),
+            "A hook may only read, send a message or create a task (TODO 11.4).",
         ),
     };
     CortexError::new(

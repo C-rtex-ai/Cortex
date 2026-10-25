@@ -1,0 +1,48 @@
+# crates/cortex-domain/src/verification.rs
+
+- MAX_COMMAND_ELEMENTS · constant · L15-L15 — pub const MAX_COMMAND_ELEMENTS: usize = 32;
+- MAX_ENV_ALLOW · constant · L17-L17 — pub const MAX_ENV_ALLOW: usize = 32;
+- TIMEOUT_SECS_RANGE · constant · L19-L19 — pub const TIMEOUT_SECS_RANGE: (u32, u32) = (1, 3600);
+- DEFAULT_TIMEOUT_SECS · constant · L20-L20 — pub const DEFAULT_TIMEOUT_SECS: u32 = 600;
+- MAX_PERSISTED_TAIL_BYTES · constant · L22-L22 — pub const MAX_PERSISTED_TAIL_BYTES: usize = 4 * 1024;
+- MAX_FEEDBACK_TAIL_BYTES · constant · L24-L24 — pub const MAX_FEEDBACK_TAIL_BYTES: usize = 1024;
+- MAX_NOTE_CHARS · constant · L26-L26 — pub const MAX_NOTE_CHARS: usize = 1000;
+- UNSAFE_ARGUMENT_CHARS · constant · L31-L31 — pub const UNSAFE_ARGUMENT_CHARS: [char; 10] = ['"', '%', '!', '^', '&', '|', '<', '>', '(', ')'];
+- SECRET_NAME_MARKERS · constant · L34-L43 — const SECRET_NAME_MARKERS: [&str; 8] = [
+- is_secret_name · function · L46-L51 — pub fn is_secret_name(name: &str) -> bool
+- VerificationSpec · struct · L56-L63 — pub struct VerificationSpec
+- SpecProblem · struct · L67-L70 — pub struct SpecProblem
+- problem · function · L74-L149 — pub fn problem(&self) -> Option<SpecProblem>
+- VerificationStatus · enum · L155-L174 — pub enum VerificationStatus
+- as_str · function · L177-L190 — pub fn as_str(self) -> &'static str
+- is_open · function · L193-L195 — pub fn is_open(self) -> bool
+- is_natural_end · function · L198-L203 — pub fn is_natural_end(self) -> bool
+- SpecSnapshot · struct · L209-L215 — pub struct SpecSnapshot
+- display · function · L219-L221 — pub fn display(&self) -> String
+- OutputTail · struct · L226-L232 — pub struct OutputTail
+- tail_of · function · L236-L245 — pub fn tail_of(text: &str, max_bytes: usize) -> &str
+- VerificationRecord · struct · L251-L278 — pub struct VerificationRecord
+- not_configured · function · L282-L296 — pub fn not_configured(candidate_result: ResultText, now: Timestamp) -> Self
+- pending · function · L298-L312 — pub(crate) fn pending(spec: SpecSnapshot, candidate_result: ResultText) -> Self
+- fingerprint · function · L315-L317 — pub fn fingerprint(&self) -> Option<&str>
+- VerificationOutcome · struct · L322-L332 — pub struct VerificationOutcome
+- Approver · struct · L336-L341 — pub struct Approver
+- Evidence · enum · L346-L356 — pub enum Evidence
+- kind · function · L359-L364 — pub fn kind(&self) -> &'static str
+- DecisionKind · enum · L370-L374 — pub enum DecisionKind
+- as_str · function · L377-L383 — pub fn as_str(self) -> &'static str
+- HumanDecision · struct · L389-L402 — pub struct HumanDecision
+- parse_note · function · L406-L416 — pub fn parse_note(note: Option<&str>) -> Result<Option<String>, String>
+- with_rfc3339_timestamps · function · L421-L442 — pub fn with_rfc3339_timestamps(mut value: serde_json::Value) -> serde_json::Value
+- rewrite · function · L422-L439 — fn rewrite(value: &mut serde_json::Value)
+- tests · module · L445-L655 — mod tests
+- the_surfaces_get_rfc3339_timestamps_where_the_records_keep_milliseconds · function · L449-L461 — fn the_surfaces_get_rfc3339_timestamps_where_the_records_keep_milliseconds()
+- a_decision_stored_before_it_named_its_attempt_still_reads · function · L464-L478 — fn a_decision_stored_before_it_named_its_attempt_still_reads()
+- spec · function · L480-L487 — fn spec(command: &[&str]) -> VerificationSpec
+- a_plain_command_is_valid · function · L490-L509 — fn a_plain_command_is_valid()
+- every_rule_of_the_spec_names_its_field · function · L512-L573 — fn every_rule_of_the_spec_names_its_field()
+- secret_names_are_recognised_whatever_the_case · function · L576-L590 — fn secret_names_are_recognised_whatever_the_case()
+- a_tail_is_cut_on_a_character_boundary · function · L593-L599 — fn a_tail_is_cut_on_a_character_boundary()
+- statuses_are_open_or_ended_and_only_four_ends_are_natural · function · L602-L627 — fn statuses_are_open_or_ended_and_only_four_ends_are_natural()
+- evidence_is_tagged_by_kind · function · L630-L644 — fn evidence_is_tagged_by_kind()
+- a_note_is_trimmed_bounded_and_without_control_characters · function · L647-L654 — fn a_note_is_trimmed_bounded_and_without_control_characters()

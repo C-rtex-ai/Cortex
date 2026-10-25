@@ -1,0 +1,21 @@
+# crates/cortex-domain/src/name.rs
+
+- MAX_CHARS · constant · L8-L8 — const MAX_CHARS: usize = 64;
+- DisplayName · struct · L16-L16 — pub struct DisplayName(String);
+- parse · function · L20-L37 — pub fn parse(
+- as_str · function · L39-L41 — pub fn as_str(&self) -> &str
+- Error · type · L45-L45 — type Error = String;
+- try_from · function · L47-L62 — fn try_from(raw: String) -> Result<Self, String>
+- renders_as_blank · function · L69-L81 — fn renders_as_blank(c: char) -> bool
+- is_bidirectional_control · function · L83-L88 — pub(crate) fn is_bidirectional_control(c: char) -> bool
+- fmt · function · L91-L93 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- tests · module · L97-L191 — mod tests
+- FixedId · struct · L101-L101 — struct FixedId;
+- new_id · function · L104-L106 — fn new_id(&self) -> String
+- parse · function · L109-L111 — fn parse(raw: &str) -> Result<DisplayName, CortexError>
+- trims_and_accepts_unicode_up_to_the_limit · function · L114-L120 — fn trims_and_accepts_unicode_up_to_the_limit()
+- rejects_empty_too_long_and_control_characters · function · L123-L140 — fn rejects_empty_too_long_and_control_characters()
+- rejects_names_that_render_as_nothing_and_text_direction_controls · function · L143-L164 — fn rejects_names_that_render_as_nothing_and_text_direction_controls()
+- accepts_joiners_next_to_visible_characters · function · L167-L173 — fn accepts_joiners_next_to_visible_characters()
+- the_error_names_the_field · function · L176-L181 — fn the_error_names_the_field()
+- is_validated_when_deserialized · function · L184-L190 — fn is_validated_when_deserialized()

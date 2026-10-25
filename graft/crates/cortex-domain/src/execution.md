@@ -1,0 +1,48 @@
+# crates/cortex-domain/src/execution.rs
+
+- ExecutionState · enum · L30-L36 — pub enum ExecutionState
+- MACHINE · constant · L39-L39 — pub const MACHINE: &'static str = "execution_lifecycle";
+- as_str · function · L41-L49 — pub fn as_str(self) -> &'static str
+- transition_to · function · L52-L63 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
+- is_terminal · function · L65-L67 — pub fn is_terminal(self) -> bool
+- outcome · function · L70-L78 — pub fn outcome(self) -> Option<AttemptOutcome>
+- from · function · L82-L89 — fn from(outcome: AttemptOutcome) -> Self
+- Execution · struct · L95-L128 — pub struct Execution
+- duplicate_id_error · function · L132-L142 — pub fn duplicate_id_error(
+- execution_id · function · L144-L146 — pub fn execution_id(&self) -> &ExecutionId
+- task_id · function · L148-L150 — pub fn task_id(&self) -> &TaskId
+- objective_id · function · L152-L154 — pub fn objective_id(&self) -> &ObjectiveId
+- attempt_number · function · L156-L158 — pub fn attempt_number(&self) -> u32
+- parent_execution_id · function · L160-L162 — pub fn parent_execution_id(&self) -> Option<&ExecutionId>
+- agent_id · function · L164-L166 — pub fn agent_id(&self) -> &AgentId
+- runtime_id · function · L168-L170 — pub fn runtime_id(&self) -> &RuntimeId
+- session_id · function · L172-L174 — pub fn session_id(&self) -> &SessionId
+- process_refs · function · L176-L178 — pub fn process_refs(&self) -> &[ProcessId]
+- state · function · L180-L182 — pub fn state(&self) -> ExecutionState
+- started_at · function · L184-L186 — pub fn started_at(&self) -> Timestamp
+- finished_at · function · L188-L190 — pub fn finished_at(&self) -> Option<Timestamp>
+- outcome · function · L192-L194 — pub fn outcome(&self) -> Option<AttemptOutcome>
+- cause · function · L196-L198 — pub fn cause(&self) -> Option<&Cause>
+- failure_class · function · L200-L202 — pub fn failure_class(&self) -> Option<FailureClass>
+- result · function · L204-L206 — pub fn result(&self) -> Option<&ResultText>
+- routing · function · L208-L210 — pub fn routing(&self) -> Option<&RoutingDecision>
+- verification · function · L212-L214 — pub fn verification(&self) -> Option<&VerificationRecord>
+- is_running · function · L216-L218 — pub fn is_running(&self) -> bool
+- is_failure · function · L222-L224 — pub fn is_failure(&self) -> bool
+- start · function · L228-L255 — pub(crate) fn start(
+- add_process · function · L258-L264 — pub(crate) fn add_process(&mut self, process_id: ProcessId) -> bool
+- set_verification · function · L268-L274 — pub(crate) fn set_verification(&mut self, record: VerificationRecord) -> bool
+- open_verification_mut · function · L277-L282 — pub(crate) fn open_verification_mut(&mut self) -> Option<&mut VerificationRecord>
+- finish · function · L288-L317 — pub(crate) fn finish(
+- tests · module · L321-L558 — mod tests
+- ALL · constant · L326-L332 — const ALL: [ExecutionState; 5] = [
+- running · function · L334-L351 — fn running() -> Execution
+- end · function · L353-L364 — fn end(outcome: AttemptOutcome, code: &str) -> AttemptEnd
+- pending · function · L366-L380 — fn pending() -> VerificationRecord
+- only_running_moves_and_only_to_an_end · function · L383-L405 — fn only_running_moves_and_only_to_an_end()
+- a_started_execution_runs_and_names_its_task_objective_and_parent · function · L408-L422 — fn a_started_execution_runs_and_names_its_task_objective_and_parent()
+- a_terminal_execution_never_changes_again · function · L425-L459 — fn a_terminal_execution_never_changes_again()
+- the_end_records_the_result_only_of_a_completed_execution · function · L462-L487 — fn the_end_records_the_result_only_of_a_completed_execution()
+- a_process_and_a_verification_are_recorded_once_while_it_runs · function · L490-L503 — fn a_process_and_a_verification_are_recorded_once_while_it_runs()
+- an_open_verification_ends_as_what_ended_the_execution_says · function · L506-L533 — fn an_open_verification_ends_as_what_ended_the_execution_says()
+- an_execution_round_trips_through_json_with_its_state_as_text · function · L536-L557 — fn an_execution_round_trips_through_json_with_its_state_as_text()

@@ -25,6 +25,27 @@ export interface CoreStatusDto {
   mcp: McpStatusDto | null;
 }
 
+/** The workspaces a switch can go back to (docs/adr/0017-troca-de-workspace.md). */
+export interface WorkspacesDto {
+  /** Most recent first, without the current workspace. */
+  recent: WorkspaceDto[];
+  /** Whether the next start opens the workspace switched to: `false` while `CORTEX_DATA_DIR` pins the workspace. */
+  remembered: boolean;
+}
+
+export interface WorkspaceDto {
+  path: string;
+  /** `path` with the user's home written as `~`. */
+  path_display: string;
+}
+
+/** A switch that changed the Core: every view reloads. */
+export interface WorkspaceSwitchDto {
+  status: CoreStatusDto;
+  /** Why the target does not run: the previous workspace runs again, or no Core does (`status.startup_error`). */
+  error: ErrorDto | null;
+}
+
 export interface McpStatusDto {
   /** The local endpoint, `http://127.0.0.1:<port>/mcp`. */
   endpoint: string;
@@ -94,6 +115,47 @@ export interface FailureDto {
   message: string;
 }
 
+/** What the Core classified the Agent's runtime as doing in its latest turn. */
+export type WorkPhaseId =
+  | "unclassified"
+  | "scoping"
+  | "planning"
+  | "researching"
+  | "writing_code"
+  | "running_commands"
+  | "running_tests"
+  | "reviewing"
+  | "fixing"
+  | "awaiting_approval"
+  | "finished"
+  | "blocked";
+
+export type WorkTurn = "idle" | "running" | "completed" | "interrupted" | "failed";
+
+/** Steps of the runtime's own plan (its todo list) marked completed, out of all its steps. */
+export interface WorkProgressDto {
+  completed: number;
+  total: number;
+}
+
+/**
+ * What the Agent's runtime reported in its latest turn. `phase` is `null` when there is none (no turn yet, a
+ * failed or interrupted turn, an ended session, terminal mode); `"unclassified"` means a turn runs and nothing
+ * reported says which phase. `progress` is `null` when the runtime wrote no plan in this turn: unknown, never
+ * zero. `revision` grows by 1 per change and never goes back.
+ */
+export interface AgentWorkDto {
+  revision: number;
+  turn: WorkTurn;
+  phase: WorkPhaseId | null;
+  progress: WorkProgressDto | null;
+  session_id: string | null;
+  execution_id: string | null;
+  task_id: string | null;
+  /** RFC 3339; `null` before the first change. */
+  updated_at: string | null;
+}
+
 export interface AgentDto {
   agent_id: string;
   display_name: string;
@@ -109,6 +171,8 @@ export interface AgentDto {
   /** RFC 3339 */
   updated_at: string;
   last_failure: FailureDto | null;
+  /** Always the Core's latest at the time of the snapshot; the UI keeps the greatest `revision` apart from it. */
+  work: AgentWorkDto;
 }
 
 export interface ProcessOwnerDto {
@@ -132,9 +196,9 @@ export interface ProcessDto {
   memory_bytes: number | null;
 }
 
-export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
-export type ObjectiveStatus = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type ObjectiveStatus = "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 
@@ -142,6 +206,37 @@ export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 export interface CauseDto {
   code: string;
   message: string;
+}
+
+export type RoutingMode = "manual" | "policy" | "auto";
+
+/** An Agent the Router weighed, with the runtime it hosts. */
+export interface RouteChoiceDto {
+  agent_id: string;
+  runtime_id: string;
+}
+
+/** An Agent the Router ruled out, and why. */
+export interface RouteExclusionDto {
+  agent_id: string;
+  runtime_id: string;
+  code: string;
+  message: string;
+  rule: string | null;
+}
+
+/** How the Router chose the Agent of an attempt; `selected` is `null` when it found none. */
+export interface RoutingDecisionDto {
+  decision_id: string;
+  mode: RoutingMode;
+  /** RFC 3339 */
+  decided_at: string;
+  considered: RouteChoiceDto[];
+  excluded: RouteExclusionDto[];
+  selected: RouteChoiceDto | null;
+  fallbacks: RouteChoiceDto[];
+  rule_applied: string | null;
+  reasons: string[];
 }
 
 /** One attempt of a Task (its Execution); `outcome` is `null` while it runs. */
@@ -159,13 +254,76 @@ export interface AttemptDto {
   outcome: AttemptOutcome | null;
   cause: CauseDto | null;
   failure_class: "retryable" | "fatal" | "user_action_required" | null;
+  /** `null` for an attempt made before the Router existed. */
+  routing: RoutingDecisionDto | null;
+  /** The verification of its turn's result (ADR 0020); `null` when its turn did not end well. */
+  verification: VerificationDto | null;
 }
+
+/** The end of one output stream of a verification, redacted and bounded. */
+export interface OutputTailDto {
+  text: string;
+  truncated: boolean;
+  total_bytes: number;
+}
+
+/** The command a verification ran, with its fingerprint, so every result names its check. */
+export interface VerificationSpecDto {
+  command: string[];
+  expected_exit_code: number;
+  timeout_secs: number;
+  env_allow: string[];
+  fingerprint: string;
+}
+
+export interface VerificationDto {
+  status:
+    | "PENDING"
+    | "RUNNING"
+    | "PASSED"
+    | "FAILED"
+    | "TIMED_OUT"
+    | "NOT_RUN"
+    | "CANCELLED"
+    | "ABORTED"
+    | "INTERRUPTED"
+    | "NOT_CONFIGURED";
+  /** `null` when the project has no verification. */
+  spec: VerificationSpecDto | null;
+  /** The turn's final text: the Task's result if the check passes or a person approves. */
+  candidate_result: { text: string | null; truncated: boolean } | null;
+  /** Measured by the Core; `null` when it never ran. */
+  duration_ms: number | null;
+  exit_code: number | null;
+  stdout: OutputTailDto | null;
+  stderr: OutputTailDto | null;
+  cause: CauseDto | null;
+}
+
+/** Why a Task is `COMPLETED`: its verification passed, or a person approved. */
+export type EvidenceDto =
+  | { kind: "verification"; execution_id: string; fingerprint: string; exit_code: number }
+  | { kind: "human_approval"; approver: { origin: string; caller: string }; decided_at: string };
 
 /** What a `COMPLETED` Task reported; `text` is `null` when its runtime ended the turn without a final message. */
 export interface TaskResultDto {
   execution_id: string;
   text: string | null;
   truncated: boolean;
+  /** `null` only for a Task completed before verification existed. */
+  evidence?: EvidenceDto | null;
+}
+
+/** What a person decided about a `BLOCKED` Task. */
+export interface DecisionDto {
+  decision: "approve" | "retry" | "cancel";
+  /** The attempt whose block it resolved; `null` for a decision recorded before it was kept. */
+  execution_id: string | null;
+  blocked_cause: string;
+  approver: { origin: string; caller: string };
+  /** RFC 3339 */
+  decided_at: string;
+  note: string | null;
 }
 
 /** Why a `CREATED` or `READY` Task does not run; `code` is `waiting.*`. */
@@ -197,6 +355,7 @@ export interface TaskDto {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  decisions: DecisionDto[];
 }
 
 /** An Objective with its Tasks (oldest first in a listing); `status` is derived from the Tasks. */
@@ -438,4 +597,113 @@ export interface RuntimeSetupDto {
   /** An install job runs. */
   installing: boolean;
   runtimes: RuntimeSetupItemDto[];
+}
+
+/** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */
+export interface PolicyScopeDto {
+  kind: "global" | "project" | "agent";
+  target: string | null;
+}
+
+/** One field of `hooks.json`/`behaviors.json` and its value, ready to show (`1000 ms`, `failed, crashed`). */
+export interface SettingDto {
+  field: string;
+  value: string;
+}
+
+/** An entry that is not valid; `index` (its position in the file) is `null` for a problem of the whole file. */
+export interface InvalidEntryDto {
+  index: number | null;
+  name: string | null;
+  problem: string;
+}
+
+/** `text` is the notification, the message or the Task's title; `agent_id` the Agent written to or assigned. */
+export interface HookActionDto {
+  kind: "notify" | "send_message" | "create_task";
+  text: string;
+  agent_id: string | null;
+  task_type: string | null;
+  priority: string | null;
+}
+
+/** A valid hook; `filter` holds only the conditions it sets. */
+export interface HookDto {
+  name: string;
+  scope: PolicyScopeDto;
+  enabled: boolean;
+  trigger: string;
+  order: number;
+  filter: SettingDto[];
+  action: HookActionDto;
+  timeout_ms: number;
+}
+
+/** One run of a hook. `hook` is `null` for an event dropped before any hook was chosen (a full queue). */
+export interface HookRunDto {
+  at: string;
+  hook: string | null;
+  trigger: string;
+  outcome: "executed" | "failed";
+  code: string | null;
+  message: string | null;
+  duration_ms: number;
+  /** The chain of hooks, first to last. */
+  origin: string[];
+  /** What the action did: `task <id>` or `agent <id>`. */
+  effect: string | null;
+}
+
+/** What the Core read from `hooks.json` at boot, and the latest runs, newest first. */
+export interface HooksDto {
+  hooks: HookDto[];
+  invalid: InvalidEntryDto[];
+  runs: HookRunDto[];
+}
+
+/** A valid behaviour; `settings` holds only the fields it sets. */
+export interface BehaviourDto {
+  name: string;
+  scope: PolicyScopeDto;
+  enabled: boolean;
+  settings: SettingDto[];
+}
+
+/** A behaviour's request for permissions: never applied, only recorded. */
+export interface IgnoredPermissionsDto {
+  index: number;
+  name: string | null;
+  requested: string[];
+  critical: string[];
+}
+
+/** Behaviours of one scope that set different values for `field`: neither applies, the level below decides. */
+export interface BehaviourConflictDto {
+  field: string;
+  level: string;
+  behaviors: string[];
+}
+
+/** One effective value and where it comes from. */
+export interface EffectiveSettingDto {
+  field: string;
+  value: string;
+  level: "default" | "global" | "project" | "agent";
+  behavior: string | null;
+}
+
+/** What the behaviours decide for one Agent; a required review is only declared while `review_enforced` is false. */
+export interface AgentBehavioursDto {
+  agent_id: string;
+  review_enforced: boolean;
+  settings: EffectiveSettingDto[];
+}
+
+/** What the Core read from `behaviors.json` at boot; `effective` is set exactly when an Agent was named. */
+export interface BehavioursDto {
+  behaviors: BehaviourDto[];
+  invalid: InvalidEntryDto[];
+  ignored_permissions: IgnoredPermissionsDto[];
+  conflicts: BehaviourConflictDto[];
+  effective: AgentBehavioursDto | null;
 }

@@ -1,9 +1,9 @@
 # Command reference
 
 > [!NOTE]
-> There is no `cortex` command-line tool. It is planned as Session 13 in `Planning/TODO.md` and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
+> There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 14 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 17 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,9 +89,9 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 14 tools |
+| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 18 tools |
 | An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools only. Any other tool fails with `permission.denied` (kind `authorization_error`) |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 14 tools |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 18 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -118,7 +118,7 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 | --- | --- | --- |
 | `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills` | read | allowed |
 | `create_agent`, `send_message`, `create_objective` | write | denied |
-| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task` | control | denied |
+| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `approve_task`, `retry_task`, `plan_objective` | control | denied |
 
 ### list_projects
 
@@ -278,6 +278,19 @@ Properties of each item of `tasks`. The schema is closed, so other properties ar
 
 **Returns** `{ "objective": Objective }`, with every task in `CREATED` or already `READY` (tasks without dependencies are made `READY` at once). Invalid objectives fail with `validation.invalid_objective` (kind `invalid_argument`).
 
+### plan_objective
+
+Ask Cortex's planner to split a goal into 1 to 10 tasks. The planner is one turn of Claude Code, the reference runtime, started in the project's root: it may read the project but not change it, and it gets no credential for these tools. Nothing is created. The draft is checked by every rule of `create_objective`; pass it to `create_objective`, unchanged or edited, to create the objective.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | 1 to 128 characters. Project the objective is for (see `list_projects`); `project.not_found` otherwise |
+| `goal` | string | yes | What the objective must achieve. Trimmed, 1 to 20,000 characters, at least one visible, no control characters other than line breaks and tabs |
+
+**Returns** `{ "draft": { "project_id", "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements" }] } }`: the arguments of `create_objective`. The draft names no agent and no `max_retries`, so `create_objective` applies the retry behaviors. Errors of kind `runtime_error`: `planner.timed_out` after 5 minutes without an answer; `planner.invalid_plan` when the answer is not exactly one JSON object of that shape (text around it included); `planner.failed` when the turn failed; `planner.unavailable` when Claude Code is not registered; `runtime.not_installed` when it cannot start. A draft that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`). The call spends one turn of Claude Code each time.
+
 ### list_tasks
 
 List every objective with its tasks: the status of each task, why a task that has not started waits (`waiting`), its attempts and, once `COMPLETED`, its result. It is the same state the Cortex window shows.
@@ -311,6 +324,34 @@ Annotations: not read-only, not destructive, idempotent.
 | `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
 
 **Returns** `{ "task": Task }`, the cancelled task. Fails with `task.state_conflict` (kind `state_conflict`) for a `COMPLETED` or `FAILED` task and with `task.not_found` for an unknown id.
+
+### approve_task
+
+Approve a `BLOCKED` task whose result has no evidence: its project has no verification, or the verification did not pass or could not run. It becomes `COMPLETED` with the result of its last attempt, and the decision is recorded with who made it (`decisions`). Agents cannot approve. A task blocked for another cause can only be retried or cancelled. Pass `execution_id`, the attempt you read, to approve that result and nothing newer: a task that has a newer attempt is refused. Asking again for an approval already recorded for that attempt returns the task as it is, with no second decision.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `execution_id` | string | no | 1 to 128 characters. The `execution_id` of the attempt whose block you decide. Without it, the decision applies to the last attempt and a repeat is a state conflict |
+| `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
+
+**Returns** `{ "task": Task }`, the completed task. Fails with `task.state_conflict` (kind `state_conflict`) for a task that is not `BLOCKED` by its verification, and with `permission.denied` for an agent.
+
+### retry_task
+
+Ask for a new attempt of a `BLOCKED` task: it becomes `READY` at once and the decision is recorded. After a retry a person asked for, a failure blocks the task again instead of failing it. `execution_id` works as for `approve_task`: a retry already recorded for that attempt is not made twice.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `execution_id` | string | no | 1 to 128 characters. The `execution_id` of the attempt whose block you decide. Without it, the decision applies to the last attempt and a repeat is a state conflict |
+| `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
+
+**Returns** `{ "task": Task }`, the task, `READY`. Fails with `task.state_conflict` for a task that is not `BLOCKED`, and with `permission.denied` for an agent.
 
 ### list_skills
 
@@ -380,7 +421,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `objective_id` | string | Id |
 | `project_id` | string | Project |
 | `title` | string | Title |
-| `status` | string | `RUNNING` (some task has not ended), `COMPLETED` (every task completed), `FAILED` (every task ended and at least one failed) or `CANCELLED` (every task ended, none failed, at least one cancelled) |
+| `status` | string | `RUNNING` (some task has not ended), `BLOCKED` (a task is `BLOCKED` and none runs or is ready), `COMPLETED` (every task completed), `FAILED` (every task ended and at least one failed) or `CANCELLED` (every task ended, none failed, at least one cancelled) |
 | `created_at` | string | Creation time |
 | `tasks` | array | The Tasks, in the order given at creation |
 
@@ -392,16 +433,17 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `objective_id` | string | Objective it belongs to |
 | `title`, `description` | string | As given |
 | `type` | string | `implementation`, `review`, `test`, `analysis` or `integration` |
-| `status` | string | `CREATED`, `READY`, `RUNNING`, `COMPLETED`, `FAILED` or `CANCELLED` |
+| `status` | string | `CREATED`, `READY`, `RUNNING`, `BLOCKED`, `COMPLETED`, `FAILED` or `CANCELLED`. A turn that ends well is not a completion: the project's verification must pass, or a person approves; until then the task is `RUNNING` (verifying) or `BLOCKED` |
 | `priority` | string | `low`, `normal` or `high` |
 | `dependencies` | array of strings | `task_id`s of the tasks it waits for (the `depends_on` keys, resolved to ids) |
 | `requirements` | array of strings | Capabilities required, sorted without duplicates |
 | `assigned_agent_id` | string or null | The pinned agent, if any |
 | `max_retries` | integer | New attempts allowed after a retryable failure |
 | `attempts` | array | The Attempts, oldest first |
-| `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one |
-| `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent` |
-| `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED` or `CANCELLED`, or why it went back to `READY` |
+| `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool, "evidence": object or null }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one. `evidence` is `{ "kind": "verification", "execution_id", "fingerprint", "exit_code" }` or `{ "kind": "human_approval", "approver": { "origin", "caller" }, "decided_at" }`; `null` only for a task completed before verification existed |
+| `decisions` | array | What people decided about the task while `BLOCKED`: `decision` (`approve`, `retry`, `cancel`), `task_id`, `objective_id`, `execution_id` (the attempt whose block it resolved; `null` in a record made before it was kept), `blocked_cause`, `approver` (`origin`: `desktop` or `mcp`; `caller`: `user` or `client:<id>`), `decided_at`, `note` |
+| `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, and `waiting.blocked` for a `BLOCKED` task |
+| `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED`, `CANCELLED` or `BLOCKED` (`verification.not_configured`, `verification.failed`, `verification.timed_out`, `verification.not_run`, or the cause of an attempt a person asked for), or why it went back to `READY` |
 | `not_before` | string or null | While `READY` after a failure: no attempt starts before this time |
 | `created_at` | string | Creation time |
 | `started_at`, `finished_at` | string or null | First start and end |
@@ -419,6 +461,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `outcome` | string or null | `COMPLETED`, `FAILED`, `CRASHED` or `CANCELLED`; `null` while running |
 | `cause` | object or null | `{ "code": string, "message": string }` when it did not complete |
 | `failure_class` | string or null | For `FAILED` and `CRASHED`: `retryable`, `fatal` or `user_action_required`. Decides whether a retry follows |
+| `verification` | object or null | The verification of its turn's result: `status` (`PENDING`, `RUNNING`, `PASSED`, `FAILED`, `TIMED_OUT`, `NOT_RUN`, `CANCELLED`, `ABORTED`, `INTERRUPTED`, `NOT_CONFIGURED`), `spec` (`command`, `expected_exit_code`, `timeout_secs`, `env_allow`, `fingerprint`), `candidate_result`, `started_at`, `finished_at`, `duration_ms`, `exit_code`, `process_id`, `stdout` and `stderr` (`{ "text", "truncated", "total_bytes" }`, the last 4 KiB, redacted) and `cause`. `null` when its turn did not end well |
 
 **Event** (an element of `events` of `poll_agent_events`)
 
@@ -450,8 +493,8 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 
 | Action | Effect |
 | --- | --- |
-| Agents, Tasks, Processes, MCP, Skills | Opens that screen. The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
-| Context, Resources, Events, Tools, Hooks, Behaviours | Disabled, tooltip "Not available yet" |
+| Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks, Behaviours | Opens that screen (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define). The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
+| Context, Resources, Events, Tools | Disabled (not yet functional), tooltip "Not available yet" |
 | Footer | Shows WORKSPACE, the Core phase, the version and the data directory (hover for the full path) |
 | Account menu | Opens a menu whose items are disabled; Escape closes it |
 
@@ -501,7 +544,7 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Field or action | Effect |
 | --- | --- |
 | Name | Read-only |
-| Interaction | Structured or Terminal; Terminal is disabled for runtimes without an interactive terminal (Codex, OpenCode) |
+| Interaction | Structured or Terminal; Terminal is disabled for a runtime without an interactive terminal; Claude Code, Codex and OpenCode all have one |
 | Save | Applies the new interaction mode; enabled only when it changed. The Core refuses it while the agent has a live session and the dialog shows its error |
 | Cancel, Escape | Closes the dialog |
 

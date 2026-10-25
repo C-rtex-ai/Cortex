@@ -1,11 +1,13 @@
 import type {
   AgentDto,
+  BehavioursDto,
   ConnectedClientDto,
   CoreStatusDto,
   CortexEventDto,
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
+  HooksDto,
   ObjectiveDto,
   OutputSliceDto,
   PendingAuthorizationDto,
@@ -18,6 +20,8 @@ import type {
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  WorkspaceSwitchDto,
+  WorkspacesDto,
 } from "./types";
 
 /** The terminal commands, which the Agent cards use without the rest of the client. */
@@ -32,6 +36,14 @@ export type TerminalClient = Pick<
  */
 export interface CortexClient {
   coreStatus(): Promise<CoreStatusDto>;
+  /** The workspaces a switch can go back to. */
+  listWorkspaces(): Promise<WorkspacesDto>;
+  /**
+   * Stops the running Agents and moves the Core to the workspace `path` (ADR 0017). Resolves once the Core changed,
+   * even when the target did not start (`error`); rejects, with nothing changed, when the target is refused:
+   * `workspace.invalid_path`, `workspace.already_open`, `workspace.not_a_workspace`, `instance.already_running`.
+   */
+  switchWorkspace(path: string): Promise<WorkspaceSwitchDto>;
   listProjects(): Promise<ProjectDto[]>;
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
   listRuntimes(): Promise<RuntimeDto[]>;
@@ -43,6 +55,10 @@ export interface CortexClient {
   startAgent(agentId: string): Promise<AgentDto>;
   stopAgent(agentId: string): Promise<AgentDto>;
   restartAgent(agentId: string): Promise<AgentDto>;
+  /** `agent.state_conflict` while the Agent may have a live session; `agent.not_found` once it is gone. */
+  removeAgent(agentId: string): Promise<void>;
+  /** The model names the New agent dialog offers for a runtime: none when the runtime declares no list; `runtime.models_unavailable` when its CLI cannot list them. */
+  listRuntimeModels(runtimeId: string): Promise<string[]>;
   listProcesses(): Promise<ProcessDto[]>;
   /** Every Objective with its Tasks, oldest first. */
   listObjectives(): Promise<ObjectiveDto[]>;
@@ -50,6 +66,14 @@ export interface CortexClient {
   createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
   /** Also cancels the Tasks that depend on it. Rejects with `task.state_conflict` for a Task that completed or failed. */
   cancelTask(taskId: string): Promise<TaskDto>;
+  /**
+   * A person approves a `BLOCKED` Task (ADR 0020): `COMPLETED` with its last result, the decision recorded.
+   * `executionId` is the attempt they looked at: the Core refuses a Task that has moved on, and answers a
+   * repeat of a recorded decision with the Task as it is.
+   */
+  approveTask(taskId: string, executionId?: string | null, note?: string): Promise<TaskDto>;
+  /** A person asks for a new attempt of a `BLOCKED` Task; `executionId` as for `approveTask`. */
+  retryTask(taskId: string, executionId?: string | null, note?: string): Promise<TaskDto>;
   /** Cancels every Task of the Objective that has not ended. */
   cancelObjective(objectiveId: string): Promise<ObjectiveDto>;
   sendToAgent(agentId: string, input: string): Promise<void>;
@@ -82,6 +106,13 @@ export interface CortexClient {
    * or `skill.invalid_manifest`.
    */
   setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
+  /** The hooks read from `hooks.json` at boot, valid or not, and their latest runs (newest first). */
+  listHooks(): Promise<HooksDto>;
+  /**
+   * The behaviours read from `behaviors.json` at boot, the ignored permission requests and the conflicts. With
+   * `agentId` the answer also has what they decide for that Agent; rejects with `agent.not_found` for an unknown Agent.
+   */
+  listBehaviours(agentId: string | null): Promise<BehavioursDto>;
   /** The agent CLIs and the install job (ADR 0015). A CLI never checked is checked in the background: read again to see the result. */
   runtimeSetup(): Promise<RuntimeSetupDto>;
   /** Checks every CLI again in the background. */

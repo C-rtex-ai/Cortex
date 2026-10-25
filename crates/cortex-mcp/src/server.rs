@@ -222,7 +222,10 @@ struct Registry {
 }
 
 struct Open {
-    stream: TcpStream,
+    // Shared, never `try_clone`d: on Windows the duplicate handle is
+    // inheritable, and every process Cortex starts would hold the connection
+    // open until it exits (and reset it then).
+    stream: Arc<TcpStream>,
     served: bool,
     flags: Arc<Flags>,
 }
@@ -248,7 +251,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: TcpListener) {
 fn accept_until_stopped(shared: &Arc<Shared>, listener: &TcpListener) {
     loop {
         let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
+            Ok((stream, _)) => Arc::new(stream),
             Err(_) if shared.registry().stopping => return,
             // A connection that failed before it was accepted; or, if the
             // listener itself is broken, do not spin.
@@ -277,10 +280,9 @@ fn accept_until_stopped(shared: &Arc<Shared>, listener: &TcpListener) {
             .spawn({
                 let shared = Arc::clone(shared);
                 move || {
-                    let mut stream = stream;
-                    serve(&shared, &mut stream, &connection);
-                    // The socket is closed before the registry says this
-                    // thread is done.
+                    serve(&shared, &stream, &connection);
+                    // The registry entry holds the last share: the socket is
+                    // closed before the registry says this thread is done.
                     drop(stream);
                     drop(connection);
                 }
@@ -298,8 +300,8 @@ fn accept_until_stopped(shared: &Arc<Shared>, listener: &TcpListener) {
 /// only refused. When every slot is taken, the oldest served connection that
 /// has not authenticated gives its slot up, unless as many are already on
 /// their way out (which bounds the threads a flood of connections can leave).
-fn register(shared: &Arc<Shared>, stream: &TcpStream) -> Option<Connection> {
-    let handle = stream.try_clone().ok()?;
+fn register(shared: &Arc<Shared>, stream: &Arc<TcpStream>) -> Option<Connection> {
+    let handle = Arc::clone(stream);
     let mut registry = shared.registry();
     if registry.stopping {
         return None;
@@ -380,7 +382,7 @@ impl Drop for Connection {
 }
 
 /// The whole life of one connection: one request, one response.
-fn serve(shared: &Shared, stream: &mut TcpStream, connection: &Connection) {
+fn serve(shared: &Shared, stream: &TcpStream, connection: &Connection) {
     let cancelled = || connection.cancelled();
     let outcome = if connection.served {
         respond(shared, stream, connection)
@@ -401,7 +403,7 @@ fn serve(shared: &Shared, stream: &mut TcpStream, connection: &Connection) {
 /// gone.
 fn respond(
     shared: &Shared,
-    stream: &mut TcpStream,
+    stream: &TcpStream,
     connection: &Connection,
 ) -> Option<(Response, bool)> {
     let cancelled = || connection.cancelled();
@@ -483,7 +485,7 @@ fn respond(
 /// when there is nobody to answer). A client that waits for the go-ahead
 /// before its body (curl does, for a large one) gets it here.
 fn read_request_body(
-    stream: &mut TcpStream,
+    mut stream: &TcpStream,
     head: &Head,
     start: Vec<u8>,
     length: usize,

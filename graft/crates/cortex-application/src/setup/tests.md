@@ -1,0 +1,36 @@
+# crates/cortex-application/src/setup/tests.rs
+
+- TOOL · constant · L18-L18 — const TOOL: &str = "tool-a";
+- OTHER · constant · L19-L19 — const OTHER: &str = "tool-b";
+- PLAIN · constant · L20-L20 — const PLAIN: &str = "plain";
+- wait_until · function · L23-L29 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
+- read_exit · function · L32-L38 — fn read_exit(outcome: &CommandOutcome) -> SignIn
+- spec · function · L40-L55 — fn spec(package_id: &'static str, sign_in_required: bool) -> RuntimeSetup
+- fixture · function · L59-L72 — fn fixture() -> Fixture
+- respond · function · L77-L116 — fn respond(fixture: &Fixture, sign_in: i32, install_exit: i32)
+- view · function · L118-L120 — fn view(fixture: &Fixture) -> RuntimeSetupView
+- item_of · function · L122-L128 — fn item_of(fixture: &Fixture, runtime_id: &str) -> RuntimeSetupItem
+- checked · function · L131-L137 — fn checked(fixture: &Fixture, runtime_id: &str) -> RuntimeSetupItem
+- task_ended · function · L139-L142 — fn task_ended(fixture: &Fixture, runtime_id: &str) -> InstallTaskView
+- a_signed_in_cli_is_ready_with_its_version_and_executable · function · L145-L186 — fn a_signed_in_cli_is_ready_with_its_version_and_executable()
+- finding_the_executable_is_not_enough_to_be_ready · function · L189-L215 — fn finding_the_executable_is_not_enough_to_be_ready()
+- a_cli_that_does_not_answer_its_version_is_unavailable_and_not_offered_for_install · function · L218-L243 — fn a_cli_that_does_not_answer_its_version_is_unavailable_and_not_offered_for_install()
+- a_missing_cli_is_offered_for_install_and_a_runtime_without_setup_is_not · function · L246-L271 — fn a_missing_cli_is_offered_for_install_and_a_runtime_without_setup_is_not()
+- an_install_installs_only_what_is_missing_and_verifies_it · function · L274-L317 — fn an_install_installs_only_what_is_missing_and_verifies_it()
+- a_failed_install_says_why_and_how_to_install_by_hand · function · L320-L341 — fn a_failed_install_says_why_and_how_to_install_by_hand()
+- a_missing_installer_tool_fails_with_the_manual_command · function · L344-L365 — fn a_missing_installer_tool_fails_with_the_manual_command()
+- a_cli_that_is_there_but_broken_is_never_replaced · function · L368-L392 — fn a_cli_that_is_there_but_broken_is_never_replaced()
+- nothing_is_installed_over_a_path_set_in_config_json · function · L395-L423 — fn nothing_is_installed_over_a_path_set_in_config_json()
+- a_cancel_stops_the_installer_and_skips_the_rest · function · L426-L470 — fn a_cancel_stops_the_installer_and_skips_the_rest()
+- only_registered_runtimes_with_a_setup_can_be_installed · function · L473-L485 — fn only_registered_runtimes_with_a_setup_can_be_installed()
+- the_first_run_is_offered_until_finished_or_once_an_agent_exists · function · L488-L506 — fn the_first_run_is_offered_until_finished_or_once_an_agent_exists()
+- shutting_down_cancels_the_job_and_refuses_new_ones · function · L509-L538 — fn shutting_down_cancels_the_job_and_refuses_new_ones()
+- a_path_set_in_config_json_that_does_not_exist_is_unavailable_not_offered · function · L541-L560 — fn a_path_set_in_config_json_that_does_not_exist_is_unavailable_not_offered()
+- a_cancel_while_verifying_ends_the_task_cancelled_and_records_nothing · function · L563-L601 — fn a_cancel_while_verifying_ends_the_task_cancelled_and_records_nothing()
+- a_check_whose_thread_the_os_refuses_leaves_the_runtime_free_for_the_next_check · function · L604-L637 — fn a_check_whose_thread_the_os_refuses_leaves_the_runtime_free_for_the_next_check()
+- an_install_whose_thread_the_os_refuses_fails_its_tasks_and_frees_the_job · function · L640-L676 — fn an_install_whose_thread_the_os_refuses_fails_its_tasks_and_frees_the_job()
+- checking_again_never_overlaps_a_running_check · function · L679-L706 — fn checking_again_never_overlaps_a_running_check()
+- an_unreadable_setup_record_never_disables_the_screen · function · L709-L728 — fn an_unreadable_setup_record_never_disables_the_screen()
+- an_older_check_never_overwrites_a_newer_one · function · L731-L752 — fn an_older_check_never_overwrites_a_newer_one()
+- checks_of_one_runtime_never_overlap · function · L755-L782 — fn checks_of_one_runtime_never_overlap()
+- cid · function · L784-L786 — fn cid() -> CorrelationId

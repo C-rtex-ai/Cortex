@@ -22,6 +22,8 @@ beforeEach(() => {
 describe("tauriClient", () => {
   it.each([
     ["core_status", undefined, () => tauriClient.coreStatus()],
+    ["list_workspaces", undefined, () => tauriClient.listWorkspaces()],
+    ["switch_workspace", { path: "D:\\Cortex\\client-a" }, () => tauriClient.switchWorkspace("D:\\Cortex\\client-a")],
     ["list_projects", undefined, () => tauriClient.listProjects()],
     ["list_runtimes", undefined, () => tauriClient.listRuntimes()],
     ["list_agents", undefined, () => tauriClient.listAgents()],
@@ -102,6 +104,16 @@ describe("tauriClient", () => {
       "resize_terminal",
       { agentId: "a1", sessionId: "s1", cols: 100, rows: 30 },
       () => tauriClient.resizeTerminal("a1", "s1", 100, 30),
+    ],
+    [
+      "approve_task",
+      { taskId: "t1", executionId: "e1", note: null },
+      () => tauriClient.approveTask("t1", "e1"),
+    ],
+    [
+      "retry_task",
+      { taskId: "t1", executionId: null, note: "again" },
+      () => tauriClient.retryTask("t1", undefined, "again"),
     ],
     ["list_pending_authorizations", undefined, () => tauriClient.listPendingAuthorizations()],
     [

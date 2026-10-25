@@ -56,7 +56,7 @@ Enforced by `cargo test -p cortex-bootstrap --test architecture` (`tests/archite
 
 The UI has its own check (`apps/desktop/ui/src/test/architecture.test.ts`): only
 `api/tauriClient.ts` may import `@tauri-apps/api`, and no file may import from outside
-`apps/desktop/ui`. There is no CI configuration in the repository (no `.github`).
+`apps/desktop/ui`. CI is limited to `.github/workflows/windows-installer.yml`, which runs on a `v*.*.*` tag or by hand on a Windows runner: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact. It does not run `cargo fmt` or `cargo clippy`, and nothing runs on pushes or pull requests.
 
 ## 3. Surfaces and boundaries
 
@@ -69,15 +69,15 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 14 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
-messages, events, objectives and tasks. Every request is authenticated through
+the 15 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+messages, events, objectives, tasks and skills. Every request is authenticated through
 `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets the user and authorized
 OAuth clients do what the desktop can, and lets an agent (Session credential) only read. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
 **CLI.** **Not implemented.** The workspace has one binary, `cortex-desktop`. The `cortex` CLI is
-session 13 in `Planning/TODO.md` (`[ ]`), including the open decision on how it reaches the Core
+planned (see `Planning/Plan.md`), including the open decision on how it reaches the Core
 without a second owner of the data directory.
 
 ## 4. Agent lifecycle and process management
@@ -127,8 +127,8 @@ its output continuously and a waiter observes the exit. Runtimes inherit Cortex'
 | Runtime id | Process strategy | Interaction | Notes |
 |---|---|---|---|
 | `claude-code` | persistent, `claude.exe -p` over stream-json pipes | `structured` or `terminal` | Structured mode denies anything that would need approval. Terminal mode runs the CLI's own TUI in a ConPTY; it has no `send`, interrupt or Tasks. |
-| `codex` | per turn: one `codex exec` per input | `structured` | Readiness is `codex login status`; runs with a read-only sandbox. |
-| `opencode` | persistent, `opencode acp` | `structured` | The adapter denies anything that would need approval. |
+| `codex` | per turn: one `codex exec` per input | `structured` or `terminal` | Structured: readiness is `codex login status`; runs with a read-only sandbox. Terminal: `codex --no-daemon`, the CLI's own TUI in a ConPTY, with its own sandbox and approval prompts. |
+| `opencode` | persistent, `opencode acp` | `structured` or `terminal` | Structured: the adapter denies anything that would need approval. Terminal: the CLI's own TUI in a ConPTY (OpenCode 2 with `--standalone`), with edits, commands and web fetches set to ask you in the terminal. |
 
 For all three, the only Agent config key is `model`. The desktop "New agent" dialog always creates
 `claude-code` Agents (`DEFAULT_RUNTIME_ID` in `apps/desktop/ui/src/runtimes.ts`); `codex` and

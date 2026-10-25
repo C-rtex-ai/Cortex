@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const RUNTIME: &str = "test-runtime";
 /// A runtime that reports turn ends and can interrupt them.
 const TURN_RUNTIME: &str = "turn-runtime";
-const TOOLS: [&str; 15] = [
+const TOOLS: [&str; 18] = [
     "list_projects",
     "list_runtimes",
     "list_agents",
@@ -35,9 +35,12 @@ const TOOLS: [&str; 15] = [
     "stop_agent",
     "poll_agent_events",
     "create_objective",
+    "plan_objective",
     "list_tasks",
     "get_task_status",
     "cancel_task",
+    "approve_task",
+    "retry_task",
     "list_skills",
 ];
 
@@ -1551,6 +1554,43 @@ fn idle_and_slow_connections_do_not_delay_other_requests() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A process started while a request is open (a runtime, a verification)
+/// must not hold the connection open past its response.
+#[cfg(windows)]
+#[test]
+fn a_process_started_during_a_request_does_not_hold_its_connection_open() {
+    use std::process::{Command, Stdio};
+
+    let server = Server::start();
+    let request = server
+        .authorized()
+        .json(&rpc_request("ping", json!({})))
+        .bytes();
+    let mut stream = connect(server.port);
+    stream.write_all(&request[..10]).unwrap();
+    // Time to accept and register the connection; too little only lets the
+    // test pass, never fail.
+    thread::sleep(Duration::from_millis(300));
+    // With piped stdio Windows hands the child every inheritable handle.
+    let mut child = Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stream.write_all(&request[10..]).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+
+    let mut raw = Vec::new();
+    let read = stream.read_to_end(&mut raw);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    read.expect("the response ends the connection while the child runs");
+    assert_eq!(parse_reply(&raw).status, 200);
 }
 
 #[test]

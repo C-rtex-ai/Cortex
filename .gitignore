@@ -10,3 +10,7 @@
 /apps/docs/node_modules
 /apps/docs/dist
 /apps/docs/generated
+.cortex
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/.cache

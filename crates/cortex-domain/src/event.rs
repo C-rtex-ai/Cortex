@@ -64,8 +64,8 @@ impl Drop for Subscription {
 }
 
 /// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
-/// `mcp.*` and `skill.*` event type the Core emits (Plan §18.2), the only place that spells them out. The
-/// V1.0 catalog has no formal versioning.
+/// `mcp.*`, `skill.*` and `hook.*` event type the Core emits (Plan §18.2), the
+/// only place that spells them out. The V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -81,6 +81,11 @@ pub mod event_types {
     pub const AGENT_FAILED: &str = "agent.failed";
     pub const AGENT_CRASHED: &str = "agent.crashed";
     pub const AGENT_REMOVED: &str = "agent.removed";
+    /// The work phase of the Agent's current turn changed (ADR 0018); the
+    /// payload carries `from`, `to`, the `reason` and the whole snapshot.
+    pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
+    /// The progress of the runtime's own plan changed (ADR 0018).
+    pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
     /// One per transition of the Task Lifecycle (TODO 8.2), named after the
     /// state the Task entered; `task.created` comes with the Objective.
     pub const TASK_CREATED: &str = "task.created";
@@ -89,6 +94,16 @@ pub mod event_types {
     pub const TASK_COMPLETED: &str = "task.completed";
     pub const TASK_FAILED: &str = "task.failed";
     pub const TASK_CANCELLED: &str = "task.cancelled";
+    /// The Task cannot go on without a person (ADR 0020): its turn ended
+    /// without evidence, or its verification failed past the retry policy.
+    pub const TASK_BLOCKED: &str = "task.blocked";
+    /// The verification of an attempt began (`PENDING`) or ended on its own
+    /// (ADR 0020); the payload never carries its output nor its command line.
+    pub const VERIFICATION_STARTED: &str = "verification.started";
+    pub const VERIFICATION_FINISHED: &str = "verification.finished";
+    /// The Router chose who runs an attempt of a Task (TODO 12.5), published
+    /// just before the `task.started` of that attempt.
+    pub const ROUTING_DECISION: &str = "routing.decision";
     pub const SESSION_OPENED: &str = "session.opened";
     pub const SESSION_CLOSED: &str = "session.closed";
     pub const SESSION_LOST: &str = "session.lost";
@@ -109,6 +124,13 @@ pub mod event_types {
     pub const MCP_CLIENT_REVOKED: &str = "mcp.client_revoked";
     /// A skill was enabled or disabled (TODO 10.4); its definition is kept.
     pub const SKILL_CHANGED: &str = "skill.changed";
+    /// A hook ran its action (TODO 11.2), with its duration and result. No
+    /// hook may name a `hook.*` event as its trigger, so these never start
+    /// another hook.
+    pub const HOOK_EXECUTED: &str = "hook.executed";
+    /// A triggered hook did not complete: refused by the recursion guard,
+    /// timed out, failed, panicked or dropped, with the reason.
+    pub const HOOK_FAILED: &str = "hook.failed";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

@@ -1,0 +1,29 @@
+# crates/cortex-mcp/src/oauth.rs
+
+- SCOPE · constant · L19-L19 — const SCOPE: &str = "cortex";
+- PROTECTED_RESOURCE · constant · L20-L20 — const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
+- AUTHORIZATION_SERVER · constant · L21-L21 — const AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
+- Endpoint · enum · L25-L32 — pub(crate) enum Endpoint
+- of · function · L36-L47 — pub(crate) fn of(path: &str) -> Option<Self>
+- method · function · L50-L58 — pub(crate) fn method(self) -> &'static str
+- body_type · function · L61-L67 — pub(crate) fn body_type(self) -> Option<&'static str>
+- challenge · function · L72-L74 — pub(crate) fn challenge(base: &str) -> String
+- respond · function · L78-L116 — pub(crate) fn respond(
+- register · function · L120-L133 — fn register(api: &CortexApi, body: &[u8]) -> Response
+- registration · function · L137-L162 — fn registration(body: &[u8]) -> Result<ClientRegistration, &'static str>
+- registered · function · L164-L180 — fn registered(client: &RegisteredClient) -> Value
+- authorize · function · L184-L216 — fn authorize(api: &CortexApi, head: &Head) -> Response
+- wait · function · L218-L245 — fn wait(api: &CortexApi, head: &Head) -> Response
+- query · function · L249-L258 — fn query(head: &Head) -> Result<Params, Response>
+- page · function · L260-L262 — fn page(status: u16, heading: &str, message: &str) -> Response
+- unavailable_page · function · L267-L282 — fn unavailable_page(error: &CortexError) -> Response
+- token · function · L286-L356 — fn token(api: &CortexApi, head: &Head, body: &[u8]) -> Response
+- tokens_response · function · L358-L371 — fn tokens_response(tokens: &IssuedTokens) -> Response
+- oauth_error · function · L376-L382 — fn oauth_error(status: u16, error: &str, description: &str) -> Response
+- error_response · function · L388-L396 — fn error_response(error: &CortexError, used_basic: bool) -> Response
+- refusal · function · L398-L433 — fn refusal(
+- tests · module · L436-L621 — mod tests
+- the_routes_are_found_by_path_with_their_method_and_body_type · function · L440-L489 — fn the_routes_are_found_by_path_with_their_method_and_body_type()
+- the_challenge_points_at_the_protected_resource_metadata · function · L492-L497 — fn the_challenge_points_at_the_protected_resource_metadata()
+- a_registration_reads_the_rfc_7591_fields_and_refuses_wrong_types · function · L500-L526 — fn a_registration_reads_the_rfc_7591_fields_and_refuses_wrong_types()
+- core_refusals_become_the_oauth_errors_they_name · function · L531-L620 — fn core_refusals_become_the_oauth_errors_they_name()

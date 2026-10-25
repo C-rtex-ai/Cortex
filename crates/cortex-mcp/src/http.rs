@@ -101,10 +101,7 @@ pub(crate) enum HeadError {
 
 /// Reads the head and returns it with the bytes read past it (the start of the
 /// body). Gives up when `wait` says so.
-pub(crate) fn read_head(
-    stream: &mut TcpStream,
-    wait: Wait<'_>,
-) -> Result<(Head, Vec<u8>), HeadError> {
+pub(crate) fn read_head(stream: &TcpStream, wait: Wait<'_>) -> Result<(Head, Vec<u8>), HeadError> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 2048];
     loop {
@@ -180,7 +177,7 @@ fn is_token_byte(byte: u8) -> bool {
 
 /// Completes the body that `start` began, up to exactly `length` bytes.
 pub(crate) fn read_body(
-    stream: &mut TcpStream,
+    stream: &TcpStream,
     mut start: Vec<u8>,
     length: usize,
     wait: Wait<'_>,
@@ -198,7 +195,7 @@ pub(crate) fn read_body(
 }
 
 /// One read that gives up when `wait` says so.
-fn read_some(stream: &mut TcpStream, buffer: &mut [u8], wait: Wait<'_>) -> io::Result<usize> {
+fn read_some(mut stream: &TcpStream, buffer: &mut [u8], wait: Wait<'_>) -> io::Result<usize> {
     loop {
         stream.set_read_timeout(Some(wait.next_slice()?))?;
         match stream.read(buffer) {
@@ -326,7 +323,7 @@ fn reason(status: u16) -> &'static str {
 
 /// Writes the response, giving up when `wait` says so.
 pub(crate) fn write_response(
-    stream: &mut TcpStream,
+    mut stream: &TcpStream,
     response: &Response,
     wait: Wait<'_>,
 ) -> io::Result<()> {
@@ -349,7 +346,7 @@ pub(crate) fn write_response(
 /// sending (bounded in time and size). Closing a socket that still has unread
 /// data resets the connection, and a reset can erase the response the peer
 /// has not read yet.
-pub(crate) fn discard_unread(stream: &mut TcpStream, cancelled: &dyn Fn() -> bool) {
+pub(crate) fn discard_unread(stream: &TcpStream, cancelled: &dyn Fn() -> bool) {
     let _ = stream.shutdown(Shutdown::Write);
     let wait = Wait::new(DISCARD_WINDOW, cancelled);
     let mut sink = [0_u8; 4096];

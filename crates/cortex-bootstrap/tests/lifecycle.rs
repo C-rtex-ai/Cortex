@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use cortex_bootstrap::{BootOptions, RunningCore, start};
+use cortex_bootstrap::{BootOptions, RunningCore, WindowStep, start};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::lifecycle::CorePhase;
 use serde_json::Value;
@@ -92,6 +92,76 @@ fn starts_ready_then_drains_and_stops_in_order() {
     );
     assert_ne!(startup_id, shutdown_id);
     assert_eq!(records[1]["fields"]["source"], "file");
+}
+
+#[test]
+fn a_window_that_cannot_open_is_logged_as_an_error_before_the_drain() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let core = boot(&data_dir).expect("core starts");
+
+    core.record_window_unavailable();
+    core.shutdown().unwrap();
+
+    let records = logged(&data_dir);
+    assert_eq!(
+        events(&records)[4..],
+        ["window.unavailable", "core.draining", "core.stopped"]
+    );
+    assert_eq!(records[4]["level"], "error");
+    assert!(records[4]["fields"]["remediation"].is_string());
+}
+
+#[test]
+fn the_steps_of_a_window_closing_are_logged_in_order_before_the_drain() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let core = boot(&data_dir).expect("core starts");
+
+    core.record_window_step(WindowStep::CloseRequested, Some("main"));
+    core.record_window_step(WindowStep::Destroyed, Some("main"));
+    core.record_window_step(WindowStep::ExitRequested, None);
+    core.shutdown().unwrap();
+
+    let records = logged(&data_dir);
+    assert_eq!(
+        events(&records)[4..],
+        [
+            "window.close_requested",
+            "window.destroyed",
+            "window.exit_requested",
+            "core.draining",
+            "core.stopped"
+        ]
+    );
+    assert_eq!(records[4]["fields"]["window"], "main");
+    assert_eq!(records[5]["fields"]["window"], "main");
+    assert!(records[6]["fields"].get("window").is_none());
+    assert!(records[4..7].iter().all(|record| record["level"] == "info"));
+}
+
+#[test]
+fn a_close_that_stalls_is_logged_as_an_error_before_the_drain() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    let core = boot(&data_dir).expect("core starts");
+
+    core.record_window_step(WindowStep::CloseRequested, Some("main"));
+    core.record_window_close_stalled(10);
+    core.shutdown().unwrap();
+
+    let records = logged(&data_dir);
+    assert_eq!(
+        events(&records)[4..],
+        [
+            "window.close_requested",
+            "window.close_stalled",
+            "core.draining",
+            "core.stopped"
+        ]
+    );
+    assert_eq!(records[5]["level"], "error");
+    assert_eq!(records[5]["fields"]["waited_secs"], 10);
 }
 
 #[test]

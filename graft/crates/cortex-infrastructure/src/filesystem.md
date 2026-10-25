@@ -1,0 +1,33 @@
+# crates/cortex-infrastructure/src/filesystem.rs
+
+- REPLACE_RETRY_DELAYS · constant · L14-L19 — const REPLACE_RETRY_DELAYS: [Duration; 4] = [
+- ERROR_SHARING_VIOLATION · constant · L21-L21 — const ERROR_SHARING_VIOLATION: i32 = 32;
+- ERROR_LOCK_VIOLATION · constant · L22-L22 — const ERROR_LOCK_VIOLATION: i32 = 33;
+- LocalFilesystem · struct · L25-L25 — pub struct LocalFilesystem;
+- create_dir_all · function · L28-L43 — fn create_dir_all(
+- is_directory · function · L45-L73 — fn is_directory(
+- read_file · function · L75-L92 — fn read_file(
+- write_file_atomic · function · L94-L106 — fn write_file_atomic(
+- write_atomic · function · L112-L143 — fn write_atomic(
+- temp_path_for · function · L149-L155 — fn temp_path_for(path: &Path) -> PathBuf
+- is_partial_write · function · L158-L168 — fn is_partial_write(name: &str) -> bool
+- PartialWrites · struct · L172-L177 — pub struct PartialWrites
+- remove_partial_writes · function · L186-L216 — pub fn remove_partial_writes(dir: &Path, foreign: &[&str]) -> io::Result<PartialWrites>
+- is_temp_of · function · L219-L223 — fn is_temp_of(name: &str, file: &str) -> bool
+- write_temp_file · function · L225-L236 — fn write_temp_file(
+- replace_with_retry · function · L240-L252 — pub(crate) fn replace_with_retry(from: &Path, to: &Path) -> io::Result<()>
+- is_transient_lock · function · L254-L260 — fn is_transient_lock(error: &io::Error) -> bool
+- tests · module · L263-L500 — mod tests
+- FixedId · struct · L270-L270 — struct FixedId;
+- new_id · function · L273-L275 — fn new_id(&self) -> String
+- correlation_id · function · L278-L280 — fn correlation_id() -> CorrelationId
+- entries · function · L282-L289 — fn entries(dir: &Path) -> Vec<String>
+- replaces_the_file_and_leaves_no_temporary_file · function · L292-L311 — fn replaces_the_file_and_leaves_no_temporary_file()
+- the_name_of_a_temporary_file_is_what_the_cleanup_recognises · function · L314-L330 — fn the_name_of_a_temporary_file_is_what_the_cleanup_recognises()
+- partial_writes_are_removed_and_nothing_else_is_touched · function · L333-L382 — fn partial_writes_are_removed_and_nothing_else_is_touched()
+- interrupted_write_keeps_the_previous_content · function · L385-L410 — fn interrupted_write_keeps_the_previous_content()
+- replace_blocked_by_another_handle_fails_after_bounded_retries · function · L414-L442 — fn replace_blocked_by_another_handle_fails_after_bounded_retries()
+- reading_a_missing_file_returns_none · function · L445-L453 — fn reading_a_missing_file_returns_none()
+- is_directory_is_true_only_for_an_existing_directory · function · L456-L475 — fn is_directory_is_true_only_for_an_existing_directory()
+- is_directory_is_false_for_a_path_with_characters_windows_forbids · function · L479-L487 — fn is_directory_is_false_for_a_path_with_characters_windows_forbids()
+- is_directory_reports_unexpected_io_errors · function · L490-L499 — fn is_directory_reports_unexpected_io_errors()

@@ -1,6 +1,6 @@
 # ADR 0006 — Terminal interativo real nos Agent Cards: modo por Agent, ConPTY no Process Manager e contrato aditivo de runtime
 
-- **Status:** aceito (Sessão 5.1, validado na janela real em 2026-10-05; revisto em 2026-10-11, ver "Revisão de 2026-10-11")
+- **Status:** aceito (Sessão 5.1, validado na janela real em 2026-10-05; revisto em 2026-10-11, ver "Revisão de 2026-10-11"; ampliado em 2026-10-22 para Codex e OpenCode, ver "Revisão de 2026-10-22")
 - **Data:** 2026-10-05
 - **Contexto:** a S5.1 (TODO 5.1; Plan §4.1, §10–12, §36–37, §47, §54.2, §57–59, §60, §65) pede, em cada Agent Card, a CLI/TUI real da Runtime Session: bytes em tempo real, input e resize, sem emulador artesanal e sem segunda execução do Agent. Este ADR registra a evidência que muda o desenho previsto, as decisões confirmadas com o usuário, o contrato (`AgentRuntime`, `ProcessPort`, Core e casos de uso), o ciclo de vida, a segurança e as limitações. Só Rust e `windows-sys` (com as features `Win32_System_Console` e `Win32_System_Pipes`): nenhum crate novo. A UI (`@xterm/xterm` e `@xterm/addon-fit`, dependências novas de npm) está em "UI (5.1.4 a 5.1.7)".
 
@@ -92,7 +92,7 @@ Usuário: `validation.invalid_terminal_size`, `terminal.session_mismatch`, `runt
 
 ## Limitações
 
-- **Só Windows** (ConPTY); fora dele o Process Manager recusa o lançamento do terminal e compila com stubs. Só o adapter Claude Code declara a capacidade.
+- **Só Windows** (ConPTY); fora dele o Process Manager recusa o lançamento do terminal e compila com stubs. Só o adapter Claude Code declarava a capacidade; Codex e OpenCode a declaram desde a "Revisão de 2026-10-22".
 - **A prontidão é o primeiro byte do console, não o primeiro desenho da TUI:** o host do console emite o quadro inicial (modos, limpeza de tela, título) assim que a CLI se anexa. Pronto significa "o console está ligado e imprimindo"; na prática o `runtime.start_failed` com código quase nunca ocorre (a revisão mediu: o preâmbulo do console sempre chega antes). Uma CLI que cai logo depois vira `CRASHED` (depois de `READY`) ou falha de start com `runtime.exited_unexpectedly` (antes de a Session abrir), e **a mensagem agora traz o motivo com o código de saída**. A remediação depende do modo (`InteractionMode::exit_remediation`): no modo terminal ela aponta o terminal do card (que guarda a última tela, ver UI) e, se a Session nunca abriu, pede para rodar a linha de comando do runtime num terminal próprio, porque esse terminal nunca foi mostrado.
 - Sem console estruturado, sem `send` e sem `agent_output` no modo terminal: nenhum evento normalizado da CLI; a fonte de verdade da conversa é a tela.
 - O diálogo de confiança e as permissões da CLI aparecem no terminal e só o usuário os responde (o modo `-p` nega por padrão; aqui não há esse atalho).
@@ -234,3 +234,62 @@ Pendências conhecidas, fora do escopo pedido:
 - A paleta ANSI de 16 cores do xterm não vem dos tokens do design.
 - Cards `READY` fora da área visível continuam lendo.
 - O CSP `style-src 'unsafe-inline'` ainda aguarda a confirmação do usuário.
+
+## Revisão de 2026-10-22 (modo terminal para Codex e OpenCode)
+
+O modo terminal passa a existir nos três runtimes. Nenhum CLI precisou ser `Unsupported`: os dois rodam a TUI num pseudoconsole. Core e UI não mudaram de regra, porque já decidiam pela capacidade declarada (`ensure_terminal_capable`, `runtimeHasTerminal`); o que mudou foram os adapters.
+
+### Evidência (sonda sem credenciais e sem turno de modelo)
+
+Os CLIs foram iniciados num pty de 43×12 (o tamanho do slot do card), sem entrada e sem login, e mortos depois de alguns segundos. A sonda rodou num pty de Linux, **não** num ConPTY: o que ela prova é a linha de comando, o desenho e o ciclo de vida do processo, não o comportamento do pseudoconsole do Windows (ver "Limitações").
+
+| CLI | Versões | TUI | Primeiro byte | Tamanho 43×12 |
+| --- | --- | --- | --- | --- |
+| Codex | 0.160.0, 0.163.0 | `codex [OPTIONS]` sem subcomando | 0,05 s | desenha (`>_ OpenAI Codex`, prompt, atalhos) |
+| OpenCode 1 | 1.19.4 | `opencode [project]` (padrão) | 0,78 s | desenha a tela inteira |
+| OpenCode 2 | 2.1.3 | `opencode` sem subcomando | 0,17 s | desenha a tela inteira |
+
+**Achado que muda o desenho: a TUI de dois deles é só cliente de um servidor em segundo plano que sobrevive a ela.** Medido, matando a TUI e olhando os processos:
+
+- **Codex** (0.160.0 e 0.163.0) liga a TUI a um `codex app-server --listen unix` compartilhado, que continuou vivo depois da TUI morrer. `--no-daemon` ("Run without the shared background server") a roda sem esse servidor, e nada ficou vivo.
+- **OpenCode 2** imprime `Starting background server...` e deixa um `opencode serve --service` vivo. `--standalone` ("Run with a private server instead of the background service") não deixa nada. O OpenCode 1 embute o servidor na TUI e não deixou processo.
+
+Um servidor desses roda o trabalho do agente **fora** da árvore que o Cortex possui, encerra no `stop` e registra em `processes.json` (ADR 0019, Job Object com kill-on-close): parar o Agent deixaria o trabalho rodando e o recovery não o enxergaria. Por isso o adapter passa `--no-daemon` (Codex) e `--standalone` (OpenCode 2) sempre. Custo: o agente não compartilha servidor nem sessões com as outras janelas do mesmo CLI.
+
+### Decisão (confirmada com o usuário)
+
+**Permissões no modo terminal.** Codex usa o sandbox e os pedidos de aprovação do próprio CLI, respondidos pelo usuário no terminal, como o Claude Code (decisão 1 acima): o adapter não passa `--sandbox` nem `--ask-for-approval`. O OpenCode, cujo padrão edita arquivos **sem perguntar**, recebe a política que o adapter estruturado já usava (`edit`, `bash` e `webfetch` em `ask`): lá o adapter recusa cada pedido, aqui o usuário o responde na TUI. As alternativas descartadas foram deixar os padrões dos CLIs (o OpenCode ficaria sem nenhum portão humano) e forçar somente leitura nos dois (a TUI não conseguiria alterar arquivos nem quando o usuário quisesse).
+### Decisão técnica: uma sessão terminal compartilhada
+
+Pedido: reaproveitar o pseudoconsole e a sessão terminal, sem duplicar por adapter. O que o Claude Code fazia dentro do adapter (prontidão no primeiro byte, razão do exit antes de desenhar, `write` e `resize` pelo `ProcessHandle`, `stop`, recusa de `send` e `interrupt`) foi movido para `cortex_domain::terminal_session` (`start_terminal_session`, `TerminalCli`). Cada adapter monta só o que é do seu CLI (executável, argumentos, ambiente) e entrega o `ProcessSpec`; o `io` é sempre `PseudoConsole(terminal_size)`, o que a função impõe. O Claude Code foi migrado para ela (suas mensagens e seus testes não mudaram), então há uma implementação, não três. Mensagens de falha: `<CLI> exited during startup (exit code N)` e `<CLI> did not draw its terminal within N s`, com a remediação do CLI (`TerminalCli.remediation`).
+
+### Linhas de comando (modo terminal)
+
+| Runtime | Executável e argumentos | Ambiente |
+| --- | --- | --- |
+| Claude Code | `claude [--model M]` (inalterado) | o da requisição |
+| Codex | `codex --no-daemon [--model M] [-c developer_instructions=<índice das skills>]` | o da requisição |
+| OpenCode 1 | `opencode [--model M]` | `OPENCODE_PERMISSION` (`ask`) e, com skills, `OPENCODE_CONFIG_CONTENT` com `instructions` |
+| OpenCode 2 | `opencode --standalone` | `OPENCODE_CONFIG_CONTENT` com `permission` (`ask`), `instructions` (skills) e, se houver, `model` |
+
+- O processo roda na raiz do Projeto (`working_dir`); nenhum dos três recebe `--cd`/`--cwd`.
+- O Codex em terminal não faz `codex login status`: a TUI pede o login ela mesma, e a prontidão é o primeiro byte, como no Claude Code. Sem `exec`, sem `--json`, sem `--sandbox`.
+- O OpenCode 2 não tem `--model` na TUI; `model` entra na configuração, que ele lê como `{providerID, model}` (verificado com `debug config`). A geração continua vindo do layout npm do executável (`Generation::of`).
+- Uma entrada de config que não seja `model` continua recusada (`runtime.invalid_config`) antes de lançar qualquer coisa; um `OPENCODE_CONFIG_CONTENT` que não seja objeto JSON recusa a partida do OpenCode 2, como no modo estruturado.
+- As capacidades: `interactive_terminal` agora é declarado também por `codex` e `opencode`. O Codex continua `ProcessStrategy::PerTurn` nas sessões estruturadas; uma sessão terminal é um processo só, e a suite de contrato exige exatamente isso (`serves_a_terminal_session_from_start_to_stop`).
+
+### Testes
+
+- **Domain:** `terminal_session` (8): console do tamanho pedido seja qual for o `io` do spec, falha de lançamento, pronto no primeiro byte com os bytes crus e em ordem, console mudo (timeout), exit antes de desenhar com o código, `write`/`resize`/`send`/`interrupt`, `stop` idempotente com um único `Exited` por último, queda depois de desenhar. O `FakeProcessPort` ganhou o console (desenha, repete o que recebe, guarda o tamanho, `crash_latest`) para os adapters não terem um console falso cada um.
+- **Adapters:** a suite de contrato roda o grupo terminal para os três (`serves_a_terminal_session_from_start_to_stop` e a queda), e cada adapter cobre linha de comando, tamanho do console, skills e ambiente, primeiro byte, exit antes de desenhar, `write`/`resize`/`stop`, recusa de `send` e `interrupt`, config inválida e executável ausente (Codex 47→55 testes, OpenCode 63→73, Claude Code 48 sem mudança).
+- **Host:** `every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update` substitui a recusa no Codex; a recusa do Core num runtime sem a capacidade continua testada em `cortex-application`, onde um runtime sem ela pode ser registrado.
+- **UI:** os fixtures de Codex e OpenCode passam a declarar o terminal; a lógica "runtime sem terminal" é testada com um runtime sintético; novos testes escolhem Terminal para Codex e OpenCode no Add agent e no Edit agent.
+- **Reais, opt-in (`--ignored`), sem turno de modelo:** `real_codex_terminal_…` e `real_opencode_terminal_…` em `cortex-bootstrap/tests/runtime.rs` (desenha, redimensiona, recusa `send`, para, sem processo restante). **Não foram executados** na sessão que os escreveu (ver abaixo).
+
+### Limitações e o que falta verificar
+
+- **O ConPTY do Windows não foi exercitado com Codex e OpenCode.** A sessão que fez esta revisão rodou em Linux; as sondas usaram um pty, e os testes de adapter e de Core usam o Process Manager falso. Falta, na máquina com os CLIs, rodar `cargo test -p cortex-bootstrap --test runtime -- --ignored real_codex_terminal real_opencode_terminal` e conferir à mão que, depois do `stop`, não sobra `codex.exe` nem `opencode.exe` do Cortex (um `codex app-server` ou `opencode serve --service` vivo indicaria que a flag não foi respeitada), além de abrir a TUI de cada um num card de ~43×12.
+- A linha de comando foi verificada nas versões acima. Uma versão de Codex sem `--no-daemon`, ou de OpenCode 2 sem `--standalone`, recusaria a flag e a sessão cairia em `CRASHED` com `runtime.exited_unexpectedly`; o motivo estaria na última tela do card.
+- A TUI do OpenCode 2 não aceita `--model`: um Agent com `model` só funciona porque a configuração é lida do ambiente; se uma versão futura deixar de ler `OPENCODE_CONFIG_CONTENT`, o modelo e as regras de permissão se perdem juntos (o adapter estruturado depende do mesmo caminho).
+- O que vale para a TUI em ~43×12 vale para os três: apertada. Nenhum modo expandido foi feito.
+- O trabalho do agente no modo terminal continua fora das Tasks e do Orchestrator (ADR 0006, decisão 1).

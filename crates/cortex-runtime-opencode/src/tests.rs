@@ -6,7 +6,7 @@ use cortex_domain::ids::{AgentId, SessionId};
 use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
-use cortex_domain::testing::{FixedLocator, SequentialIds};
+use cortex_domain::testing::{FakeExit, FakeProcessPort, FixedLocator, SequentialIds};
 
 use super::*;
 
@@ -20,6 +20,9 @@ struct FakeProcesses {
     launched: Mutex<Vec<Launched>>,
     /// The stderr line of a process that ends as soon as it is launched.
     dies_at_launch: Mutex<Option<&'static str>>,
+    /// Where a process launched in a pseudoconsole goes: one that draws, takes
+    /// input, resizes and ends like a CLI in a console.
+    console: FakeProcessPort,
 }
 
 struct Launched {
@@ -53,8 +56,11 @@ impl ProcessPort for FakeProcesses {
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
-        _correlation_id: &CorrelationId,
+        correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
+        }
         let process = Arc::new(FakeProcess::default());
         if let Some(stderr) = *lock(&self.dies_at_launch) {
             let exit = ProcessExit {
@@ -199,6 +205,7 @@ impl Fixture {
         let executable = dir.path().join(EXECUTABLE);
         fs::write(&executable, b"").unwrap();
         let processes = Arc::new(FakeProcesses::default());
+        processes.console.set_exit(FakeExit::Hang);
         Self {
             runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
             processes,
@@ -348,6 +355,34 @@ fn all_options() -> Value {
 }
 
 // ---- Launch and executable ----
+
+/// OpenCode 2 (`@opencode/cli`) has no `--cwd` flag: it is launched as `acp`
+/// alone, and the project folder comes from the process's working directory.
+#[test]
+fn opencode_2_is_launched_as_acp_alone_in_the_project() {
+    let fixture = Fixture::new();
+    let v2 = fixture
+        .dir
+        .path()
+        .join("node_modules")
+        .join("@opencode")
+        .join("cli")
+        .join("bin")
+        .join(EXECUTABLE);
+    fs::create_dir_all(v2.parent().unwrap()).unwrap();
+    fs::write(&v2, b"").unwrap();
+    let runtime = OpenCodeRuntime::new(fixture.processes.clone(), Some(v2.clone()));
+
+    runtime
+        .start(fixture.request(&[]), fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].spec.executable, v2);
+    assert_eq!(launched[0].spec.args, ["acp"]);
+    assert_eq!(launched[0].spec.working_dir, fixture.dir.path());
+}
 
 #[test]
 fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first() {
@@ -530,11 +565,161 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching() 
     assert!(fixture.processes.launched().is_empty());
 }
 
+impl Fixture {
+    fn request_in(
+        &self,
+        config: &[(&str, &str)],
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            interaction,
+            ..self.request(config)
+        }
+    }
+
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime.start(
+            self.request_in(config, InteractionMode::Terminal),
+            self.sink.clone(),
+            &cid(),
+        )
+    }
+
+    /// The only process launched in a console.
+    fn console_launch(&self) -> ProcessSpec {
+        let mut launches = self.processes.console.launches();
+        assert_eq!(launches.len(), 1, "one process for the whole session");
+        launches.remove(0)
+    }
+}
+
+fn permission_rules() -> Value {
+    json!({"edit": "ask", "bash": "ask", "webfetch": "ask"})
+}
+
 #[test]
-fn a_terminal_session_is_refused_before_launching() {
+fn opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag() {
     let fixture = Fixture::new();
-    let mut request = fixture.request(&[]);
-    request.interaction = InteractionMode::Terminal;
+
+    let session = fixture
+        .start_terminal(&[("model", "opencode/big-pickle")])
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(spec.executable, fixture.dir.path().join("opencode.exe"));
+    assert_eq!(
+        spec.args,
+        ["--model", "opencode/big-pickle"],
+        "the interactive CLI: no `acp`, no --cwd"
+    );
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert!(
+        fixture.processes.launched().is_empty(),
+        "no ACP process and no handshake"
+    );
+    assert!(session.terminal().is_some());
+}
+
+#[test]
+fn opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running() {
+    let fixture = Fixture::new();
+
+    let _session = fixture.start_terminal(&[]).unwrap();
+
+    let spec = fixture.console_launch();
+    assert!(spec.args.is_empty());
+    let rules: Vec<_> = spec
+        .environment
+        .iter()
+        .filter(|var| var.name == "OPENCODE_PERMISSION")
+        .collect();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(rules[0].value.expose()).unwrap(),
+        permission_rules(),
+        "OpenCode's own default would edit without asking"
+    );
+}
+
+#[test]
+fn opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills() {
+    let fixture = v2_fixture();
+    fixture.processes.console.set_exit(FakeExit::Hang);
+    let skill = fixture.dir.path().join("review").join("SKILL.md");
+    let mut request = fixture.request_in(
+        &[("model", "opencode/big-pickle")],
+        InteractionMode::Terminal,
+    );
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Guidance".to_owned(),
+        content_path: skill.clone(),
+    }];
+    request.environment = vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new("probe=1"),
+    }];
+
+    let _session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(
+        spec.args,
+        ["--standalone"],
+        "a server of its own, inside the tree Cortex owns; it has no --model"
+    );
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    let names: Vec<_> = spec
+        .environment
+        .iter()
+        .map(|var| var.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["CORTEX_PROBE", "OPENCODE_CONFIG_CONTENT"],
+        "OpenCode 2 reads no OPENCODE_PERMISSION"
+    );
+    let config: Value = serde_json::from_str(spec.environment[1].value.expose()).unwrap();
+    assert_eq!(
+        config,
+        json!({
+            "instructions": [skill.display().to_string()],
+            "permission": permission_rules(),
+            "model": "opencode/big-pickle",
+        })
+    );
+}
+
+#[test]
+fn opencode_2_terminal_without_a_model_leaves_the_users_own_choice() {
+    let fixture = v2_fixture();
+    fixture.processes.console.set_exit(FakeExit::Hang);
+
+    let _session = fixture.start_terminal(&[]).unwrap();
+
+    let spec = fixture.console_launch();
+    let config: Value = serde_json::from_str(spec.environment[0].value.expose()).unwrap();
+    assert_eq!(config, json!({"permission": permission_rules()}));
+}
+
+#[test]
+fn opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched() {
+    let fixture = v2_fixture();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.environment = vec![EnvVar {
+        name: "OPENCODE_CONFIG_CONTENT".to_owned(),
+        value: Secret::new("[1]"),
+    }];
 
     let error = fixture
         .runtime
@@ -542,7 +727,114 @@ fn a_terminal_session_is_refused_before_launching() {
         .err()
         .unwrap();
 
-    assert_eq!(error.code(), "runtime.capability_missing");
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
+}
+
+#[test]
+fn the_size_of_the_console_is_the_one_the_core_asked_for() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+
+    let _session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    assert_eq!(
+        fixture.processes.console.console_size(),
+        Some(TerminalSize::parse(132, 43, &cid()).unwrap())
+    );
+}
+
+#[test]
+fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Terminal(b"\x1b[2J> ".to_vec())],
+        "raw bytes, and no lines"
+    );
+}
+
+#[test]
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
+    let fixture = Fixture::new();
+    fixture.processes.console.set_exit(FakeExit::Code(2));
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(
+        error.message(),
+        "OpenCode exited during startup (exit code 2)"
+    );
+    assert!(error.remediation().unwrap().contains("`opencode`"));
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Exited(Some(ProcessExit {
+            state: ProcessState::Crashed,
+            exit_code: Some(2),
+        }))]
+    );
+}
+
+#[test]
+fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+{
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let terminal = session.terminal().unwrap();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    terminal.write(b"/models\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let sent = session.send("hello", &cid()).unwrap_err();
+    let interrupted = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(fixture.processes.console.console_size(), Some(resized));
+    assert_eq!(sent.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(interrupted.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(
+        fixture.sink.events().last(),
+        Some(&RuntimeEvent::Terminal(b"/models\r".to_vec())),
+        "what was typed reached the console and nothing else did"
+    );
+    let exit = session.stop(&cid()).unwrap().unwrap();
+    assert_eq!(exit.state, ProcessState::Killed);
+    assert_eq!(fixture.processes.console.alive(), 0);
+}
+
+#[test]
+fn a_structured_session_has_no_terminal() {
+    let fixture = Fixture::new();
+
+    let live = fixture.ready(&[]);
+
+    assert!(live.session.terminal().is_none());
+    assert!(fixture.processes.console.launches().is_empty());
+}
+
+#[test]
+fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too() {
+    let fixture = Fixture::new();
+
+    let error = fixture
+        .start_terminal(&[("permission_mode", "bypass")])
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
     assert!(fixture.processes.launched().is_empty());
 }
 
@@ -1452,6 +1744,365 @@ fn what_is_not_the_answer_of_the_opened_session_is_not_output() {
     assert!(fixture.sink.turns().is_empty());
 }
 
+// ---- Activity ----
+
+fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
+    RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    }
+}
+
+fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
+    RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    }
+}
+
+fn execute(command: Option<&str>) -> ToolKind {
+    ToolKind::Execute {
+        command: command.map(str::to_owned),
+    }
+}
+
+/// What a `session/update` of the opened session reports, as `parse` reads it.
+fn activities_of(update_body: Value) -> Vec<RuntimeActivity> {
+    match parse(&update(SESSION, update_body).to_string()) {
+        Incoming::Activity {
+            session_id,
+            activities,
+            command: _,
+        } => {
+            assert_eq!(session_id.as_deref(), Some(SESSION));
+            activities
+        }
+        Incoming::Nothing => Vec::new(),
+        other => panic!("an activity or nothing: {other:?}"),
+    }
+}
+
+fn tool_call_update_body(call_id: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": status})
+}
+
+impl RecordingSink {
+    fn activities(&self) -> Vec<RuntimeActivity> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::Activity(activity) => Some(activity),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("run the tests", &cid()).unwrap();
+
+    live.text("Reading\n");
+    // As OpenCode 2 sends a call: announced, running with its input, ended.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "read",
+            "kind": "read", "status": "pending", "rawInput": {}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "in_progress",
+            "kind": "read", "rawInput": {"filePath": "src/lib.rs"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        tool_call_update_body("call_1", "completed"),
+    ));
+    live.text("Testing\n");
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "bash",
+            "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test"}}),
+    ));
+    live.reply(update(SESSION, tool_call_update_body("call_2", "failed")));
+    live.end_turn();
+
+    let output = |text: &str| RuntimeEvent::Output {
+        stream: OutputStream::Stdout,
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            output("Reading"),
+            RuntimeEvent::Activity(tool_started("call_1", ToolKind::Read)),
+            RuntimeEvent::Activity(tool_finished("call_1", true)),
+            output("Testing"),
+            RuntimeEvent::Activity(tool_started("call_2", execute(Some("cargo test")))),
+            RuntimeEvent::Activity(tool_finished("call_2", false)),
+            RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+                result: Some("Reading\nTesting\n".to_owned())
+            }),
+        ]
+    );
+}
+
+#[test]
+fn every_kind_of_tool_call_is_the_kind_of_work_it_does() {
+    let kinds = [
+        (Some("read"), Some(ToolKind::Read)),
+        (Some("search"), Some(ToolKind::Search)),
+        (Some("fetch"), Some(ToolKind::Fetch)),
+        (Some("edit"), Some(ToolKind::Edit)),
+        (Some("delete"), Some(ToolKind::Edit)),
+        (Some("move"), Some(ToolKind::Edit)),
+        (Some("execute"), Some(execute(None))),
+        // The agent thinking is not a tool.
+        (Some("think"), None),
+        (Some("switch_mode"), Some(ToolKind::Other)),
+        (Some("other"), Some(ToolKind::Other)),
+        (Some("some_future_kind"), Some(ToolKind::Other)),
+        (None, Some(ToolKind::Other)),
+    ];
+    for (kind, tool) in kinds {
+        let mut body =
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
+        if let Some(kind) = kind {
+            body["kind"] = json!(kind);
+        }
+        let expected: Vec<_> = tool
+            .map(|tool| tool_started("call_1", tool))
+            .into_iter()
+            .collect();
+        assert_eq!(activities_of(body), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_command_is_known_only_when_the_tool_call_carries_it_as_text() {
+    let call = |raw_input: Value| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "kind": "execute",
+            "status": "pending", "rawInput": raw_input})
+    };
+    assert_eq!(
+        activities_of(call(
+            json!({"command": "npm test", "description": "Run tests"})
+        )),
+        [tool_started("call_1", execute(Some("npm test")))]
+    );
+    for raw_input in [
+        json!({}),
+        json!({"command": 3}),
+        json!(null),
+        json!("npm test"),
+    ] {
+        assert_eq!(
+            activities_of(call(raw_input.clone())),
+            [tool_started("call_1", execute(None))],
+            "{raw_input}"
+        );
+    }
+    let mut no_input = call(json!({}));
+    no_input.as_object_mut().unwrap().remove("rawInput");
+    assert_eq!(
+        activities_of(no_input),
+        [tool_started("call_1", execute(None))]
+    );
+    // The input that comes with `in_progress` starts nothing new here: only
+    // the session knows whether that call lacked its command.
+    assert!(
+        activities_of(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+            "status": "in_progress", "kind": "execute", "rawInput": {"command": "npm test"}})
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_shell_call_announced_without_its_command_is_started_again_once_with_it() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("run the tests", &cid()).unwrap();
+
+    // OpenCode 2: announced with an empty input, the command comes after.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "bash",
+            "kind": "execute", "status": "pending", "rawInput": {}}),
+    ));
+    let running = json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+        "status": "in_progress", "rawInput": {"command": "cargo test", "description": "Test"}});
+    live.reply(update(SESSION, running.clone()));
+    live.reply(update(SESSION, running));
+    live.reply(update(
+        SESSION,
+        tool_call_update_body("call_1", "completed"),
+    ));
+    // A call announced with its command, and an update for a call never
+    // announced, are not reported again.
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "kind": "execute",
+            "status": "pending", "rawInput": {"command": "ls"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_2",
+            "status": "in_progress", "rawInput": {"command": "ls"}}),
+    ));
+    live.reply(update(
+        SESSION,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_9",
+            "status": "in_progress", "rawInput": {"command": "npm test"}}),
+    ));
+    live.end_turn();
+
+    assert_eq!(
+        fixture.sink.activities(),
+        [
+            tool_started("call_1", execute(None)),
+            tool_started("call_1", execute(Some("cargo test"))),
+            tool_finished("call_1", true),
+            tool_started("call_2", execute(Some("ls"))),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_already_ended_when_announced_is_started_and_ended() {
+    for (status, succeeded) in [("completed", true), ("failed", false)] {
+        assert_eq!(
+            activities_of(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1",
+                "kind": "edit", "status": status})),
+            [
+                tool_started("call_1", ToolKind::Edit),
+                tool_finished("call_1", succeeded)
+            ]
+        );
+    }
+    for status in ["pending", "in_progress", "something_else"] {
+        assert!(
+            activities_of(tool_call_update_body("call_1", status)).is_empty(),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_plan_is_reported_whole_or_not_at_all() {
+    use PlanStepStatus::{Completed, InProgress, Pending};
+    let plan_body = |statuses: &[&str]| {
+        let entries: Vec<Value> = statuses
+            .iter()
+            .map(|status| json!({"content": "Step", "priority": "medium", "status": status}))
+            .collect();
+        json!({"sessionUpdate": "plan", "entries": entries})
+    };
+    assert_eq!(
+        activities_of(plan_body(&["completed", "in_progress", "pending"])),
+        [RuntimeActivity::PlanUpdated {
+            steps: vec![Completed, InProgress, Pending]
+        }]
+    );
+    assert_eq!(
+        activities_of(plan_body(&[])),
+        [RuntimeActivity::PlanUpdated { steps: Vec::new() }]
+    );
+    assert!(activities_of(plan_body(&["completed", "someday"])).is_empty());
+    for body in [
+        json!({"sessionUpdate": "plan"}),
+        json!({"sessionUpdate": "plan", "entries": "none"}),
+        json!({"sessionUpdate": "plan", "entries": [{"content": "Step"}]}),
+    ] {
+        assert!(activities_of(body.clone()).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_malformed_update_reports_nothing_and_never_costs_the_output() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("work", &cid()).unwrap();
+
+    live.text("before\n");
+    for body in [
+        json!({"sessionUpdate": "tool_call", "kind": "read"}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": 7, "kind": "read"}),
+        json!({"sessionUpdate": "tool_call_update", "status": "completed"}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1"}),
+        json!({"sessionUpdate": "tool_call"}),
+        json!({"sessionUpdate": "plan", "entries": [{"status": 4}]}),
+        json!("tool_call"),
+    ] {
+        live.reply(update(SESSION, body));
+    }
+    // Another session's calls, and a notification with no session, are not ours.
+    live.reply(update(
+        "ses_other",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_9", "kind": "read"}),
+    ));
+    live.reply(
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update":
+        {"sessionUpdate": "tool_call", "toolCallId": "call_9", "kind": "read"}}}),
+    );
+    live.text("after\n");
+
+    assert_eq!(fixture.sink.stdout(), ["before", "after"]);
+    assert!(fixture.sink.activities().is_empty());
+}
+
+#[test]
+fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+    live.session.send("make a file", &cid()).unwrap();
+
+    live.reply(permission_request(json!(0), all_options()));
+
+    assert_eq!(live.stdin().last().unwrap()["id"], 0);
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            RuntimeEvent::Output {
+                stream: OutputStream::Stdout,
+                text: "Denied edit: C:\\project\\hello.txt".to_owned()
+            },
+            RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }),
+        ]
+    );
+
+    // With no reject option it is cancelled, which is a denial all the same.
+    live.reply(permission_request(
+        json!(1),
+        json!([{"optionId": "once", "kind": "allow_once", "name": "Allow"}]),
+    ));
+    assert_eq!(
+        fixture.sink.activities(),
+        [
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            },
+            RuntimeActivity::PermissionDenied {
+                call_id: Some("call_1".to_owned())
+            }
+        ]
+    );
+
+    // Other requests are refused as unsupported: no permission was denied.
+    live.reply(json!({"jsonrpc": "2.0", "id": 5, "method": "fs/read_text_file", "params": {}}));
+    assert_eq!(fixture.sink.activities().len(), 2);
+
+    // After an interrupt the outcome is ACP's cancellation, not a denial.
+    live.session.interrupt(&cid()).unwrap();
+    live.reply(permission_request(json!(2), all_options()));
+    assert_eq!(fixture.sink.activities().len(), 2);
+}
+
 // ---- Interrupt ----
 
 #[test]
@@ -1798,6 +2449,8 @@ struct ScriptedProcesses {
     script: Arc<Mutex<Option<TurnScript>>>,
     /// Processes launched from now on end at once, like a bad flag.
     dies_at_launch: AtomicBool,
+    /// Where a process launched in a pseudoconsole goes (see `FakeProcesses`).
+    console: FakeProcessPort,
 }
 
 struct ScriptedProcess {
@@ -1844,8 +2497,11 @@ impl ProcessPort for ScriptedProcesses {
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
-        _correlation_id: &CorrelationId,
+        correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
+        }
         let environment = spec
             .environment
             .iter()
@@ -1979,6 +2635,7 @@ impl OpenCodeHarness {
         let executable = dir.path().join(EXECUTABLE);
         fs::write(&executable, b"").unwrap();
         let processes = Arc::new(ScriptedProcesses::default());
+        processes.console.set_exit(FakeExit::Hang);
         Self {
             runtime: OpenCodeRuntime::new(processes.clone(), Some(executable)),
             processes,
@@ -2023,6 +2680,14 @@ impl RuntimeContractHarness for OpenCodeHarness {
             .iter()
             .filter(|process| process.is_alive())
             .count()
+            + self.processes.console.alive()
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        self.processes
+            .console
+            .console_size()
+            .expect("a terminal session was started")
     }
 
     fn fail_next_start(&self) {
@@ -2030,6 +2695,10 @@ impl RuntimeContractHarness for OpenCodeHarness {
     }
 
     fn crash_latest_session(&self) {
+        if self.processes.console.alive() > 0 {
+            self.processes.console.crash_latest(1);
+            return;
+        }
         let launched = lock(&self.processes.launched);
         launched
             .last()
@@ -2062,7 +2731,13 @@ fn the_adapter_declares_only_what_the_integration_provides() {
 
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion", "skills"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "skills"
+        ]
     );
     assert_eq!(
         capabilities.process_strategy,
@@ -2108,4 +2783,20 @@ fn a_truncated_permission_request_is_still_answered_with_a_refusal() {
         Incoming::Unparsed
     ));
     assert!(matches!(parse("not json at all"), Incoming::Unparsed));
+}
+
+/// The output of `opencode models` as the CLI prints it, with a warning line
+/// that is not a model name.
+#[test]
+fn the_model_list_keeps_only_the_provider_model_names() {
+    let outcome = CommandOutcome {
+        exit_code: Some(0),
+        stdout: "opencode/beam-free\nopencode/big-pickle\n\nWarning: update check failed\nopencode/space-bunny-free\n".to_owned(),
+        ..CommandOutcome::default()
+    };
+
+    assert_eq!(
+        read_models(&outcome),
+        ["opencode/beam-free", "opencode/big-pickle", "opencode/space-bunny-free"]
+    );
 }

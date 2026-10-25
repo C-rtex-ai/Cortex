@@ -7,12 +7,18 @@ use std::error::Error;
 use std::fmt;
 
 use cortex_application::{
-    Agent, AgentFailure, AgentSkills, Attempt, AttemptOutcome, Cause, ConnectedClient, CortexError,
-    EffectiveSkill, ErrorCategory, Event, FailureClass, InteractionMode, InvalidSkill,
-    ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot, Project,
-    RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
+    Agent, AgentFailure, AgentSkills, AgentWork, AttemptOutcome, Cause, ConnectedClient,
+    CortexError, EffectiveSkill, ErrorCategory, Event, Execution, FailureClass, InteractionMode,
+    InvalidSkill, ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot,
+    Project, RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
     SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
-    TerminalSlice, Waiting,
+    TerminalSlice, Waiting, with_rfc3339_timestamps,
+};
+use cortex_application::{
+    AgentBehaviors, BehaviorConflict, BehaviorDefinition, BehaviorsView, EffectiveBehaviors,
+    FallbackChains, HookAction, HookDefinition, HookOutcome, HookRun, HooksView, IdleRelease,
+    IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
+    RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -47,6 +53,18 @@ impl ErrorDto {
             code: "ipc.task_failed",
             category: ErrorCategoryDto::Internal,
             message: format!("The command did not finish: {error}"),
+            remediation: None,
+            causes: Vec::new(),
+            correlation_id: String::new(),
+        }
+    }
+
+    /// A workspace switch that arrives after the app shut the Core down.
+    pub fn closing() -> Self {
+        Self {
+            code: "workspace.closing",
+            category: ErrorCategoryDto::Internal,
+            message: "Cortex is closing: the workspace can no longer change".to_owned(),
             remediation: None,
             causes: Vec::new(),
             correlation_id: String::new(),
@@ -100,6 +118,32 @@ pub struct McpStatusDto {
     /// The HTTPS origin configured as `mcp.public_url`; `None` when the server
     /// is reachable only locally.
     pub public_url: Option<String>,
+}
+
+/// The workspaces a switch can go back to (ADR 0017).
+#[derive(Debug, Serialize)]
+pub struct WorkspacesDto {
+    /// Most recent first, without the current workspace.
+    pub recent: Vec<WorkspaceDto>,
+    /// Whether the next start opens the workspace switched to: `false` while
+    /// `CORTEX_DATA_DIR` pins the workspace.
+    pub remembered: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceDto {
+    pub path: String,
+    /// `path` with the user's home directory written as `~`.
+    pub path_display: String,
+}
+
+/// A switch that changed the Core: every view reloads from `status`.
+#[derive(Debug, Serialize)]
+pub struct WorkspaceSwitchDto {
+    pub status: CoreStatusDto,
+    /// Why the target does not run: the previous workspace runs again, or no
+    /// Core does (`status.startup_error` says why). `None` once switched.
+    pub error: Option<ErrorDto>,
 }
 
 /// An OAuth authorization request waiting for the user's decision (ADR 0010).
@@ -237,10 +281,55 @@ pub struct AgentDto {
     pub created_at: String,
     pub updated_at: String,
     pub last_failure: Option<AgentFailureDto>,
+    /// What the runtime reported in the Agent's latest turn (ADR 0018).
+    pub work: AgentWorkDto,
 }
 
-impl From<&Agent> for AgentDto {
-    fn from(agent: &Agent) -> Self {
+/// An Agent's work phase and progress (ADR 0018), the same fields the
+/// `agent.phase_changed`/`agent.progress_changed` payloads carry, so the
+/// window applies a snapshot from either and keeps the greatest `revision`.
+#[derive(Debug, Serialize)]
+pub struct AgentWorkDto {
+    pub revision: u64,
+    /// `idle`, `running`, `completed`, `interrupted` or `failed`.
+    pub turn: &'static str,
+    /// A stable phase id (`running_tests`, ...); `None` without a phase.
+    pub phase: Option<&'static str>,
+    /// Steps of the runtime's own plan; `None` when it wrote none.
+    pub progress: Option<StepProgressDto>,
+    pub session_id: Option<String>,
+    pub execution_id: Option<String>,
+    pub task_id: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StepProgressDto {
+    pub completed: u32,
+    pub total: u32,
+}
+
+impl From<&AgentWork> for AgentWorkDto {
+    fn from(work: &AgentWork) -> Self {
+        let snapshot = &work.snapshot;
+        Self {
+            revision: snapshot.revision,
+            turn: snapshot.turn.as_str(),
+            phase: snapshot.phase.map(|phase| phase.as_str()),
+            progress: snapshot.progress.map(|progress| StepProgressDto {
+                completed: progress.completed,
+                total: progress.total,
+            }),
+            session_id: work.session_id.as_ref().map(ToString::to_string),
+            execution_id: work.execution_id.as_ref().map(ToString::to_string),
+            task_id: work.task_id.as_ref().map(ToString::to_string),
+            updated_at: snapshot.updated_at.map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+impl AgentDto {
+    pub fn new(agent: &Agent, work: &AgentWork) -> Self {
         Self {
             agent_id: agent.agent_id().to_string(),
             display_name: agent.display_name().to_string(),
@@ -260,6 +349,7 @@ impl From<&Agent> for AgentDto {
             created_at: agent.created_at().to_rfc3339(),
             updated_at: agent.updated_at().to_rfc3339(),
             last_failure: agent.last_failure().map(AgentFailureDto::from),
+            work: AgentWorkDto::from(work),
         }
     }
 }
@@ -295,10 +385,81 @@ pub struct AttemptDto {
     pub outcome: Option<&'static str>,
     pub cause: Option<CauseDto>,
     pub failure_class: Option<&'static str>,
+    /// The Router's decision that started it (TODO 12.5); `None` for an
+    /// attempt recorded before the Router.
+    pub routing: Option<RoutingDecisionDto>,
+    /// Its verification (ADR 0020), as the Core stores it.
+    pub verification: Option<serde_json::Value>,
 }
 
-impl From<&Attempt> for AttemptDto {
-    fn from(attempt: &Attempt) -> Self {
+/// A recorded Router decision (Plan §22.5), as the Tasks screen shows it.
+#[derive(Debug, Serialize)]
+pub struct RoutingDecisionDto {
+    pub decision_id: String,
+    /// `manual`, `policy` or `auto`.
+    pub mode: &'static str,
+    pub decided_at: String,
+    pub considered: Vec<RouteChoiceDto>,
+    pub excluded: Vec<RoutingExclusionDto>,
+    pub selected: Option<RouteChoiceDto>,
+    pub fallbacks: Vec<RouteChoiceDto>,
+    pub rule_applied: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RouteChoiceDto {
+    pub agent_id: String,
+    pub runtime_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoutingExclusionDto {
+    pub agent_id: String,
+    pub runtime_id: String,
+    pub code: &'static str,
+    pub message: String,
+    pub rule: Option<String>,
+}
+
+impl From<&RouteChoice> for RouteChoiceDto {
+    fn from(choice: &RouteChoice) -> Self {
+        Self {
+            agent_id: choice.agent_id.to_string(),
+            runtime_id: choice.runtime_id.to_string(),
+        }
+    }
+}
+
+impl From<&RoutingDecision> for RoutingDecisionDto {
+    fn from(decision: &RoutingDecision) -> Self {
+        let route = &decision.route;
+        Self {
+            decision_id: decision.decision_id.to_string(),
+            mode: route.mode.as_str(),
+            decided_at: decision.decided_at.to_rfc3339(),
+            considered: route.considered.iter().map(RouteChoiceDto::from).collect(),
+            excluded: route
+                .excluded
+                .iter()
+                .map(|exclusion: &RoutingExclusion| RoutingExclusionDto {
+                    agent_id: exclusion.agent_id.to_string(),
+                    runtime_id: exclusion.runtime_id.to_string(),
+                    code: exclusion.code.as_str(),
+                    message: exclusion.message.clone(),
+                    rule: exclusion.rule.clone(),
+                })
+                .collect(),
+            selected: route.selected.as_ref().map(RouteChoiceDto::from),
+            fallbacks: route.fallbacks.iter().map(RouteChoiceDto::from).collect(),
+            rule_applied: route.rule_applied.clone(),
+            reasons: route.reasons.clone(),
+        }
+    }
+}
+
+impl From<&Execution> for AttemptDto {
+    fn from(attempt: &Execution) -> Self {
         Self {
             execution_id: attempt.execution_id().to_string(),
             attempt_number: attempt.attempt_number(),
@@ -319,6 +480,11 @@ impl From<&Attempt> for AttemptDto {
                 FailureClass::Fatal => "fatal",
                 FailureClass::UserActionRequired => "user_action_required",
             }),
+            routing: attempt.routing().map(RoutingDecisionDto::from),
+            verification: attempt
+                .verification()
+                .and_then(|record| serde_json::to_value(record).ok())
+                .map(with_rfc3339_timestamps),
         }
     }
 }
@@ -330,6 +496,8 @@ pub struct TaskResultDto {
     pub execution_id: String,
     pub text: Option<String>,
     pub truncated: bool,
+    /// Why it is complete (ADR 0020); `null` only before verification existed.
+    pub evidence: Option<serde_json::Value>,
 }
 
 impl From<&TaskResult> for TaskResultDto {
@@ -338,6 +506,11 @@ impl From<&TaskResult> for TaskResultDto {
             execution_id: result.execution_id.to_string(),
             text: result.text.clone(),
             truncated: result.truncated,
+            evidence: result
+                .evidence
+                .as_ref()
+                .and_then(|evidence| serde_json::to_value(evidence).ok())
+                .map(with_rfc3339_timestamps),
         }
     }
 }
@@ -380,6 +553,8 @@ pub struct TaskDto {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// What people decided about it while `BLOCKED` (ADR 0020).
+    pub decisions: serde_json::Value,
 }
 
 impl From<&TaskView> for TaskDto {
@@ -401,12 +576,15 @@ impl From<&TaskView> for TaskDto {
             requirements: task.requirements().to_vec(),
             assigned_agent_id: task.assigned_agent_id().map(ToString::to_string),
             max_retries: task.retry_policy().max_retries,
-            attempts: task.attempts().iter().map(AttemptDto::from).collect(),
+            attempts: view.executions.iter().map(AttemptDto::from).collect(),
             result: task.result().map(TaskResultDto::from),
             waiting: view.waiting.as_ref().map(WaitingDto::from),
             cause: task.cause().map(CauseDto::from),
             not_before: task.not_before().map(|at| at.to_rfc3339()),
             created_at: task.created_at().to_rfc3339(),
+            decisions: with_rfc3339_timestamps(
+                serde_json::to_value(task.decisions()).unwrap_or_default(),
+            ),
             started_at: task.started_at().map(|at| at.to_rfc3339()),
             finished_at: task.finished_at().map(|at| at.to_rfc3339()),
         }
@@ -867,6 +1045,519 @@ impl From<&SkillsView> for SkillsDto {
     }
 }
 
+/// Where a hook or a behavior applies: `kind` is `global`, `project` or
+/// `agent`, and `target` names the project or Agent (absent for `global`).
+#[derive(Debug, Serialize)]
+pub struct PolicyScopeDto {
+    pub kind: &'static str,
+    pub target: Option<String>,
+}
+
+impl From<&PolicyScope> for PolicyScopeDto {
+    fn from(scope: &PolicyScope) -> Self {
+        let (kind, target) = match scope {
+            PolicyScope::Global => ("global", None),
+            PolicyScope::Project(project_id) => ("project", Some(project_id.as_str().to_owned())),
+            PolicyScope::Agent(agent_id) => ("agent", Some(agent_id.as_str().to_owned())),
+        };
+        Self { kind, target }
+    }
+}
+
+/// One field of a file and its value, as the screens show it: `field` is the
+/// path in the file (`retry.max_retries`), `value` already reads well
+/// (`1000 ms`, `failed, crashed`).
+#[derive(Debug, Serialize)]
+pub struct SettingDto {
+    pub field: String,
+    pub value: String,
+}
+
+fn setting(field: impl Into<String>, value: impl Into<String>) -> SettingDto {
+    SettingDto {
+        field: field.into(),
+        value: value.into(),
+    }
+}
+
+/// An entry of `hooks.json` or `behaviors.json` that is not valid; `index`
+/// is absent for a problem of the whole file.
+#[derive(Debug, Serialize)]
+pub struct InvalidEntryDto {
+    pub index: Option<usize>,
+    pub name: Option<String>,
+    pub problem: String,
+}
+
+impl From<&InvalidEntry> for InvalidEntryDto {
+    fn from(entry: &InvalidEntry) -> Self {
+        Self {
+            index: entry.index,
+            name: entry.name.clone(),
+            problem: entry.problem.clone(),
+        }
+    }
+}
+
+/// What a hook does: `kind` is `notify`, `send_message` or `create_task`;
+/// `text` is the message, the input or the Task's title; `agent_id` the Agent
+/// written to or assigned.
+#[derive(Debug, Serialize)]
+pub struct HookActionDto {
+    pub kind: &'static str,
+    pub text: String,
+    pub agent_id: Option<String>,
+    pub task_type: Option<&'static str>,
+    pub priority: Option<&'static str>,
+}
+
+impl From<&HookAction> for HookActionDto {
+    fn from(action: &HookAction) -> Self {
+        let kind = action.kind();
+        match action {
+            HookAction::Notify { message } => Self {
+                kind,
+                text: message.clone(),
+                agent_id: None,
+                task_type: None,
+                priority: None,
+            },
+            HookAction::SendMessage { agent_id, text } => Self {
+                kind,
+                text: text.clone(),
+                agent_id: Some(agent_id.as_str().to_owned()),
+                task_type: None,
+                priority: None,
+            },
+            HookAction::CreateTask {
+                title,
+                task_type,
+                priority,
+                agent_id,
+                ..
+            } => Self {
+                kind,
+                text: title.clone(),
+                agent_id: agent_id.as_ref().map(|id| id.as_str().to_owned()),
+                task_type: Some(task_type.as_str()),
+                priority: Some(priority.as_str()),
+            },
+        }
+    }
+}
+
+/// A valid hook of `hooks.json`; `filter` holds only the conditions it sets.
+#[derive(Debug, Serialize)]
+pub struct HookDto {
+    pub name: String,
+    pub scope: PolicyScopeDto,
+    pub enabled: bool,
+    pub trigger: &'static str,
+    pub order: i32,
+    pub filter: Vec<SettingDto>,
+    pub action: HookActionDto,
+    pub timeout_ms: u64,
+}
+
+impl From<&HookDefinition> for HookDto {
+    fn from(hook: &HookDefinition) -> Self {
+        let filter = hook.filter();
+        let mut conditions = Vec::new();
+        if let Some(agent_id) = &filter.agent_id {
+            conditions.push(setting("agent_id", agent_id.as_str()));
+        }
+        if let Some(runtime_id) = &filter.runtime_id {
+            conditions.push(setting("runtime_id", runtime_id.as_str()));
+        }
+        if let Some(task_type) = filter.task_type {
+            conditions.push(setting("task_type", task_type.as_str()));
+        }
+        if let Some(code) = &filter.failure_code {
+            conditions.push(setting("failure_code", code.as_str()));
+        }
+        Self {
+            name: hook.name().to_owned(),
+            scope: PolicyScopeDto::from(hook.scope()),
+            enabled: hook.enabled(),
+            trigger: hook.trigger(),
+            order: hook.order(),
+            filter: conditions,
+            action: HookActionDto::from(hook.action()),
+            timeout_ms: hook.timeout_ms(),
+        }
+    }
+}
+
+/// One run of a hook; `outcome` is `executed` or `failed`.
+#[derive(Debug, Serialize)]
+pub struct HookRunDto {
+    pub at: String,
+    pub hook: Option<String>,
+    pub trigger: String,
+    pub outcome: &'static str,
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub duration_ms: u64,
+    pub origin: Vec<String>,
+    pub effect: Option<String>,
+}
+
+impl From<&HookRun> for HookRunDto {
+    fn from(run: &HookRun) -> Self {
+        Self {
+            at: run.at.to_rfc3339(),
+            hook: run.hook.clone(),
+            trigger: run.trigger.clone(),
+            outcome: match run.outcome {
+                HookOutcome::Executed => "executed",
+                HookOutcome::Failed => "failed",
+            },
+            code: run.code.clone(),
+            message: run.message.clone(),
+            duration_ms: run.duration_ms,
+            origin: run.origin.clone(),
+            effect: run.effect.clone(),
+        }
+    }
+}
+
+/// What `list_hooks` answers: `runs` newest first.
+#[derive(Debug, Serialize)]
+pub struct HooksDto {
+    pub hooks: Vec<HookDto>,
+    pub invalid: Vec<InvalidEntryDto>,
+    pub runs: Vec<HookRunDto>,
+}
+
+impl From<&HooksView> for HooksDto {
+    fn from(view: &HooksView) -> Self {
+        Self {
+            hooks: view.hooks.iter().map(HookDto::from).collect(),
+            invalid: view.invalid.iter().map(InvalidEntryDto::from).collect(),
+            runs: view.runs.iter().map(HookRunDto::from).collect(),
+        }
+    }
+}
+
+fn retry_on_text(retry_on: RetryOn) -> String {
+    let classes: Vec<&str> = [("failed", retry_on.failed), ("crashed", retry_on.crashed)]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect();
+    classes.join(", ")
+}
+
+fn idle_text(idle: IdleRelease) -> String {
+    match idle {
+        IdleRelease::Never => "never".to_owned(),
+        IdleRelease::AfterSecs(secs) => format!("{secs} s"),
+    }
+}
+
+/// `deny opencode for review (keep-off, priority 5); ...`, in evaluation
+/// order; `none` without rules.
+fn rules_text(rules: &[RoutingRule]) -> String {
+    if rules.is_empty() {
+        return "none".to_owned();
+    }
+    rules
+        .iter()
+        .map(|rule| {
+            let mut target = Vec::new();
+            if let Some(runtime) = &rule.runtime {
+                target.push(format!("runtime {runtime}"));
+            }
+            if let Some(agent) = &rule.agent {
+                target.push(format!("agent {agent}"));
+            }
+            if target.is_empty() {
+                target.push("every agent".to_owned());
+            }
+            let types = if rule.task_types.is_empty() {
+                String::new()
+            } else {
+                format!(" for {}", task_types_text(&rule.task_types))
+            };
+            format!(
+                "{} {}{types} ({}, priority {})",
+                rule.effect.as_str(),
+                target.join(" and "),
+                rule.id,
+                rule.priority
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// `claude-code → codex, opencode; ...`; `none` without fallbacks.
+fn fallbacks_text(fallbacks: &FallbackChains) -> String {
+    if fallbacks.is_empty() {
+        return "none".to_owned();
+    }
+    fallbacks
+        .chains()
+        .iter()
+        .map(|(from, to)| {
+            let to: Vec<&str> = to.iter().map(|runtime| runtime.as_str()).collect();
+            format!("{from} → {}", to.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn task_types_text(types: &[TaskType]) -> String {
+    types
+        .iter()
+        .map(|task_type| task_type.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// A valid behavior of `behaviors.json`; `settings` holds only the fields it
+/// sets, in the order of the file format.
+#[derive(Debug, Serialize)]
+pub struct BehaviorDto {
+    pub name: String,
+    pub scope: PolicyScopeDto,
+    pub enabled: bool,
+    pub settings: Vec<SettingDto>,
+}
+
+impl From<&BehaviorDefinition> for BehaviorDto {
+    fn from(behavior: &BehaviorDefinition) -> Self {
+        let retry = behavior.retry();
+        let review = behavior.review();
+        let mut settings = Vec::new();
+        if let Some(max) = retry.max_retries {
+            settings.push(setting("retry.max_retries", max.to_string()));
+        }
+        if let Some(ms) = retry.backoff_ms {
+            settings.push(setting("retry.backoff_ms", format!("{ms} ms")));
+        }
+        if let Some(ms) = retry.max_backoff_ms {
+            settings.push(setting("retry.max_backoff_ms", format!("{ms} ms")));
+        }
+        if let Some(retry_on) = retry.retry_on {
+            settings.push(setting("retry.retry_on", retry_on_text(retry_on)));
+        }
+        if let Some(required) = review.required {
+            settings.push(setting("review.required", yes_no(required)));
+        }
+        if let Some(types) = &review.task_types {
+            settings.push(setting("review.task_types", task_types_text(types)));
+        }
+        if let Some(reviewers) = review.reviewers {
+            settings.push(setting("review.reviewers", reviewers.to_string()));
+        }
+        if let Some(idle) = behavior.idle() {
+            settings.push(setting("idle.release_after_secs", idle_text(idle)));
+        }
+        for (task_type, runtime_id) in behavior.routing() {
+            settings.push(setting(
+                format!("routing.prefer_runtime.{}", task_type.as_str()),
+                runtime_id.as_str(),
+            ));
+        }
+        if let Some(mode) = behavior.routing_mode() {
+            settings.push(setting("routing.mode", mode.as_str()));
+        }
+        if let Some(rules) = behavior.routing_rules() {
+            settings.push(setting("routing.rules", rules_text(rules)));
+        }
+        if let Some(fallbacks) = behavior.routing_fallbacks() {
+            settings.push(setting("routing.fallbacks", fallbacks_text(fallbacks)));
+        }
+        Self {
+            name: behavior.name().to_owned(),
+            scope: PolicyScopeDto::from(behavior.scope()),
+            enabled: behavior.enabled(),
+            settings,
+        }
+    }
+}
+
+/// A behavior's request for permissions: never applied, only recorded.
+#[derive(Debug, Serialize)]
+pub struct IgnoredPermissionsDto {
+    pub index: usize,
+    pub name: Option<String>,
+    pub requested: Vec<String>,
+    pub critical: Vec<String>,
+}
+
+impl From<&IgnoredPermissions> for IgnoredPermissionsDto {
+    fn from(ignored: &IgnoredPermissions) -> Self {
+        Self {
+            index: ignored.index,
+            name: ignored.behavior.clone(),
+            requested: ignored.requested.clone(),
+            critical: ignored.critical.clone(),
+        }
+    }
+}
+
+/// Behaviors of one scope that set different values for `field`: neither
+/// applies, the level below decides.
+#[derive(Debug, Serialize)]
+pub struct BehaviorConflictDto {
+    pub field: String,
+    pub level: &'static str,
+    pub behaviors: Vec<String>,
+}
+
+impl From<&BehaviorConflict> for BehaviorConflictDto {
+    fn from(conflict: &BehaviorConflict) -> Self {
+        Self {
+            field: conflict.field.clone(),
+            level: conflict.level.as_str(),
+            behaviors: conflict.behaviors.clone(),
+        }
+    }
+}
+
+/// One effective value and where it comes from: `level` is `default`,
+/// `global`, `project` or `agent`; `behavior` names the behavior that set it.
+#[derive(Debug, Serialize)]
+pub struct EffectiveSettingDto {
+    pub field: String,
+    pub value: String,
+    pub level: &'static str,
+    pub behavior: Option<String>,
+}
+
+fn effective<T>(
+    field: impl Into<String>,
+    sourced: &Sourced<T>,
+    value: String,
+) -> EffectiveSettingDto {
+    EffectiveSettingDto {
+        field: field.into(),
+        value,
+        level: sourced.level.as_str(),
+        behavior: sourced.behavior.clone(),
+    }
+}
+
+/// What the behaviors decide for one Agent. `review_enforced` is false until
+/// the Task can be `REVIEWING` (S19): a required review is only declared.
+#[derive(Debug, Serialize)]
+pub struct AgentBehaviorsDto {
+    pub agent_id: String,
+    pub review_enforced: bool,
+    pub settings: Vec<EffectiveSettingDto>,
+}
+
+impl From<&AgentBehaviors> for AgentBehaviorsDto {
+    fn from(agent: &AgentBehaviors) -> Self {
+        let decided = &agent.behaviors;
+        let mut settings = vec![
+            effective(
+                "retry.max_retries",
+                &decided.max_retries,
+                decided.max_retries.value.to_string(),
+            ),
+            effective(
+                "retry.backoff_ms",
+                &decided.backoff_ms,
+                format!("{} ms", decided.backoff_ms.value),
+            ),
+            effective(
+                "retry.max_backoff_ms",
+                &decided.max_backoff_ms,
+                format!("{} ms", decided.max_backoff_ms.value),
+            ),
+            effective(
+                "retry.retry_on",
+                &decided.retry_on,
+                retry_on_text(decided.retry_on.value),
+            ),
+            effective(
+                "review.required",
+                &decided.review_required,
+                yes_no(decided.review_required.value).to_owned(),
+            ),
+            effective(
+                "review.task_types",
+                &decided.review_task_types,
+                task_types_text(&decided.review_task_types.value),
+            ),
+            effective(
+                "review.reviewers",
+                &decided.reviewers,
+                decided.reviewers.value.to_string(),
+            ),
+            effective(
+                "idle.release_after_secs",
+                &decided.idle_release,
+                idle_text(decided.idle_release.value),
+            ),
+        ];
+        for (task_type, runtime) in &decided.routing {
+            settings.push(effective(
+                format!("routing.prefer_runtime.{}", task_type.as_str()),
+                runtime,
+                runtime.value.as_str().to_owned(),
+            ));
+        }
+        settings.push(effective(
+            "routing.mode",
+            &decided.routing_mode,
+            decided.routing_mode.value.as_str().to_owned(),
+        ));
+        settings.push(effective(
+            "routing.rules",
+            &decided.routing_rules,
+            rules_text(&decided.routing_rules.value),
+        ));
+        settings.push(effective(
+            "routing.fallbacks",
+            &decided.routing_fallbacks,
+            fallbacks_text(&decided.routing_fallbacks.value),
+        ));
+        Self {
+            agent_id: agent.agent_id.as_str().to_owned(),
+            review_enforced: EffectiveBehaviors::REVIEW_ENFORCED,
+            settings,
+        }
+    }
+}
+
+/// What `list_behaviors` answers; `effective` is set exactly when an Agent
+/// was named.
+#[derive(Debug, Serialize)]
+pub struct BehaviorsDto {
+    pub behaviors: Vec<BehaviorDto>,
+    pub invalid: Vec<InvalidEntryDto>,
+    pub ignored_permissions: Vec<IgnoredPermissionsDto>,
+    pub conflicts: Vec<BehaviorConflictDto>,
+    pub effective: Option<AgentBehaviorsDto>,
+}
+
+impl From<&BehaviorsView> for BehaviorsDto {
+    fn from(view: &BehaviorsView) -> Self {
+        Self {
+            behaviors: view.behaviors.iter().map(BehaviorDto::from).collect(),
+            invalid: view.invalid.iter().map(InvalidEntryDto::from).collect(),
+            ignored_permissions: view
+                .ignored_permissions
+                .iter()
+                .map(IgnoredPermissionsDto::from)
+                .collect(),
+            conflicts: view
+                .conflicts
+                .iter()
+                .map(BehaviorConflictDto::from)
+                .collect(),
+            effective: view.effective.as_ref().map(AgentBehaviorsDto::from),
+        }
+    }
+}
+
 /// `Clone` because Tauri's `emit` requires it.
 #[derive(Debug, Clone, Serialize)]
 pub struct CortexEventDto {
@@ -892,12 +1583,92 @@ mod tests {
     use std::fmt;
 
     use cortex_application::{
-        AgentId, ProcessId, ProcessOwner, ProcessSnapshot, ProcessState, SessionId, Timestamp,
+        AgentId, ProcessId, ProcessOwner, ProcessSnapshot, ProcessState, SessionId, StepProgress,
+        TaskId, Timestamp, WorkPhase, WorkSnapshot, WorkTurn,
     };
     use serde_json::json;
 
     use super::*;
     use crate::test_support::Harness;
+
+    /// The work snapshot has the fields of the `agent.phase_changed` and
+    /// `agent.progress_changed` payloads, with the stable ids (ADR 0018).
+    #[test]
+    fn the_work_of_an_agent_serializes_with_the_ids_the_window_maps() {
+        let work = AgentWork {
+            snapshot: WorkSnapshot {
+                revision: 7,
+                turn: WorkTurn::Running,
+                phase: Some(WorkPhase::RunningTests),
+                progress: Some(StepProgress {
+                    completed: 1,
+                    total: 3,
+                }),
+                updated_at: Some(Timestamp::from_unix_millis(1_000)),
+            },
+            session_id: Some(SessionId::from_string("session-1")),
+            execution_id: None,
+            task_id: Some(TaskId::from_string("task-1")),
+        };
+
+        assert_eq!(
+            serde_json::to_value(AgentWorkDto::from(&work)).unwrap(),
+            json!({
+                "revision": 7,
+                "turn": "running",
+                "phase": "running_tests",
+                "progress": {"completed": 1, "total": 3},
+                "session_id": "session-1",
+                "execution_id": null,
+                "task_id": "task-1",
+                "updated_at": Timestamp::from_unix_millis(1_000).to_rfc3339(),
+            })
+        );
+    }
+
+    /// A recorded Router decision as the Tasks screen reads it: the mode and
+    /// the `routing.*` codes as strings, absent values as `null`.
+    #[test]
+    fn a_routing_decision_serializes_as_the_tasks_screen_reads_it() {
+        let decision: RoutingDecision = serde_json::from_value(json!({
+            "decision_id": "decision-1",
+            "task_id": "task-1",
+            "decided_at": 1_000,
+            "correlation_id": "corr-1",
+            "mode": "policy",
+            "considered": [
+                {"agent_id": "a1", "runtime_id": "claude-code"},
+                {"agent_id": "a2", "runtime_id": "codex"}
+            ],
+            "excluded": [{"agent_id": "a2", "runtime_id": "codex",
+                          "code": "routing.denied_by_rule", "message": "denied by rule no-codex",
+                          "rule": "no-codex"}],
+            "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+            "fallbacks": [],
+            "reasons": ["mode policy"]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(RoutingDecisionDto::from(&decision)).unwrap(),
+            json!({
+                "decision_id": "decision-1",
+                "mode": "policy",
+                "decided_at": Timestamp::from_unix_millis(1_000).to_rfc3339(),
+                "considered": [
+                    {"agent_id": "a1", "runtime_id": "claude-code"},
+                    {"agent_id": "a2", "runtime_id": "codex"}
+                ],
+                "excluded": [{"agent_id": "a2", "runtime_id": "codex",
+                              "code": "routing.denied_by_rule",
+                              "message": "denied by rule no-codex", "rule": "no-codex"}],
+                "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+                "fallbacks": [],
+                "rule_applied": null,
+                "reasons": ["mode policy"],
+            })
+        );
+    }
 
     /// One link of an error chain, like the causes a failing adapter wraps.
     #[derive(Debug)]

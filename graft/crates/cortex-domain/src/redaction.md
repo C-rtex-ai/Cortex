@@ -1,0 +1,30 @@
+# crates/cortex-domain/src/redaction.rs
+
+- REDACTED · constant · L12-L12 — pub const REDACTED: &str = "[REDACTED]";
+- MIN_EXACT_SECRET_CHARS · constant · L15-L15 — pub const MIN_EXACT_SECRET_CHARS: usize = 8;
+- TOKEN_PREFIXES · constant · L19-L32 — const TOKEN_PREFIXES: [(&str, usize); 12] = [
+- SECRET_KEY_MARKERS · constant · L35-L36 — const SECRET_KEY_MARKERS: [&str; 6] =
+- Redactor · struct · L41-L44 — pub struct Redactor
+- new · function · L49-L57 — pub fn new(secrets: impl IntoIterator<Item = String>) -> Self
+- clean_line · function · L61-L63 — pub fn clean_line(&self, line: &str) -> String
+- redact · function · L66-L74 — pub fn redact(&self, text: &str) -> String
+- looks_secret · function · L78-L80 — pub fn looks_secret(text: &str) -> bool
+- strip_terminal · function · L84-L122 — pub fn strip_terminal(line: &str) -> String
+- is_token_char · function · L124-L126 — fn is_token_char(character: char) -> bool
+- is_base64url_char · function · L128-L130 — fn is_base64url_char(character: char) -> bool
+- is_bearer_char · function · L132-L135 — fn is_bearer_char(character: char) -> bool
+- is_key_char · function · L137-L139 — fn is_key_char(character: char) -> bool
+- run · function · L143-L147 — fn run(text: &str, accept: impl Fn(char) -> bool) -> usize
+- redact_patterns · function · L149-L179 — fn redact_patterns(text: &str) -> String
+- token_at · function · L182-L211 — fn token_at(text: &str) -> Option<usize>
+- bearer_at · function · L215-L222 — fn bearer_at(text: &str) -> Option<(usize, usize)>
+- redact_key_values · function · L227-L248 — fn redact_key_values(text: &str) -> String
+- key_value_at · function · L252-L289 — fn key_value_at(text: &str) -> Option<(usize, usize)>
+- tests · module · L292-L395 — mod tests
+- redact · function · L295-L297 — fn redact(text: &str) -> String
+- known_values_are_redacted_longest_first_and_short_ones_are_ignored · function · L300-L310 — fn known_values_are_redacted_longest_first_and_short_ones_are_ignored()
+- every_token_shape_is_redacted · function · L313-L336 — fn every_token_shape_is_redacted()
+- values_of_secret_names_are_redacted_and_the_name_kept · function · L339-L353 — fn values_of_secret_names_are_redacted_and_the_name_kept()
+- ordinary_text_is_left_alone · function · L356-L368 — fn ordinary_text_is_left_alone()
+- redaction_is_idempotent · function · L371-L381 — fn redaction_is_idempotent()
+- terminal_sequences_and_control_characters_are_removed · function · L384-L394 — fn terminal_sequences_and_control_characters_are_removed()

@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::Agent;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::ports::{
-    AgentRepository, ObjectiveRepository, ProjectRepository, SetupRecordRepository,
+    AgentRepository, FilesystemPort, ObjectiveRepository, ProjectRepository, SetupRecordRepository,
     SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
@@ -15,8 +16,9 @@ use cortex_domain::task::Objective;
 use cortex_domain::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use crate::storage::CORRUPT_RECORD;
+use crate::storage::{CORRUPT_RECORD, FileStorage, UNSUPPORTED_SCHEMA_VERSION};
 
 const PROJECTS_RECORD: &str = "projects";
 const AGENTS_RECORD: &str = "agents";
@@ -24,6 +26,18 @@ const OBJECTIVES_RECORD: &str = "objectives";
 const SKILLS_RECORD: &str = "skills";
 const SETUP_RECORD: &str = "setup";
 const SCHEMA_VERSION: u32 = 1;
+/// `objectives.json` since sprint S06: the Executions of the Tasks are the
+/// Objective's `executions`, beside its `tasks`. Every other record stays 1.
+pub const OBJECTIVES_SCHEMA_VERSION: u32 = 3;
+/// The schema `objectives.json` had before ADR 0020.
+const OBJECTIVES_V1: u32 = 1;
+/// The schema of ADR 0020: Tasks may be `BLOCKED` and their attempts, inside
+/// them, carry verification records; Tasks carry evidence and decisions.
+const OBJECTIVES_V2: u32 = 2;
+/// The copies the migration keeps of a v1 or a v2 file, in the data
+/// directory.
+pub const OBJECTIVES_V1_BACKUP: &str = "objectives.v1.json.bak";
+pub const OBJECTIVES_V2_BACKUP: &str = "objectives.v2.json.bak";
 
 /// Projects stored as the `projects` record.
 pub struct FileProjectRepository {
@@ -151,8 +165,166 @@ impl AgentRepository for FileAgentRepository {
     }
 }
 
-/// Objectives, each with its Tasks and their attempts, stored as the
-/// `objectives` record (ADR 0011).
+/// What the boot migration of `objectives.json` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectivesMigration {
+    /// Missing, already v3, or of a version this Cortex does not migrate
+    /// (the repository then refuses it with `storage.unsupported_schema_version`).
+    NotNeeded,
+    /// It was v`from`: the copy is at `backup` and the record is v3 now.
+    Migrated { from: u32, backup: PathBuf },
+}
+
+/// Moves `objectives.json` to schema 3, at boot, before the recovery reads
+/// it: from 2 (sprint S06), or from 1 in the same step, since every v1
+/// record is a valid v2 one (ADR 0020). The attempts of each Task leave it
+/// and become Executions of its Objective (see [`executions_out_of_tasks`]);
+/// nothing else changes, so no attempt, field or state is lost. The result
+/// must read as Objectives, with at most one running Execution per Task,
+/// before anything is written: otherwise the file is not touched and the
+/// error is returned. The file is then copied, byte for byte, to the backup
+/// of its version (a copy that already exists is kept) and written again
+/// atomically as v3. Idempotent.
+pub fn migrate_objectives(
+    storage: &FileStorage,
+    filesystem: &dyn FilesystemPort,
+    correlation_id: &CorrelationId,
+) -> Result<ObjectivesMigration, CortexError> {
+    let path = storage.record_path(OBJECTIVES_RECORD);
+    let Some(original) = filesystem.read_file(&path, correlation_id)? else {
+        return Ok(ObjectivesMigration::NotNeeded);
+    };
+    for (from, backup) in [
+        (OBJECTIVES_V1, OBJECTIVES_V1_BACKUP),
+        (OBJECTIVES_V2, OBJECTIVES_V2_BACKUP),
+    ] {
+        let mut fields = match storage.read_record(OBJECTIVES_RECORD, from, correlation_id) {
+            Ok(Some(fields)) => fields,
+            Ok(None) => return Ok(ObjectivesMigration::NotNeeded),
+            Err(error) if error.code() == UNSUPPORTED_SCHEMA_VERSION => continue,
+            Err(error) => return Err(error),
+        };
+        let not_migrated = |problem: String| {
+            CortexError::new(
+                CORRUPT_RECORD,
+                ErrorCategory::Integration,
+                format!(
+                    "Record \"{OBJECTIVES_RECORD}\" (schema_version {from}) is not valid and was not migrated: {problem}"
+                ),
+                correlation_id,
+            )
+            .with_remediation("Fix the record by hand or restore it from a backup.")
+        };
+        executions_out_of_tasks(&mut fields).map_err(not_migrated)?;
+        let readable: BTreeMap<String, Vec<Objective>> =
+            serde_path_to_error::deserialize(fields.clone())
+                .map_err(|error| not_migrated(format!("{}: {}", error.path(), error.inner())))?;
+        for objective in readable.values().flatten() {
+            if let Some(task) = objective.tasks().iter().find(|task| {
+                objective
+                    .executions_of(task.task_id())
+                    .iter()
+                    .filter(|execution| execution.is_running())
+                    .count()
+                    > 1
+            }) {
+                return Err(not_migrated(format!(
+                    "task {} has more than one running attempt",
+                    task.task_id()
+                )));
+            }
+        }
+        let backup = path.with_file_name(backup);
+        if filesystem.read_file(&backup, correlation_id)?.is_none() {
+            filesystem.write_file_atomic(&backup, &original, correlation_id)?;
+        }
+        storage.write_record(
+            OBJECTIVES_RECORD,
+            OBJECTIVES_SCHEMA_VERSION,
+            &fields,
+            correlation_id,
+        )?;
+        return Ok(ObjectivesMigration::Migrated { from, backup });
+    }
+    Ok(ObjectivesMigration::NotNeeded)
+}
+
+/// Schema 1 or 2 → 3, on the record as JSON: the `attempts` of each Task
+/// leave it and become the Objective's `executions`, in the order of its
+/// Tasks, then of their attempts. Each gains its `task_id`, its
+/// `objective_id`, its `parent_execution_id` (the attempt of the Task before
+/// it) and its `state` in place of its `outcome` (`RUNNING` without one); a
+/// `COMPLETED` one that the Task's result names gains that result. Every
+/// other field, known or not, is kept as it was. `Err` names what is
+/// missing.
+fn executions_out_of_tasks(fields: &mut Value) -> Result<(), String> {
+    let objectives = fields
+        .get_mut(OBJECTIVES_RECORD)
+        .and_then(Value::as_array_mut)
+        .ok_or("the collection is missing")?;
+    for (o, objective) in objectives.iter_mut().enumerate() {
+        let objective = objective
+            .as_object_mut()
+            .ok_or_else(|| format!("objectives[{o}] is not an object"))?;
+        if objective.contains_key("executions") {
+            return Err(format!("objectives[{o}] already has executions"));
+        }
+        let objective_id = objective
+            .get("objective_id")
+            .cloned()
+            .ok_or_else(|| format!("objectives[{o}].objective_id is missing"))?;
+        let mut executions = Vec::new();
+        let tasks = objective
+            .get_mut("tasks")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| format!("objectives[{o}].tasks is missing"))?;
+        for (t, task) in tasks.iter_mut().enumerate() {
+            let at = format!("objectives[{o}].tasks[{t}]");
+            let task = task
+                .as_object_mut()
+                .ok_or_else(|| format!("{at} is not an object"))?;
+            let task_id = task
+                .get("task_id")
+                .cloned()
+                .ok_or_else(|| format!("{at}.task_id is missing"))?;
+            let Some(Value::Array(attempts)) = task.remove("attempts") else {
+                return Err(format!("{at}.attempts is missing"));
+            };
+            let result = task.get("result").filter(|result| result.is_object());
+            let mut parent = Value::Null;
+            for (a, attempt) in attempts.into_iter().enumerate() {
+                let Value::Object(mut execution) = attempt else {
+                    return Err(format!("{at}.attempts[{a}] is not an object"));
+                };
+                let state = match execution.remove("outcome") {
+                    None | Some(Value::Null) => Value::from("RUNNING"),
+                    Some(outcome) => outcome,
+                };
+                let id = execution.get("execution_id").cloned().unwrap_or_default();
+                if let Some(result) =
+                    result.filter(|result| state == "COMPLETED" && result["execution_id"] == id)
+                {
+                    execution.entry("result").or_insert_with(
+                        || json!({"text": result["text"], "truncated": result["truncated"]}),
+                    );
+                }
+                execution.insert("task_id".to_owned(), task_id.clone());
+                execution.insert("objective_id".to_owned(), objective_id.clone());
+                execution.insert(
+                    "parent_execution_id".to_owned(),
+                    std::mem::replace(&mut parent, id),
+                );
+                execution.insert("state".to_owned(), state);
+                executions.push(Value::Object(execution));
+            }
+        }
+        objective.insert("executions".to_owned(), Value::Array(executions));
+    }
+    Ok(())
+}
+
+/// Objectives, each with its Tasks and their Executions, stored as the
+/// `objectives` record (ADR 0011), `schema_version` 3 since sprint S06.
 pub struct FileObjectiveRepository {
     objectives: Collection<Objective>,
 }
@@ -160,9 +332,12 @@ pub struct FileObjectiveRepository {
 impl FileObjectiveRepository {
     pub fn new(storage: Arc<dyn StoragePort>) -> Self {
         Self {
-            objectives: Collection::new(storage, OBJECTIVES_RECORD, |objective| {
-                objective.objective_id().as_str()
-            }),
+            objectives: Collection::with_version(
+                storage,
+                OBJECTIVES_RECORD,
+                |objective| objective.objective_id().as_str(),
+                OBJECTIVES_SCHEMA_VERSION,
+            ),
         }
     }
 }
@@ -342,6 +517,8 @@ pub(crate) struct Collection<T> {
     storage: Arc<dyn StoragePort>,
     key: &'static str,
     id_of: fn(&T) -> &str,
+    /// The `schema_version` it reads and writes; only that one.
+    version: u32,
     writer: Mutex<()>,
     items: PhantomData<fn() -> T>,
 }
@@ -352,10 +529,20 @@ impl<T: Serialize + DeserializeOwned> Collection<T> {
         key: &'static str,
         id_of: fn(&T) -> &str,
     ) -> Self {
+        Self::with_version(storage, key, id_of, SCHEMA_VERSION)
+    }
+
+    pub(crate) fn with_version(
+        storage: Arc<dyn StoragePort>,
+        key: &'static str,
+        id_of: fn(&T) -> &str,
+        version: u32,
+    ) -> Self {
         Self {
             storage,
             key,
             id_of,
+            version,
             writer: Mutex::new(()),
             items: PhantomData,
         }
@@ -364,7 +551,7 @@ impl<T: Serialize + DeserializeOwned> Collection<T> {
     pub(crate) fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError> {
         let Some(fields) = self
             .storage
-            .read_record(self.key, SCHEMA_VERSION, correlation_id)?
+            .read_record(self.key, self.version, correlation_id)?
         else {
             return Ok(Vec::new());
         };
@@ -410,7 +597,7 @@ impl<T: Serialize + DeserializeOwned> Collection<T> {
                 .with_cause(error)
             })?;
         self.storage
-            .write_record(self.key, SCHEMA_VERSION, &fields, correlation_id)
+            .write_record(self.key, self.version, &fields, correlation_id)
     }
 
     fn corrupt(&self, problem: &str, correlation_id: &CorrelationId) -> CortexError {
@@ -807,15 +994,81 @@ mod tests {
         assert_eq!(stored_ids.len(), WRITERS * PER_WRITER);
     }
 
+    /// What S8 stored (no `retry_on`, no `origin`) loads as S8 meant it:
+    /// every class retried, and a Task of the user (TODO S11).
+    #[test]
+    fn objectives_stored_before_hooks_and_behaviors_still_load() {
+        use cortex_domain::orchestrator::Orchestrator;
+        use cortex_domain::task::{ObjectiveDraft, RetryOn, RetryPolicy, TaskDraft};
+        use cortex_domain::testing::{FakeClock, RecordingEventBus};
+
+        let dir = data_dir();
+        let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        ));
+        let orchestrator = Orchestrator::new(
+            Arc::new(FileObjectiveRepository::new(storage.clone())),
+            Arc::new(RecordingEventBus::new()),
+            Arc::new(FakeClock::new(1_000)),
+            Arc::new(SequentialIds::new("id")),
+        );
+        orchestrator
+            .create(
+                ObjectiveDraft {
+                    project_id: ProjectId::from_string("project-1"),
+                    title: "Old".to_owned(),
+                    tasks: vec![TaskDraft {
+                        key: "a".to_owned(),
+                        title: "Task a".to_owned(),
+                        description: String::new(),
+                        task_type: Default::default(),
+                        priority: Default::default(),
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        retry_policy: RetryPolicy::default(),
+                    }],
+                    origin: None,
+                },
+                &cid(),
+            )
+            .unwrap();
+        let path = dir.path().join("objectives.json");
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut found = 0;
+        for objective in stored["objectives"].as_array_mut().unwrap() {
+            for task in objective["tasks"].as_array_mut().unwrap() {
+                let policy = task["retry_policy"].as_object_mut().unwrap();
+                assert!(policy.remove("retry_on").is_some());
+                assert!(
+                    task.get("origin").is_none(),
+                    "a user's Task stores no origin"
+                );
+                found += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        std::fs::write(&path, serde_json::to_string(&stored).unwrap()).unwrap();
+
+        let reloaded = FileObjectiveRepository::new(storage).list(&cid()).unwrap();
+
+        let task = &reloaded[0].tasks()[0];
+        assert_eq!(task.retry_policy().retry_on, RetryOn::default());
+        assert_eq!(task.origin(), None);
+    }
+
     #[test]
     fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository() {
         use cortex_domain::ids::{ExecutionId, ProcessId, SessionId};
         use cortex_domain::orchestrator::Orchestrator;
         use cortex_domain::task::{
-            AttemptEnd, AttemptOutcome, AttemptStart, ObjectiveDraft, ResultText, RetryPolicy,
-            TaskDraft, TaskPriority, TaskState, TaskType,
+            AttemptStart, ObjectiveDraft, ResultText, RetryPolicy, TaskDraft, TaskPriority,
+            TaskState, TaskType,
         };
         use cortex_domain::testing::{FakeClock, RecordingEventBus};
+        use cortex_domain::verification::{SpecSnapshot, VerificationOutcome, VerificationStatus};
 
         let dir = data_dir();
         let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
@@ -847,6 +1100,7 @@ line two"
                     project_id: ProjectId::from_string("project-1"),
                     title: "Persisted".to_owned(),
                     tasks: vec![draft("a", &[]), draft("b", &["a"])],
+                    origin: None,
                 },
                 &cid(),
             )
@@ -862,22 +1116,54 @@ line two"
                     runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
                     session_id: SessionId::from_string("session-1"),
                     process_refs: vec![ProcessId::from_string("process-1")],
+                    routing: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "decision_id": "decision-1",
+                            "task_id": a.as_str(),
+                            "decided_at": 1_000,
+                            "correlation_id": "corr-1",
+                            "mode": "auto",
+                            "considered": [{"agent_id": "agent-1", "runtime_id": "claude-code"}],
+                            "excluded": [],
+                            "selected": {"agent_id": "agent-1", "runtime_id": "claude-code"},
+                            "fallbacks": [],
+                            "reasons": ["mode auto"]
+                        }))
+                        .unwrap(),
+                    ),
                 },
                 &cid(),
             )
             .unwrap()
             .unwrap();
-        let finished = orchestrator
-            .finish_attempt(
+        orchestrator
+            .begin_verification(
                 &execution,
-                AttemptEnd {
-                    outcome: AttemptOutcome::Completed,
+                SpecSnapshot {
+                    command: vec!["npm".to_owned(), "test".to_owned()],
+                    expected_exit_code: 0,
+                    timeout_secs: 60,
+                    env_allow: Vec::new(),
+                    fingerprint: "sha256:x".to_owned(),
+                },
+                ResultText {
+                    text: Some("done".to_owned()),
+                    truncated: false,
+                },
+                &cid(),
+            )
+            .unwrap();
+        let finished = orchestrator
+            .finish_verification(
+                &execution,
+                VerificationOutcome {
+                    status: VerificationStatus::Passed,
+                    exit_code: Some(0),
+                    duration_ms: Some(10),
+                    process_id: None,
+                    stdout: None,
+                    stderr: None,
                     cause: None,
-                    failure_class: None,
-                    result: Some(ResultText {
-                        text: Some("done".to_owned()),
-                        truncated: false,
-                    }),
                 },
                 &cid(),
             )
@@ -895,12 +1181,442 @@ line two"
         let tasks = reloaded[0].tasks();
         assert_eq!(tasks[0].status(), TaskState::Completed);
         assert_eq!(tasks[1].status(), TaskState::Ready);
-        assert_eq!(tasks[0].attempts()[0].process_refs().len(), 1);
+        let executions = reloaded[0].executions();
+        assert_eq!(executions[0].process_refs().len(), 1);
+        assert_eq!(
+            executions[0]
+                .routing()
+                .map(|decision| decision.decision_id.as_str()),
+            Some("decision-1"),
+            "the Router's decision is kept with its attempt (TODO 12.5)"
+        );
         let stored: Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join("objectives.json")).unwrap())
                 .unwrap();
-        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["schema_version"], OBJECTIVES_SCHEMA_VERSION);
         assert_eq!(stored["objectives"][0]["tasks"][0]["status"], "COMPLETED");
+        let task = &stored["objectives"][0]["tasks"][0];
+        assert_eq!(task["result"]["evidence"]["kind"], "verification");
+        assert!(task.get("attempts").is_none(), "a Task keeps no attempts");
+        let execution = &stored["objectives"][0]["executions"][0];
+        assert_eq!(execution["task_id"], a.as_str());
+        assert_eq!(execution["state"], "COMPLETED");
+        assert_eq!(execution["result"]["text"], "done");
+        assert_eq!(execution["verification"]["status"], "PASSED");
+        assert_eq!(execution["routing"]["selected"]["agent_id"], "agent-1");
+        assert_eq!(
+            stored["objectives"][0]["executions"]
+                .as_array()
+                .map(Vec::len),
+            Some(1),
+            "a Task never routed has no Execution"
+        );
+    }
+
+    #[test]
+    fn a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept() {
+        let dir = data_dir();
+        let filesystem = LocalFilesystem;
+        let storage = FileStorage::new(dir.path().to_path_buf(), Arc::new(LocalFilesystem));
+        let path = dir.path().join("objectives.json");
+        let v1 = serde_json::json!({
+            "schema_version": 1,
+            "objectives": [{
+                "objective_id": "o-1",
+                "project_id": "p-1",
+                "title": "Old",
+                "created_at": 1_000,
+                "correlation_id": "c-1",
+                "tasks": [{
+                    "task_id": "t-1", "objective_id": "o-1", "project_id": "p-1",
+                    "title": "Done long ago", "description": "", "type": "implementation",
+                    "status": "COMPLETED", "priority": "normal", "dependencies": [],
+                    "requirements": [], "owner": "user", "parent_task_id": null,
+                    "assigned_agent_id": null,
+                    "retry_policy": {"max_retries": 1, "backoff_ms": 5000, "max_backoff_ms": 60000},
+                    "result": {"execution_id": "e-1", "text": "ok", "truncated": false},
+                    "attempts": [], "not_before": null, "cause": null,
+                    "created_at": 1_000, "updated_at": 1_000, "started_at": null,
+                    "finished_at": 2_000, "correlation_id": "c-1"
+                }]
+            }]
+        });
+        let original = serde_json::to_vec_pretty(&v1).unwrap();
+        fs::write(&path, &original).unwrap();
+
+        let migrated = migrate_objectives(&storage, &filesystem, &cid()).unwrap();
+
+        let backup = dir.path().join(OBJECTIVES_V1_BACKUP);
+        assert_eq!(
+            migrated,
+            ObjectivesMigration::Migrated {
+                from: 1,
+                backup: backup.clone()
+            }
+        );
+        assert_eq!(
+            fs::read(&backup).unwrap(),
+            original,
+            "the backup is the v1 file, byte for byte"
+        );
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], OBJECTIVES_SCHEMA_VERSION);
+        let mut expected = v1.clone();
+        expected["schema_version"] = OBJECTIVES_SCHEMA_VERSION.into();
+        expected["objectives"][0]["tasks"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("attempts");
+        expected["objectives"][0]["executions"] = json!([]);
+        assert_eq!(
+            stored, expected,
+            "only the version and where the attempts live changed"
+        );
+        let objectives = FileObjectiveRepository::new(Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        )))
+        .list(&cid())
+        .unwrap();
+        let task = &objectives[0].tasks()[0];
+        assert!(
+            task.result().unwrap().evidence.is_none(),
+            "an old completion has no evidence"
+        );
+
+        assert_eq!(
+            migrate_objectives(&storage, &filesystem, &cid()).unwrap(),
+            ObjectivesMigration::NotNeeded,
+            "a v3 file is not migrated again"
+        );
+        let mut unknown = v1;
+        unknown["schema_version"] = 9.into();
+        fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+        assert_eq!(
+            migrate_objectives(&storage, &filesystem, &cid()).unwrap(),
+            ObjectivesMigration::NotNeeded
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec(&unknown).unwrap(),
+            "untouched"
+        );
+    }
+
+    /// `objectives.json` as Cortex wrote it before sprint S06 (schema 2):
+    /// "t-1" completed on its second attempt, whose verification passed, the
+    /// first one's having failed; "t-2" runs its first attempt; "t-3" never
+    /// ran. The first attempt and the Objective carry fields this Cortex does
+    /// not know.
+    fn objectives_v2() -> Value {
+        let task = |id: &str, status: &str, attempts: Value, result: Value| {
+            json!({
+                "task_id": id, "objective_id": "o-1", "project_id": "p-1",
+                "title": format!("Task {id}"), "description": "", "type": "implementation",
+                "status": status, "priority": "normal", "dependencies": [],
+                "requirements": [], "owner": "user", "parent_task_id": null,
+                "assigned_agent_id": null,
+                "retry_policy": {"max_retries": 1, "backoff_ms": 5000, "max_backoff_ms": 60000},
+                "result": result, "attempts": attempts, "not_before": null, "cause": null,
+                "created_at": 1_000, "updated_at": 4_000, "started_at": 2_000,
+                "finished_at": null, "correlation_id": "c-1"
+            })
+        };
+        let verification = |status: &str, exit_code: i32, text: &str| {
+            json!({
+                "status": status,
+                "spec": {"command": ["npm", "test"], "expected_exit_code": 0,
+                         "timeout_secs": 60, "env_allow": [], "fingerprint": "sha256:x"},
+                "candidate_result": {"text": text, "truncated": false},
+                "started_at": 2_500, "finished_at": 3_000, "duration_ms": 500,
+                "exit_code": exit_code, "process_id": "verify-1",
+                "stdout": null, "stderr": {"text": "1 failing", "truncated": false, "total_bytes": 9},
+                "cause": null
+            })
+        };
+        let attempt = |id: &str, number: u32, outcome: Value| {
+            json!({
+                "execution_id": id, "attempt_number": number, "agent_id": "agent-1",
+                "runtime_id": "claude-code", "session_id": "session-1",
+                "process_refs": ["process-1"], "started_at": 2_000,
+                "finished_at": if outcome.is_null() { Value::Null } else { json!(3_000) },
+                "outcome": outcome, "cause": null, "failure_class": null
+            })
+        };
+        let mut failed = attempt("e-1", 1, json!("FAILED"));
+        failed["cause"] =
+            json!({"code": "verification.failed", "message": "npm test exited with 1"});
+        failed["failure_class"] = json!("retryable");
+        failed["verification"] = verification("FAILED", 1, "first try");
+        failed["field_of_a_newer_cortex"] = json!({"kept": true});
+        let mut completed = attempt("e-2", 2, json!("COMPLETED"));
+        completed["verification"] = verification("PASSED", 0, "ok");
+        let mut done = task(
+            "t-1",
+            "COMPLETED",
+            json!([failed, completed]),
+            json!({"execution_id": "e-2", "text": "ok", "truncated": false,
+                   "evidence": {"kind": "verification", "execution_id": "e-2",
+                                "fingerprint": "sha256:x", "exit_code": 0}}),
+        );
+        done["finished_at"] = json!(4_000);
+        let running = task(
+            "t-2",
+            "RUNNING",
+            json!([attempt("e-3", 1, Value::Null)]),
+            Value::Null,
+        );
+        let mut never = task("t-3", "READY", json!([]), Value::Null);
+        never["started_at"] = Value::Null;
+        json!({
+            "schema_version": 2,
+            "objectives": [{
+                "objective_id": "o-1", "project_id": "p-1", "title": "Legacy",
+                "created_at": 1_000, "correlation_id": "c-1",
+                "tasks": [done, running, never],
+                "field_of_a_newer_cortex": 7
+            }]
+        })
+    }
+
+    #[test]
+    fn a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field() {
+        use cortex_domain::execution::ExecutionState;
+        use cortex_domain::ids::{ExecutionId, TaskId};
+        use cortex_domain::task::TaskState;
+        use cortex_domain::verification::VerificationStatus;
+
+        let dir = data_dir();
+        let storage = FileStorage::new(dir.path().to_path_buf(), Arc::new(LocalFilesystem));
+        let path = dir.path().join("objectives.json");
+        let v2 = objectives_v2();
+        let original = serde_json::to_vec_pretty(&v2).unwrap();
+        fs::write(&path, &original).unwrap();
+
+        let migrated = migrate_objectives(&storage, &LocalFilesystem, &cid()).unwrap();
+
+        let backup = dir.path().join(OBJECTIVES_V2_BACKUP);
+        assert_eq!(
+            migrated,
+            ObjectivesMigration::Migrated {
+                from: 2,
+                backup: backup.clone()
+            }
+        );
+        assert_eq!(fs::read(&backup).unwrap(), original, "byte for byte");
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], 3);
+        let (before, after) = (&v2["objectives"][0], &stored["objectives"][0]);
+        assert_eq!(after["field_of_a_newer_cortex"], 7);
+        let attempts: Vec<&Value> = before["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|task| task["attempts"].as_array().unwrap())
+            .collect();
+        let executions = after["executions"].as_array().unwrap();
+        assert_eq!(executions.len(), attempts.len(), "no attempt disappears");
+        for (attempt, execution) in attempts.iter().zip(executions) {
+            for (key, value) in attempt.as_object().unwrap() {
+                if key != "outcome" {
+                    assert_eq!(&execution[key], value, "{key} is kept as it was");
+                }
+            }
+        }
+        let added = |field: &str| -> Vec<Value> {
+            executions
+                .iter()
+                .map(|execution| execution[field].clone())
+                .collect()
+        };
+        assert_eq!(added("task_id"), [json!("t-1"), json!("t-1"), json!("t-2")]);
+        assert_eq!(
+            added("objective_id"),
+            [json!("o-1"), json!("o-1"), json!("o-1")]
+        );
+        assert_eq!(
+            added("parent_execution_id"),
+            [Value::Null, json!("e-1"), Value::Null]
+        );
+        assert_eq!(
+            added("state"),
+            [json!("FAILED"), json!("COMPLETED"), json!("RUNNING")]
+        );
+        assert_eq!(
+            added("result"),
+            [
+                Value::Null,
+                json!({"text": "ok", "truncated": false}),
+                Value::Null
+            ],
+            "the completed attempt gets the result its Task reported"
+        );
+        for (task, migrated_task) in before["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(after["tasks"].as_array().unwrap())
+        {
+            let mut expected = task.clone();
+            expected.as_object_mut().unwrap().remove("attempts");
+            assert_eq!(migrated_task, &expected, "nothing else of a Task changes");
+        }
+
+        let repository = FileObjectiveRepository::new(Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        )));
+        let objective = repository.list(&cid()).unwrap().remove(0);
+        let (t1, t2, t3) = (
+            TaskId::from_string("t-1"),
+            TaskId::from_string("t-2"),
+            TaskId::from_string("t-3"),
+        );
+        let states: Vec<TaskState> = objective.tasks().iter().map(|t| t.status()).collect();
+        assert_eq!(
+            states,
+            [TaskState::Completed, TaskState::Running, TaskState::Ready],
+            "every Task keeps its state"
+        );
+        let done = objective.task(&t1).unwrap();
+        assert_eq!(done.result().unwrap().text.as_deref(), Some("ok"));
+        assert_eq!(
+            done.result().unwrap().evidence.as_ref().unwrap().kind(),
+            "verification"
+        );
+        assert_eq!(objective.failures(&t1), 1);
+        assert_eq!(
+            objective.executions_of(&t1)[0]
+                .verification()
+                .unwrap()
+                .status,
+            VerificationStatus::Failed
+        );
+        assert_eq!(
+            objective
+                .running_execution(&t2)
+                .map(|e| e.execution_id().as_str()),
+            Some("e-3")
+        );
+        assert!(objective.executions_of(&t3).is_empty());
+
+        let untouched = fs::read(&path).unwrap();
+        assert_eq!(
+            migrate_objectives(&storage, &LocalFilesystem, &cid()).unwrap(),
+            ObjectivesMigration::NotNeeded
+        );
+        assert_eq!(fs::read(&path).unwrap(), untouched, "idempotent");
+
+        // The boot recovery then ends the attempt no Session survived, once.
+        let orchestrator = cortex_domain::orchestrator::Orchestrator::new(
+            Arc::new(repository),
+            Arc::new(cortex_domain::testing::RecordingEventBus::new()),
+            Arc::new(cortex_domain::testing::FakeClock::new(10_000)),
+            Arc::new(SequentialIds::new("id")),
+        );
+        assert_eq!(
+            orchestrator.reconcile_after_restart(&cid()).unwrap(),
+            std::slice::from_ref(&t2)
+        );
+        assert!(
+            orchestrator
+                .reconcile_after_restart(&cid())
+                .unwrap()
+                .is_empty()
+        );
+        let recovered = orchestrator.objective_of(&t2, &cid()).unwrap();
+        let crashed = recovered
+            .execution(&ExecutionId::from_string("e-3"))
+            .unwrap();
+        assert_eq!(crashed.state(), ExecutionState::Crashed);
+        assert_eq!(crashed.cause().unwrap().code, "recovery.cortex_restart");
+        assert_eq!(recovered.task(&t2).unwrap().status(), TaskState::Ready);
+        assert_eq!(
+            recovered.executions().len(),
+            3,
+            "no attempt is added or lost"
+        );
+        assert_eq!(
+            recovered.executions()[..2],
+            objective.executions()[..2],
+            "the ended attempts never change"
+        );
+    }
+
+    #[test]
+    fn an_objectives_file_that_cannot_be_migrated_is_left_as_it_was() {
+        let dir = data_dir();
+        let storage = FileStorage::new(dir.path().to_path_buf(), Arc::new(LocalFilesystem));
+        let path = dir.path().join("objectives.json");
+        let unknown_outcome = {
+            let mut v2 = objectives_v2();
+            v2["objectives"][0]["tasks"][0]["attempts"][0]["outcome"] = json!("EXPLODED");
+            v2
+        };
+        let two_running = {
+            let mut v2 = objectives_v2();
+            let mut second = v2["objectives"][0]["tasks"][1]["attempts"][0].clone();
+            second["execution_id"] = json!("e-4");
+            second["attempt_number"] = json!(2);
+            v2["objectives"][0]["tasks"][1]["attempts"]
+                .as_array_mut()
+                .unwrap()
+                .push(second);
+            v2
+        };
+        let without_attempts = {
+            let mut v2 = objectives_v2();
+            v2["objectives"][0]["tasks"][2]
+                .as_object_mut()
+                .unwrap()
+                .remove("attempts");
+            v2
+        };
+        let without_objective_id = {
+            let mut v2 = objectives_v2();
+            v2["objectives"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("objective_id");
+            v2
+        };
+        for (case, contents) in [
+            (
+                "unknown outcome",
+                serde_json::to_vec(&unknown_outcome).unwrap(),
+            ),
+            ("two running", serde_json::to_vec(&two_running).unwrap()),
+            (
+                "no attempts",
+                serde_json::to_vec(&without_attempts).unwrap(),
+            ),
+            (
+                "no objective_id",
+                serde_json::to_vec(&without_objective_id).unwrap(),
+            ),
+            (
+                "truncated",
+                br#"{"schema_version": 2, "objectives": [{"#.to_vec(),
+            ),
+        ] {
+            fs::write(&path, &contents).unwrap();
+
+            let error = migrate_objectives(&storage, &LocalFilesystem, &cid()).unwrap_err();
+
+            assert_eq!(error.code(), CORRUPT_RECORD, "{case}");
+            assert_eq!(fs::read(&path).unwrap(), contents, "{case}: untouched");
+            assert!(
+                !dir.path().join(OBJECTIVES_V2_BACKUP).exists(),
+                "{case}: nothing is written before the result is valid"
+            );
+        }
+        fs::write(&path, serde_json::to_vec(&two_running).unwrap()).unwrap();
+        let error = migrate_objectives(&storage, &LocalFilesystem, &cid()).unwrap_err();
+        assert!(
+            error.message().contains("more than one running attempt"),
+            "{}",
+            error.message()
+        );
     }
 
     #[test]

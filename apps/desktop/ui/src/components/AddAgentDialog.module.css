@@ -84,6 +84,8 @@
 .error {
   margin: 0;
   font-size: 11px;
+  /* A message can carry a path that has no break points; it wraps rather than widen the dialog. */
+  overflow-wrap: anywhere;
 }
 
 .hint {

@@ -1,46 +1,81 @@
 //! The Core as Tauri-managed state, shared by every command.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use cortex_application::{CortexApi, CortexError, Subscription};
-use cortex_bootstrap::RunningCore;
+use cortex_bootstrap::{RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch};
 use tauri::{AppHandle, Runtime};
 
-use crate::dto::{CoreStatusDto, ErrorDto, McpStatusDto};
+use crate::dto::{
+    CoreStatusDto, ErrorDto, McpStatusDto, WorkspaceDto, WorkspaceSwitchDto, WorkspacesDto,
+};
 use crate::events;
 
 /// Either the running Core or why it did not start: the window opens in both
-/// cases so the UI can show the startup error (ADR 0004).
+/// cases so the UI can show the startup error (ADR 0004). A workspace switch
+/// replaces the Core (ADR 0017). Clones share it, so `main` shuts down the
+/// Core that runs when the app exits, whichever it is.
+#[derive(Clone)]
 pub struct CoreState {
-    core: Result<Arc<RunningCore>, ErrorDto>,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    core: RwLock<Result<Arc<RunningCore>, ErrorDto>>,
     /// Keeps the event bridge subscribed until [`CoreState::release_events`].
     events: Mutex<Option<Subscription>>,
+    /// Held through a whole switch and by the final shutdown, so the two
+    /// never overlap. `true` once the app shut the Core down: no switch may
+    /// start another after it.
+    closed: Mutex<bool>,
+    /// Where switches are remembered; `None` while `CORTEX_DATA_DIR` pins the
+    /// workspace.
+    history: Option<WorkspaceHistory>,
 }
 
 impl CoreState {
-    pub fn running(core: Arc<RunningCore>) -> Self {
-        Self {
-            core: Ok(core),
-            events: Mutex::new(None),
-        }
+    pub fn running(core: Arc<RunningCore>, history: Option<WorkspaceHistory>) -> Self {
+        Self::new(Ok(core), history)
     }
 
     pub fn unavailable(startup_error: &CortexError) -> Self {
+        Self::new(Err(ErrorDto::from(startup_error)), None)
+    }
+
+    fn new(core: Result<Arc<RunningCore>, ErrorDto>, history: Option<WorkspaceHistory>) -> Self {
         Self {
-            core: Err(ErrorDto::from(startup_error)),
-            events: Mutex::new(None),
+            shared: Arc::new(Shared {
+                core: RwLock::new(core),
+                events: Mutex::new(None),
+                closed: Mutex::new(false),
+                history,
+            }),
         }
     }
 
+    fn current(&self) -> Result<Arc<RunningCore>, ErrorDto> {
+        self.shared
+            .core
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether a Core runs (or ran, once shut down): `false` when it did not
+    /// start or a switch left none.
+    pub fn has_core(&self) -> bool {
+        self.current().is_ok()
+    }
+
     pub fn status(&self) -> CoreStatusDto {
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-        self.status_with_home(home.as_deref().and_then(std::ffi::OsStr::to_str))
+        self.status_with_home(home().as_deref())
     }
 
     /// `status` with the home directory that `data_dir_display` abbreviates.
     pub fn status_with_home(&self, home: Option<&str>) -> CoreStatusDto {
         let version = env!("CARGO_PKG_VERSION");
-        match &self.core {
+        match self.current() {
             Ok(core) => {
                 let data_dir = core.data_dir().to_string_lossy().into_owned();
                 CoreStatusDto {
@@ -58,7 +93,7 @@ impl CoreState {
             Err(startup_error) => CoreStatusDto {
                 version,
                 phase: None,
-                startup_error: Some(startup_error.clone()),
+                startup_error: Some(startup_error),
                 data_dir: None,
                 data_dir_display: None,
                 mcp: None,
@@ -74,7 +109,7 @@ impl CoreState {
         T: Send + 'static,
         F: FnOnce(&CortexApi) -> Result<T, CortexError> + Send + 'static,
     {
-        let core = Arc::clone(self.core.as_ref().map_err(Clone::clone)?);
+        let core = self.current()?;
         tauri::async_runtime::spawn_blocking(move || {
             call(core.api()).map_err(|error| ErrorDto::from(&error))
         })
@@ -82,9 +117,122 @@ impl CoreState {
         .map_err(|error| ErrorDto::task_failed(&error))?
     }
 
+    /// The workspaces a switch can go back to (ADR 0017).
+    pub fn workspaces(&self) -> Result<WorkspacesDto, ErrorDto> {
+        let core = self.current()?;
+        let recent = match &self.shared.history {
+            Some(history) => cortex_bootstrap::recent_workspaces(history, core.data_dir())
+                .map_err(|error| ErrorDto::from(&error))?,
+            None => Vec::new(),
+        };
+        let home = home();
+        Ok(WorkspacesDto {
+            recent: recent
+                .iter()
+                .map(|path| {
+                    let path = path.to_string_lossy().into_owned();
+                    WorkspaceDto {
+                        path_display: abbreviate_home(&path, home.as_deref()),
+                        path,
+                    }
+                })
+                .collect(),
+            remembered: self.shared.history.is_some(),
+        })
+    }
+
+    /// Moves the Core to the workspace `target` (ADR 0017), on a blocking
+    /// thread: the shutdown waits for the running Agents to stop. The bridge
+    /// forwards the old Core's events until the new Core replaces it, so the
+    /// window sees those Agents stop. `Err` means the target was refused and
+    /// nothing changed; otherwise every view must reload, and `error` says
+    /// why the target does not run, when it does not.
+    pub async fn switch_workspace<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        target: PathBuf,
+    ) -> Result<WorkspaceSwitchDto, ErrorDto> {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || state.switch_blocking(app, target))
+            .await
+            .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    fn switch_blocking<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        target: PathBuf,
+    ) -> Result<WorkspaceSwitchDto, ErrorDto> {
+        let closed = self.closed();
+        if *closed {
+            return Err(ErrorDto::closing());
+        }
+        let current = self.current()?;
+        let history = self.shared.history.as_ref();
+        let (core, error) = match cortex_bootstrap::switch_workspace(&current, target, history) {
+            WorkspaceSwitch::Refused(error) => return Err(ErrorDto::from(&error)),
+            WorkspaceSwitch::Switched(core) => (Ok(Arc::new(core)), None),
+            WorkspaceSwitch::Restored { core, error } => (Ok(Arc::new(core)), Some(error)),
+            WorkspaceSwitch::NotStopped(error) => (Err(ErrorDto::from(&error)), Some(error)),
+            WorkspaceSwitch::Failed {
+                error,
+                restore_error,
+            } => (Err(ErrorDto::from(&restore_error)), Some(error)),
+        };
+        self.release_events();
+        *self
+            .shared
+            .core
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = core;
+        self.forward_events(app);
+        drop(closed);
+        Ok(WorkspaceSwitchDto {
+            status: self.status(),
+            error: error.as_ref().map(ErrorDto::from),
+        })
+    }
+
+    /// Shuts down the Core that runs now, for good: the app is exiting. A
+    /// switch in progress finishes first, and none starts afterwards. The
+    /// bridge goes first, also the one such a switch has just subscribed.
+    /// Without a Core it does nothing; repeated calls are no-ops.
+    pub fn shutdown(&self) -> Result<(), CortexError> {
+        let mut closed = self.closed();
+        *closed = true;
+        self.release_events();
+        match self.current() {
+            Ok(core) => core.shutdown(),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Records that the window could not be opened; does nothing without a Core
+    /// (its startup error was already reported).
+    pub fn window_unavailable(&self) {
+        if let Ok(core) = self.current() {
+            core.record_window_unavailable();
+        }
+    }
+
+    /// Records a step of the window's way out; does nothing without a Core.
+    pub fn window_step(&self, step: WindowStep, window: Option<&str>) {
+        if let Ok(core) = self.current() {
+            core.record_window_step(step, window);
+        }
+    }
+
+    /// Records that a closed window did not end the app in time; does nothing
+    /// without a Core.
+    pub fn window_close_stalled(&self, waited_secs: u32) {
+        if let Ok(core) = self.current() {
+            core.record_window_close_stalled(waited_secs);
+        }
+    }
+
     /// Forwards the Core's events to the window; does nothing without a Core.
     pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>) {
-        if let Ok(core) = &self.core {
+        if let Ok(core) = self.current() {
             *self.subscription() = Some(events::subscribe(core.api(), app));
         }
     }
@@ -95,9 +243,25 @@ impl CoreState {
         drop(self.subscription().take());
     }
 
-    fn subscription(&self) -> std::sync::MutexGuard<'_, Option<Subscription>> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    fn subscription(&self) -> MutexGuard<'_, Option<Subscription>> {
+        self.shared
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn closed(&self) -> MutexGuard<'_, bool> {
+        self.shared
+            .closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn home() -> Option<String> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .and_then(|home| home.into_string().ok())
 }
 
 /// Writes the leading `home` of `path` as `~` (Windows paths compare without

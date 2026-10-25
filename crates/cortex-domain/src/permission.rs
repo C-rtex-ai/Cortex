@@ -25,10 +25,13 @@ pub enum Action {
     CancelTask,
     CancelObjective,
     ListSkills,
+    ApproveTask,
+    RetryTask,
+    PlanObjective,
 }
 
 impl Action {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -45,6 +48,9 @@ impl Action {
         Self::CancelTask,
         Self::CancelObjective,
         Self::ListSkills,
+        Self::ApproveTask,
+        Self::RetryTask,
+        Self::PlanObjective,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -65,6 +71,9 @@ impl Action {
             Self::CancelTask => "cancel_task",
             Self::CancelObjective => "cancel_objective",
             Self::ListSkills => "list_skills",
+            Self::ApproveTask => "approve_task",
+            Self::RetryTask => "retry_task",
+            Self::PlanObjective => "plan_objective",
         }
     }
 
@@ -88,6 +97,13 @@ impl Action {
             | Self::InterruptAgent
             | Self::CancelTask
             | Self::CancelObjective => ActionClass::Control,
+            // A person's decision about a BLOCKED Task (ADR 0020): it completes
+            // the Task or starts a runtime turn again. Agents and hooks never
+            // take it (I17).
+            Self::ApproveTask | Self::RetryTask => ActionClass::Control,
+            // The planner (F14, ADR 0021) starts a runtime session; it stores
+            // nothing, but each call spends a turn of the reference runtime.
+            Self::PlanObjective => ActionClass::Control,
         }
     }
 }
@@ -120,6 +136,9 @@ pub enum CallerKind {
     User,
     /// An Agent, through the credential of its Session.
     Agent,
+    /// A hook the user configured (TODO 11.1), running one of its typed
+    /// actions.
+    Hook,
 }
 
 impl CallerKind {
@@ -127,6 +146,7 @@ impl CallerKind {
         match self {
             Self::User => "user",
             Self::Agent => "agent",
+            Self::Hook => "hook",
         }
     }
 }
@@ -146,15 +166,24 @@ pub trait PermissionCheck: Send + Sync {
 
 /// The policy of V1.5: the user may do everything; an Agent may only read.
 /// Agents are denied `send_to_agent` because a message from one Agent to
-/// another would bypass the Message Bus (S9).
+/// another would bypass the Message Bus (S9). A hook may read and do what its
+/// typed actions need (`send_to_agent`, `create_objective`), never a control
+/// action nor `create_agent` (TODO 11.4): it grants nothing on its own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BasicPermissions;
 
 impl PermissionCheck for BasicPermissions {
     fn check(&self, caller: CallerKind, action: Action) -> Decision {
         match (caller, action.class()) {
-            (CallerKind::User, _) | (CallerKind::Agent, ActionClass::Read) => Decision::Allow,
-            (CallerKind::Agent, ActionClass::Write | ActionClass::Control) => Decision::Deny,
+            (CallerKind::User, _) | (CallerKind::Agent | CallerKind::Hook, ActionClass::Read) => {
+                Decision::Allow
+            }
+            (CallerKind::Hook, _)
+                if matches!(action, Action::SendToAgent | Action::CreateObjective) =>
+            {
+                Decision::Allow
+            }
+            (CallerKind::Agent | CallerKind::Hook, _) => Decision::Deny,
         }
     }
 }
@@ -194,6 +223,13 @@ mod tests {
                 ActionClass::Control,
             ),
             (Action::ListSkills, "list_skills", ActionClass::Read),
+            (Action::ApproveTask, "approve_task", ActionClass::Control),
+            (Action::RetryTask, "retry_task", ActionClass::Control),
+            (
+                Action::PlanObjective,
+                "plan_objective",
+                ActionClass::Control,
+            ),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -242,5 +278,38 @@ mod tests {
             BasicPermissions.check(CallerKind::Agent, Action::ListAgents),
             Decision::Allow
         );
+    }
+
+    #[test]
+    fn a_hook_may_read_and_do_only_what_its_actions_need() {
+        for action in Action::ALL {
+            let expected = match action {
+                Action::SendToAgent | Action::CreateObjective => Decision::Allow,
+                _ if action.class() == ActionClass::Read => Decision::Allow,
+                _ => Decision::Deny,
+            };
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Hook, action),
+                expected,
+                "{action:?}"
+            );
+        }
+        for denied in [
+            Action::CreateAgent,
+            Action::StartAgent,
+            Action::StopAgent,
+            Action::InterruptAgent,
+            Action::CancelTask,
+            Action::ApproveTask,
+            Action::RetryTask,
+            Action::CancelObjective,
+            Action::PlanObjective,
+        ] {
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Hook, denied),
+                Decision::Deny,
+                "a hook never controls a process nor creates an Agent: {denied:?}"
+            );
+        }
     }
 }

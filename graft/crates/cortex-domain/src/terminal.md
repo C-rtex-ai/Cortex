@@ -1,0 +1,24 @@
+# crates/cortex-domain/src/terminal.rs
+
+- MAX_BUFFER_BYTES · constant · L12-L12 — const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+- TerminalSize · struct · L17-L20 — pub struct TerminalSize
+- MIN_COLS · constant · L23-L23 — pub const MIN_COLS: u16 = 20;
+- MAX_COLS · constant · L24-L24 — pub const MAX_COLS: u16 = 400;
+- MIN_ROWS · constant · L25-L25 — pub const MIN_ROWS: u16 = 5;
+- MAX_ROWS · constant · L26-L26 — pub const MAX_ROWS: u16 = 200;
+- parse · function · L29-L52 — pub fn parse(
+- cols · function · L54-L56 — pub fn cols(self) -> u16
+- rows · function · L58-L60 — pub fn rows(self) -> u16
+- default · function · L65-L67 — fn default() -> Self
+- TerminalInfo · struct · L72-L75 — pub struct TerminalInfo
+- TerminalSlice · struct · L82-L87 — pub struct TerminalSlice
+- TerminalBuffer · struct · L93-L97 — pub struct TerminalBuffer
+- push · function · L100-L106 — pub fn push(&mut self, data: &[u8])
+- end · function · L109-L111 — pub fn end(&self) -> u64
+- since · function · L115-L127 — pub fn since(&self, after: Option<u64>, max_bytes: usize) -> TerminalSlice
+- tests · module · L131-L227 — mod tests
+- cid · function · L135-L137 — fn cid() -> CorrelationId
+- a_size_is_accepted_within_the_documented_range_and_refused_outside_it · function · L140-L163 — fn a_size_is_accepted_within_the_documented_range_and_refused_outside_it()
+- bytes_are_read_by_offset_and_the_cursor_continues_where_the_slice_ended · function · L166-L188 — fn bytes_are_read_by_offset_and_the_cursor_continues_where_the_slice_ended()
+- the_oldest_bytes_are_dropped_past_the_limit_and_a_late_reader_is_told · function · L191-L207 — fn the_oldest_bytes_are_dropped_past_the_limit_and_a_late_reader_is_told()
+- a_chunk_larger_than_the_buffer_keeps_its_tail_and_counts_the_rest_as_dropped · function · L210-L226 — fn a_chunk_larger_than_the_buffer_keeps_its_tail_and_counts_the_rest_as_dropped()

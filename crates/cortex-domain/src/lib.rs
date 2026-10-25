@@ -4,8 +4,11 @@
 
 pub mod agent;
 pub mod agent_manager;
+pub mod behavior;
 pub mod error;
 pub mod event;
+pub mod execution;
+pub mod hook;
 pub mod ids;
 pub mod lifecycle;
 pub mod name;
@@ -16,7 +19,9 @@ pub mod permission;
 pub mod ports;
 pub mod process;
 pub mod project;
+pub mod redaction;
 pub mod resource;
+pub mod routing;
 pub mod runtime;
 pub mod secret;
 pub mod session;
@@ -24,6 +29,9 @@ pub mod setup;
 pub mod skill;
 pub mod task;
 pub mod terminal;
+pub mod terminal_session;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;
+pub mod verification;
+pub mod work;

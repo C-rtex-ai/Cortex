@@ -17,15 +17,23 @@
 //!   `max_tokens`, ...) or a JSON-RPC error. Only one prompt runs at a time;
 //! - output: `session/update` notifications. `agent_message_chunk` carries
 //!   fragments of the answer (not lines), which are the output for the user;
-//!   thoughts, tool calls, usage and the rest are not needed yet;
+//!   thoughts, usage and the rest are not needed yet;
+//! - activity (ADR 0018), reported in stream order: `tool_call` (`toolCallId`,
+//!   `kind`, `status`, and `rawInput.command` of an `execute`),
+//!   `tool_call_update` (`status` `completed` or `failed` ends the call) and
+//!   `plan` (`entries[].status`) updates of the opened session. OpenCode 2
+//!   sends the input of a call with its `in_progress` update, after the
+//!   `tool_call` (verified in its binary): the command of a call is known only
+//!   when the `tool_call` had it;
 //! - interrupt: the `session/cancel` notification makes the pending prompt
 //!   answer `cancelled` within milliseconds, and the session takes the next
 //!   prompt;
 //! - permissions: by default the build mode edits files without asking, so the
 //!   process gets `OPENCODE_PERMISSION` (an adapter variable) making edits,
 //!   commands and web fetches ask, and every `session/request_permission` the
-//!   CLI sends is answered with its reject option: until Cortex has its
-//!   Permission System (V2), anything that would need approval is denied. Any
+//!   CLI sends is answered with its reject option, and then reported as a
+//!   denied permission: until Cortex has its Permission System (V2), anything
+//!   that would need approval is denied. Any
 //!   other request of the CLI to the client (`fs/*`, `terminal/*`) is refused as
 //!   not supported;
 //! - stop: closing stdin makes it exit with code 0;
@@ -49,13 +57,32 @@
 //! and a handshake that reports the other one is refused: its permission
 //! rules would not have been read.
 //!
+//! Terminal mode (ADR 0006), verified against OpenCode 1.19.4 and 2.1.3: the
+//! CLI's own TUI, `opencode` without `acp`, in the Project root, in a
+//! pseudoconsole. No ACP and no structured channel: the terminal is the whole
+//! interface, readiness is the first byte the console prints, and the session
+//! itself (input, resize, stop) is the shared
+//! `cortex_domain::terminal_session`. What differs by generation:
+//! - OpenCode 1: `--model <model>` when the Agent has one; the permission rules
+//!   in `OPENCODE_PERMISSION` and the skills in `OPENCODE_CONFIG_CONTENT`, as in
+//!   the structured launch;
+//! - OpenCode 2: `--standalone`, which keeps its server inside the TUI's
+//!   process tree (without it the TUI only attaches to a background
+//!   `opencode serve --service` that outlives it, so the agent's work would run
+//!   outside the tree Cortex owns and ends); it has no `--model`, so the model,
+//!   the permission rules and the skills all go in `OPENCODE_CONFIG_CONTENT`.
+//!
+//! The rules make edits, commands and web fetches ask: in the structured
+//! launch the adapter rejects every ask, here the user answers it in the
+//! terminal. OpenCode's own default would edit files without asking.
+//!
 //! Executable: a configured path, else `opencode.exe` in `PATH`, else the
 //! native binary of an npm global install, which only puts a `opencode.cmd`
 //! shim in `PATH` (a `.cmd` needs a shell, Plan §47.5, so it is never run): the
 //! `node_modules\opencode-ai\bin\opencode.exe` next to that shim, or OpenCode
 //! 2's `node_modules\@opencode\cli\bin\opencode.exe`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -70,9 +97,9 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
-    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
-    TurnFailure, TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
+    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
+    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -80,6 +107,8 @@ use cortex_domain::setup::{
     RuntimeSetup, SignIn, SignInProbe, in_known_folder, strip_ansi,
 };
 use cortex_domain::skill::SkillRef;
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "opencode";
@@ -99,12 +128,23 @@ const NPM_PACKAGE: &str = "opencode-ai";
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The only Agent config key this runtime understands.
 const MODEL_KEY: &str = "model";
+/// OpenCode 2's TUI with a private server, not the shared background service
+/// (see the module docs).
+const STANDALONE_FLAG: &str = "--standalone";
+const START_REMEDIATION: &str = "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.";
+/// How a terminal session names this CLI when it fails to start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "OpenCode",
+    remediation: START_REMEDIATION,
+};
 /// The ACP version the adapter speaks.
 const PROTOCOL_VERSION: u64 = 1;
 /// JSON-RPC "invalid params": what an unknown model is refused with.
 const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
+/// Shell calls of one turn whose command the adapter keeps track of.
+const MAX_EXECUTE_CALLS: usize = 256;
 /// The CLI's own variable for its permission rules (its config as JSON).
 const PERMISSION_VARIABLE: &str = "OPENCODE_PERMISSION";
 /// Edits, commands and web fetches ask instead of running; the adapter then
@@ -184,11 +224,12 @@ impl AgentRuntime for OpenCodeRuntime {
         }
     }
 
-    /// One prompt at a time (no `interactive_input`) and no terminal mode: what
-    /// it can do is stream its answer, end a turn on request, and say when a
-    /// turn is over.
+    /// One prompt at a time (no `interactive_input`): what a structured session
+    /// can do is stream its answer, end a turn on request, and say when a
+    /// turn is over. A terminal session is the CLI's own TUI instead.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -204,6 +245,10 @@ impl AgentRuntime for OpenCodeRuntime {
                 "provider/model, as listed by `opencode models`, e.g. opencode/big-pickle"
                     .to_owned(),
             ),
+            options: ModelOptions::Listed(ModelListing {
+                args: &["models"],
+                read: read_models,
+            }),
         }
     }
 
@@ -251,11 +296,7 @@ impl AgentRuntime for OpenCodeRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model = model_setting(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
@@ -307,6 +348,7 @@ impl AgentRuntime for OpenCodeRuntime {
                     session_id: request.session_id,
                     agent_id: request.agent_id,
                 },
+                options: Default::default(),
                 io: ProcessIo::Pipes,
             },
             protocol.clone(),
@@ -337,6 +379,97 @@ impl AgentRuntime for OpenCodeRuntime {
             exchange: Mutex::new(()),
         }))
     }
+}
+
+impl OpenCodeRuntime {
+    /// The CLI's own TUI in a console (see the module docs): no handshake, so
+    /// the session is ready when it draws.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let model = model_setting(&request.config, correlation_id)?;
+        let executable = self.resolve_executable(correlation_id)?;
+        let inherited = env::var(CONFIG_VARIABLE).ok();
+        let (args, environment) = match Generation::of(&executable) {
+            Generation::One => (
+                model
+                    .map(|model| vec!["--model".to_owned(), model])
+                    .unwrap_or_default(),
+                with_skill_instructions(
+                    with_permission_policy(request.environment),
+                    &request.skills,
+                    inherited.as_deref(),
+                ),
+            ),
+            Generation::Two => {
+                let environment = with_permission_config(
+                    request.environment,
+                    &request.skills,
+                    inherited.as_deref(),
+                )
+                .ok_or_else(|| config_not_an_object(correlation_id))?;
+                (
+                    vec![STANDALONE_FLAG.to_owned()],
+                    match model {
+                        Some(model) => with_model(environment, &model),
+                        None => environment,
+                    },
+                )
+            }
+        };
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable,
+                args,
+                working_dir: request.working_dir,
+                environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
+    }
+}
+
+/// The config variable is not a JSON object, so the rules cannot go in it.
+fn config_not_an_object(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        format!(
+            "{CONFIG_VARIABLE} is not a JSON object, so it cannot carry the permission rules OpenCode 2 needs"
+        ),
+        correlation_id,
+    )
+    .with_remediation(format!(
+        "Make {CONFIG_VARIABLE} in Cortex's environment a JSON object, or remove it, then restart Cortex."
+    ))
+}
+
+/// `environment` with `model` as the `model` of its config (OpenCode 2's TUI
+/// has no flag for it). The config is the one `with_permission_config` just
+/// wrote, so it is a JSON object.
+fn with_model(mut environment: Vec<EnvVar>, model: &str) -> Vec<EnvVar> {
+    if let Some(var) = environment
+        .iter_mut()
+        .find(|var| var.name.eq_ignore_ascii_case(CONFIG_VARIABLE))
+        && let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(var.value.expose())
+    {
+        config.insert("model".to_owned(), Value::from(model));
+        var.value = Secret::new(Value::Object(config).to_string());
+    }
+    environment
 }
 
 /// The model the Agent's config chooses, if any; `model` is the only entry
@@ -577,6 +710,24 @@ fn read_v2_sign_in(outcome: &CommandOutcome) -> SignIn {
 /// `opencode providers list` exits 0 either way and ends with `N credentials`
 /// (with colour codes even in a pipe): one or more is a provider signed in,
 /// none is OpenCode's free models only. Provider names are not read.
+/// The names `opencode models` prints, one `provider/model` per line. Any other
+/// line, such as a banner or a warning, is not a name.
+fn read_models(outcome: &CommandOutcome) -> Vec<String> {
+    strip_ansi(&outcome.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| is_model_name(line))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_model_name(line: &str) -> bool {
+    let Some((provider, model)) = line.split_once('/') else {
+        return false;
+    };
+    !provider.is_empty() && !model.is_empty() && !line.contains(char::is_whitespace)
+}
+
 fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
     if outcome.exit_code != Some(0) {
         return SignIn::Unknown;
@@ -649,6 +800,14 @@ enum Incoming {
         session_id: Option<String>,
         text: String,
     },
+    /// What a `tool_call`, `tool_call_update` or `plan` update reported.
+    /// `command` is the shell command a `tool_call_update` brought for a call
+    /// announced before its input was known.
+    Activity {
+        session_id: Option<String>,
+        activities: Vec<RuntimeActivity>,
+        command: Option<(String, String)>,
+    },
     /// A request of the CLI to the client, which wants an answer with `id`.
     AgentRequest {
         id: Value,
@@ -672,7 +831,7 @@ fn parse(line: &str) -> Incoming {
         return Incoming::Unparsed;
     }
     match (message["method"].as_str(), message.get("id")) {
-        (Some("session/update"), None) => agent_text(&message["params"]),
+        (Some("session/update"), None) => session_update(&message["params"]),
         (Some(method), Some(id)) => Incoming::AgentRequest {
             id: id.clone(),
             method: method.to_owned(),
@@ -733,6 +892,103 @@ fn truncated_request(line: &str) -> Option<Incoming> {
 /// What follows `key` in `text`, without leading spaces.
 fn value_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.find(key).map(|at| text[at + key.len()..].trim_start())
+}
+
+/// A `session/update`: the activity of a tool call or of the plan, else the
+/// text of an `agent_message_chunk`; every other update is nothing.
+fn session_update(params: &Value) -> Incoming {
+    let update = &params["update"];
+    let mut command = None;
+    let activities = match update["sessionUpdate"].as_str() {
+        Some("tool_call") => tool_call(update),
+        Some("tool_call_update") => {
+            command = update["toolCallId"]
+                .as_str()
+                .zip(update["rawInput"]["command"].as_str())
+                .map(|(call_id, command)| (call_id.to_owned(), command.to_owned()));
+            tool_call_update(update)
+        }
+        Some("plan") => plan(update),
+        _ => return agent_text(params),
+    };
+    if activities.is_empty() && command.is_none() {
+        return Incoming::Nothing;
+    }
+    Incoming::Activity {
+        session_id: params["sessionId"].as_str().map(str::to_owned),
+        activities,
+        command,
+    }
+}
+
+/// A tool call: its start, and its end too when it is already reported ended.
+/// `rawInput` is what the CLI had of the input by then: OpenCode announces a
+/// shell call `pending` with an empty input and sends the command in a later
+/// `tool_call_update`, which then reports the start again with it.
+fn tool_call(update: &Value) -> Vec<RuntimeActivity> {
+    let Some(call_id) = update["toolCallId"].as_str() else {
+        return Vec::new();
+    };
+    let tool = match update["kind"].as_str() {
+        Some("read") => ToolKind::Read,
+        Some("search") => ToolKind::Search,
+        Some("fetch") => ToolKind::Fetch,
+        Some("edit" | "delete" | "move") => ToolKind::Edit,
+        Some("execute") => ToolKind::Execute {
+            command: update["rawInput"]["command"].as_str().map(str::to_owned),
+        },
+        // The agent thinking is not a tool.
+        Some("think") => return Vec::new(),
+        _ => ToolKind::Other,
+    };
+    let mut activities = vec![RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    }];
+    activities.extend(tool_finished(call_id, update));
+    activities
+}
+
+/// The end of a tool call, when the update says it ended; any other status
+/// (`pending`, `in_progress`) reports nothing.
+fn tool_call_update(update: &Value) -> Vec<RuntimeActivity> {
+    update["toolCallId"]
+        .as_str()
+        .and_then(|call_id| tool_finished(call_id, update))
+        .into_iter()
+        .collect()
+}
+
+fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity> {
+    let succeeded = match update["status"].as_str()? {
+        "completed" => true,
+        "failed" => false,
+        _ => return None,
+    };
+    Some(RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    })
+}
+
+/// The agent's plan, whole. Nothing when it is not a list or a step has a
+/// status ACP does not define.
+fn plan(update: &Value) -> Vec<RuntimeActivity> {
+    let steps = update["entries"].as_array().and_then(|entries| {
+        entries
+            .iter()
+            .map(|entry| match entry["status"].as_str()? {
+                "pending" => Some(PlanStepStatus::Pending),
+                "in_progress" => Some(PlanStepStatus::InProgress),
+                "completed" => Some(PlanStepStatus::Completed),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    steps
+        .map(|steps| RuntimeActivity::PlanUpdated { steps })
+        .into_iter()
+        .collect()
 }
 
 /// The text of an `agent_message_chunk` update; every other update is nothing.
@@ -894,6 +1150,8 @@ struct Turn {
     /// The unfinished line of it.
     line: String,
     interrupted: bool,
+    /// The shell calls of the turn, and whether their command was reported.
+    execute_calls: HashMap<String, bool>,
 }
 
 struct State {
@@ -1038,6 +1296,7 @@ impl Protocol {
             text: String::new(),
             line: String::new(),
             interrupted: false,
+            execute_calls: HashMap::new(),
         });
         Ok((id, session_id))
     }
@@ -1197,17 +1456,75 @@ impl Protocol {
         }
     }
 
+    /// Tool calls and plans of the opened session, reported as they came. A
+    /// shell call announced without its command is reported started again,
+    /// once, when an update brings the command, so the Core can tell a test
+    /// run from another command; nothing else is reported twice.
+    fn on_activity(
+        &self,
+        session_id: Option<&str>,
+        activities: Vec<RuntimeActivity>,
+        command: Option<(String, String)>,
+    ) {
+        let mut reported = Vec::with_capacity(activities.len() + 1);
+        {
+            let mut state = lock(&self.state);
+            if session_id.is_none() || state.session_id.as_deref() != session_id {
+                return;
+            }
+            let mut calls = state.turn.as_mut().map(|turn| &mut turn.execute_calls);
+            if let Some((call_id, command)) = command
+                && let Some(calls) = calls.as_deref_mut()
+                && calls.get(&call_id) == Some(&false)
+            {
+                calls.insert(call_id.clone(), true);
+                reported.push(RuntimeActivity::ToolStarted {
+                    call_id,
+                    tool: ToolKind::Execute {
+                        command: Some(command),
+                    },
+                });
+            }
+            for activity in activities {
+                if let RuntimeActivity::ToolStarted {
+                    call_id,
+                    tool: ToolKind::Execute { command },
+                } = &activity
+                    && let Some(calls) = calls.as_deref_mut()
+                {
+                    if calls.contains_key(call_id) {
+                        continue;
+                    }
+                    if calls.len() < MAX_EXECUTE_CALLS {
+                        calls.insert(call_id.clone(), command.is_some());
+                    }
+                }
+                reported.push(activity);
+            }
+        }
+        for activity in reported {
+            self.events.on_event(RuntimeEvent::Activity(activity));
+        }
+    }
+
     fn on_agent_request(&self, id: &Value, method: &str, params: &Value) {
         let interrupted = lock(&self.state)
             .turn
             .as_ref()
             .is_some_and(|turn| turn.interrupted);
         let (answer, denied) = answer_request(id, method, params, interrupted);
+        let was_denied = denied.is_some();
         if let Some(line) = denied {
             self.output(OutputStream::Stdout, line);
         }
         // A failed write means the process is going away, which its exit reports.
         let _ = self.write(&answer, &self.correlation_id);
+        if was_denied {
+            self.events
+                .on_event(RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
+                    call_id: params["toolCall"]["toolCallId"].as_str().map(str::to_owned),
+                }));
+        }
     }
 }
 
@@ -1234,6 +1551,11 @@ impl ProcessObserver for Protocol {
             Incoming::AgentText { session_id, text } => {
                 self.on_agent_text(session_id.as_deref(), &text);
             }
+            Incoming::Activity {
+                session_id,
+                activities,
+                command,
+            } => self.on_activity(session_id.as_deref(), activities, command),
             Incoming::AgentRequest { id, method, params } => {
                 self.on_agent_request(&id, &method, &params);
             }
@@ -1374,9 +1696,7 @@ fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError 
         message,
         correlation_id,
     )
-    .with_remediation(
-        "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.",
-    )
+    .with_remediation(START_REMEDIATION)
 }
 
 fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError {

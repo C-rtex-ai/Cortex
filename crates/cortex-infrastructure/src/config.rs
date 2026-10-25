@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, RuntimeId};
 use cortex_domain::ports::{LogLevel, StoragePort};
+use cortex_domain::verification::{DEFAULT_TIMEOUT_SECS, VerificationSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::storage;
@@ -33,6 +34,10 @@ pub struct CortexConfig {
     /// configuration, distinct from the per-Agent `config`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub runtimes: BTreeMap<String, RuntimeConfig>,
+    /// The command each project's Tasks must pass to complete (ADR 0020).
+    /// Absent by default: then every Task waits for a person's approval.
+    #[serde(skip_serializing_if = "VerificationConfig::is_empty")]
+    pub verification: VerificationConfig,
 }
 
 impl CortexConfig {
@@ -99,6 +104,50 @@ impl Default for McpConfig {
             enabled: true,
             port: 47821,
             public_url: None,
+        }
+    }
+}
+
+/// Verification by evidence (ADR 0020), by project id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerificationConfig {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, ProjectVerificationConfig>,
+}
+
+impl VerificationConfig {
+    pub fn is_empty(&self) -> bool {
+        self.projects.is_empty()
+    }
+}
+
+/// One project's verification. Only `command` is required.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectVerificationConfig {
+    /// argv: the executable, then its arguments. Never a shell string.
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub expected_exit_code: i32,
+    #[serde(default = "default_verification_timeout")]
+    pub timeout_secs: u32,
+    /// Variables of the Cortex environment passed on besides the allow-list.
+    #[serde(default)]
+    pub env_allow: Vec<String>,
+}
+
+fn default_verification_timeout() -> u32 {
+    DEFAULT_TIMEOUT_SECS
+}
+
+impl ProjectVerificationConfig {
+    pub fn spec(&self) -> VerificationSpec {
+        VerificationSpec {
+            command: self.command.clone(),
+            expected_exit_code: self.expected_exit_code,
+            timeout_secs: self.timeout_secs,
+            env_allow: self.env_allow.clone(),
         }
     }
 }
@@ -287,6 +336,31 @@ fn validate(
             ));
         }
     }
+    for (project_id, entry) in &config.verification.projects {
+        let valid_id = !project_id.is_empty()
+            && project_id.len() <= 64
+            && project_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !valid_id {
+            let field = format!("verification.projects.{project_id}");
+            return Err(invalid(
+                config_file,
+                "must be the id of a project (letters, digits, `-` and `_`)",
+                Some(&field),
+                correlation_id,
+            ));
+        }
+        if let Some(problem) = entry.spec().problem() {
+            let field = format!("verification.projects.{project_id}.{}", problem.field);
+            return Err(invalid(
+                config_file,
+                &problem.reason,
+                Some(&field),
+                correlation_id,
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -431,6 +505,53 @@ mod tests {
             })
         );
         assert_eq!(load(dir.path()).unwrap().source, ConfigSource::File);
+    }
+
+    #[test]
+    fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "verification": {"projects": {
+                "project-1": {"command": ["npm", "test"]}
+            }}}),
+        );
+        let entry = &load(dir.path()).unwrap().config.verification.projects["project-1"];
+        assert_eq!(entry.expected_exit_code, 0);
+        assert_eq!(entry.timeout_secs, DEFAULT_TIMEOUT_SECS);
+        assert!(entry.env_allow.is_empty());
+
+        for (entry, field) in [
+            (
+                json!({"command": ["npm", "a|b"]}),
+                "verification.projects.project-1.command[1]",
+            ),
+            (
+                json!({"command": ["npm"], "timeout_secs": 0}),
+                "verification.projects.project-1.timeout_secs",
+            ),
+            (
+                json!({"command": ["npm"], "env_allow": ["NPM_TOKEN"]}),
+                "verification.projects.project-1.env_allow[0]",
+            ),
+        ] {
+            write_config(
+                dir.path(),
+                json!({"schema_version": 1, "verification": {"projects": {"project-1": entry}}}),
+            );
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.code(), "config.invalid");
+            assert!(error.message().contains(field), "{}", error.message());
+        }
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "verification": {"projects": {"p": {"comand": ["npm"]}}}}),
+        );
+        assert_eq!(
+            load(dir.path()).unwrap_err().code(),
+            "config.invalid",
+            "a typo is refused"
+        );
     }
 
     #[test]

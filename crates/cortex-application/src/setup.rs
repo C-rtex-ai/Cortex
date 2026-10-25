@@ -17,21 +17,22 @@
 //! logged; the window shows the last line of an installer as its progress.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, RuntimeId};
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
-use cortex_domain::runtime::AgentRuntime;
+use cortex_domain::runtime::{AgentRuntime, ModelOptions};
 use cortex_domain::setup::{
     CommandOutcome, CommandPort, CommandSpec, RuntimeSetup, SignIn, parse_version,
 };
 use cortex_domain::time::Timestamp;
 
+use crate::threads::{Spawn, os_thread};
 use crate::{Access, CortexApi};
 
 const MODULE: &str = "application.setup";
@@ -235,6 +236,9 @@ pub(crate) struct RuntimeSetupBoard {
     clock: Arc<dyn ClockPort>,
     ids: Arc<dyn IdPort>,
     log: Arc<dyn LogPort>,
+    /// Starts the threads of the checks and of the install job; tests replace
+    /// it with one the OS refuses.
+    spawn: Mutex<Spawn>,
 }
 
 impl RuntimeSetupBoard {
@@ -254,7 +258,17 @@ impl RuntimeSetupBoard {
             clock,
             ids,
             log,
+            spawn: Mutex::new(os_thread),
         }
+    }
+
+    #[cfg(test)]
+    fn set_spawn(&self, spawn: Spawn) {
+        *self.spawn.lock().unwrap_or_else(PoisonError::into_inner) = spawn;
+    }
+
+    fn spawn(&self) -> Spawn {
+        *self.spawn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn state(&self) -> MutexGuard<'_, BoardState> {
@@ -288,9 +302,11 @@ impl RuntimeSetupBoard {
                 started.push((runtime, entry.started));
             }
         }
+        let spawn = self.spawn();
         for (runtime, sequence) in started {
             let board = Arc::clone(self);
-            thread::spawn(move || {
+            let runtime_id = runtime.runtime_id().as_str().to_owned();
+            let check = move || {
                 let correlation_id = CorrelationId::generate(board.ids.as_ref());
                 let check = board.diagnose(runtime.as_ref(), &board.stop, &correlation_id);
                 let mut state = board.state();
@@ -302,8 +318,38 @@ impl RuntimeSetupBoard {
                 if let Some(check) = check {
                     record(entry, sequence, check);
                 }
-            });
+            };
+            if let Err(error) = spawn("cortex-setup-check", Box::new(check)) {
+                self.check_not_started(&runtime_id, sequence, &error);
+            }
         }
+    }
+
+    /// The thread of check `sequence` could not be created: the check is not in
+    /// flight, and the runtime shows why it was not checked instead of staying
+    /// "checking". Only a check asked for again (`check(true)`) tries it anew.
+    fn check_not_started(&self, runtime_id: &str, sequence: u64, error: &io::Error) {
+        let at = self.clock.now();
+        if let Some(entry) = self.state().entries.get_mut(runtime_id) {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+            let found = Found::Missing {
+                code: "setup.check_not_started".to_owned(),
+                message: "The check could not start: the system refused to create a thread."
+                    .to_owned(),
+                remediation: Some("Close programs to free resources, then check again.".to_owned()),
+            };
+            record(entry, sequence, Check { at, found });
+        }
+        self.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "setup.check_not_started",
+                &CorrelationId::generate(self.ids.as_ref()),
+            )
+            .field("runtime_id", runtime_id)
+            .field("reason", error.to_string()),
+        );
     }
 
     /// Finds the CLI as a start would, then asks it for its version and its
@@ -397,11 +443,13 @@ impl RuntimeSetupBoard {
         })
     }
 
-    /// Starts a job over `selected`, in order. Refused while one runs.
+    /// Starts a job over `selected`, in order, and runs `after` on its thread
+    /// once the job is over. Refused while one runs.
     fn install(
         self: &Arc<Self>,
         selected: Vec<Arc<dyn AgentRuntime>>,
         correlation_id: &CorrelationId,
+        after: impl FnOnce() + Send + 'static,
     ) -> Result<(), CortexError> {
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -429,9 +477,10 @@ impl RuntimeSetupBoard {
             state.job = Some(Arc::clone(&cancel));
         }
         let board = Arc::clone(self);
-        let correlation_id = correlation_id.clone();
-        thread::spawn(move || {
-            for runtime in &selected {
+        let job_correlation_id = correlation_id.clone();
+        let job_runtimes = selected.clone();
+        let job = move || {
+            for runtime in &job_runtimes {
                 if cancel.load(Ordering::SeqCst) {
                     board.end_task(
                         runtime.as_ref(),
@@ -441,12 +490,57 @@ impl RuntimeSetupBoard {
                     );
                     continue;
                 }
-                board.install_one(runtime.as_ref(), &cancel, &correlation_id);
+                board.install_one(runtime.as_ref(), &cancel, &job_correlation_id);
             }
             board.state().job = None;
             board.job_ended.notify_all();
-        });
-        Ok(())
+            after();
+        };
+        match self.spawn()("cortex-setup-install", Box::new(job)) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.abandon_job(&selected, &error, correlation_id)),
+        }
+    }
+
+    /// The thread of the install job could not be created: nothing was
+    /// installed, so the queued tasks fail, the job is over, and the use case
+    /// answers with why.
+    fn abandon_job(
+        &self,
+        selected: &[Arc<dyn AgentRuntime>],
+        error: &io::Error,
+        correlation_id: &CorrelationId,
+    ) -> CortexError {
+        for runtime in selected {
+            self.end_task(
+                runtime.as_ref(),
+                InstallState::Failed,
+                Some(
+                    "The install could not start: the system refused to create a thread."
+                        .to_owned(),
+                ),
+                Some("Close programs to free resources, then try again.".to_owned()),
+            );
+        }
+        self.state().job = None;
+        self.job_ended.notify_all();
+        self.log(
+            LogRecord::new(
+                LogLevel::Error,
+                MODULE,
+                "setup.install_not_started",
+                correlation_id,
+            )
+            .field("reason", error.to_string()),
+        );
+        CortexError::new(
+            "setup.thread_not_started",
+            ErrorCategory::Internal,
+            "The install could not start: the system refused to create a thread",
+            correlation_id,
+        )
+        .with_remediation("Close programs to free resources, then try again.")
+        .with_cause(io::Error::new(error.kind(), error.to_string()))
     }
 
     fn install_one(
@@ -982,6 +1076,60 @@ fn item(runtime: &dyn AgentRuntime, entry: Option<&Entry>, job_running: bool) ->
     }
 }
 
+impl RuntimeSetupBoard {
+    /// The model names the New agent dialog offers for a runtime: none, the
+    /// names its adapter declares, or the names its CLI lists, read now with
+    /// the probes' timeout. A CLI that cannot be found fails with its health's
+    /// reason; one that does not answer or exits with an error fails with
+    /// `runtime.models_unavailable`, never with an empty list.
+    pub(crate) fn list_models(
+        &self,
+        runtime: &dyn AgentRuntime,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<String>, CortexError> {
+        let listing = match runtime.models().options {
+            ModelOptions::None => return Ok(Vec::new()),
+            ModelOptions::Fixed(names) => {
+                return Ok(names.iter().map(|name| (*name).to_owned()).collect());
+            }
+            ModelOptions::Listed(listing) => listing,
+        };
+        let report = runtime.health(correlation_id)?;
+        let Some(executable) = report.executable else {
+            return Err(models_unavailable(runtime, "its executable is not known", correlation_id));
+        };
+        let mut spec = CommandSpec::new(&executable, listing.args, PROBE_TIMEOUT);
+        if let Some(setup) = runtime.setup() {
+            spec.environment = setup
+                .probe_environment
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+        }
+        let not_cancelled = AtomicBool::new(false);
+        let outcome = self
+            .commands
+            .run(&spec, &mut |_| {}, &not_cancelled, correlation_id)?;
+        if outcome.timed_out {
+            return Err(models_unavailable(runtime, "its command did not answer in time", correlation_id));
+        }
+        if !outcome.succeeded() {
+            return Err(models_unavailable(runtime, "its command failed", correlation_id));
+        }
+        Ok((listing.read)(&outcome))
+    }
+}
+
+fn models_unavailable(runtime: &dyn AgentRuntime, reason: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.models_unavailable",
+        ErrorCategory::Integration,
+        format!("Could not list the models of {}: {reason}", runtime.identity().display_name),
+        correlation_id,
+    )
+    .with_remediation("Check that the runtime's CLI answers its version command, then open the dialog again.")
+}
+
 fn probe_problem(executable: &std::path::Path, args: &[&str], outcome: &CommandOutcome) -> String {
     let command = format!(
         "{} {}",
@@ -1131,18 +1279,15 @@ impl CortexApi {
                 )
                 .with_remediation("Select at least one runtime to install."));
             }
-            let board = Arc::clone(&self.runtime_setup);
             let health = Arc::clone(&self.runtime_health);
             let runtimes = selected.clone();
-            board.install(selected, correlation_id)?;
             // Agents see the new CLIs once the job is over.
-            thread::spawn(move || {
-                board.wait_for_job();
-                for runtime in &runtimes {
-                    health.refresh(runtime, true);
-                }
-            });
-            Ok(())
+            self.runtime_setup
+                .install(selected, correlation_id, move || {
+                    for runtime in &runtimes {
+                        health.refresh(runtime, true);
+                    }
+                })
         })
     }
 
@@ -1162,16 +1307,6 @@ impl CortexApi {
         self.run_use_case("finish_runtime_setup", Access::Write, |correlation_id| {
             self.setup_record.finish(self.clock.now(), correlation_id)
         })
-    }
-}
-
-impl RuntimeSetupBoard {
-    fn wait_for_job(&self) {
-        let state = self.state();
-        drop(
-            self.job_ended
-                .wait_while(state, |state| state.job.is_some()),
-        );
     }
 }
 

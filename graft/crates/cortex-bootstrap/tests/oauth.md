@@ -1,0 +1,40 @@
+# crates/cortex-bootstrap/tests/oauth.rs
+
+- RUNTIME · constant · L20-L20 — const RUNTIME: &str = "test-runtime";
+- VERIFIER · constant · L22-L22 — const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+- CHALLENGE · constant · L23-L23 — const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+- REDIRECT · constant · L24-L24 — const REDIRECT: &str = "https://client.example/callback";
+- PUBLIC · constant · L25-L25 — const PUBLIC: &str = "https://cortex-tunnel.example";
+- Setup · struct · L27-L29 — struct Setup
+- new · function · L32-L43 — fn new(mcp: Value) -> Self
+- data_dir · function · L45-L47 — fn data_dir(&self) -> PathBuf
+- boot · function · L49-L66 — fn boot(&self) -> Server
+- log · function · L68-L70 — fn log(&self) -> String
+- Server · struct · L73-L76 — struct Server
+- drop · function · L79-L81 — fn drop(&mut self)
+- Reply · struct · L84-L88 — struct Reply
+- header · function · L91-L96 — fn header(&self, name: &str) -> Option<&str>
+- json · function · L98-L100 — fn json(&self) -> Value
+- location · function · L102-L105 — fn location(&self) -> &str
+- send · function · L110-L160 — fn send(
+- get · function · L162-L164 — fn get(&self, target: &str) -> Reply
+- register · function · L166-L174 — fn register(&self, metadata: Value) -> Reply
+- token · function · L176-L184 — fn token(&self, form: &str, headers: &[(&str, &str)]) -> Reply
+- mcp · function · L186-L195 — fn mcp(&self, token: &str, method: &str) -> Reply
+- base · function · L197-L199 — fn base(&self) -> String
+- decision · function · L203-L217 — fn decision(&self, request_id: &str, approve: bool) -> AuthorizationDecision
+- authorize · function · L222-L239 — fn authorize(&self, approve: bool) -> (String, String)
+- start_authorization · function · L242-L252 — fn start_authorization(&self, client_id: &str) -> String
+- exchange · function · L255-L269 — fn exchange(&self, client_id: &str, redirect: &str) -> Value
+- encode · function · L272-L282 — fn encode(text: &str) -> String
+- param · function · L285-L306 — fn param(url: &str, name: &str) -> Option<String>
+- a_client_goes_from_the_challenge_to_a_tool_call_once_the_user_approves · function · L311-L459 — fn a_client_goes_from_the_challenge_to_a_tool_call_once_the_user_approves()
+- a_denied_request_goes_back_with_access_denied_and_no_client_is_connected · function · L462-L472 — fn a_denied_request_goes_back_with_access_denied_and_no_client_is_connected()
+- an_unknown_client_or_return_address_gets_a_page_and_is_never_redirected · function · L475-L521 — fn an_unknown_client_or_return_address_gets_a_page_and_is_never_redirected()
+- a_confidential_client_authenticates_with_basic_and_without_it_is_refused · function · L524-L562 — fn a_confidential_client_authenticates_with_basic_and_without_it_is_refused()
+- revoking_a_client_in_the_window_ends_its_access_at_once · function · L565-L579 — fn revoking_a_client_in_the_window_ends_its_access_at_once()
+- a_restart_keeps_connected_clients_and_refresh_tokens_but_no_access_token · function · L582-L609 — fn a_restart_keeps_connected_clients_and_refresh_tokens_but_no_access_token()
+- through_a_tunnel_the_public_host_is_the_base_and_other_hosts_are_refused · function · L612-L684 — fn through_a_tunnel_the_public_host_is_the_base_and_other_hosts_are_refused()
+- a_registration_with_a_bad_return_address_is_refused_with_the_rfc_7591_error · function · L687-L710 — fn a_registration_with_a_bad_return_address_is_refused_with_the_rfc_7591_error()
+- base64 · function · L712-L734 — fn base64(text: &str) -> String
+- ALPHABET · constant · L713-L713 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

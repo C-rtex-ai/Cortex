@@ -18,6 +18,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export const tauriClient: CortexClient = {
   coreStatus: () => call("core_status"),
+  listWorkspaces: () => call("list_workspaces"),
+  switchWorkspace: (path) => call("switch_workspace", { path }),
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
   listRuntimes: () => call("list_runtimes"),
@@ -28,10 +30,16 @@ export const tauriClient: CortexClient = {
   startAgent: (agentId) => call("start_agent", { agentId }),
   stopAgent: (agentId) => call("stop_agent", { agentId }),
   restartAgent: (agentId) => call("restart_agent", { agentId }),
+  removeAgent: (agentId) => call("remove_agent", { agentId }),
+  listRuntimeModels: (runtimeId) => call("list_runtime_models", { runtimeId }),
   listProcesses: () => call("list_processes"),
   listObjectives: () => call("list_objectives"),
   createObjective: (request) => call("create_objective", { request }),
   cancelTask: (taskId) => call("cancel_task", { taskId }),
+  approveTask: (taskId, executionId, note) =>
+    call("approve_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
+  retryTask: (taskId, executionId, note) =>
+    call("retry_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
   cancelObjective: (objectiveId) => call("cancel_objective", { objectiveId }),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
@@ -48,6 +56,8 @@ export const tauriClient: CortexClient = {
   listSkills: (agentId) => call("list_skills", { agentId }),
   setSkillEnabled: (skillId, enabled, fingerprint) =>
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
+  listHooks: () => call("list_hooks"),
+  listBehaviours: (agentId) => call("list_behaviors", { agentId }),
   runtimeSetup: () => call("runtime_setup"),
   checkRuntimeSetup: () => call("check_runtime_setup"),
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),

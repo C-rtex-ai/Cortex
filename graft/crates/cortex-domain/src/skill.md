@@ -1,0 +1,87 @@
+# crates/cortex-domain/src/skill.rs
+
+- MANIFEST_FILE · constant · L37-L37 — pub const MANIFEST_FILE: &str = "skill.json";
+- DEFAULT_CONTENT_FILE · constant · L39-L39 — pub const DEFAULT_CONTENT_FILE: &str = "SKILL.md";
+- MAX_SKILLS_PER_AGENT · constant · L41-L41 — pub const MAX_SKILLS_PER_AGENT: usize = 32;
+- MAX_INDEX_CHARS · constant · L44-L44 — pub const MAX_INDEX_CHARS: usize = 12_000;
+- INDEX_HEADER · constant · L45-L47 — const INDEX_HEADER: &str = "Cortex skills active for this agent. A skill is guidance only: it \
+- MAX_NAME_CHARS · constant · L48-L48 — const MAX_NAME_CHARS: usize = 64;
+- MAX_VERSION_CHARS · constant · L49-L49 — const MAX_VERSION_CHARS: usize = 64;
+- MAX_DESCRIPTION_CHARS · constant · L50-L50 — const MAX_DESCRIPTION_CHARS: usize = 300;
+- MAX_FILE_NAME_CHARS · constant · L51-L51 — const MAX_FILE_NAME_CHARS: usize = 128;
+- MAX_AGENT_ID_CHARS · constant · L52-L52 — const MAX_AGENT_ID_CHARS: usize = 128;
+- SkillId · struct · L58-L58 — pub struct SkillId(String);
+- new · function · L61-L66 — pub fn new(source: &SkillSource, folder: &str) -> Self
+- from_string · function · L68-L70 — pub fn from_string(raw: impl Into<String>) -> Self
+- as_str · function · L72-L74 — pub fn as_str(&self) -> &str
+- fmt · function · L78-L80 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- SkillSource · enum · L85-L90 — pub enum SkillSource
+- as_str · function · L93-L98 — pub fn as_str(&self) -> &'static str
+- project_id · function · L100-L105 — pub fn project_id(&self) -> Option<&ProjectId>
+- SkillScope · enum · L110-L116 — pub enum SkillScope
+- as_str · function · L119-L126 — pub fn as_str(&self) -> &'static str
+- target · function · L129-L136 — pub fn target(&self) -> Option<&str>
+- rank · function · L139-L146 — fn rank(&self) -> u8
+- SkillManifest · struct · L153-L169 — pub struct SkillManifest
+- content_file · function · L175-L192 — pub fn content_file(&self) -> Result<&str, String>
+- scope · function · L194-L242 — fn scope(&self, source: &SkillSource) -> Result<SkillScope, String>
+- scope_rule · function · L245-L249 — fn scope_rule() -> String
+- SkillDefinition · struct · L253-L264 — pub struct SkillDefinition
+- new · function · L270-L345 — pub fn new(
+- skill_id · function · L347-L349 — pub fn skill_id(&self) -> &SkillId
+- source · function · L351-L353 — pub fn source(&self) -> &SkillSource
+- folder_path · function · L355-L357 — pub fn folder_path(&self) -> &Path
+- name · function · L359-L361 — pub fn name(&self) -> &str
+- version · function · L363-L365 — pub fn version(&self) -> &str
+- description · function · L367-L369 — pub fn description(&self) -> &str
+- scope · function · L371-L373 — pub fn scope(&self) -> &SkillScope
+- runtimes · function · L376-L378 — pub fn runtimes(&self) -> &[RuntimeId]
+- content_path · function · L380-L382 — pub fn content_path(&self) -> &Path
+- fingerprint · function · L385-L387 — pub fn fingerprint(&self) -> &str
+- applies_to · function · L389-L399 — fn applies_to(&self, target: &SkillTarget<'_>) -> bool
+- reference · function · L401-L408 — fn reference(&self) -> SkillRef
+- InvalidSkill · struct · L414-L419 — pub struct InvalidSkill
+- SkillCatalog · struct · L423-L426 — pub struct SkillCatalog
+- SkillApproval · struct · L431-L438 — pub struct SkillApproval
+- SkillState · enum · L442-L450 — pub enum SkillState
+- of · function · L453-L466 — pub fn of(definition: &SkillDefinition, approval: Option<&SkillApproval>) -> Self
+- as_str · function · L468-L474 — pub fn as_str(&self) -> &'static str
+- SkillTarget · struct · L479-L483 — pub struct SkillTarget<'a>
+- EffectiveStatus · enum · L487-L507 — pub enum EffectiveStatus
+- as_str · function · L510-L521 — pub fn as_str(&self) -> &'static str
+- related · function · L524-L530 — pub fn related(&self) -> &[SkillId]
+- EffectiveSkill · struct · L535-L541 — pub struct EffectiveSkill
+- EffectiveSkills · struct · L546-L549 — pub struct EffectiveSkills
+- SkillRef · struct · L554-L560 — pub struct SkillRef
+- resolve · function · L564-L663 — pub fn resolve(
+- ConflictKind · enum · L667-L672 — pub enum ConflictKind
+- as_str · function · L675-L680 — pub fn as_str(self) -> &'static str
+- SkillConflict · struct · L685-L691 — pub struct SkillConflict
+- conflicts · function · L694-L743 — pub fn conflicts<'a>(
+- skill_index · function · L748-L757 — pub fn skill_index(skills: &[SkillRef]) -> Option<String>
+- index_line · function · L759-L767 — fn index_line(skill: &SkillRef) -> String
+- is_slug · function · L770-L778 — pub(crate) fn is_slug(raw: &str) -> bool
+- is_version · function · L782-L806 — fn is_version(raw: &str) -> bool
+- tests · module · L809-L1356 — mod tests
+- manifest · function · L814-L816 — fn manifest(value: Value) -> SkillManifest
+- base · function · L818-L825 — fn base(scope: Value) -> Value
+- project · function · L827-L829 — fn project(id: &str) -> SkillSource
+- definition · function · L831-L848 — fn definition(
+- enabled · function · L850-L858 — fn enabled(definition: &SkillDefinition) -> SkillApproval
+- Agent · struct · L860-L864 — struct Agent
+- new · function · L867-L873 — fn new(agent: &str, project: &str, runtime: &str) -> Self
+- target · function · L875-L881 — fn target(&self) -> SkillTarget<'_>
+- statuses · function · L884-L890 — fn statuses(effective: &EffectiveSkills) -> Vec<(&str, &str)>
+- a_valid_manifest_defines_a_skill_whose_content_defaults_to_skill_md · function · L893-L908 — fn a_valid_manifest_defines_a_skill_whose_content_defaults_to_skill_md()
+- invalid_manifests_are_refused_with_the_problem · function · L911-L1010 — fn invalid_manifests_are_refused_with_the_problem()
+- a_manifest_with_an_unknown_field_such_as_a_permission_does_not_parse · function · L1013-L1020 — fn a_manifest_with_an_unknown_field_such_as_a_permission_does_not_parse()
+- only_enabled_skills_with_the_approved_fingerprint_are_delivered · function · L1023-L1068 — fn only_enabled_skills_with_the_approved_fingerprint_are_delivered()
+- the_same_name_in_distinct_scopes_is_an_explicit_conflict_won_by_the_most_specific · function · L1071-L1108 — fn the_same_name_in_distinct_scopes_is_an_explicit_conflict_won_by_the_most_specific()
+- the_same_name_and_scope_from_two_origins_delivers_neither_until_one_is_disabled · function · L1111-L1148 — fn the_same_name_and_scope_from_two_origins_delivers_neither_until_one_is_disabled()
+- an_ambiguous_top_scope_also_holds_back_the_less_specific_skill · function · L1151-L1183 — fn an_ambiguous_top_scope_also_holds_back_the_less_specific_skill()
+- a_skill_applies_only_to_the_agents_its_scope_names · function · L1186-L1236 — fn a_skill_applies_only_to_the_agents_its_scope_names()
+- a_runtime_without_skills_gets_none_and_the_reason_is_explicit · function · L1239-L1255 — fn a_runtime_without_skills_gets_none_and_the_reason_is_explicit()
+- the_effective_set_is_the_same_whatever_order_skills_are_found_in · function · L1258-L1282 — fn the_effective_set_is_the_same_whatever_order_skills_are_found_in()
+- skills_beyond_the_limit_are_not_delivered_and_say_so · function · L1285-L1307 — fn skills_beyond_the_limit_are_not_delivered_and_say_so()
+- skills_beyond_the_index_budget_are_not_delivered_and_say_so · function · L1310-L1338 — fn skills_beyond_the_index_budget_are_not_delivered_and_say_so()
+- the_index_lists_each_reference_and_is_absent_without_skills · function · L1341-L1355 — fn the_index_lists_each_reference_and_is_absent_without_skills()

@@ -1,0 +1,26 @@
+# crates/cortex-application/src/idle.rs
+
+- MODULE · constant · L32-L32 — const MODULE: &str = "application.idle";
+- PAUSE_TIMEOUT · constant · L35-L35 — const PAUSE_TIMEOUT: Duration = Duration::from_secs(30);
+- RETRY_AFTER_ERROR · constant · L37-L37 — const RETRY_AFTER_ERROR: Duration = Duration::from_secs(5);
+- Mode · enum · L40-L44 — enum Mode
+- MonitorState · struct · L46-L51 — struct MonitorState
+- Signal · struct · L53-L56 — struct Signal
+- lock · function · L59-L61 — fn lock(&self) -> MutexGuard<'_, MonitorState>
+- wake · function · L63-L67 — fn wake(&self)
+- IdleMonitor · struct · L72-L77 — pub(crate) struct IdleMonitor
+- start · function · L82-L123 — pub(crate) fn start(
+- waker · function · L126-L128 — pub(crate) fn waker(&self) -> IdleWake
+- wake · function · L132-L134 — pub(crate) fn wake(&self)
+- resume · function · L136-L143 — pub(crate) fn resume(&self)
+- pause · function · L147-L165 — pub(crate) fn pause(&self)
+- stop · function · L169-L185 — pub(crate) fn stop(&self)
+- drop · function · L189-L191 — fn drop(&mut self)
+- wait_quiet · function · L198-L215 — pub(crate) fn wait_quiet(&self)
+- IdleWake · struct · L220-L220 — pub(crate) struct IdleWake(Arc<Signal>);
+- on_event · function · L223-L228 — fn on_event(&self, event: &Event) -> Result<(), CortexError>
+- run · function · L231-L290 — fn run(signal: &Signal, api: &Weak<CortexApi>, log: &dyn LogPort, ids: &dyn IdPort)
+- release_idle_agents · function · L296-L348 — pub(crate) fn release_idle_agents(&self) -> Option<Duration>
+- release_idle_agent · function · L354-L397 — fn release_idle_agent(&self, agent_id: &AgentId, limit_secs: u64) -> Result<bool, CortexError>
+- wake_idle_monitor · function · L401-L403 — pub(crate) fn wake_idle_monitor(&self)
+- tests · module · L407-L407 — mod tests;

@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
-    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, Attempt, CallContext, CortexApi,
-    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, FailureClass,
-    InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, ObjectiveView, Project, ProjectId,
-    RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId,
-    TaskPriority, TaskType, TaskView,
+    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
+    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, Execution,
+    ExecutionId, FailureClass, InteractionMode, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE,
+    ObjectiveDraft, ObjectiveView, Project, ProjectId, RuntimeView, SkillId, SkillScope,
+    SkillSource, SkillState, SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView,
+    with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -53,7 +54,9 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "get_agent_status",
-            "Get one agent: its state, configuration and the reason of its last failure, if any.",
+            "Get one agent: its state, configuration, the reason of its last failure, if any, and \
+             `work`: the phase and plan progress its runtime reported in its latest turn \
+             (`phase` null: none known; `progress` null: the runtime wrote no plan).",
             schema(json!({ "agent_id": agent_id() }), &["agent_id"]),
             Hints::Read,
         ),
@@ -161,6 +164,23 @@ pub(crate) fn catalog() -> Value {
             Hints::Write,
         ),
         tool(
+            "plan_objective",
+            "Ask Cortex's planner to split a goal into 1 to 10 tasks: one turn of Claude Code in \
+             the project, which may read it but not change it, and cannot call these tools. \
+             Nothing is created. Returns `draft`: the arguments of create_objective, already \
+             checked by its rules (keys, dependencies inside the draft, no cycles). Review it, \
+             change it if needed, and pass it to create_objective to create the objective. A \
+             planning takes up to 5 minutes.",
+            schema(
+                json!({
+                    "project_id": id_schema("Project the objective is for (see list_projects)."),
+                    "goal": { "type": "string", "description": "What the objective must achieve, in plain words." },
+                }),
+                &["project_id", "goal"],
+            ),
+            Hints::Write,
+        ),
+        tool(
             "list_tasks",
             "List every objective with its tasks: the status of each task, why a task that has \
              not started waits (waiting), its attempts and, once COMPLETED, its result. It is \
@@ -183,6 +203,32 @@ pub(crate) fn catalog() -> Value {
              the turn cannot be interrupted, the agent is stopped instead. Cancelling a \
              CANCELLED task is not an error; a COMPLETED or FAILED one is a state conflict.",
             schema(json!({ "task_id": task_id() }), &["task_id"]),
+            Hints::Control,
+        ),
+        tool(
+            "approve_task",
+            "Approve a BLOCKED task whose result has no evidence: its project has no              verification, or the verification did not pass or could not run. It becomes              COMPLETED with the result of its last attempt, and the decision is recorded with              who made it. Agents cannot approve. A task blocked for another cause can only be              retried or cancelled. Pass execution_id, the attempt you read, to approve that              result and nothing newer; asking again for it is not an error.",
+            schema(
+                json!({
+                    "task_id": task_id(),
+                    "execution_id": execution_id_schema(),
+                    "note": note_schema(),
+                }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
+            "retry_task",
+            "Ask for a new attempt of a BLOCKED task: it becomes READY at once and the decision              is recorded. After a retry a person asked for, a failure blocks the task again              instead of failing it. Pass execution_id, the attempt you read, to retry that              block and nothing newer; asking again for it is not an error.",
+            schema(
+                json!({
+                    "task_id": task_id(),
+                    "execution_id": execution_id_schema(),
+                    "note": note_schema(),
+                }),
+                &["task_id"],
+            ),
             Hints::Control,
         ),
         tool(
@@ -223,6 +269,20 @@ fn tool(name: &str, description: &str, input_schema: Value, hints: Hints) -> Val
         "inputSchema": input_schema,
         "annotations": annotations,
     })
+}
+
+fn note_schema() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": cortex_application::MAX_NOTE_CHARS,
+        "description": "Why it was decided; kept with the decision.",
+    })
+}
+
+fn execution_id_schema() -> Value {
+    id_schema(
+        "Id of the attempt whose block you decide (an attempt's execution_id in the task).          Refused if the task has a newer attempt.",
+    )
 }
 
 fn id_schema(description: &str) -> Value {
@@ -279,7 +339,7 @@ fn new_task_schema() -> Value {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": MAX_RETRIES,
-                "description": "New attempts after a retryable failure. Default 1.",
+                "description": "New attempts after a retryable failure. Default: the retry behavior of the project or of the assigned agent, else 1.",
             },
         }),
         &["key", "title"],
@@ -352,10 +412,25 @@ struct TaskArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DecisionArguments {
+    task_id: Id,
+    execution_id: Option<Id>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateObjectiveArguments {
     project_id: Id,
     title: String,
     tasks: Vec<NewTask>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanArguments {
+    project_id: Id,
+    goal: String,
 }
 
 #[derive(Deserialize)]
@@ -463,14 +538,14 @@ pub(crate) fn call(
         }),
         "list_agents" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let agents = api.list_agents_as(context).map_err(Failure::core)?;
-            Ok(json!({ "agents": agents.iter().map(agent).collect::<Vec<_>>() }))
+            Ok(json!({ "agents": agents.iter().map(|found| agent(api, found)).collect::<Vec<_>>() }))
         }),
         "get_agent_status" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let found = api
                 .get_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&found) }))
+            Ok(json!({ "agent": agent(api, &found) }))
         }),
         "create_agent" => parse::<CreateArguments>(name, arguments).and_then(|input| {
             let created = api
@@ -485,14 +560,14 @@ pub(crate) fn call(
                     },
                 )
                 .map_err(Failure::core)?;
-            Ok(json!({ "agent": agent(&created) }))
+            Ok(json!({ "agent": agent(api, &created) }))
         }),
         "start_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let started = api
                 .start_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&started) }))
+            Ok(json!({ "agent": agent(api, &started) }))
         }),
         "send_message" => parse::<SendArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
@@ -505,14 +580,14 @@ pub(crate) fn call(
             let interrupted = api
                 .interrupt_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&interrupted), "interrupted": true }))
+            Ok(json!({ "agent": agent(api, &interrupted), "interrupted": true }))
         }),
         "stop_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
             let stopped = api
                 .stop_agent_as(context, &agent_id)
                 .map_err(Failure::on_agent(&input.agent_id.0))?;
-            Ok(json!({ "agent": agent(&stopped) }))
+            Ok(json!({ "agent": agent(api, &stopped) }))
         }),
         "poll_agent_events" => parse::<PollArguments>(name, arguments).and_then(|input| {
             let slice = api
@@ -535,6 +610,16 @@ pub(crate) fn call(
                 Ok(json!({ "objective": objective(&created) }))
             })
         }
+        "plan_objective" => parse::<PlanArguments>(name, arguments).and_then(|input| {
+            let draft = api
+                .plan_objective_as(
+                    context,
+                    &ProjectId::from_string(input.project_id.0),
+                    &input.goal,
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "draft": objective_draft(&draft) }))
+        }),
         "list_tasks" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let objectives = api.list_objectives_as(context).map_err(Failure::core)?;
             Ok(json!({ "objectives": objectives.iter().map(objective).collect::<Vec<_>>() }))
@@ -550,6 +635,28 @@ pub(crate) fn call(
                 .cancel_task_as(context, &TaskId::from_string(input.task_id.0))
                 .map_err(Failure::core)?;
             Ok(json!({ "task": task(&cancelled) }))
+        }),
+        "approve_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let approved = api
+                .approve_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.execution_id.map(|id| ExecutionId::from_string(id.0)).as_ref(),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&approved) }))
+        }),
+        "retry_task" => parse::<DecisionArguments>(name, arguments).and_then(|input| {
+            let retried = api
+                .retry_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.execution_id.map(|id| ExecutionId::from_string(id.0)).as_ref(),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&retried) }))
         }),
         "list_skills" => parse::<SkillsArguments>(name, arguments).and_then(|input| {
             let agent_id = input.agent_id.map(|id| AgentId::from_string(id.0));
@@ -668,8 +775,8 @@ fn skills(view: &SkillsView) -> Value {
 }
 
 /// The Agent as clients see it, built from its accessors: never the shape it
-/// is persisted in.
-fn agent(agent: &Agent) -> Value {
+/// is persisted in. Every snapshot carries its `work` (ADR 0018).
+fn agent(api: &CortexApi, agent: &Agent) -> Value {
     let config: Map<String, Value> = agent
         .config()
         .iter()
@@ -696,6 +803,37 @@ fn agent(agent: &Agent) -> Value {
     // shows it.
     if let Some(execution_id) = agent.current_execution_id() {
         dto["current_execution_id"] = json!(execution_id.as_str());
+    }
+    dto["work"] = work(&api.agent_work(agent.agent_id()));
+    dto
+}
+
+/// An Agent's work phase and progress (ADR 0018), as the desktop shows it.
+fn work(work: &AgentWork) -> Value {
+    let snapshot = &work.snapshot;
+    let mut dto = json!({
+        "revision": snapshot.revision,
+        "turn": snapshot.turn.as_str(),
+        "phase": snapshot.phase.map(|phase| phase.as_str()),
+        "progress": snapshot.progress.map(|progress| {
+            json!({ "completed": progress.completed, "total": progress.total })
+        }),
+    });
+    for (field, value) in [
+        (
+            "session_id",
+            work.session_id.as_ref().map(ToString::to_string),
+        ),
+        (
+            "execution_id",
+            work.execution_id.as_ref().map(ToString::to_string),
+        ),
+        ("task_id", work.task_id.as_ref().map(ToString::to_string)),
+        ("updated_at", snapshot.updated_at.map(|at| at.to_rfc3339())),
+    ] {
+        if let Some(value) = value {
+            dto[field] = json!(value);
+        }
     }
     dto
 }
@@ -737,6 +875,24 @@ fn runtime(view: &RuntimeView) -> Value {
 }
 
 /// An Objective with its Tasks, as the UI shows it.
+/// A planner's draft as the arguments of `create_objective`, so that a client
+/// can pass it back unchanged.
+fn objective_draft(draft: &ObjectiveDraft) -> Value {
+    json!({
+        "project_id": draft.project_id.as_str(),
+        "title": draft.title,
+        "tasks": draft.tasks.iter().map(|task| json!({
+            "key": task.key,
+            "title": task.title,
+            "description": task.description,
+            "type": task.task_type.as_str(),
+            "priority": task.priority.as_str(),
+            "depends_on": task.depends_on,
+            "requirements": task.requirements,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 fn objective(view: &ObjectiveView) -> Value {
     json!({
         "objective_id": view.objective.objective_id().as_str(),
@@ -764,12 +920,16 @@ fn task(view: &TaskView) -> Value {
         "requirements": task.requirements(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
-        "attempts": task.attempts().iter().map(attempt).collect::<Vec<_>>(),
+        "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),
         "result": task.result().map(|result| json!({
             "execution_id": result.execution_id.as_str(),
             "text": result.text,
             "truncated": result.truncated,
+            // Why it is COMPLETED (ADR 0020): `null` only for a task completed
+            // before verification existed.
+            "evidence": result.evidence.as_ref().and_then(|evidence| serde_json::to_value(evidence).ok()).map(with_rfc3339_timestamps),
         })),
+        "decisions": with_rfc3339_timestamps(serde_json::to_value(task.decisions()).unwrap_or_default()),
         "waiting": view.waiting.as_ref().map(|waiting| json!({
             "code": waiting.code,
             "message": waiting.message,
@@ -782,7 +942,7 @@ fn task(view: &TaskView) -> Value {
     })
 }
 
-fn attempt(attempt: &Attempt) -> Value {
+fn attempt(attempt: &Execution) -> Value {
     json!({
         "execution_id": attempt.execution_id().as_str(),
         "attempt_number": attempt.attempt_number(),
@@ -799,6 +959,10 @@ fn attempt(attempt: &Attempt) -> Value {
             FailureClass::Fatal => "fatal",
             FailureClass::UserActionRequired => "user_action_required",
         }),
+        // The Router's recorded decision (TODO 12.5), as it is stored.
+        "routing": attempt.routing().and_then(|decision| serde_json::to_value(decision).ok()),
+        // Its verification (ADR 0020), as it is stored: output redacted and bounded.
+        "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
     })
 }
 
@@ -898,9 +1062,12 @@ mod tests {
                 "stop_agent",
                 "poll_agent_events",
                 "create_objective",
+                "plan_objective",
                 "list_tasks",
                 "get_task_status",
                 "cancel_task",
+                "approve_task",
+                "retry_task",
                 "list_skills",
             ]
         );
@@ -1021,7 +1188,12 @@ mod tests {
                 "{read}"
             );
         }
-        for write in ["create_agent", "send_message", "create_objective"] {
+        for write in [
+            "create_agent",
+            "send_message",
+            "create_objective",
+            "plan_objective",
+        ] {
             assert_eq!(
                 hints(write),
                 json!({"readOnlyHint": false, "destructiveHint": false}),
@@ -1161,6 +1333,30 @@ mod tests {
         assert_eq!(tasks[1].depends_on, ["a"]);
         assert_eq!(tasks[1].assigned_agent_id.as_ref().unwrap().as_str(), "ag");
         assert_eq!(tasks[1].max_retries, Some(3));
+    }
+
+    #[test]
+    fn plan_objective_takes_a_project_and_a_goal_only() {
+        let input: PlanArguments = parse(
+            "plan_objective",
+            json!({"project_id": "p", "goal": "Add a login page."}),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            (input.project_id.0.as_str(), input.goal.as_str()),
+            ("p", "Add a login page.")
+        );
+        let message = failure_message(parse::<PlanArguments>(
+            "plan_objective",
+            json!({"project_id": "p", "goal": "g", "tasks": []}),
+        ));
+        assert!(message.contains("unknown field `tasks`"), "{message}");
+        let message = failure_message(parse::<PlanArguments>(
+            "plan_objective",
+            json!({"project_id": "p"}),
+        ));
+        assert!(message.contains("missing field `goal`"), "{message}");
     }
 
     #[test]

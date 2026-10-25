@@ -8,7 +8,7 @@ import {
   type AgentsAction,
   type AgentsState,
 } from "../state/agentsReducer";
-import { errorDto, makeAgent } from "./fakeCore";
+import { errorDto, makeAgent, makeWork } from "./fakeCore";
 
 function run(state: AgentsState, ...actions: AgentsAction[]): AgentsState {
   return actions.reduce(agentsReducer, state);
@@ -117,5 +117,68 @@ describe("output", () => {
   it("ignores a read that finishes after its Agent was removed", () => {
     const state = run(withAgent, { type: "agentRemoved", agentId: agent.agent_id });
     expect(read(state, [line(0)])).toBe(state);
+  });
+});
+
+describe("work", () => {
+  const work = (revision: number, phase: "planning" | "fixing" = "planning") =>
+    makeWork({ revision, turn: "running", phase, progress: { completed: revision, total: 9 } });
+  const agent = makeAgent({ state: "BUSY", work: work(2) });
+  const held = run(initialAgentsState, { type: "agentUpserted", agent });
+
+  it("holds the work of every loaded and upserted Agent, and of a finished command snapshot", () => {
+    const other = makeAgent({ work: work(1) });
+    const loaded = run(initialAgentsState, { type: "loaded", projects: [], runtimes: [], agents: [agent, other] });
+    expect(loaded.work).toEqual({ [agent.agent_id]: work(2), [other.agent_id]: work(1) });
+    const finished = run(initialAgentsState, {
+      type: "commandFinished",
+      agentId: agent.agent_id,
+      command: "start",
+      agent,
+    });
+    expect(finished.work[agent.agent_id]).toEqual(work(2));
+  });
+
+  it("replaces the work with a greater revision", () => {
+    const state = run(held, { type: "workChanged", agentId: agent.agent_id, work: work(3, "fixing") });
+    expect(state.work[agent.agent_id]).toEqual(work(3, "fixing"));
+    expect(state.agents).toBe(held.agents);
+  });
+
+  it("ignores a report whose revision is older or equal, without touching the state", () => {
+    const equal = run(held, { type: "workChanged", agentId: agent.agent_id, work: work(2, "fixing") });
+    expect(equal).toBe(held);
+    const older = run(held, { type: "workChanged", agentId: agent.agent_id, work: work(1, "fixing") });
+    expect(older).toBe(held);
+    expect(held.work[agent.agent_id]).toEqual(work(2));
+  });
+
+  it("keeps the greater revision when a refetched snapshot is older than an event", () => {
+    const newer = run(held, { type: "workChanged", agentId: agent.agent_id, work: work(5, "fixing") });
+    // The snapshot is newer as an Agent (its state moved) but was taken before revision 5.
+    const refetched = { ...agent, state: "READY" as const, updated_at: "2099-01-01T00:00:00Z", work: work(3) };
+    const state = run(newer, { type: "agentUpserted", agent: refetched });
+    expect(state.agents[0]?.state).toBe("READY");
+    expect(state.work[agent.agent_id]).toEqual(work(5, "fixing"));
+  });
+
+  it("takes the work of a snapshot newer than the held report, and drops an event older than it", () => {
+    const snapshot = { ...agent, work: work(7, "fixing") };
+    const state = run(held, { type: "agentUpserted", agent: snapshot });
+    expect(state.work[agent.agent_id]).toEqual(work(7, "fixing"));
+    const late = run(state, { type: "workChanged", agentId: agent.agent_id, work: work(6) });
+    expect(late).toBe(state);
+  });
+
+  it("takes the work of a snapshot even when the Agent snapshot itself is older than the one held", () => {
+    const olderSnapshot = { ...agent, state: "STARTING" as const, updated_at: "2000-01-01T00:00:00Z", work: work(4) };
+    const state = run(held, { type: "agentUpserted", agent: olderSnapshot });
+    expect(state.agents[0]?.state).toBe("BUSY");
+    expect(state.work[agent.agent_id]).toEqual(work(4));
+  });
+
+  it("drops the work of a removed Agent", () => {
+    const state = run(held, { type: "agentRemoved", agentId: agent.agent_id });
+    expect(state.work).toEqual({});
   });
 });

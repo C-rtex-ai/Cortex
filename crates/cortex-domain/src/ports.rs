@@ -1,7 +1,7 @@
 //! Ports the Core requires from infrastructure (Plan §7.4). Only ports with a
 //! consumer in the current version are defined here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
 use crate::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
+    EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
 use crate::runtime::AgentRuntime;
@@ -22,6 +22,41 @@ use crate::skill::{SkillApproval, SkillCatalog};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
+use crate::verification::VerificationSpec;
+
+/// What the Process Manager launches for a project's verification (ADR
+/// 0020): the resolved executable and its arguments, or the line of the
+/// batch-file layer, and the whole environment of the allow-list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedCommand {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    /// Set only by the Windows layer for `.cmd` and `.bat` files; `args` is
+    /// then empty.
+    pub raw_arguments: Option<String>,
+    /// Everything the process gets: nothing is inherited.
+    pub environment: Vec<EnvVar>,
+}
+
+/// Turns a project's verification into a command the Process Manager can
+/// launch (ADR 0020): the executable found through `PATH` and `PATHEXT`, the
+/// explicit layer for batch files, and the environment allow-list. It
+/// launches nothing.
+pub trait VerificationCommandPort: Send + Sync {
+    /// `Err` (`verification.not_run`) when the command cannot be prepared:
+    /// not found, a path the batch layer refuses, or a kind of file Cortex
+    /// does not run.
+    fn prepare(
+        &self,
+        spec: &VerificationSpec,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<PreparedCommand, CortexError>;
+
+    /// The values of the Cortex environment's variables whose names look
+    /// secret, for the exact redaction of the output. Never logged.
+    fn secret_values(&self) -> Vec<Secret>;
+}
 
 /// Source of wall-clock time, injected so the Core is deterministic in tests.
 pub trait ClockPort: Send + Sync {
@@ -243,6 +278,26 @@ pub trait ObjectiveRepository: Send + Sync {
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
 }
 
+/// The planner of F14 (ADR 0021): asks the reference runtime, with no person
+/// in the loop, to split a goal into the Tasks of an Objective of `project`.
+/// It creates nothing and checks nothing: it returns the runtime's raw
+/// answer, which the caller reads with [`crate::task::ObjectiveDraft::from_plan`].
+pub trait PlannerPort: Send + Sync {
+    /// Blocks until the answer, a failure or the planner's timeout
+    /// (`planner.timed_out`); never call it holding a Core lock.
+    fn propose(
+        &self,
+        goal: &str,
+        project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError>;
+
+    /// The Core is stopping: every `propose` in progress returns
+    /// `planner.cancelled` and ends its runtime session, and later ones fail
+    /// at once.
+    fn stop(&self);
+}
+
 /// Finds skill folders (ADR 0014): the global skills directory and the
 /// `.cortex/skills` folder of each Project. Reads only; never changes a skill.
 pub trait SkillSourcePort: Send + Sync {
@@ -397,7 +452,8 @@ pub trait ProcessHandle: Send + Sync {
 
 /// Receives what a process produces, on Process Manager threads. Lines and
 /// terminal chunks may not call `stop` on the same process, which waits for
-/// every one of them to be delivered; the exit may.
+/// every one of them to be delivered; the exit may. A callback that panics is
+/// logged and skipped: reading and the report of the exit go on.
 pub trait ProcessObserver: Send + Sync {
     /// One line of a `Pipes` process.
     fn on_output(&self, stream: OutputStream, line: &str);

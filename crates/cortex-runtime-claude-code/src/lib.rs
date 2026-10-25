@@ -15,6 +15,14 @@
 //! - output: JSON lines; `assistant` text blocks are the output for the user,
 //!   the first message of a session is followed by `system`/`init`, whose
 //!   `claude_code_version` is the CLI's version;
+//! - activity (ADR 0018), reported in stream order with the text: the
+//!   `tool_use` blocks of `assistant` messages (`id`, `name`, `input.command`
+//!   of `Bash`/`PowerShell`; `TodoWrite`'s `input.todos[].status` is the plan),
+//!   the `tool_result` blocks of `user` messages (`tool_use_id`, `is_error`),
+//!   and the `system` message with `subtype` `permission_denied` that the CLI
+//!   writes when a tool needs an approval the session cannot give (verified
+//!   against 2.1.301, which wrote it before the failed `tool_result`); nothing
+//!   is inferred from free text;
 //! - turn end: every turn ends with exactly one `result`: `is_error` false is
 //!   a completed turn (`result` is its final text), `is_error` true a failed
 //!   one (`result` may be missing; `terminal_reason: "aborted_streaming"` is a
@@ -40,8 +48,8 @@
 //! terminal is the whole interface: readiness is the first byte the console
 //! prints, input is typed into the console, and permission prompts and the
 //! workspace-trust dialog are the CLI's own, answered by the user there
-//! (`--permission-prompts` only applies to `-p`). Stop closes the console
-//! (the CLI gets its close event), then the tree is ended after the grace.
+//! (`--permission-prompts` only applies to `-p`). The session itself (first
+//! byte, input, resize, stop) is the shared `cortex_domain::terminal_session`.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -55,16 +63,17 @@ use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelSupport, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities,
-    RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest,
-    RuntimeTerminal, TurnFailure, TurnFailureKind, TurnOutcome, unsupported_in_terminal_mode,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
+    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
+    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder,
 };
 use cortex_domain::skill::{SkillRef, skill_index};
-use cortex_domain::terminal::TerminalSize;
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "claude-code";
@@ -94,6 +103,13 @@ const INTERRUPT_REQUEST_PREFIX: &str = "cortex-interrupt-";
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The CLI answers an interrupt request at once; this is how long to wait.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How a terminal session names this CLI when it fails to start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "Claude Code",
+    remediation: START_REMEDIATION,
+};
+const START_REMEDIATION: &str =
+    "Run `claude` in a terminal in the project directory to check that it starts and is logged in.";
 /// What the user sees, and the failure says, for a turn ended by an interrupt.
 const TURN_INTERRUPTED: &str = "Turn interrupted.";
 /// The only Agent config key this runtime understands.
@@ -206,6 +222,8 @@ impl AgentRuntime for ClaudeCodeRuntime {
         ModelSupport {
             selectable: true,
             hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
+            // `--model` takes these aliases (the CLI help: "an alias for the latest model").
+            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku"]),
         }
     }
 
@@ -265,35 +283,33 @@ impl AgentRuntime for ClaudeCodeRuntime {
         };
         args.extend(skill_arguments(&request.skills));
         let executable = self.resolve_executable(correlation_id)?;
-        let protocol = Arc::new(Protocol::new(events, Arc::clone(&self.cli_version)));
-        let process = self.processes.spawn(
-            ProcessSpec {
-                executable,
-                args,
-                working_dir: request.working_dir,
-                environment: request.environment,
-                owner: ProcessOwner {
-                    session_id: request.session_id,
-                    agent_id: request.agent_id,
-                },
-                io: if terminal {
-                    ProcessIo::PseudoConsole(request.terminal_size)
-                } else {
-                    ProcessIo::Pipes
-                },
+        let spec = ProcessSpec {
+            executable,
+            args,
+            working_dir: request.working_dir,
+            environment: request.environment,
+            owner: ProcessOwner {
+                session_id: request.session_id,
+                agent_id: request.agent_id,
             },
-            protocol.clone(),
-            correlation_id,
-        )?;
+            options: Default::default(),
+            io: ProcessIo::Pipes,
+        };
         if terminal {
             // No handshake to send: the CLI draws its interface when it is up.
-            return Ok(Box::new(ClaudeCodeSession {
-                process,
-                protocol,
-                interaction: request.interaction,
-                interrupt_timeout: self.interrupt_timeout,
-            }));
+            return start_terminal_session(
+                self.processes.as_ref(),
+                TERMINAL_CLI,
+                spec,
+                request.terminal_size,
+                events,
+                correlation_id,
+            );
         }
+        let protocol = Arc::new(Protocol::new(events, Arc::clone(&self.cli_version)));
+        let process = self
+            .processes
+            .spawn(spec, protocol.clone(), correlation_id)?;
         if let Err(error) = process.write_stdin(&json_line(&initialize_request()), correlation_id) {
             // It ended before reading anything (a bad flag, for example):
             // reported like an exit during the handshake, with its reason.
@@ -303,7 +319,6 @@ impl AgentRuntime for ClaudeCodeRuntime {
         Ok(Box::new(ClaudeCodeSession {
             process,
             protocol,
-            interaction: request.interaction,
             interrupt_timeout: self.interrupt_timeout,
         }))
     }
@@ -443,14 +458,24 @@ enum Translated {
     },
     /// The CLI's version, from the session's first message.
     CliVersion(String),
-    /// Text for the user.
-    Output(Vec<String>),
+    /// What the content of an `assistant` or `user` message reported, in the
+    /// order of its blocks: text for the user and tool activity.
+    Content(Vec<Block>),
     /// A turn ended.
     Turn(TurnEnd),
     /// Not used by Cortex yet.
     Nothing,
     /// Not protocol JSON: kept as it is, so nothing is lost silently.
     Unparsed,
+}
+
+/// One thing the content of a message reported.
+#[derive(Debug, PartialEq, Eq)]
+enum Block {
+    /// A line of text for the user.
+    Text(String),
+    /// A tool call, its result or the plan, as the CLI wrote it.
+    Activity(RuntimeActivity),
 }
 
 /// How a `result` message ended a turn.
@@ -501,17 +526,15 @@ fn translate(line: &str) -> Translated {
             .map_or(Translated::Nothing, |version| {
                 Translated::CliVersion(version.to_owned())
             }),
-        Some("assistant") => Translated::Output(
-            message["message"]["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str())
-                .flat_map(str::lines)
-                .map(str::to_owned)
-                .collect(),
-        ),
+        // The CLI says so itself, with a message of its own, when it denies a
+        // tool for want of an approval (verified against 2.1.301).
+        Some("system") if message["subtype"] == "permission_denied" => {
+            Translated::Content(vec![Block::Activity(RuntimeActivity::PermissionDenied {
+                call_id: message["tool_use_id"].as_str().map(str::to_owned),
+            })])
+        }
+        Some("assistant") => Translated::Content(assistant_blocks(&message)),
+        Some("user") => Translated::Content(tool_results(&message)),
         Some("result") => {
             let failed = message["is_error"] == true
                 || message["subtype"]
@@ -533,6 +556,88 @@ fn translate(line: &str) -> Translated {
         }
         _ => Translated::Nothing,
     }
+}
+
+/// The content blocks of an `assistant` or `user` message.
+fn content_blocks(message: &Value) -> impl Iterator<Item = &Value> {
+    message["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+}
+
+/// The text lines and the tool activity of an `assistant` message, in block
+/// order. A block that is not well formed reports nothing.
+fn assistant_blocks(message: &Value) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    for block in content_blocks(message) {
+        match block["type"].as_str() {
+            Some("text") => {
+                let text = block["text"].as_str().unwrap_or_default();
+                blocks.extend(text.lines().map(|line| Block::Text(line.to_owned())));
+            }
+            Some("tool_use") => blocks.extend(tool_use(block).map(Block::Activity)),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// What a `tool_use` block started: the plan for `TodoWrite`, else a tool call.
+fn tool_use(block: &Value) -> Option<RuntimeActivity> {
+    let name = block["name"].as_str()?;
+    if name == "TodoWrite" {
+        return plan_steps(&block["input"]["todos"])
+            .map(|steps| RuntimeActivity::PlanUpdated { steps });
+    }
+    let input = &block["input"];
+    let tool = match name {
+        "Read" | "NotebookRead" | "LS" => ToolKind::Read,
+        "Grep" | "Glob" => ToolKind::Search,
+        "WebFetch" | "WebSearch" => ToolKind::Fetch,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolKind::Edit,
+        "Bash" | "PowerShell" => ToolKind::Execute {
+            command: input["command"].as_str().map(str::to_owned),
+        },
+        "ExitPlanMode" => ToolKind::Plan,
+        // Reading or ending a background command's output is not new work.
+        "BashOutput" | "KillShell" | "KillBash" => return None,
+        _ => ToolKind::Other,
+    };
+    Some(RuntimeActivity::ToolStarted {
+        call_id: block["id"].as_str()?.to_owned(),
+        tool,
+    })
+}
+
+/// The steps of a `TodoWrite` list. `None` when it is not a list or any step
+/// has a status this adapter does not know: a plan is reported whole or not at
+/// all.
+fn plan_steps(todos: &Value) -> Option<Vec<PlanStepStatus>> {
+    todos
+        .as_array()?
+        .iter()
+        .map(|todo| match todo["status"].as_str()? {
+            "pending" => Some(PlanStepStatus::Pending),
+            "in_progress" => Some(PlanStepStatus::InProgress),
+            "completed" => Some(PlanStepStatus::Completed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The end of each tool call a `user` message carries the result of; the
+/// CLI's `is_error` says whether it failed.
+fn tool_results(message: &Value) -> Vec<Block> {
+    content_blocks(message)
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            Some(Block::Activity(RuntimeActivity::ToolFinished {
+                call_id: block["tool_use_id"].as_str()?.to_owned(),
+                succeeded: block["is_error"] != true,
+            }))
+        })
+        .collect()
 }
 
 /// Startup progress of a session.
@@ -737,9 +842,14 @@ impl ProcessObserver for Protocol {
                 self.interrupt_answer(&request_id, error);
             }
             Translated::CliVersion(version) => *lock(&self.cli_version) = Some(version),
-            Translated::Output(lines) => {
-                for text in lines {
-                    self.output(stream, text);
+            Translated::Content(blocks) => {
+                for block in blocks {
+                    match block {
+                        Block::Text(text) => self.output(stream, text),
+                        Block::Activity(activity) => {
+                            self.events.on_event(RuntimeEvent::Activity(activity));
+                        }
+                    }
                 }
             }
             Translated::Turn(end) => self.turn_ended(stream, end),
@@ -748,13 +858,9 @@ impl ProcessObserver for Protocol {
         }
     }
 
-    /// The console printed something: the CLI is up and drawing its interface.
-    /// The bytes reach the Core before the session is ready, so what the user
-    /// sees from the first moment is already kept.
-    fn on_terminal_output(&self, bytes: &[u8]) {
-        self.events.on_event(RuntimeEvent::Terminal(bytes.to_vec()));
-        self.settle(Readiness::Ready);
-    }
+    /// A structured session has no console; terminal sessions have their own
+    /// observer (`cortex_domain::terminal_session`).
+    fn on_terminal_output(&self, _bytes: &[u8]) {}
 
     fn on_exit(&self, exit: &ProcessExit) {
         self.settle(Readiness::Exited(*exit));
@@ -767,7 +873,6 @@ impl ProcessObserver for Protocol {
 struct ClaudeCodeSession {
     process: Box<dyn ProcessHandle>,
     protocol: Arc<Protocol>,
-    interaction: InteractionMode,
     interrupt_timeout: Duration,
 }
 
@@ -793,10 +898,6 @@ impl RuntimeSession for ClaudeCodeSession {
         drop(readiness);
         let message = match outcome {
             Readiness::Ready => return Ok(()),
-            Readiness::Waiting if self.interaction == InteractionMode::Terminal => format!(
-                "Claude Code did not draw its terminal within {} s",
-                timeout.as_secs()
-            ),
             Readiness::Waiting => format!(
                 "Claude Code did not answer its initialization within {} s",
                 timeout.as_secs()
@@ -810,9 +911,6 @@ impl RuntimeSession for ClaudeCodeSession {
     }
 
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
-        if self.interaction == InteractionMode::Terminal {
-            return Err(unsupported_in_terminal_mode(correlation_id));
-        }
         // The CLI queues an input that arrives during a turn, so any input is
         // accepted; the turn it starts ends with its own `result`.
         self.protocol.turn_started();
@@ -829,9 +927,6 @@ impl RuntimeSession for ClaudeCodeSession {
     /// turn itself then ends with a `TurnEnded` failed as interrupted, which
     /// the observer reports as for any other `result`.
     fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
-        if self.interaction == InteractionMode::Terminal {
-            return Err(unsupported_in_terminal_mode(correlation_id));
-        }
         let Some(request_id) = self.protocol.interrupt_started() else {
             return Err(interrupt_failed(
                 "the session has ended".to_owned(),
@@ -852,26 +947,8 @@ impl RuntimeSession for ClaudeCodeSession {
             .map_err(|reason| interrupt_failed(reason, correlation_id))
     }
 
-    fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
-        (self.interaction == InteractionMode::Terminal).then_some(self as &dyn RuntimeTerminal)
-    }
-
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id).map(Some)
-    }
-}
-
-impl RuntimeTerminal for ClaudeCodeSession {
-    fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError> {
-        self.process.write_stdin(bytes, correlation_id)
-    }
-
-    fn resize(
-        &self,
-        size: TerminalSize,
-        correlation_id: &CorrelationId,
-    ) -> Result<(), CortexError> {
-        self.process.resize_terminal(size, correlation_id)
     }
 }
 
@@ -882,9 +959,7 @@ fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError 
         message,
         correlation_id,
     )
-    .with_remediation(
-        "Run `claude` in a terminal in the project directory to check that it starts and is logged in.",
-    )
+    .with_remediation(START_REMEDIATION)
 }
 
 fn interrupt_failed(reason: String, correlation_id: &CorrelationId) -> CortexError {

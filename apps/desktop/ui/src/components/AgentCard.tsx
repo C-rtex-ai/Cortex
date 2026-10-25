@@ -6,7 +6,8 @@ import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { agentActions } from "../agentActions";
-import { AgentControls } from "./AgentControls";
+import { workView, type PhaseTone } from "../workPhase";
+import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
 import { EditAgentDialog } from "./EditAgentDialog";
 import { ErrorNotice } from "./ErrorNotice";
@@ -36,6 +37,12 @@ function Row({ label, value, title }: { label: string; value: ReactNode; title?:
   );
 }
 
+const PHASE_TONE_CLASS: Record<PhaseTone, string> = {
+  neutral: "",
+  healthy: styles.phaseHealthy,
+  failure: styles.phaseFailure,
+};
+
 interface AgentCardProps {
   agent: AgentDto;
   project: ProjectDto | undefined;
@@ -46,7 +53,8 @@ interface AgentCardProps {
 export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
   const [editing, setEditing] = useState(false);
-  const { state, dismissCommandError } = useAgents();
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const { state, dismissCommandError, removeAgent } = useAgents();
   const { processes } = useProcesses();
   const failure = agent.last_failure;
   // A command started on the back does not select the card, so its error is shown there too.
@@ -56,7 +64,12 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
   // The design's task line: no Task exists yet, so it carries what the Core does know.
   const taskLine = `${agent.state} · ${runtime} · ${projectName} · ${agent.interaction}`;
-  const { canEdit } = agentActions(agent.state);
+  const { canEdit, canRemove } = agentActions(agent.state);
+  const { phase, progress } = workView(agent, state.work[agent.agent_id]);
+  const pending = state.pending[agent.agent_id] ?? [];
+  const removing = pending.includes("remove");
+  // Confirm needs the Core's state to allow the removal and no other command of this Agent in flight.
+  const removeBlocked = canRemove ? (pending.length > 0 ? BUSY_REASON : undefined) : "Stop the agent to remove it.";
 
   const stopSelection = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const flip = (event: { stopPropagation: () => void }) => {
@@ -106,12 +119,27 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
             </div>
           ) : null}
           {agent.interaction === "terminal" ? <TerminalView agent={agent} /> : <MiniTerminal agent={agent} />}
-          <div className={styles.progress}>
-            <span className={styles.track} aria-hidden="true">
-              <span className={styles.fill} />
+          <div className={styles.progress} role="group" aria-label={phase.speech}>
+            <span className={`${styles.phase} ${PHASE_TONE_CLASS[phase.tone]}`} title={phase.title}>
+              {phase.label}
             </span>
-            <span className={styles.step} title={NOT_AVAILABLE}>
-              step —
+            {progress.known ? (
+              <span
+                className={styles.track}
+                role="progressbar"
+                aria-label="Plan progress"
+                aria-valuemin={0}
+                aria-valuemax={progress.known.total}
+                aria-valuenow={progress.known.completed}
+                title={progress.title}
+              >
+                <span className={styles.fill} style={{ width: `${progress.known.fraction * 100}%` }} />
+              </span>
+            ) : (
+              <span className={styles.track} aria-hidden="true" />
+            )}
+            <span className={styles.step} title={progress.title}>
+              {progress.text}
             </span>
           </div>
         </div>
@@ -135,6 +163,8 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
           </div>
           <div className={styles.stats}>
             <Row label="state" value={agent.state} />
+            <Row label="phase" value={phase.label} title={phase.title} />
+            <Row label="progress" value={progress.text} title={progress.title} />
             <Row label="pid" value={pid === undefined ? "—" : String(pid)} />
             <Row label="runtime" value={runtime} />
             <Row label="interaction" value={agent.interaction} />
@@ -166,6 +196,36 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
             </Button>
             {/* In the React tree, not in the DOM: the dialog's clicks stop here too. */}
             {editing ? <EditAgentDialog agent={agent} onClose={() => setEditing(false)} /> : null}
+          </div>
+          {/* Removal is final, so the first click only asks; the Core refuses it while a Session may be live. */}
+          <div className={styles.removeRow} onClick={stopSelection}>
+            {confirmingRemove ? (
+              <>
+                <span className={styles.confirmText}>Remove agent?</span>
+                <Button size="sm" disabled={removing} onClick={() => setConfirmingRemove(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  className={styles.danger}
+                  disabled={removeBlocked !== undefined}
+                  title={removeBlocked}
+                  onClick={() => void removeAgent(agent.agent_id)}
+                >
+                  {removing ? "Removing…" : "Confirm remove"}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                className={styles.danger}
+                disabled={!canRemove}
+                title={canRemove ? undefined : "Stop the agent to remove it."}
+                onClick={() => setConfirmingRemove(true)}
+              >
+                Remove
+              </Button>
+            )}
           </div>
         </div>
       </div>

@@ -9,7 +9,7 @@ use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState
 use cortex_domain::secret::Secret;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
-use cortex_domain::testing::{FixedLocator, SequentialIds};
+use cortex_domain::testing::{FakeExit, FakeProcessPort, FixedLocator, SequentialIds};
 use serde_json::json;
 
 use super::*;
@@ -36,6 +36,9 @@ struct FakeProcesses {
     dies_at_launch: Mutex<Option<&'static str>>,
     /// `spawn` refuses.
     refuse_spawn: AtomicBool,
+    /// Where a process launched in a pseudoconsole goes: one that draws, takes
+    /// input, resizes and ends like a CLI in a console.
+    console: FakeProcessPort,
 }
 
 impl FakeProcesses {
@@ -48,6 +51,11 @@ impl FakeProcesses {
             refuse_writes: AtomicBool::new(false),
             dies_at_launch: Mutex::new(None),
             refuse_spawn: AtomicBool::new(false),
+            console: {
+                let console = FakeProcessPort::new();
+                console.set_exit(FakeExit::Hang);
+                console
+            },
         }
     }
 
@@ -165,6 +173,9 @@ impl ProcessPort for FakeProcesses {
                 "The fake Process Manager refuses",
                 correlation_id,
             ));
+        }
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
         }
         let probe = spec.args.first().map(String::as_str) == Some("login");
         let process = Arc::new(FakeProcess {
@@ -392,7 +403,7 @@ fn answer(process: &FakeProcess, thread: &str, text: &str) {
 }
 
 #[test]
-fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_terminal() {
+fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal() {
     let fixture = Fixture::new();
     let capabilities = fixture.runtime.capabilities();
 
@@ -400,7 +411,13 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert_eq!(capabilities.process_strategy, ProcessStrategy::PerTurn);
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion", "skills"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "skills"
+        ]
     );
     let identity = fixture.runtime.identity();
     assert_eq!(identity.runtime_id.as_str(), "codex");
@@ -408,22 +425,227 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_but_no_termina
     assert_eq!(identity.cli_version, None);
     assert!(fixture.runtime.models().selectable);
     assert!(fixture.runtime.models().hint.is_some());
+    // Codex's CLI cannot list its models, so the dialog offers only the default.
+    assert!(matches!(fixture.runtime.models().options, cortex_domain::runtime::ModelOptions::None));
+}
+
+impl Fixture {
+    fn request_in(
+        &self,
+        config: &[(&str, &str)],
+        interaction: InteractionMode,
+    ) -> RuntimeStartRequest {
+        RuntimeStartRequest {
+            interaction,
+            ..self.request(config)
+        }
+    }
+
+    fn start_terminal(
+        &self,
+        config: &[(&str, &str)],
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        self.runtime.start(
+            self.request_in(config, InteractionMode::Terminal),
+            self.sink.clone(),
+            &cid(),
+        )
+    }
+
+    /// The only process launched in a console.
+    fn console_launch(&self) -> ProcessSpec {
+        let mut launches = self.processes.console.launches();
+        assert_eq!(launches.len(), 1, "one process for the whole session");
+        launches.remove(0)
+    }
 }
 
 #[test]
-fn a_terminal_session_is_refused_and_nothing_is_launched() {
+fn a_terminal_session_runs_the_tui_in_a_console_with_no_exec_flags_no_login_check_and_no_daemon() {
     let fixture = Fixture::new();
-    let mut request = fixture.request(&[]);
-    request.interaction = InteractionMode::Terminal;
 
-    let error = fixture
+    let session = fixture
+        .start_terminal(&[("model", "gpt-5.5-codex")])
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(spec.executable, fixture.dir.path().join("codex.exe"));
+    assert_eq!(
+        spec.args,
+        ["--no-daemon", "--model", "gpt-5.5-codex"],
+        "the interactive CLI: no exec, no --json, no sandbox override"
+    );
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    assert_eq!(spec.working_dir, fixture.dir.path());
+    assert_eq!(spec.owner.session_id.as_str(), "session-1");
+    assert_eq!(spec.owner.agent_id.as_str(), "agent-1");
+    assert!(
+        fixture.processes.launched().is_empty(),
+        "no `codex login status` and no turn process"
+    );
+    assert!(session.terminal().is_some());
+    assert!(session.process_id().is_some());
+}
+
+#[test]
+fn the_size_of_the_console_is_the_one_the_core_asked_for() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.terminal_size = TerminalSize::parse(132, 43, &cid()).unwrap();
+
+    let _session = fixture
         .runtime
         .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    assert_eq!(fixture.console_launch().args, ["--no-daemon"]);
+    assert_eq!(
+        fixture.processes.console.console_size(),
+        Some(TerminalSize::parse(132, 43, &cid()).unwrap())
+    );
+}
+
+#[test]
+fn active_skills_and_the_environment_reach_a_terminal_session_like_a_turn() {
+    let fixture = Fixture::new();
+    let skills = vec![SkillRef {
+        name: "review".to_owned(),
+        version: "1.0.0".to_owned(),
+        description: "Say \"ok\" first".to_owned(),
+        content_path: PathBuf::from(r"C:\skills\review\SKILL.md"),
+    }];
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.skills = skills.clone();
+    request.environment = vec![EnvVar {
+        name: "CORTEX_PROBE".to_owned(),
+        value: Secret::new("1".to_owned()),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let spec = fixture.console_launch();
+    assert_eq!(spec.args[0], "--no-daemon");
+    assert_eq!(spec.args[1], "-c");
+    assert_eq!(
+        spec.args[2],
+        format!(
+            "developer_instructions={}",
+            toml_string(&skill_index(&skills).unwrap())
+        )
+    );
+    assert_eq!(spec.environment.len(), 1);
+    assert_eq!(spec.environment[0].name, "CORTEX_PROBE");
+}
+
+#[test]
+fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core() {
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Terminal(b"\x1b[2J> ".to_vec())],
+        "raw bytes, and no lines"
+    );
+}
+
+#[test]
+fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code() {
+    let fixture = Fixture::new();
+    fixture.processes.console.set_exit(FakeExit::Code(2));
+    let session = fixture.start_terminal(&[]).unwrap();
+
+    let error = session
+        .wait_ready(Duration::from_secs(5), &cid())
+        .unwrap_err();
+
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert_eq!(error.message(), "Codex exited during startup (exit code 2)");
+    assert!(error.remediation().unwrap().contains("`codex`"));
+    assert_eq!(
+        fixture.sink.events(),
+        [RuntimeEvent::Exited(Some(ProcessExit {
+            state: ProcessState::Crashed,
+            exit_code: Some(2),
+        }))]
+    );
+}
+
+#[test]
+fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+{
+    let fixture = Fixture::new();
+    let session = fixture.start_terminal(&[]).unwrap();
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+    let terminal = session.terminal().unwrap();
+    let resized = TerminalSize::parse(100, 30, &cid()).unwrap();
+
+    terminal.write(b"/status\r", &cid()).unwrap();
+    terminal.resize(resized, &cid()).unwrap();
+    let sent = session.send("hello", &cid()).unwrap_err();
+    let interrupted = session.interrupt(&cid()).unwrap_err();
+
+    assert_eq!(fixture.processes.console.console_size(), Some(resized));
+    assert_eq!(sent.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(interrupted.code(), "runtime.unsupported_in_terminal_mode");
+    assert_eq!(
+        fixture.sink.events().last(),
+        Some(&RuntimeEvent::Terminal(b"/status\r".to_vec())),
+        "what was typed reached the console and nothing else did"
+    );
+    let exit = session.stop(&cid()).unwrap().unwrap();
+    assert_eq!(exit.state, ProcessState::Killed);
+    assert_eq!(fixture.processes.console.alive(), 0);
+}
+
+#[test]
+fn a_structured_session_has_no_terminal() {
+    let fixture = Fixture::new();
+
+    let session = fixture.ready(&[]);
+
+    assert!(session.terminal().is_none());
+    assert!(fixture.processes.console.launches().is_empty());
+}
+
+#[test]
+fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too() {
+    let fixture = Fixture::new();
+
+    let error = fixture
+        .start_terminal(&[("sandbox", "danger-full-access")])
         .err()
         .unwrap();
 
-    assert_eq!(error.code(), "runtime.capability_missing");
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
     assert!(fixture.processes.launched().is_empty());
+}
+
+#[test]
+fn a_missing_executable_fails_a_terminal_start_before_launching_anything() {
+    let fixture = Fixture::new();
+    let runtime = CodexRuntime::new(
+        fixture.processes.clone(),
+        Some(fixture.dir.path().join("missing").join("codex.exe")),
+    );
+
+    let error = runtime
+        .start(
+            fixture.request_in(&[], InteractionMode::Terminal),
+            fixture.sink.clone(),
+            &cid(),
+        )
+        .err()
+        .unwrap();
+
+    assert_eq!(error.code(), "runtime.not_installed");
+    assert!(fixture.processes.console.launches().is_empty());
 }
 
 #[test]
@@ -872,6 +1094,263 @@ fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not
     );
 }
 
+fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+    })
+}
+
+fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::ToolFinished {
+        call_id: call_id.to_owned(),
+        succeeded,
+    })
+}
+
+fn execute(command: &str) -> ToolKind {
+    ToolKind::Execute {
+        command: Some(command.to_owned()),
+    }
+}
+
+fn plan_updated(steps: &[PlanStepStatus]) -> RuntimeEvent {
+    RuntimeEvent::Activity(RuntimeActivity::PlanUpdated {
+        steps: steps.to_vec(),
+    })
+}
+
+/// A command item as `codex exec --json` prints it.
+fn command_item(id: &str, command: &str, status: &str, exit_code: Option<i32>) -> Value {
+    json!({
+        "id": id, "type": "command_execution", "command": command,
+        "aggregated_output": "", "exit_code": exit_code, "status": status,
+    })
+}
+
+fn item_event(event: &str, item: Value) -> Value {
+    json!({"type": event, "item": item})
+}
+
+#[test]
+fn a_command_is_started_once_and_ended_with_its_exit_code_among_the_output() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let test = r#"powershell.exe -Command "cargo test""#;
+    let running = command_item("item_1", test, "in_progress", None);
+
+    turn.say(&json!({"type": "thread.started", "thread_id": THREAD}));
+    turn.say(&json!({"type": "turn.started"}));
+    turn.say(&item_event("item.started", running.clone()));
+    turn.say(&item_event("item.updated", running));
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_1", test, "completed", Some(101)),
+    ));
+    turn.say(&agent_message("two tests failed"));
+    turn.say(&item_event(
+        "item.started",
+        command_item("item_2", "dir", "in_progress", None),
+    ));
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_2", "dir", "completed", Some(0)),
+    ));
+    turn.say(&json!({"type": "turn.completed", "usage": {}}));
+    turn.end(ProcessState::Exited, 0);
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            tool_started("item_1", execute(test)),
+            tool_finished("item_1", false),
+            out("two tests failed"),
+            tool_started("item_2", execute("dir")),
+            tool_finished("item_2", true),
+            RuntimeEvent::TurnEnded(TurnOutcome::Completed {
+                result: Some("two tests failed".to_owned())
+            }),
+        ]
+    );
+}
+
+#[test]
+fn a_call_seen_only_when_it_completed_is_started_and_ended_together() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+
+    turn.say(&item_event(
+        "item.completed",
+        command_item("item_1", "ls", "completed", Some(0)),
+    ));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            tool_started("item_1", execute("ls")),
+            tool_finished("item_1", true),
+        ]
+    );
+}
+
+#[test]
+fn a_command_ends_well_only_when_completed_with_exit_code_zero() {
+    let outcome = |status: &str, exit_code: Option<i32>| {
+        let line = item_event("item.completed", command_item("c", "x", status, exit_code));
+        match translate(&line.to_string()) {
+            Translated::Tool { finished, .. } => finished,
+            other => panic!("a tool call: {other:?}"),
+        }
+    };
+    assert_eq!(outcome("completed", Some(0)), Some(true));
+    assert_eq!(outcome("completed", Some(1)), Some(false));
+    assert_eq!(outcome("failed", Some(1)), Some(false));
+    assert_eq!(outcome("failed", None), Some(false));
+    // A declined command never ran: its end is not a result.
+    assert_eq!(outcome("declined", None), None);
+    // What Codex did not say is not guessed.
+    assert_eq!(outcome("completed", None), None);
+    assert_eq!(outcome("in_progress", None), None);
+    let no_status = item_event(
+        "item.completed",
+        json!({"id": "c", "type": "command_execution", "exit_code": 0}),
+    );
+    assert_eq!(
+        translate(&no_status.to_string()),
+        Translated::Tool {
+            call_id: "c".to_owned(),
+            tool: ToolKind::Execute { command: None },
+            finished: None,
+        }
+    );
+}
+
+#[test]
+fn file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let mcp = |status: &str| {
+        json!({"id": "item_2", "type": "mcp_tool_call", "server": "docs",
+            "tool": "search", "arguments": {}, "status": status})
+    };
+    let change = |id: &str, status: &str| {
+        json!({"id": id, "type": "file_change", "status": status,
+            "changes": [{"path": "src/lib.rs", "kind": "update"}]})
+    };
+
+    turn.say(&item_event(
+        "item.completed",
+        json!({"id": "item_1", "type": "web_search", "query": "serde json"}),
+    ));
+    turn.say(&item_event("item.started", mcp("in_progress")));
+    turn.say(&item_event("item.completed", mcp("failed")));
+    turn.say(&item_event("item.completed", change("item_3", "completed")));
+    turn.say(&item_event("item.completed", change("item_4", "failed")));
+    turn.say(&item_event("item.started", change("item_5", "in_progress")));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            // A search says nothing about how it ended.
+            tool_started("item_1", ToolKind::Fetch),
+            tool_started("item_2", ToolKind::Other),
+            tool_finished("item_2", false),
+            tool_started("item_3", ToolKind::Edit),
+            tool_finished("item_3", true),
+            tool_started("item_4", ToolKind::Edit),
+            tool_finished("item_4", false),
+            tool_started("item_5", ToolKind::Edit),
+        ]
+    );
+}
+
+#[test]
+fn a_todo_list_is_the_plan_each_time_it_is_written() {
+    use PlanStepStatus::{Completed, Pending};
+
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let list = |completed: &[bool]| {
+        let steps: Vec<Value> = completed
+            .iter()
+            .map(|done| json!({"text": "Step", "completed": done}))
+            .collect();
+        json!({"id": "item_9", "type": "todo_list", "items": steps})
+    };
+
+    turn.say(&item_event("item.started", list(&[false, false])));
+    turn.say(&item_event("item.updated", list(&[true, false])));
+    turn.say(&item_event("item.completed", list(&[true, true])));
+    turn.say(&item_event("item.completed", list(&[])));
+    // A step is done only when Codex says `completed: true`.
+    turn.say(&item_event(
+        "item.updated",
+        json!({"id": "item_9", "type": "todo_list", "items": [
+            {"text": "Step"}, {"text": "Step", "completed": "yes"}, {"text": "Step", "completed": true}
+        ]}),
+    ));
+    // Not a list: nothing.
+    turn.say(&item_event(
+        "item.updated",
+        json!({"id": "item_9", "type": "todo_list", "items": "none"}),
+    ));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            plan_updated(&[Pending, Pending]),
+            plan_updated(&[Completed, Pending]),
+            plan_updated(&[Completed, Completed]),
+            plan_updated(&[]),
+            plan_updated(&[Pending, Pending, Completed]),
+        ]
+    );
+}
+
+#[test]
+fn what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity() {
+    for line in [
+        r#"{"type":"item.started","item":{"id":"item_1","type":"reasoning","text":"thinking"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_1","type":"agent_message","text":"partial"}}"#,
+        r#"{"type":"item.updated","item":{"id":"item_1","type":"error","message":"careful"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","status":"in_progress"}}"#,
+        // No id: the call could not be matched with its end.
+        r#"{"type":"item.started","item":{"type":"command_execution","command":"dir"}}"#,
+        r#"{"type":"item.started","item":{"id":4,"type":"file_change"}}"#,
+        r#"{"type":"item.started","item":"command_execution"}"#,
+        r#"{"type":"item.started"}"#,
+        r#"{"type":"turn.started","item":{"id":"item_1","type":"command_execution"}}"#,
+    ] {
+        assert_eq!(translate(line), Translated::Nothing, "{line}");
+    }
+}
+
+#[test]
+fn only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded() {
+    let mut run = Run::new(1, RunKind::Turn, &cid());
+    for number in 0..MAX_TRACKED_CALLS {
+        let started = run.tool_activity(format!("item_{number}"), ToolKind::Read, None);
+        assert_eq!(started.len(), 1);
+    }
+    // Past the bound a new call is not reported, but a known one still ends.
+    assert!(
+        run.tool_activity("late".to_owned(), ToolKind::Read, Some(true))
+            .is_empty()
+    );
+    assert_eq!(
+        run.tool_activity("item_0".to_owned(), ToolKind::Read, Some(true)),
+        [RuntimeActivity::ToolFinished {
+            call_id: "item_0".to_owned(),
+            succeeded: true
+        }]
+    );
+    assert_eq!(run.started_calls.len(), MAX_TRACKED_CALLS);
+}
+
 #[test]
 fn a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message() {
     let fixture = Fixture::new();
@@ -1244,7 +1723,7 @@ fn translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read() {
     for line in [
         r#"{"type":"turn.started"}"#,
         r#"{"type":"item.started","item":{"type":"command_execution"}}"#,
-        r#"{"type":"item.completed","item":{"type":"todo_list","items":[]}}"#,
+        r#"{"type":"item.completed","item":{"type":"todo_list"}}"#,
         r#"{"type":"item.completed","item":{"type":"agent_message"}}"#,
         r#"{"type":"thread.started"}"#,
         r#"{"unexpected":true}"#,
@@ -1334,7 +1813,15 @@ impl RuntimeContractHarness for CodexHarness {
     }
 
     fn live_processes(&self) -> usize {
-        self.fixture.processes.live()
+        self.fixture.processes.live() + self.fixture.processes.console.alive()
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        self.fixture
+            .processes
+            .console
+            .console_size()
+            .expect("a terminal session was started")
     }
 
     fn fail_next_start(&self) {
@@ -1345,7 +1832,12 @@ impl RuntimeContractHarness for CodexHarness {
     }
 
     fn crash_latest_session(&self) {
-        self.fixture.processes.last().end(ProcessState::Crashed, 1);
+        let processes = &self.fixture.processes;
+        if processes.console.alive() > 0 {
+            processes.console.crash_latest(1);
+        } else {
+            processes.last().end(ProcessState::Crashed, 1);
+        }
     }
 
     fn set_turns(&self, script: TurnScript) {

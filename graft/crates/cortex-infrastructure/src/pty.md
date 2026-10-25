@@ -1,0 +1,62 @@
+# crates/cortex-infrastructure/src/pty.rs
+
+- Handle · type · L15-L15 — pub(crate) type Handle<'a> = std::os::windows::io::BorrowedHandle<'a>;
+- Handle · type · L19-L19 — pub(crate) type Handle<'a> = std::marker::PhantomData<&'a ()>;
+- os · module · L28-L638 — mod os
+- PIPE_BUFFER_BYTES · constant · L57-L57 — const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+- DISCARDED_EXIT_CODE · constant · L59-L59 — const DISCARDED_EXIT_CODE: u32 = 1;
+- Console · struct · L64-L68 — pub(crate) struct Console
+- create · function · L75-L103 — pub(crate) fn create(size: TerminalSize) -> io::Result<(Self, File, File)>
+- spawn_suspended · function · L110-L177 — pub(crate) fn spawn_suspended(
+- resize · function · L181-L195 — pub(crate) fn resize(&self, size: TerminalSize) -> io::Result<()>
+- close · function · L200-L206 — pub(crate) fn close(&self)
+- drop · function · L210-L212 — fn drop(&mut self)
+- Process · struct · L216-L220 — pub(crate) struct Process
+- pid · function · L223-L225 — pub(crate) fn pid(&self) -> u32
+- handle · function · L227-L229 — pub(crate) fn handle(&self) -> Handle<'_>
+- resume · function · L232-L238 — pub(crate) fn resume(&self) -> io::Result<()>
+- wait · function · L241-L250 — pub(crate) fn wait(&self) -> Option<i32>
+- discard · function · L253-L260 — pub(crate) fn discard(&self)
+- AttributeList · struct · L264-L267 — struct AttributeList
+- new · function · L270-L304 — fn new(console: HPCON) -> io::Result<Self>
+- as_ptr · function · L306-L308 — fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST
+- drop · function · L312-L317 — fn drop(&mut self)
+- _ · constant · L323-L326 — const _: () = assert!(
+- coord · function · L328-L338 — fn coord(size: TerminalSize) -> COORD
+- pipe · function · L341-L355 — fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)>
+- wide · function · L358-L368 — fn wide(text: &OsStr) -> io::Result<Vec<u16>>
+- environment_block · function · L376-L413 — fn environment_block(
+- uppercase · function · L415-L422 — fn uppercase(name: &[u16]) -> Vec<u16>
+- same_name · function · L424-L426 — fn same_name(a: &[u16], b: &[u16]) -> bool
+- command_line · function · L431-L454 — fn command_line(executable: &Path, args: &[String]) -> io::Result<Vec<u16>>
+- append_quoted · function · L461-L484 — fn append_quoted(line: &mut Vec<u16>, arg: &[u16])
+- QUOTE · constant · L462-L462 — const QUOTE: u16 = b'"' as u16;
+- BACKSLASH · constant · L463-L463 — const BACKSLASH: u16 = b'\\' as u16;
+- lock · function · L486-L488 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L491-L637 — mod tests
+- FixedId · struct · L497-L497 — struct FixedId;
+- new_id · function · L500-L502 — fn new_id(&self) -> String
+- the_console_takes_every_size_a_terminal_can_have · function · L506-L526 — fn the_console_takes_every_size_a_terminal_can_have()
+- variables · function · L528-L535 — fn variables(block: &[u16]) -> Vec<String>
+- inherited · function · L537-L542 — fn inherited(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)>
+- without_extra_variables_the_child_inherits_the_block_untouched · function · L545-L550 — fn without_extra_variables_the_child_inherits_the_block_untouched()
+- extra_variables_replace_inherited_ones_whatever_the_case_and_the_block_is_sorted · function · L553-L579 — fn extra_variables_replace_inherited_ones_whatever_the_case_and_the_block_is_sorted()
+- quoted · function · L581-L586 — fn quoted(executable: &str, args: &[&str]) -> String
+- plain_arguments_are_left_alone_and_empty_ones_are_kept · function · L589-L594 — fn plain_arguments_are_left_alone_and_empty_ones_are_kept()
+- spaces_and_tabs_get_quotes_around_the_executable_and_the_arguments · function · L597-L605 — fn spaces_and_tabs_get_quotes_around_the_executable_and_the_arguments()
+- quotes_are_escaped_and_the_backslashes_before_them_are_doubled · function · L608-L613 — fn quotes_are_escaped_and_the_backslashes_before_them_are_doubled()
+- backslashes_are_literal_except_before_a_quote_and_before_the_closing_one · function · L616-L621 — fn backslashes_are_literal_except_before_a_quote_and_before_the_closing_one()
+- a_batch_file_is_refused_whatever_the_case_of_its_extension · function · L624-L630 — fn a_batch_file_is_refused_whatever_the_case_of_its_extension()
+- an_argument_with_a_nul_is_refused · function · L633-L636 — fn an_argument_with_a_nul_is_refused()
+- stub · module · L641-L710 — mod stub
+- Console · struct · L658-L658 — pub(crate) struct Console;
+- create · function · L661-L666 — pub(crate) fn create(_size: TerminalSize) -> io::Result<(Self, File, File)>
+- spawn_suspended · function · L668-L676 — pub(crate) fn spawn_suspended(
+- resize · function · L678-L680 — pub(crate) fn resize(&self, _size: TerminalSize) -> io::Result<()>
+- close · function · L682-L684 — pub(crate) fn close(&self)
+- Process · struct · L687-L687 — pub(crate) struct Process;
+- pid · function · L690-L692 — pub(crate) fn pid(&self) -> u32
+- handle · function · L694-L696 — pub(crate) fn handle(&self) -> Handle<'_>
+- resume · function · L698-L700 — pub(crate) fn resume(&self) -> io::Result<()>
+- wait · function · L702-L704 — pub(crate) fn wait(&self) -> Option<i32>
+- discard · function · L706-L708 — pub(crate) fn discard(&self)
