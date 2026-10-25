@@ -1,8 +1,4 @@
-import { defineConfig, mergeConfig } from "vitest/config";
-import viteConfig from "./vite.config.js";
+import { defineConfig } from "vitest/config";
 
-// Same alias as the build; the beta logic is DOM code, so tests run under jsdom.
-export default mergeConfig(
-  viteConfig,
-  defineConfig({ test: { environment: "jsdom", include: ["src/**/*.test.js"] } }),
-);
+// The beta logic is DOM code, so tests run under jsdom.
+export default defineConfig({ test: { environment: "jsdom", include: ["src/**/*.test.js"] } });

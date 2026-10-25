@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { CoreStatusDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
 import { NOT_AVAILABLE } from "../notAvailable";
@@ -55,6 +57,7 @@ interface SidebarProps {
 
 export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, onSwitchWorkspace }: SidebarProps) {
   const ready = core.phase === "READY";
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
   return (
     <nav className={styles.sidebar} aria-label="Primary">
       {/* The left end of the title bar: it drags the window. */}
@@ -65,8 +68,15 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, o
       <div className={styles.sections}>
         {SECTIONS.map((section) => (
           <div key={section.label}>
-            <div className={styles.sectionLabel}>{section.label}</div>
-            {section.items.map((name) => {
+            <button
+              type="button"
+              className={styles.sectionLabel}
+              aria-expanded={!closed[section.label]}
+              onClick={() => setClosed((prev) => ({ ...prev, [section.label]: !prev[section.label] }))}
+            >
+              {section.label}
+            </button>
+            {closed[section.label] ? null : section.items.map((name) => {
               const target = SCREENS[name];
               const available = target !== undefined;
               const current = target === screen;

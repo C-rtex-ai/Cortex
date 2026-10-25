@@ -38,12 +38,21 @@
   gap: 14px;
 }
 
+/* A button, so the category opens and closes its items. */
 .sectionLabel {
+  display: block;
+  width: 100%;
+  margin: 0;
   padding: 0 14px 4px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.1em;
+  text-align: left;
   color: var(--text-disabled);
+  cursor: pointer;
 }
 
 .item {

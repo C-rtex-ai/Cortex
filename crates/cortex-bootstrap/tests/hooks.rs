@@ -177,6 +177,7 @@ fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core() {
                 assigned_agent_id: None,
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: None,
             }],
         })
@@ -350,6 +351,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
                 assigned_agent_id: None,
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: Some(0),
             }],
         })

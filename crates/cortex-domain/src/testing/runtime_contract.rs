@@ -4,10 +4,12 @@
 //! [`run`] from the adapter's tests. The suite checks what the Core relies on,
 //! not how the adapter talks to its CLI. Each group of checks runs only for the
 //! adapters it concerns: the turn checks for `turn_completion`, the interrupt
-//! checks for `interrupt` (and its refusal for the others), the per-turn checks
+//! checks for `interrupt` (and its refusal for the others), the folder check
+//! for `workspace_isolation` (and its refusal for the others), the per-turn checks
 //! for `ProcessStrategy::PerTurn`, the unrequested-exit checks for persistent
 //! runtimes and the terminal checks (ADR 0006) for `interactive_terminal`.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -97,6 +99,12 @@ pub trait RuntimeContractHarness {
     fn without_executable(&self) -> Option<Box<dyn AgentRuntime>> {
         None
     }
+
+    /// The folder the most recently launched process was launched in, as
+    /// asked of the Process Manager; `None` skips the checks that need it.
+    fn launched_working_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Runs every check that concerns the adapter, against a fresh harness each.
@@ -130,6 +138,11 @@ pub fn run<H: RuntimeContractHarness>(new_harness: impl Fn() -> H) {
         interrupt_ends_the_turn_and_keeps_the_session(&new_harness());
     } else {
         interrupt_is_refused_without_the_capability(&new_harness());
+    }
+    if capabilities.workspace_isolation {
+        a_turn_runs_in_the_folder_it_is_sent_in(&new_harness());
+    } else {
+        send_in_is_refused_without_the_capability(&new_harness());
     }
     if capabilities.interactive_terminal {
         serves_a_terminal_session_from_start_to_stop(&new_harness());
@@ -541,6 +554,53 @@ pub fn interrupt_is_refused_without_the_capability(harness: &dyn RuntimeContract
     let refused = session
         .interrupt(&cid())
         .expect_err("interrupt is never simulated");
+
+    assert_eq!(refused.code(), "runtime.capability_missing");
+    assert_no_exit(&sink);
+    session.stop(&cid()).expect("stop ends the session");
+}
+
+/// A runtime that declares `workspace_isolation` runs a turn sent with
+/// `send_in` in that folder (ADR 0027), and the next plain turn in the
+/// session's own again.
+pub fn a_turn_runs_in_the_folder_it_is_sent_in(harness: &dyn RuntimeContractHarness) {
+    assert!(
+        harness.runtime().capabilities().turn_completion,
+        "a runtime that runs a turn elsewhere reports the turn's end"
+    );
+    let session_folder = request(harness).working_dir;
+    let (session, sink) = ready_session(harness);
+    let folder = session_folder.join("worktrees").join("task-1");
+
+    session
+        .send_in("isolated work", &folder, &cid())
+        .expect("the turn is sent in the folder");
+    assert!(matches!(
+        sink.wait_for_turn(),
+        TurnOutcome::Completed { .. }
+    ));
+    if let Some(launched) = harness.launched_working_dir() {
+        assert_eq!(launched, folder, "the turn's process starts in the folder");
+    }
+    session.send("plain work", &cid()).expect("input is accepted");
+    assert!(matches!(
+        sink.wait_for_turn(),
+        TurnOutcome::Completed { .. }
+    ));
+    if let Some(launched) = harness.launched_working_dir() {
+        assert_eq!(launched, session_folder, "a plain turn stays in the session's folder");
+    }
+    session.stop(&cid()).expect("stop ends the session");
+}
+
+/// A runtime that does not declare `workspace_isolation` never runs a turn
+/// in another folder: `send_in` is refused and nothing starts.
+pub fn send_in_is_refused_without_the_capability(harness: &dyn RuntimeContractHarness) {
+    let (session, sink) = ready_session(harness);
+
+    let refused = session
+        .send_in("work", Path::new("elsewhere"), &cid())
+        .expect_err("another folder is never simulated");
 
     assert_eq!(refused.code(), "runtime.capability_missing");
     assert_no_exit(&sink);

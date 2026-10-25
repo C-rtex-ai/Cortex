@@ -7,61 +7,66 @@
 - Subscription · struct · L46-L48 — pub struct Subscription
 - new · function · L51-L55 — pub fn new(cancel: impl FnOnce() + Send + Sync + 'static) -> Self
 - drop · function · L59-L63 — fn drop(&mut self)
-- event_types · module · L69-L134 — pub mod event_types
-- CORE_READY · constant · L70-L70 — pub const CORE_READY: &str = "core.ready";
-- CORE_SHUTDOWN_STARTED · constant · L71-L71 — pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
-- CORE_RECOVERY_COMPLETED · constant · L72-L72 — pub const CORE_RECOVERY_COMPLETED: &str = "core.recovery_completed";
-- AGENT_CREATED · constant · L73-L73 — pub const AGENT_CREATED: &str = "agent.created";
-- AGENT_STATE_CHANGED · constant · L74-L74 — pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
-- AGENT_STARTING · constant · L75-L75 — pub const AGENT_STARTING: &str = "agent.starting";
-- AGENT_READY · constant · L76-L76 — pub const AGENT_READY: &str = "agent.ready";
-- AGENT_BUSY · constant · L78-L78 — pub const AGENT_BUSY: &str = "agent.busy";
-- AGENT_STOPPING · constant · L79-L79 — pub const AGENT_STOPPING: &str = "agent.stopping";
-- AGENT_STOPPED · constant · L80-L80 — pub const AGENT_STOPPED: &str = "agent.stopped";
-- AGENT_FAILED · constant · L81-L81 — pub const AGENT_FAILED: &str = "agent.failed";
-- AGENT_CRASHED · constant · L82-L82 — pub const AGENT_CRASHED: &str = "agent.crashed";
-- AGENT_REMOVED · constant · L83-L83 — pub const AGENT_REMOVED: &str = "agent.removed";
-- AGENT_PHASE_CHANGED · constant · L86-L86 — pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
-- AGENT_PROGRESS_CHANGED · constant · L88-L88 — pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
-- TASK_CREATED · constant · L91-L91 — pub const TASK_CREATED: &str = "task.created";
-- TASK_READY · constant · L92-L92 — pub const TASK_READY: &str = "task.ready";
-- TASK_STARTED · constant · L93-L93 — pub const TASK_STARTED: &str = "task.started";
-- TASK_COMPLETED · constant · L94-L94 — pub const TASK_COMPLETED: &str = "task.completed";
-- TASK_FAILED · constant · L95-L95 — pub const TASK_FAILED: &str = "task.failed";
-- TASK_CANCELLED · constant · L96-L96 — pub const TASK_CANCELLED: &str = "task.cancelled";
-- TASK_BLOCKED · constant · L99-L99 — pub const TASK_BLOCKED: &str = "task.blocked";
-- VERIFICATION_STARTED · constant · L102-L102 — pub const VERIFICATION_STARTED: &str = "verification.started";
-- VERIFICATION_FINISHED · constant · L103-L103 — pub const VERIFICATION_FINISHED: &str = "verification.finished";
-- ROUTING_DECISION · constant · L106-L106 — pub const ROUTING_DECISION: &str = "routing.decision";
-- SESSION_OPENED · constant · L107-L107 — pub const SESSION_OPENED: &str = "session.opened";
-- SESSION_CLOSED · constant · L108-L108 — pub const SESSION_CLOSED: &str = "session.closed";
-- SESSION_LOST · constant · L109-L109 — pub const SESSION_LOST: &str = "session.lost";
-- SESSION_TURN_COMPLETED · constant · L112-L112 — pub const SESSION_TURN_COMPLETED: &str = "session.turn_completed";
-- SESSION_TURN_FAILED · constant · L113-L113 — pub const SESSION_TURN_FAILED: &str = "session.turn_failed";
-- PROCESS_STARTED · constant · L114-L114 — pub const PROCESS_STARTED: &str = "process.started";
-- PROCESS_EXITED · constant · L115-L115 — pub const PROCESS_EXITED: &str = "process.exited";
-- PROCESS_CRASHED · constant · L116-L116 — pub const PROCESS_CRASHED: &str = "process.crashed";
-- PROCESS_KILLED · constant · L117-L117 — pub const PROCESS_KILLED: &str = "process.killed";
-- PROCESS_ORPHAN_DETECTED · constant · L118-L118 — pub const PROCESS_ORPHAN_DETECTED: &str = "process.orphan_detected";
-- RUNTIME_HEALTH_CHANGED · constant · L119-L119 — pub const RUNTIME_HEALTH_CHANGED: &str = "runtime.health_changed";
-- MCP_AUTHORIZATION_REQUESTED · constant · L122-L122 — pub const MCP_AUTHORIZATION_REQUESTED: &str = "mcp.authorization_requested";
-- MCP_AUTHORIZATION_DECIDED · constant · L123-L123 — pub const MCP_AUTHORIZATION_DECIDED: &str = "mcp.authorization_decided";
-- MCP_CLIENT_REVOKED · constant · L124-L124 — pub const MCP_CLIENT_REVOKED: &str = "mcp.client_revoked";
-- SKILL_CHANGED · constant · L126-L126 — pub const SKILL_CHANGED: &str = "skill.changed";
-- HOOK_EXECUTED · constant · L130-L130 — pub const HOOK_EXECUTED: &str = "hook.executed";
-- HOOK_FAILED · constant · L133-L133 — pub const HOOK_FAILED: &str = "hook.failed";
-- Outbox · struct · L145-L145 — pub(crate) struct Outbox(Mutex<OutboxState>);
-- OutboxState · struct · L148-L152 — struct OutboxState
-- push · function · L155-L157 — pub(crate) fn push(&self, event: Event)
-- flush · function · L162-L169 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
-- Delivery · struct · L176-L179 — struct Delivery<'a>
-- start · function · L182-L192 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
-- next_event · function · L194-L202 — fn next_event(&mut self) -> Option<Event>
-- drop · function · L206-L210 — fn drop(&mut self)
-- lock · function · L213-L215 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- agent_state_event_type · function · L219-L230 — pub fn agent_state_event_type(state: AgentState) -> &'static str
-- tests · module · L233-L289 — mod tests
-- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L240-L251 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
-- a_subscription_can_be_shared_and_sent_between_threads · function · L256-L259 — fn a_subscription_can_be_shared_and_sent_between_threads()
-- assert_send_sync · function · L257-L257 — fn assert_send_sync<T: Send + Sync>() {}
-- each_state_has_its_own_event_type · function · L262-L288 — fn each_state_has_its_own_event_type()
+- event_types · module · L70-L146 — pub mod event_types
+- CORE_READY · constant · L71-L71 — pub const CORE_READY: &str = "core.ready";
+- CORE_SHUTDOWN_STARTED · constant · L72-L72 — pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
+- CORE_RECOVERY_COMPLETED · constant · L73-L73 — pub const CORE_RECOVERY_COMPLETED: &str = "core.recovery_completed";
+- AGENT_CREATED · constant · L74-L74 — pub const AGENT_CREATED: &str = "agent.created";
+- AGENT_STATE_CHANGED · constant · L75-L75 — pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
+- AGENT_STARTING · constant · L76-L76 — pub const AGENT_STARTING: &str = "agent.starting";
+- AGENT_READY · constant · L77-L77 — pub const AGENT_READY: &str = "agent.ready";
+- AGENT_BUSY · constant · L79-L79 — pub const AGENT_BUSY: &str = "agent.busy";
+- AGENT_STOPPING · constant · L80-L80 — pub const AGENT_STOPPING: &str = "agent.stopping";
+- AGENT_STOPPED · constant · L81-L81 — pub const AGENT_STOPPED: &str = "agent.stopped";
+- AGENT_FAILED · constant · L82-L82 — pub const AGENT_FAILED: &str = "agent.failed";
+- AGENT_CRASHED · constant · L83-L83 — pub const AGENT_CRASHED: &str = "agent.crashed";
+- AGENT_REMOVED · constant · L84-L84 — pub const AGENT_REMOVED: &str = "agent.removed";
+- AGENT_PHASE_CHANGED · constant · L87-L87 — pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
+- AGENT_PROGRESS_CHANGED · constant · L89-L89 — pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
+- TASK_CREATED · constant · L92-L92 — pub const TASK_CREATED: &str = "task.created";
+- TASK_READY · constant · L93-L93 — pub const TASK_READY: &str = "task.ready";
+- TASK_STARTED · constant · L94-L94 — pub const TASK_STARTED: &str = "task.started";
+- TASK_COMPLETED · constant · L95-L95 — pub const TASK_COMPLETED: &str = "task.completed";
+- TASK_FAILED · constant · L96-L96 — pub const TASK_FAILED: &str = "task.failed";
+- TASK_CANCELLED · constant · L97-L97 — pub const TASK_CANCELLED: &str = "task.cancelled";
+- TASK_BLOCKED · constant · L100-L100 — pub const TASK_BLOCKED: &str = "task.blocked";
+- VERIFICATION_STARTED · constant · L103-L103 — pub const VERIFICATION_STARTED: &str = "verification.started";
+- VERIFICATION_FINISHED · constant · L104-L104 — pub const VERIFICATION_FINISHED: &str = "verification.finished";
+- HANDOFF_PUBLISHED · constant · L107-L107 — pub const HANDOFF_PUBLISHED: &str = "handoff.published";
+- ROUTING_DECISION · constant · L110-L110 — pub const ROUTING_DECISION: &str = "routing.decision";
+- SESSION_OPENED · constant · L111-L111 — pub const SESSION_OPENED: &str = "session.opened";
+- SESSION_CLOSED · constant · L112-L112 — pub const SESSION_CLOSED: &str = "session.closed";
+- SESSION_LOST · constant · L113-L113 — pub const SESSION_LOST: &str = "session.lost";
+- SESSION_TURN_COMPLETED · constant · L116-L116 — pub const SESSION_TURN_COMPLETED: &str = "session.turn_completed";
+- SESSION_TURN_FAILED · constant · L117-L117 — pub const SESSION_TURN_FAILED: &str = "session.turn_failed";
+- PROCESS_STARTED · constant · L118-L118 — pub const PROCESS_STARTED: &str = "process.started";
+- PROCESS_EXITED · constant · L119-L119 — pub const PROCESS_EXITED: &str = "process.exited";
+- PROCESS_CRASHED · constant · L120-L120 — pub const PROCESS_CRASHED: &str = "process.crashed";
+- PROCESS_KILLED · constant · L121-L121 — pub const PROCESS_KILLED: &str = "process.killed";
+- PROCESS_ORPHAN_DETECTED · constant · L122-L122 — pub const PROCESS_ORPHAN_DETECTED: &str = "process.orphan_detected";
+- RUNTIME_HEALTH_CHANGED · constant · L123-L123 — pub const RUNTIME_HEALTH_CHANGED: &str = "runtime.health_changed";
+- MCP_AUTHORIZATION_REQUESTED · constant · L126-L126 — pub const MCP_AUTHORIZATION_REQUESTED: &str = "mcp.authorization_requested";
+- MCP_AUTHORIZATION_DECIDED · constant · L127-L127 — pub const MCP_AUTHORIZATION_DECIDED: &str = "mcp.authorization_decided";
+- MCP_CLIENT_REVOKED · constant · L128-L128 — pub const MCP_CLIENT_REVOKED: &str = "mcp.client_revoked";
+- SKILL_CHANGED · constant · L130-L130 — pub const SKILL_CHANGED: &str = "skill.changed";
+- HOOK_EXECUTED · constant · L134-L134 — pub const HOOK_EXECUTED: &str = "hook.executed";
+- HOOK_FAILED · constant · L137-L137 — pub const HOOK_FAILED: &str = "hook.failed";
+- MESSAGE_SENT · constant · L140-L140 — pub const MESSAGE_SENT: &str = "message.sent";
+- MESSAGE_REJECTED · constant · L142-L142 — pub const MESSAGE_REJECTED: &str = "message.rejected";
+- MESSAGE_ACKED · constant · L143-L143 — pub const MESSAGE_ACKED: &str = "message.acked";
+- MESSAGE_EXPIRED · constant · L145-L145 — pub const MESSAGE_EXPIRED: &str = "message.expired";
+- Outbox · struct · L157-L157 — pub(crate) struct Outbox(Mutex<OutboxState>);
+- OutboxState · struct · L160-L164 — struct OutboxState
+- push · function · L167-L169 — pub(crate) fn push(&self, event: Event)
+- flush · function · L174-L181 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
+- Delivery · struct · L188-L191 — struct Delivery<'a>
+- start · function · L194-L204 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
+- next_event · function · L206-L214 — fn next_event(&mut self) -> Option<Event>
+- drop · function · L218-L222 — fn drop(&mut self)
+- lock · function · L225-L227 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- agent_state_event_type · function · L231-L242 — pub fn agent_state_event_type(state: AgentState) -> &'static str
+- tests · module · L245-L301 — mod tests
+- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L252-L263 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
+- a_subscription_can_be_shared_and_sent_between_threads · function · L268-L271 — fn a_subscription_can_be_shared_and_sent_between_threads()
+- assert_send_sync · function · L269-L269 — fn assert_send_sync<T: Send + Sync>() {}
+- each_state_has_its_own_event_type · function · L274-L300 — fn each_state_has_its_own_event_type()

@@ -1091,6 +1091,7 @@ mod tests {
                         assigned_agent_id: None,
                         requirements: Vec::new(),
                         outputs: Vec::new(),
+                        paths: Vec::new(),
                         retry_policy: RetryPolicy::default(),
                     }],
                     origin: None,
@@ -1157,6 +1158,7 @@ line two"
             assigned_agent_id: Some(AgentId::from_string("agent-1")),
             requirements: vec!["interrupt".to_owned()],
             outputs: Vec::new(),
+            paths: Vec::new(),
             retry_policy: RetryPolicy::default(),
         };
         let created = orchestrator

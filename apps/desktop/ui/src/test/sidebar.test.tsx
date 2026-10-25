@@ -126,7 +126,13 @@ describe("Sidebar", () => {
   it("enables Runtimes right after Processes in SYSTEM and navigates to it, marking it when it is open", async () => {
     const onNavigate = renderSidebar();
     const system = screen.getByText("SYSTEM").parentElement!;
-    expect(within(system).getAllByRole("button").map((item) => item.textContent)).toEqual([
+    // The category label is a button too; the items are the ones without aria-expanded.
+    expect(
+      within(system)
+        .getAllByRole("button")
+        .filter((item) => !item.hasAttribute("aria-expanded"))
+        .map((item) => item.textContent),
+    ).toEqual([
       "Processes",
       "Runtimes",
       "Resources",
@@ -145,6 +151,21 @@ describe("Sidebar", () => {
     renderSidebar("runtimes");
     expect(screen.getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("opens and closes a category from its label, hiding its items when closed", async () => {
+    renderSidebar();
+    const core = screen.getByRole("button", { name: "CORE" });
+    expect(core).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
+
+    await userEvent.click(core);
+    expect(core).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
+
+    await userEvent.click(core);
+    expect(core).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
   });
 
   describe("pending authorizations badge", () => {

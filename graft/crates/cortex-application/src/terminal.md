@@ -12,7 +12,7 @@
 - terminal_of · function · L191-L206 — fn terminal_of<'a>(
 - require_terminal_agent · function · L209-L224 — fn require_terminal_agent(
 - session_mismatch · function · L226-L234 — fn session_mismatch(message: String, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L237-L999 — mod tests
+- tests · module · L237-L1000 — mod tests
 - cid · function · L258-L260 — fn cid() -> CorrelationId
 - create · function · L262-L276 — fn create(
 - terminal_agent · function · L278-L280 — fn terminal_agent(fixture: &Fixture, name: &str) -> Agent
@@ -45,8 +45,8 @@
 - claude_like · function · L842-L856 — fn claude_like() -> Fixture
 - claude_terminal · function · L859-L862 — fn claude_terminal(fixture: &Fixture, name: &str) -> Agent
 - claude_session · function · L864-L866 — fn claude_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession>
-- one_task · function · L870-L887 — fn one_task(fixture: &Fixture, assigned: Option<&Agent>) -> Result<ObjectiveView, CortexError>
-- wait_completed · function · L891-L904 — fn wait_completed(fixture: &Fixture, task_id: &TaskId) -> TaskView
-- a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks · function · L907-L924 — fn a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks()
-- a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks · function · L927-L963 — fn a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks()
-- a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both · function · L966-L998 — fn a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both()
+- one_task · function · L870-L888 — fn one_task(fixture: &Fixture, assigned: Option<&Agent>) -> Result<ObjectiveView, CortexError>
+- wait_completed · function · L892-L905 — fn wait_completed(fixture: &Fixture, task_id: &TaskId) -> TaskView
+- a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks · function · L908-L925 — fn a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks()
+- a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks · function · L928-L964 — fn a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks()
+- a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both · function · L967-L999 — fn a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both()

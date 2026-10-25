@@ -28,7 +28,8 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryMessageRepository,
+    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, InMemoryAgentRepository,
+    InMemoryMessageRepository,
     InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectRepository,
     InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
 };
@@ -359,6 +360,8 @@ pub(crate) struct Fixture {
     pub(crate) messages: Arc<InMemoryMessageRepository>,
     /// What the approved Tasks seal and their dependents find (S10).
     pub(crate) sealer: Arc<ScriptedSealer>,
+    /// The worktrees of isolated Tasks, without Git (S11).
+    pub(crate) workspaces: Arc<FakeWorkspaces>,
 }
 
 impl Fixture {
@@ -562,6 +565,9 @@ impl Fixture {
         let setup_record = Arc::new(InMemorySetupRecord::default());
         let messages = Arc::new(InMemoryMessageRepository::default());
         let sealer = Arc::new(ScriptedSealer::new());
+        let workspaces = Arc::new(FakeWorkspaces::new(
+            std::env::temp_dir().join("Cortex Fixture").join("worktrees"),
+        ));
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -602,6 +608,7 @@ impl Fixture {
             planner: planner.clone(),
             messages: messages.clone(),
             sealer: sealer.clone(),
+            workspaces: workspaces.clone(),
         });
         Self {
             api,
@@ -625,6 +632,7 @@ impl Fixture {
             setup_record,
             messages,
             sealer,
+            workspaces,
         }
     }
 }

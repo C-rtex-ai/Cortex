@@ -25,6 +25,7 @@ use crate::routing::RoutingDecision;
 use crate::task::{AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, ResultText};
 use crate::time::Timestamp;
 use crate::verification::{VerificationRecord, VerificationStatus};
+use crate::workspace::Workspace;
 
 /// Execution Lifecycle (Plan §9.4), owned by the Orchestrator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,6 +135,12 @@ pub struct Execution {
     /// schema of `objectives.json` stays 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<Handoff>,
+    /// The worktree its turn ran in, for a Task that requires isolation (S11,
+    /// ADR 0027): recorded once, while it runs, before its turn is sent.
+    /// Absent for an Execution that ran in the project folder (optional: the
+    /// schema stays 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Workspace>,
 }
 
 impl Execution {
@@ -226,6 +233,10 @@ impl Execution {
         self.verification.as_ref()
     }
 
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.workspace.as_ref()
+    }
+
     pub fn is_running(&self) -> bool {
         !self.state.is_terminal()
     }
@@ -265,6 +276,7 @@ impl Execution {
             routing: start.routing,
             verification: None,
             handoff: None,
+            workspace: None,
         }
     }
 
@@ -285,6 +297,16 @@ impl Execution {
             return false;
         }
         self.process_refs.push(process_id);
+        true
+    }
+
+    /// Records the worktree of the running Execution; `false` when it has one
+    /// already or ended.
+    pub(crate) fn set_workspace(&mut self, workspace: Workspace) -> bool {
+        if !self.is_running() || self.workspace.is_some() {
+            return false;
+        }
+        self.workspace = Some(workspace);
         true
     }
 
@@ -525,6 +547,32 @@ mod tests {
             execution.verification().unwrap().status,
             VerificationStatus::Running
         );
+    }
+
+    #[test]
+    fn its_workspace_is_recorded_once_while_it_runs_and_survives_json() {
+        let workspace = |base: &str| Workspace {
+            path: std::path::PathBuf::from("data/worktrees/task-1"),
+            branch: "cortex/task-1".to_owned(),
+            base: base.to_owned(),
+        };
+        let mut execution = running();
+
+        assert!(execution.set_workspace(workspace("abc")));
+        assert!(!execution.set_workspace(workspace("def")), "only one");
+        let json = serde_json::to_string(&execution).unwrap();
+        let read: Execution = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.workspace(), Some(&workspace("abc")));
+
+        let mut ended = running();
+        ended
+            .finish(
+                &end(AttemptOutcome::Failed, "x"),
+                Timestamp::from_unix_millis(2_000),
+            )
+            .unwrap();
+        assert!(!ended.set_workspace(workspace("abc")), "an ended one is immutable");
+        assert_eq!(ended.workspace(), None);
     }
 
     #[test]

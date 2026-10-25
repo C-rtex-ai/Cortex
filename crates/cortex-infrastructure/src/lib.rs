@@ -27,3 +27,4 @@ pub mod storage;
 pub mod verification;
 pub mod windows_cmd;
 pub mod workspaces;
+pub mod worktrees;

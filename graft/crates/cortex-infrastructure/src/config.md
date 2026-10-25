@@ -11,42 +11,43 @@
 - runtime_executable · function · L45-L47 — pub fn runtime_executable(&self, runtime_id: &str) -> Option<&Path>
 - ResourcesConfig · struct · L52-L56 — pub struct ResourcesConfig
 - default · function · L59-L63 — fn default() -> Self
-- OrchestratorConfig · struct · L69-L73 — pub struct OrchestratorConfig
-- default · function · L76-L80 — fn default() -> Self
-- McpConfig · struct · L86-L99 — pub struct McpConfig
-- default · function · L102-L108 — fn default() -> Self
-- VerificationConfig · struct · L114-L117 — pub struct VerificationConfig
-- is_empty · function · L120-L122 — pub fn is_empty(&self) -> bool
-- ProjectVerificationConfig · struct · L128-L138 — pub struct ProjectVerificationConfig
-- default_verification_timeout · function · L140-L142 — fn default_verification_timeout() -> u32
-- spec · function · L145-L152 — pub fn spec(&self) -> VerificationSpec
-- RuntimeConfig · struct · L157-L161 — pub struct RuntimeConfig
-- LoggingConfig · struct · L165-L172 — pub struct LoggingConfig
-- default · function · L175-L181 — fn default() -> Self
-- ConfigSource · enum · L185-L188 — pub enum ConfigSource
-- as_str · function · L191-L196 — pub fn as_str(self) -> &'static str
-- LoadedConfig · struct · L200-L203 — pub struct LoadedConfig
-- load_or_create · function · L208-L257 — pub fn load_or_create(
-- validate · function · L259-L365 — fn validate(
-- parse_public_url · function · L370-L412 — fn parse_public_url(value: &str) -> Result<String, String>
-- check_range · function · L414-L426 — fn check_range<T: PartialOrd + std::fmt::Display>(
-- invalid · function · L428-L454 — fn invalid(
-- tests · module · L457-L898 — mod tests
-- FixedId · struct · L469-L469 — struct FixedId;
-- new_id · function · L472-L474 — fn new_id(&self) -> String
-- load · function · L477-L481 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
-- write_config · function · L483-L485 — fn write_config(dir: &Path, contents: Value)
-- missing_config_uses_and_persists_the_defaults · function · L488-L508 — fn missing_config_uses_and_persists_the_defaults()
-- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L511-L555 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
-- valid_config_is_loaded_and_missing_fields_take_defaults · function · L558-L570 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
-- invalid_value_names_the_field_and_the_fix · function · L573-L592 — fn invalid_value_names_the_field_and_the_fix()
-- out_of_range_value_names_the_field_and_the_limits · function · L595-L607 — fn out_of_range_value_names_the_field_and_the_limits()
-- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L610-L648 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
-- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L651-L677 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
-- the_mcp_port_is_0_or_between_1024_and_65535 · function · L680-L719 — fn the_mcp_port_is_0_or_between_1024_and_65535()
-- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L722-L761 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
-- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L764-L816 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
-- a_public_url_is_not_written_into_the_default_config · function · L819-L827 — fn a_public_url_is_not_written_into_the_default_config()
-- unknown_field_is_reported_instead_of_ignored · function · L830-L841 — fn unknown_field_is_reported_instead_of_ignored()
-- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L844-L881 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
-- malformed_file_is_a_config_error_with_the_storage_cause · function · L884-L897 — fn malformed_file_is_a_config_error_with_the_storage_cause()
+- OrchestratorConfig · struct · L69-L81 — pub struct OrchestratorConfig
+- default · function · L84-L90 — fn default() -> Self
+- McpConfig · struct · L96-L109 — pub struct McpConfig
+- default · function · L112-L118 — fn default() -> Self
+- VerificationConfig · struct · L124-L127 — pub struct VerificationConfig
+- is_empty · function · L130-L132 — pub fn is_empty(&self) -> bool
+- ProjectVerificationConfig · struct · L138-L148 — pub struct ProjectVerificationConfig
+- default_verification_timeout · function · L150-L152 — fn default_verification_timeout() -> u32
+- spec · function · L155-L162 — pub fn spec(&self) -> VerificationSpec
+- RuntimeConfig · struct · L167-L171 — pub struct RuntimeConfig
+- LoggingConfig · struct · L175-L182 — pub struct LoggingConfig
+- default · function · L185-L191 — fn default() -> Self
+- ConfigSource · enum · L195-L198 — pub enum ConfigSource
+- as_str · function · L201-L206 — pub fn as_str(self) -> &'static str
+- LoadedConfig · struct · L210-L213 — pub struct LoadedConfig
+- load_or_create · function · L218-L267 — pub fn load_or_create(
+- validate · function · L269-L395 — fn validate(
+- parse_public_url · function · L400-L442 — fn parse_public_url(value: &str) -> Result<String, String>
+- check_range · function · L444-L456 — fn check_range<T: PartialOrd + std::fmt::Display>(
+- invalid · function · L458-L484 — fn invalid(
+- tests · module · L487-L971 — mod tests
+- FixedId · struct · L499-L499 — struct FixedId;
+- new_id · function · L502-L504 — fn new_id(&self) -> String
+- load · function · L507-L511 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
+- write_config · function · L513-L515 — fn write_config(dir: &Path, contents: Value)
+- missing_config_uses_and_persists_the_defaults · function · L518-L538 — fn missing_config_uses_and_persists_the_defaults()
+- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L541-L585 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
+- valid_config_is_loaded_and_missing_fields_take_defaults · function · L588-L600 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
+- invalid_value_names_the_field_and_the_fix · function · L603-L622 — fn invalid_value_names_the_field_and_the_fix()
+- out_of_range_value_names_the_field_and_the_limits · function · L625-L637 — fn out_of_range_value_names_the_field_and_the_limits()
+- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L640-L678 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
+- the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32 · function · L681-L721 — fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32()
+- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L724-L750 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
+- the_mcp_port_is_0_or_between_1024_and_65535 · function · L753-L792 — fn the_mcp_port_is_0_or_between_1024_and_65535()
+- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L795-L834 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
+- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L837-L889 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
+- a_public_url_is_not_written_into_the_default_config · function · L892-L900 — fn a_public_url_is_not_written_into_the_default_config()
+- unknown_field_is_reported_instead_of_ignored · function · L903-L914 — fn unknown_field_is_reported_instead_of_ignored()
+- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L917-L954 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
+- malformed_file_is_a_config_error_with_the_storage_cause · function · L957-L970 — fn malformed_file_is_a_config_error_with_the_storage_cause()

@@ -155,6 +155,6 @@
 - set_turns · function · L2709-L2711 — fn set_turns(&self, script: TurnScript)
 - without_executable · function · L2713-L2718 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
 - the_adapter_satisfies_the_runtime_contract · function · L2722-L2724 — fn the_adapter_satisfies_the_runtime_contract()
-- the_adapter_declares_only_what_the_integration_provides · function · L2727-L2753 — fn the_adapter_declares_only_what_the_integration_provides()
-- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2758-L2786 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
-- the_model_list_keeps_only_the_provider_model_names · function · L2791-L2802 — fn the_model_list_keeps_only_the_provider_model_names()
+- the_adapter_declares_only_what_the_integration_provides · function · L2727-L2754 — fn the_adapter_declares_only_what_the_integration_provides()
+- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2759-L2787 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
+- the_model_list_keeps_only_the_provider_model_names · function · L2792-L2803 — fn the_model_list_keeps_only_the_provider_model_names()

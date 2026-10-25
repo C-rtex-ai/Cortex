@@ -22,20 +22,20 @@
 - RoutingPolicy · struct · L214-L222 — pub struct RoutingPolicy
 - RouteChoice · struct · L226-L229 — pub struct RouteChoice
 - of · function · L232-L237 — fn of(candidate: &Candidate) -> Self
-- ExclusionCode · enum · L242-L267 — pub enum ExclusionCode
-- as_str · function · L270-L282 — pub fn as_str(self) -> &'static str
-- is_momentary · function · L286-L288 — pub fn is_momentary(self) -> bool
-- Exclusion · struct · L293-L301 — pub struct Exclusion
-- Route · struct · L306-L320 — pub struct Route
-- RoutingDecision · struct · L326-L333 — pub struct RoutingDecision
-- RouteRequest · struct · L336-L346 — pub struct RouteRequest<'a>
-- decide · function · L349-L461 — pub fn decide(request: &RouteRequest<'_>) -> Route
-- exclusion · function · L464-L566 — fn exclusion(
-- Ranking · struct · L569-L579 — struct Ranking<'a>
-- new · function · L582-L611 — fn new(
-- key · function · L614-L635 — fn key(&self, candidate: &Candidate, index: usize) -> (bool, usize, usize, bool, usize, usize)
-- prefer_index · function · L637-L643 — fn prefer_index(&self, candidate: &Candidate) -> Option<usize>
-- prefer_rule · function · L645-L654 — fn prefer_rule(&self, candidate: &Candidate) -> Option<&'a RoutingRule>
-- load_of · function · L656-L658 — fn load_of(&self, candidate: &Candidate) -> usize
-- why · function · L661-L697 — fn why(&self, selected: &Candidate) -> String
-- tests · module · L701-L701 — pub(crate) mod tests;
+- ExclusionCode · enum · L242-L271 — pub enum ExclusionCode
+- as_str · function · L274-L287 — pub fn as_str(self) -> &'static str
+- is_momentary · function · L291-L296 — pub fn is_momentary(self) -> bool
+- Exclusion · struct · L301-L309 — pub struct Exclusion
+- Route · struct · L314-L328 — pub struct Route
+- RoutingDecision · struct · L334-L341 — pub struct RoutingDecision
+- RouteRequest · struct · L344-L356 — pub struct RouteRequest<'a>
+- decide · function · L359-L472 — pub fn decide(request: &RouteRequest<'_>) -> Route
+- exclusion · function · L475-L588 — fn exclusion(
+- Ranking · struct · L591-L601 — struct Ranking<'a>
+- new · function · L604-L633 — fn new(
+- key · function · L636-L657 — fn key(&self, candidate: &Candidate, index: usize) -> (bool, usize, usize, bool, usize, usize)
+- prefer_index · function · L659-L665 — fn prefer_index(&self, candidate: &Candidate) -> Option<usize>
+- prefer_rule · function · L667-L676 — fn prefer_rule(&self, candidate: &Candidate) -> Option<&'a RoutingRule>
+- load_of · function · L678-L680 — fn load_of(&self, candidate: &Candidate) -> usize
+- why · function · L683-L719 — fn why(&self, selected: &Candidate) -> String
+- tests · module · L723-L723 — pub(crate) mod tests;

@@ -26,6 +26,7 @@ use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
 use cortex_domain::verification::VerificationSpec;
+use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
 
 use crate::credentials::{LogThrottle, SessionCredentials};
@@ -110,6 +111,7 @@ pub use cortex_domain::verification::{
     VerificationStatus, with_rfc3339_timestamps,
 };
 pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
+pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use hooks::{HookOutcome, HookRun, HooksView};
@@ -195,6 +197,8 @@ pub struct ApiDependencies {
     /// Seals the outputs of approved Tasks and checks them for the Tasks that
     /// depend on them (S10, ADR 0026).
     pub sealer: Arc<dyn OutputSealer>,
+    /// The worktrees of isolated Tasks and their integration (S11, ADR 0027).
+    pub workspaces: Arc<dyn WorkspacePort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -260,6 +264,7 @@ pub struct CortexApi {
     message_writer: Mutex<()>,
     /// Tells an Agent of its waiting messages in the turns it is given.
     notifier: Arc<InboxNotifier>,
+    workspaces: Arc<dyn WorkspacePort>,
 }
 
 impl CortexApi {
@@ -317,6 +322,8 @@ impl CortexApi {
             verifications: Arc::clone(&verifications),
             notifier: Arc::clone(&notifier),
             sealer: Arc::clone(&deps.sealer),
+            projects: Arc::clone(&deps.projects),
+            workspaces: Arc::clone(&deps.workspaces),
         });
         let task_facts = deps
             .events
@@ -391,6 +398,7 @@ impl CortexApi {
             messages: deps.messages,
             message_writer: Mutex::new(()),
             notifier,
+            workspaces: deps.workspaces,
         }
     }
 

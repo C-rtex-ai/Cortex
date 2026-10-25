@@ -671,11 +671,13 @@ struct Launch {
 }
 
 impl Launch {
-    fn spec(&self, args: Vec<String>) -> ProcessSpec {
+    /// A process of the session, in `working_dir` (an isolated turn's
+    /// folder) or in the session's own.
+    fn spec(&self, args: Vec<String>, working_dir: Option<&Path>) -> ProcessSpec {
         ProcessSpec {
             executable: self.executable.clone(),
             args,
-            working_dir: self.working_dir.clone(),
+            working_dir: working_dir.map_or_else(|| self.working_dir.clone(), Path::to_path_buf),
             environment: self.environment.clone(),
             owner: self.owner.clone(),
             options: Default::default(),
@@ -687,9 +689,10 @@ impl Launch {
         ["login", "status"].map(str::to_owned).to_vec()
     }
 
-    /// One turn: the exec flags, then `resume <thread>` when the conversation
-    /// already has a thread, and the prompt from stdin.
-    fn turn_arguments(&self, thread_id: Option<&str>) -> Vec<String> {
+    /// One turn: the exec flags, `--cd` the turn's folder (`cd`, else the
+    /// session's), then `resume <thread>` when the conversation already has a
+    /// thread, and the prompt from stdin.
+    fn turn_arguments(&self, cd: Option<&str>, thread_id: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = [
             "exec",
             "--json",
@@ -700,7 +703,7 @@ impl Launch {
         ]
         .map(str::to_owned)
         .to_vec();
-        args.push(self.cd.clone());
+        args.push(cd.unwrap_or(&self.cd).to_owned());
         args.extend(self.model_args.iter().cloned());
         args.extend(self.skill_args.iter().cloned());
         if let Some(thread_id) = thread_id {
@@ -745,6 +748,9 @@ struct Run {
     stopped: bool,
     /// The input never reached it: its end is not a turn's end.
     silent: bool,
+    /// A turn in another folder (`send_in`): its thread is its own, never the
+    /// session's conversation.
+    isolated: bool,
 }
 
 impl Run {
@@ -764,6 +770,7 @@ impl Run {
             interrupted: false,
             stopped: false,
             silent: false,
+            isolated: false,
         }
     }
 
@@ -869,6 +876,7 @@ impl Shared {
         self: &Arc<Self>,
         kind: RunKind,
         args: impl FnOnce(&State) -> Vec<String>,
+        working_dir: Option<&Path>,
         correlation_id: &CorrelationId,
     ) -> Result<(u64, Arc<dyn ProcessHandle>), CortexError> {
         let (run_id, args) = {
@@ -876,7 +884,9 @@ impl Shared {
             state.runs += 1;
             let run_id = state.runs;
             let args = args(&state);
-            state.run = Some(Run::new(run_id, kind, correlation_id));
+            let mut run = Run::new(run_id, kind, correlation_id);
+            run.isolated = working_dir.is_some();
+            state.run = Some(run);
             (run_id, args)
         };
         let observer = Arc::new(RunObserver {
@@ -886,7 +896,7 @@ impl Shared {
         });
         match self
             .processes
-            .spawn(self.launch.spec(args), observer, correlation_id)
+            .spawn(self.launch.spec(args, working_dir), observer, correlation_id)
         {
             Ok(handle) => {
                 let handle: Arc<dyn ProcessHandle> = Arc::from(handle);
@@ -916,6 +926,7 @@ impl Shared {
         let (_, handle) = self.spawn_run(
             RunKind::Probe,
             |_| Launch::probe_arguments(),
+            None,
             correlation_id,
         )?;
         // It reads no input: a stdin that is never closed could keep it waiting.
@@ -980,7 +991,7 @@ impl Shared {
             };
             match translate(line) {
                 Translated::Thread(id) => {
-                    if is_thread_id(&id) {
+                    if is_thread_id(&id) && !run.isolated {
                         *thread_id = Some(id);
                     }
                 }
@@ -1204,6 +1215,55 @@ impl RuntimeSession for CodexSession {
     }
 
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.turn(input, None, correlation_id)
+    }
+
+    /// A turn whose process starts in `working_dir`, `--cd` there, on a
+    /// thread of its own: the session's conversation, which started in the
+    /// project folder, is neither resumed nor replaced (ADR 0027).
+    fn send_in(
+        &self,
+        input: &str,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.turn(input, Some(working_dir), correlation_id)
+    }
+
+    /// Ends the turn's process tree; the turn then ends with a `TurnEnded`
+    /// failed as interrupted, which the observer reports as for any other exit.
+    /// Codex has said how the turn ended once it sent `turn.completed` or
+    /// `turn.failed`: only its process is left, and it is not interrupted.
+    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.end_turn(correlation_id)
+    }
+
+    /// Ends the process that runs, if any (the readiness check, or a turn's,
+    /// which then ends as a failure), refuses new turns and reports the end of
+    /// the session once, last.
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.end_session(correlation_id)
+    }
+}
+
+impl CodexSession {
+    /// Starts one turn, in `working_dir` when it is given.
+    fn turn(
+        &self,
+        input: &str,
+        working_dir: Option<&Path>,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let cd = match working_dir.map(Path::to_str) {
+            None => None,
+            Some(Some(cd)) => Some(cd.to_owned()),
+            Some(None) => {
+                return Err(send_failed(
+                    "the turn's folder is not a path Codex can be given",
+                    correlation_id,
+                ));
+            }
+        };
         let shared = &self.shared;
         let (run_id, handle) = {
             let _transition = lock(&shared.transition);
@@ -1234,7 +1294,14 @@ impl RuntimeSession for CodexSession {
             }
             shared.spawn_run(
                 RunKind::Turn,
-                |state| shared.launch.turn_arguments(state.thread_id.as_deref()),
+                |state| match &cd {
+                    // An isolated turn starts a thread of its own.
+                    Some(cd) => shared.launch.turn_arguments(Some(cd), None),
+                    None => shared
+                        .launch
+                        .turn_arguments(None, state.thread_id.as_deref()),
+                },
+                working_dir,
                 correlation_id,
             )?
         };
@@ -1261,11 +1328,8 @@ impl RuntimeSession for CodexSession {
         )
     }
 
-    /// Ends the turn's process tree; the turn then ends with a `TurnEnded`
-    /// failed as interrupted, which the observer reports as for any other exit.
-    /// Codex has said how the turn ended once it sent `turn.completed` or
-    /// `turn.failed`: only its process is left, and it is not interrupted.
-    fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+    /// `interrupt`.
+    fn end_turn(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         let shared = &self.shared;
         let handle = {
             let _transition = lock(&shared.transition);
@@ -1298,10 +1362,11 @@ impl RuntimeSession for CodexSession {
             })
     }
 
-    /// Ends the process that runs, if any (the readiness check, or a turn's,
-    /// which then ends as a failure), refuses new turns and reports the end of
-    /// the session once, last.
-    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+    /// `stop`.
+    fn end_session(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<ProcessExit>, CortexError> {
         let shared = &self.shared;
         let mut stopped = lock(&shared.stopped);
         if let Some(exit) = *stopped {

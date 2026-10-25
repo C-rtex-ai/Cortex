@@ -47,6 +47,7 @@ fn task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
         assigned_agent_id: None,
         requirements: Vec::new(),
         outputs: Vec::new(),
+        paths: Vec::new(),
         max_retries: None,
     }
 }
@@ -230,6 +231,7 @@ fn a_fan_in_receives_the_handoff_of_each_attempt_that_completed_its_dependencies
         vec![
             CreateTaskRequest {
                 outputs: vec!["out/a.txt".to_owned(), "out/missing.txt".to_owned()],
+                paths: Vec::new(),
                 ..task("a", &[])
             },
             task("b", &[]),
@@ -297,6 +299,7 @@ fn an_artifact_gone_after_the_handoff_reaches_the_dependent_as_unavailable_and_t
         vec![
             CreateTaskRequest {
                 outputs: vec!["out/a.txt".to_owned()],
+                paths: Vec::new(),
                 ..task("a", &[])
             },
             task("b", &["a"]),
@@ -1157,6 +1160,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                     assigned_agent_id: None,
                     requirements: Vec::new(),
                     outputs: Vec::new(),
+                    paths: Vec::new(),
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,
@@ -2546,6 +2550,7 @@ fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
                 assigned_agent_id: task.assigned_agent_id,
                 requirements: task.requirements,
                 outputs: task.outputs,
+                paths: task.paths,
                 max_retries: None,
             })
             .collect(),
@@ -2654,4 +2659,339 @@ fn only_the_user_may_plan_and_the_shutdown_stops_the_planner() {
         .advance_lifecycle(CorePhase::Stopped, &shutdown)
         .unwrap();
     assert!(fixture.planner.stopped());
+}
+
+/// Write scopes and isolated workspaces (S11, ADR 0027).
+mod isolation {
+    use cortex_domain::workspace::{WORKSPACE_ISOLATION, Workspace};
+
+    use super::*;
+    use crate::context::{CallContext, Caller, Origin};
+
+    const ISOLATING_RUNTIME: &str = "isolating-runtime";
+
+    /// A Core with a persistent runtime that runs every turn in the project
+    /// folder and a per-turn one that can run a turn elsewhere.
+    fn fixture() -> Fixture {
+        Fixture::with_runtimes(
+            FakeRuntimeRegistry::with([RUNTIME])
+                .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
+                .with_runtime(FakeRuntime::isolating(ISOLATING_RUNTIME)),
+        )
+    }
+
+    fn writing(key: &str, paths: &[&str]) -> CreateTaskRequest {
+        CreateTaskRequest {
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            ..task(key, &[])
+        }
+    }
+
+    fn isolated(key: &str, paths: &[&str]) -> CreateTaskRequest {
+        CreateTaskRequest {
+            requirements: vec![WORKSPACE_ISOLATION.to_owned()],
+            ..writing(key, paths)
+        }
+    }
+
+    fn worktree_of(fixture: &Fixture, task_id: &TaskId) -> Workspace {
+        Workspace {
+            path: fixture.workspaces.path_of(task_id),
+            branch: format!("cortex/{task_id}"),
+            base: "base-commit".to_owned(),
+        }
+    }
+
+    /// The fake session that holds the running attempt of `task_id`.
+    fn session_running(fixture: &Fixture, runtime_id: &str, task_id: &TaskId) -> Arc<FakeRuntimeSession> {
+        let view = fixture.api.get_task(task_id).unwrap();
+        let agent_id = view.executions.last().unwrap().agent_id().clone();
+        let sessions = fixture.runtimes.fake(runtime_id).sessions();
+        let agents: Vec<AgentId> = fixture
+            .agents
+            .list(&cid())
+            .unwrap()
+            .into_iter()
+            .filter(|agent| agent.runtime_id().as_str() == runtime_id)
+            .map(|agent| agent.agent_id().clone())
+            .collect();
+        let index = agents.iter().position(|agent| *agent == agent_id).unwrap();
+        sessions[index].clone()
+    }
+
+    #[test]
+    fn an_isolated_task_runs_and_is_verified_in_its_worktree_and_only_a_person_integrates_it() {
+        let fixture = fixture();
+        let agent = ready_agent(&fixture, ISOLATING_RUNTIME, FakeTurns::Hold);
+        let created = objective(&fixture, vec![isolated("a", &["src"])]);
+        let a = task_id(&created, 0);
+        let session = session_of(&fixture, ISOLATING_RUNTIME, 0);
+        wait_status(&fixture, &a, TaskState::Running);
+        wait_sent(&session, 1);
+        let worktree = worktree_of(&fixture, &a);
+
+        assert_eq!(
+            session.dirs(),
+            [Some(worktree.path.clone())],
+            "the turn ran in the worktree"
+        );
+        let running = fixture.api.get_task(&a).unwrap();
+        assert_eq!(
+            running.executions[0].workspace(),
+            Some(&worktree),
+            "recorded as its owner"
+        );
+        session.complete_turn("done");
+        let completed = wait_status(&fixture, &a, TaskState::Completed);
+        let verified_in: Vec<_> = fixture
+            .processes
+            .launches()
+            .into_iter()
+            .map(|spec| spec.working_dir)
+            .collect();
+        assert_eq!(
+            verified_in,
+            [worktree.path.clone()],
+            "the verification checked the worktree"
+        );
+        assert_eq!(completed.task.integration(), None, "it waits in the worktree");
+        assert!(fixture.workspaces.integrated().is_empty());
+
+        let as_agent = CallContext::new(
+            Origin::Mcp,
+            Caller::Agent {
+                agent_id: agent.agent_id().clone(),
+                session_id: cortex_domain::ids::SessionId::from_string("s"),
+            },
+        );
+        let refused = fixture
+            .api
+            .integrate_task_as(&as_agent, &a, None)
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "permission.denied",
+            "an agent never integrates its own work"
+        );
+        assert!(fixture.workspaces.integrated().is_empty());
+
+        let integrated = fixture.api.integrate_task(&a, Some("reviewed")).unwrap();
+
+        let integration = integrated.task.integration().expect("recorded");
+        assert_eq!(integration.commit, format!("commit-of-{a}"));
+        assert_eq!(
+            integration.execution_id,
+            *completed.executions[0].execution_id()
+        );
+        assert_eq!(integration.note.as_deref(), Some("reviewed"));
+        assert_eq!(
+            fixture.workspaces.integrated(),
+            [(fixture.root.clone(), a.clone())]
+        );
+        assert_eq!(
+            fixture.workspaces.removed(),
+            [a.clone()],
+            "the clean worktree is removed"
+        );
+        assert_eq!(
+            fixture.api.integrate_task(&a, None).unwrap_err().code(),
+            "task.state_conflict",
+            "once"
+        );
+        assert!(
+            fixture
+                .bus
+                .published()
+                .iter()
+                .any(|event| event.event_type == "task.integrated")
+        );
+    }
+
+    #[test]
+    fn an_isolated_task_never_goes_to_a_runtime_that_cannot_run_a_turn_elsewhere() {
+        let fixture = fixture();
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+
+        let created = objective(&fixture, vec![isolated("a", &[])]);
+
+        let view = wait_for(&fixture, &task_id(&created, 0), |view| view.waiting.is_some());
+        assert_eq!(view.task.status(), TaskState::Ready);
+        let waiting = view.waiting.unwrap();
+        assert_eq!(waiting.code, "waiting.no_eligible_agent");
+        assert!(
+            waiting.message.contains("workspace_isolation"),
+            "{}",
+            waiting.message
+        );
+        assert!(fixture.workspaces.prepared().is_empty(), "no worktree for nothing");
+        assert!(session_of(&fixture, TURN_RUNTIME, 0).inputs().is_empty());
+    }
+
+    #[test]
+    fn a_task_writing_paths_a_running_task_holds_waits_and_starts_when_the_lease_ends() {
+        let fixture = fixture();
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+        ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+        let first = objective(&fixture, vec![writing("a", &["src"])]);
+        let a = task_id(&first, 0);
+        wait_status(&fixture, &a, TaskState::Running);
+
+        let second = objective(
+            &fixture,
+            vec![writing("b", &["src/lib.rs"]), writing("c", &["docs"])],
+        );
+        let (b, c) = (task_id(&second, 0), task_id(&second, 1));
+        wait_status(&fixture, &c, TaskState::Running);
+        let waiting = wait_for(&fixture, &b, |view| view.waiting.is_some())
+            .waiting
+            .unwrap();
+
+        assert_eq!(waiting.code, "waiting.paths_leased");
+        assert!(waiting.message.contains(a.as_str()), "{}", waiting.message);
+        assert_eq!(
+            fixture.api.get_task(&b).unwrap().task.status(),
+            TaskState::Ready
+        );
+        let session = session_running(&fixture, TURN_RUNTIME, &a);
+        wait_sent(&session, 1);
+        session.complete_turn("done");
+        wait_status(&fixture, &a, TaskState::Completed);
+        wait_status(&fixture, &b, TaskState::Running);
+    }
+
+    #[test]
+    fn concurrent_rounds_never_run_two_tasks_whose_paths_overlap() {
+        const ROUNDS: usize = 8;
+        let fixture = Fixture::with_parallel_limits(ParallelLimits::tasks(4));
+        for _ in 0..4 {
+            ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+        }
+        fixture.api.dispatcher.pause();
+        let created = objective(
+            &fixture,
+            vec![
+                writing("a", &["src"]),
+                writing("b", &["SRC/lib.rs"]),
+                writing("c", &["src/deep/x.rs"]),
+                writing("d", &["docs"]),
+            ],
+        );
+        let ids: Vec<TaskId> = (0..4).map(|index| task_id(&created, index)).collect();
+
+        concurrent_rounds(&fixture, ROUNDS);
+
+        let running: Vec<&TaskId> = ids
+            .iter()
+            .filter(|id| fixture.api.get_task(id).unwrap().task.status() == TaskState::Running)
+            .collect();
+        assert_eq!(
+            running.len(),
+            2,
+            "one writer of src, and the docs: {running:?}"
+        );
+        assert!(running.contains(&&ids[3]));
+        fixture.api.dispatcher.resume();
+    }
+
+    #[test]
+    fn an_interrupted_attempt_releases_its_lease_and_its_retry_reuses_the_worktree() {
+        let fixture = fixture();
+        ready_agent(&fixture, ISOLATING_RUNTIME, FakeTurns::Hold);
+        let plain_agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+        let first = objective(&fixture, vec![isolated("a", &["src"])]);
+        let a = task_id(&first, 0);
+        let isolating = session_of(&fixture, ISOLATING_RUNTIME, 0);
+        wait_status(&fixture, &a, TaskState::Running);
+        wait_sent(&isolating, 1);
+
+        // The turn's process dies: the attempt ends, and so does its lease.
+        isolating.exit_by_itself(9);
+        wait_status(&fixture, &a, TaskState::Ready);
+        let second = objective(
+            &fixture,
+            vec![CreateTaskRequest {
+                assigned_agent_id: Some(plain_agent.agent_id().clone()),
+                ..writing("b", &["src/x.rs"])
+            }],
+        );
+        let b = task_id(&second, 0);
+        let plain = session_of(&fixture, TURN_RUNTIME, 0);
+        wait_status(&fixture, &b, TaskState::Running);
+        wait_sent(&plain, 1);
+        plain.complete_turn("done");
+        wait_status(&fixture, &b, TaskState::Completed);
+        skip_backoff(&fixture);
+        wait_sent(&isolating, 2);
+
+        let worktree = worktree_of(&fixture, &a);
+        assert_eq!(
+            isolating.dirs(),
+            [Some(worktree.path.clone()), Some(worktree.path.clone())],
+            "the retry runs where the first attempt left its work"
+        );
+        assert_eq!(
+            fixture.workspaces.prepared(),
+            [(a.clone(), None), (a.clone(), Some(worktree))],
+            "the second preparation knows the first one's worktree"
+        );
+    }
+
+    #[test]
+    fn a_workspace_that_cannot_be_prepared_blocks_the_task_before_anything_is_sent() {
+        let fixture = fixture();
+        let agent = ready_agent(&fixture, ISOLATING_RUNTIME, FakeTurns::Complete);
+        fixture.workspaces.fail_prepare(Some("workspace.unowned"));
+
+        let created = objective(&fixture, vec![isolated("a", &[])]);
+        let a = task_id(&created, 0);
+        let blocked = wait_status(&fixture, &a, TaskState::Blocked);
+
+        assert_eq!(
+            blocked.task.cause().map(|cause| cause.code.as_str()),
+            Some("workspace.unowned")
+        );
+        assert!(session_of(&fixture, ISOLATING_RUNTIME, 0).inputs().is_empty());
+        wait_agent(&fixture, &agent, AgentState::Ready);
+        assert_eq!(blocked.executions[0].workspace(), None, "nothing to own");
+
+        fixture.workspaces.fail_prepare(None);
+        fixture.api.retry_task(&a, None, None).unwrap();
+        wait_status(&fixture, &a, TaskState::Completed);
+    }
+
+    #[test]
+    fn a_dependent_checks_the_artifacts_of_an_isolated_task_in_its_worktree() {
+        let fixture = fixture();
+        fixture.sealer.add_file("out/a.txt", 5, "sha-a");
+        ready_agent(&fixture, ISOLATING_RUNTIME, FakeTurns::Complete);
+        let plain_agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+        let created = objective(
+            &fixture,
+            vec![
+                CreateTaskRequest {
+                    outputs: vec!["out/a.txt".to_owned()],
+                    ..isolated("a", &[])
+                },
+                CreateTaskRequest {
+                    assigned_agent_id: Some(plain_agent.agent_id().clone()),
+                    ..task("b", &["a"])
+                },
+            ],
+        );
+        let (a, b) = (task_id(&created, 0), task_id(&created, 1));
+        wait_status(&fixture, &a, TaskState::Completed);
+        let plain = session_of(&fixture, TURN_RUNTIME, 0);
+        wait_status(&fixture, &b, TaskState::Running);
+        wait_sent(&plain, 1);
+
+        let worktree = worktree_of(&fixture, &a).path;
+        assert_eq!(
+            fixture.sealer.roots(),
+            [Some(worktree.clone()), Some(worktree.clone())],
+            "sealed and checked where the work is"
+        );
+        let input = plain.inputs()[0].clone();
+        assert!(input.contains("not integrated into the project yet"), "{input}");
+        assert!(input.contains(&worktree.display().to_string()), "{input}");
+    }
 }

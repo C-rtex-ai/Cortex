@@ -54,78 +54,78 @@
 - wait_until · function · L550-L556 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
 - new_agent · function · L558-L572 — fn new_agent(core: &RunningCore, project: &Project, name: &str, shape: Shape) -> Agent
 - state_of · function · L574-L576 — fn state_of(core: &RunningCore, agent: &AgentId) -> AgentState
-- give_task · function · L580-L607 — fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) -> TaskId
-- host_with_a_suspended_child · function · L612-L627 — fn host_with_a_suspended_child(scenario: Scenario, root: &Path) -> !
-- host_creating_suspended_children · function · L631-L647 — fn host_creating_suspended_children(scenario: Scenario, root: &Path) -> !
-- host · function · L649-L814 — fn host(scenario: Scenario, root: &Path)
-- signal_kill_point · function · L817-L825 — fn signal_kill_point(root: &Path, scenario: Scenario)
-- kill_host_entry · function · L830-L836 — fn kill_host_entry()
-- verification_command_entry · function · L842-L846 — fn verification_command_entry()
-- Proc · struct · L851-L857 — struct Proc
-- json · function · L860-L867 — fn json(&self) -> Value
-- same · function · L869-L871 — fn same(&self, other: &Self) -> bool
-- powershell · function · L877-L907 — fn powershell(script: &str) -> String
-- process_table · function · L909-L936 — fn process_table() -> Vec<Proc>
-- descendants · function · L940-L960 — fn descendants(table: &[Proc], root_pid: u32) -> Vec<Proc>
-- survivors · function · L964-L971 — fn survivors(earlier: &[Proc]) -> Vec<Proc>
-- collection · function · L976-L986 — fn collection(data_dir: &Path, name: &str) -> Result<Vec<Value>, String>
-- text · function · L988-L990 — fn text(value: &Value, key: &str) -> String
-- verification_of · function · L993-L999 — fn verification_of(task: &Value) -> String
-- Persisted · struct · L1003-L1008 — struct Persisted
-- read · function · L1011-L1064 — fn read(data_dir: &Path) -> Self
-- json · function · L1066-L1073 — fn json(&self) -> Value
-- agent · function · L1075-L1077 — fn agent(&self, id: &str) -> Option<&Value>
-- active_agents · function · L1079-L1089 — fn active_agents(&self) -> Vec<&Value>
-- running_tasks · function · L1091-L1096 — fn running_tasks(&self) -> Vec<&Value>
-- log_records · function · L1101-L1108 — fn log_records(data_dir: &Path, event: &str) -> Vec<Value>
-- recovery_logged · function · L1112-L1116 — fn recovery_logged(data_dir: &Path, index: usize) -> Value
-- stale_temp_files · function · L1119-L1129 — fn stale_temp_files(data_dir: &Path) -> Vec<String>
-- Variant · enum · L1135-L1148 — enum Variant
-- report_dir · function · L1150-L1152 — fn report_dir() -> PathBuf
-- host_failed · function · L1154-L1162 — fn host_failed(root: &Path, child: &mut Child) -> String
-- spawn_host · function · L1164-L1184 — fn spawn_host(scenario: Scenario, root: &Path) -> Child
-- reach_kill_point · function · L1188-L1205 — fn reach_kill_point(root: &Path, child: &mut Child) -> u32
-- end_by_identity · function · L1212-L1227 — fn end_by_identity(targets: &[Proc])
-- Host · struct · L1231-L1231 — struct Host(Child);
-- Target · type · L1234-L1234 — type Target = Child;
-- deref · function · L1236-L1238 — fn deref(&self) -> &Child
-- deref_mut · function · L1242-L1244 — fn deref_mut(&mut self) -> &mut Child
-- drop · function · L1248-L1251 — fn drop(&mut self)
-- Leftovers · struct · L1255-L1255 — struct Leftovers(Vec<Proc>);
-- drop · function · L1258-L1260 — fn drop(&mut self)
-- ticks_now · function · L1264-L1270 — fn ticks_now() -> u64
-- left_by · function · L1276-L1297 — fn left_by(table: &[Proc], host: &Proc, killed_at: u64) -> Vec<Proc>
-- start_ticks · function · L1301-L1308 — fn start_ticks(pid: u32) -> u64
-- describe · function · L1314-L1323 — fn describe(pid: u32) -> String
-- Planted · struct · L1328-L1332 — struct Planted
-- drop · function · L1335-L1338 — fn drop(&mut self)
-- plant · function · L1344-L1384 — fn plant(data_dir: &Path, reused: bool) -> Planted
-- trial · function · L1386-L1798 — fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value
-- append_history · function · L1802-L1823 — fn append_history(record: &Value)
-- assert_no_violations · function · L1826-L1840 — fn assert_no_violations(records: &[Value])
-- write_report · function · L1842-L1849 — fn write_report(name: &str, records: &[Value])
-- run_trials · function · L1853-L1877 — fn run_trials(name: &str, trials: Vec<(Scenario, Variant, String)>)
-- kill_trials · function · L1880-L1891 — fn kill_trials(scenario: Scenario)
-- CHURN_DELAYS · constant · L1894-L1894 — const CHURN_DELAYS: [u64; 8] = [120, 260, 340, 470, 590, 730, 910, 1130];
-- killed_while_idle · function · L1899-L1901 — fn killed_while_idle()
-- killed_while_an_agent_is_starting · function · L1904-L1906 — fn killed_while_an_agent_is_starting()
-- killed_with_an_agent_ready · function · L1909-L1911 — fn killed_with_an_agent_ready()
-- killed_with_two_agents_ready · function · L1914-L1916 — fn killed_with_two_agents_ready()
-- killed_with_an_agent_ready_on_a_process_tree · function · L1919-L1921 — fn killed_with_an_agent_ready_on_a_process_tree()
-- killed_with_an_agent_busy_on_a_running_task · function · L1924-L1926 — fn killed_with_an_agent_busy_on_a_running_task()
-- killed_with_one_agent_busy_and_one_ready · function · L1929-L1931 — fn killed_with_one_agent_busy_and_one_ready()
-- killed_while_verifying · function · L1934-L1936 — fn killed_while_verifying()
-- killed_while_an_agent_is_stopping · function · L1939-L1941 — fn killed_while_an_agent_is_stopping()
-- killed_with_an_agent_ready_on_a_pseudoconsole · function · L1944-L1946 — fn killed_with_an_agent_ready_on_a_pseudoconsole()
-- killed_together_with_the_runtime_process_tree · function · L1951-L1953 — fn killed_together_with_the_runtime_process_tree()
-- suspended_child_outlives_the_kill · function · L1960-L1980 — fn suspended_child_outlives_the_kill(scenario: Scenario) -> bool
-- a_contained_cortex_takes_a_child_still_suspended_with_it · function · L1987-L1992 — fn a_contained_cortex_takes_a_child_still_suspended_with_it()
-- without_the_containment_a_child_still_suspended_outlives_the_kill · function · L1997-L2002 — fn without_the_containment_a_child_still_suspended_outlives_the_kill()
-- leftovers_of · function · L2006-L2016 — fn leftovers_of(host: &Proc, killed_at: u64, known: &[Proc]) -> Vec<Proc>
-- storm_trial · function · L2022-L2072 — fn storm_trial(scenario: Scenario, delay: u64, label: &str) -> Value
-- suspended_children_being_created_when_the_cortex_is_killed_die_with_it · function · L2080-L2094 — fn suspended_children_being_created_when_the_cortex_is_killed_die_with_it()
-- without_the_containment_the_children_of_a_killed_cortex_stay · function · L2100-L2110 — fn without_the_containment_the_children_of_a_killed_cortex_stay()
-- killed_at_random_moments_of_a_start_and_stop_churn · function · L2116-L2129 — fn killed_at_random_moments_of_a_start_and_stop_churn()
-- killed_at_random_moments_of_a_pseudoconsole_start_and_stop_churn · function · L2134-L2147 — fn killed_at_random_moments_of_a_pseudoconsole_start_and_stop_churn()
-- a_live_survivor_of_the_earlier_run_is_ended_with_its_tree · function · L2153-L2158 — fn a_live_survivor_of_the_earlier_run_is_ended_with_its_tree()
-- a_pid_taken_over_by_another_program_is_never_touched · function · L2163-L2172 — fn a_pid_taken_over_by_another_program_is_never_touched()
+- give_task · function · L580-L608 — fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) -> TaskId
+- host_with_a_suspended_child · function · L613-L628 — fn host_with_a_suspended_child(scenario: Scenario, root: &Path) -> !
+- host_creating_suspended_children · function · L632-L648 — fn host_creating_suspended_children(scenario: Scenario, root: &Path) -> !
+- host · function · L650-L815 — fn host(scenario: Scenario, root: &Path)
+- signal_kill_point · function · L818-L826 — fn signal_kill_point(root: &Path, scenario: Scenario)
+- kill_host_entry · function · L831-L837 — fn kill_host_entry()
+- verification_command_entry · function · L843-L847 — fn verification_command_entry()
+- Proc · struct · L852-L858 — struct Proc
+- json · function · L861-L868 — fn json(&self) -> Value
+- same · function · L870-L872 — fn same(&self, other: &Self) -> bool
+- powershell · function · L878-L908 — fn powershell(script: &str) -> String
+- process_table · function · L910-L937 — fn process_table() -> Vec<Proc>
+- descendants · function · L941-L961 — fn descendants(table: &[Proc], root_pid: u32) -> Vec<Proc>
+- survivors · function · L965-L972 — fn survivors(earlier: &[Proc]) -> Vec<Proc>
+- collection · function · L977-L987 — fn collection(data_dir: &Path, name: &str) -> Result<Vec<Value>, String>
+- text · function · L989-L991 — fn text(value: &Value, key: &str) -> String
+- verification_of · function · L994-L1000 — fn verification_of(task: &Value) -> String
+- Persisted · struct · L1004-L1009 — struct Persisted
+- read · function · L1012-L1065 — fn read(data_dir: &Path) -> Self
+- json · function · L1067-L1074 — fn json(&self) -> Value
+- agent · function · L1076-L1078 — fn agent(&self, id: &str) -> Option<&Value>
+- active_agents · function · L1080-L1090 — fn active_agents(&self) -> Vec<&Value>
+- running_tasks · function · L1092-L1097 — fn running_tasks(&self) -> Vec<&Value>
+- log_records · function · L1102-L1109 — fn log_records(data_dir: &Path, event: &str) -> Vec<Value>
+- recovery_logged · function · L1113-L1117 — fn recovery_logged(data_dir: &Path, index: usize) -> Value
+- stale_temp_files · function · L1120-L1130 — fn stale_temp_files(data_dir: &Path) -> Vec<String>
+- Variant · enum · L1136-L1149 — enum Variant
+- report_dir · function · L1151-L1153 — fn report_dir() -> PathBuf
+- host_failed · function · L1155-L1163 — fn host_failed(root: &Path, child: &mut Child) -> String
+- spawn_host · function · L1165-L1185 — fn spawn_host(scenario: Scenario, root: &Path) -> Child
+- reach_kill_point · function · L1189-L1206 — fn reach_kill_point(root: &Path, child: &mut Child) -> u32
+- end_by_identity · function · L1213-L1228 — fn end_by_identity(targets: &[Proc])
+- Host · struct · L1232-L1232 — struct Host(Child);
+- Target · type · L1235-L1235 — type Target = Child;
+- deref · function · L1237-L1239 — fn deref(&self) -> &Child
+- deref_mut · function · L1243-L1245 — fn deref_mut(&mut self) -> &mut Child
+- drop · function · L1249-L1252 — fn drop(&mut self)
+- Leftovers · struct · L1256-L1256 — struct Leftovers(Vec<Proc>);
+- drop · function · L1259-L1261 — fn drop(&mut self)
+- ticks_now · function · L1265-L1271 — fn ticks_now() -> u64
+- left_by · function · L1277-L1298 — fn left_by(table: &[Proc], host: &Proc, killed_at: u64) -> Vec<Proc>
+- start_ticks · function · L1302-L1309 — fn start_ticks(pid: u32) -> u64
+- describe · function · L1315-L1324 — fn describe(pid: u32) -> String
+- Planted · struct · L1329-L1333 — struct Planted
+- drop · function · L1336-L1339 — fn drop(&mut self)
+- plant · function · L1345-L1385 — fn plant(data_dir: &Path, reused: bool) -> Planted
+- trial · function · L1387-L1799 — fn trial(scenario: Scenario, variant: Variant, label: &str) -> Value
+- append_history · function · L1803-L1824 — fn append_history(record: &Value)
+- assert_no_violations · function · L1827-L1841 — fn assert_no_violations(records: &[Value])
+- write_report · function · L1843-L1850 — fn write_report(name: &str, records: &[Value])
+- run_trials · function · L1854-L1878 — fn run_trials(name: &str, trials: Vec<(Scenario, Variant, String)>)
+- kill_trials · function · L1881-L1892 — fn kill_trials(scenario: Scenario)
+- CHURN_DELAYS · constant · L1895-L1895 — const CHURN_DELAYS: [u64; 8] = [120, 260, 340, 470, 590, 730, 910, 1130];
+- killed_while_idle · function · L1900-L1902 — fn killed_while_idle()
+- killed_while_an_agent_is_starting · function · L1905-L1907 — fn killed_while_an_agent_is_starting()
+- killed_with_an_agent_ready · function · L1910-L1912 — fn killed_with_an_agent_ready()
+- killed_with_two_agents_ready · function · L1915-L1917 — fn killed_with_two_agents_ready()
+- killed_with_an_agent_ready_on_a_process_tree · function · L1920-L1922 — fn killed_with_an_agent_ready_on_a_process_tree()
+- killed_with_an_agent_busy_on_a_running_task · function · L1925-L1927 — fn killed_with_an_agent_busy_on_a_running_task()
+- killed_with_one_agent_busy_and_one_ready · function · L1930-L1932 — fn killed_with_one_agent_busy_and_one_ready()
+- killed_while_verifying · function · L1935-L1937 — fn killed_while_verifying()
+- killed_while_an_agent_is_stopping · function · L1940-L1942 — fn killed_while_an_agent_is_stopping()
+- killed_with_an_agent_ready_on_a_pseudoconsole · function · L1945-L1947 — fn killed_with_an_agent_ready_on_a_pseudoconsole()
+- killed_together_with_the_runtime_process_tree · function · L1952-L1954 — fn killed_together_with_the_runtime_process_tree()
+- suspended_child_outlives_the_kill · function · L1961-L1981 — fn suspended_child_outlives_the_kill(scenario: Scenario) -> bool
+- a_contained_cortex_takes_a_child_still_suspended_with_it · function · L1988-L1993 — fn a_contained_cortex_takes_a_child_still_suspended_with_it()
+- without_the_containment_a_child_still_suspended_outlives_the_kill · function · L1998-L2003 — fn without_the_containment_a_child_still_suspended_outlives_the_kill()
+- leftovers_of · function · L2007-L2017 — fn leftovers_of(host: &Proc, killed_at: u64, known: &[Proc]) -> Vec<Proc>
+- storm_trial · function · L2023-L2073 — fn storm_trial(scenario: Scenario, delay: u64, label: &str) -> Value
+- suspended_children_being_created_when_the_cortex_is_killed_die_with_it · function · L2081-L2095 — fn suspended_children_being_created_when_the_cortex_is_killed_die_with_it()
+- without_the_containment_the_children_of_a_killed_cortex_stay · function · L2101-L2111 — fn without_the_containment_the_children_of_a_killed_cortex_stay()
+- killed_at_random_moments_of_a_start_and_stop_churn · function · L2117-L2130 — fn killed_at_random_moments_of_a_start_and_stop_churn()
+- killed_at_random_moments_of_a_pseudoconsole_start_and_stop_churn · function · L2135-L2148 — fn killed_at_random_moments_of_a_pseudoconsole_start_and_stop_churn()
+- a_live_survivor_of_the_earlier_run_is_ended_with_its_tree · function · L2154-L2159 — fn a_live_survivor_of_the_earlier_run_is_ended_with_its_tree()
+- a_pid_taken_over_by_another_program_is_never_touched · function · L2164-L2173 — fn a_pid_taken_over_by_another_program_is_never_touched()

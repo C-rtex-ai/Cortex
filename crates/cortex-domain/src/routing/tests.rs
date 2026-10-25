@@ -89,6 +89,7 @@ impl Tasks {
                         assigned_agent_id: assigned.map(AgentId::from_string),
                         requirements: Vec::new(),
                         outputs: Vec::new(),
+                        paths: Vec::new(),
                         retry_policy: RetryPolicy {
                             max_retries: 3,
                             ..RetryPolicy::default()

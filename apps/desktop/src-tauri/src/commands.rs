@@ -79,6 +79,7 @@ impl From<NewTask> for CreateTaskRequest {
             assigned_agent_id: task.assigned_agent_id.map(AgentId::from_string),
             requirements: task.requirements,
             outputs: Vec::new(),
+            paths: Vec::new(),
             max_retries: task.max_retries,
         }
     }

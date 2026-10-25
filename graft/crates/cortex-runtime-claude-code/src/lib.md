@@ -24,51 +24,51 @@
 - models · function · L221-L228 — fn models(&self) -> ModelSupport
 - health · function · L230-L236 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
 - setup · function · L238-L255 — fn setup(&self) -> Option<RuntimeSetup>
-- capabilities · function · L257-L270 — fn capabilities(&self) -> RuntimeCapabilities
-- start · function · L272-L324 — fn start(
-- arguments · function · L328-L348 — fn arguments(
-- model_arguments · function · L352-L373 — fn model_arguments(
-- skill_arguments · function · L378-L391 — fn skill_arguments(skills: &[SkillRef]) -> Vec<String>
-- locate · function · L395-L402 — fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf>
-- read_sign_in · function · L406-L415 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
-- initialize_request · function · L417-L423 — fn initialize_request() -> Value
-- user_message · function · L425-L430 — fn user_message(text: &str) -> Value
-- interrupt_request · function · L432-L438 — fn interrupt_request(request_id: &str) -> Value
-- json_line · function · L440-L444 — fn json_line(value: &Value) -> Vec<u8>
-- Translated · enum · L448-L470 — enum Translated
-- Block · enum · L474-L479 — enum Block
-- TurnEnd · enum · L483-L488 — enum TurnEnd
-- translate · function · L490-L559 — fn translate(line: &str) -> Translated
-- content_blocks · function · L562-L567 — fn content_blocks(message: &Value) -> impl Iterator<Item = &Value>
-- assistant_blocks · function · L571-L584 — fn assistant_blocks(message: &Value) -> Vec<Block>
-- tool_use · function · L587-L611 — fn tool_use(block: &Value) -> Option<RuntimeActivity>
-- plan_steps · function · L616-L627 — fn plan_steps(todos: &Value) -> Option<Vec<PlanStepStatus>>
-- tool_results · function · L631-L641 — fn tool_results(message: &Value) -> Vec<Block>
-- Readiness · enum · L645-L650 — enum Readiness
-- Turns · struct · L654-L659 — struct Turns
-- Interrupts · struct · L663-L670 — struct Interrupts
-- Protocol · struct · L673-L683 — struct Protocol
-- new · function · L686-L697 — fn new(events: Arc<dyn RuntimeEventSink>, cli_version: Arc<Mutex<Option<String>>>) -> Self
-- turn_started · function · L700-L702 — fn turn_started(&self)
-- turn_not_started · function · L705-L708 — fn turn_not_started(&self)
-- turn_ended · function · L712-L742 — fn turn_ended(&self, stream: OutputStream, end: TurnEnd)
-- interrupt_started · function · L747-L759 — fn interrupt_started(&self) -> Option<String>
-- interrupt_answer · function · L761-L767 — fn interrupt_answer(&self, request_id: &str, error: Option<String>)
-- await_interrupt · function · L772-L794 — fn await_interrupt(&self, request_id: &str, timeout: Duration) -> Result<(), String>
-- interrupt_not_sent · function · L797-L800 — fn interrupt_not_sent(&self, request_id: &str)
-- settle · function · L803-L809 — fn settle(&self, outcome: Readiness)
-- output · function · L811-L813 — fn output(&self, stream: OutputStream, text: String)
-- exit_reason · function · L816-L826 — fn exit_reason(&self, exit: &ProcessExit) -> String
-- on_output · function · L830-L859 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L863-L863 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L865-L870 — fn on_exit(&self, exit: &ProcessExit)
-- ClaudeCodeSession · struct · L873-L877 — struct ClaudeCodeSession
-- process_id · function · L880-L882 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L884-L911 — fn wait_ready(
-- send · function · L913-L924 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- interrupt · function · L929-L948 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L950-L952 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- start_failed · function · L955-L963 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
-- interrupt_failed · function · L965-L973 — fn interrupt_failed(reason: String, correlation_id: &CorrelationId) -> CortexError
-- lock · function · L975-L977 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L980-L980 — mod tests;
+- capabilities · function · L257-L271 — fn capabilities(&self) -> RuntimeCapabilities
+- start · function · L273-L325 — fn start(
+- arguments · function · L329-L349 — fn arguments(
+- model_arguments · function · L353-L374 — fn model_arguments(
+- skill_arguments · function · L379-L392 — fn skill_arguments(skills: &[SkillRef]) -> Vec<String>
+- locate · function · L396-L403 — fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf>
+- read_sign_in · function · L407-L416 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
+- initialize_request · function · L418-L424 — fn initialize_request() -> Value
+- user_message · function · L426-L431 — fn user_message(text: &str) -> Value
+- interrupt_request · function · L433-L439 — fn interrupt_request(request_id: &str) -> Value
+- json_line · function · L441-L445 — fn json_line(value: &Value) -> Vec<u8>
+- Translated · enum · L449-L471 — enum Translated
+- Block · enum · L475-L480 — enum Block
+- TurnEnd · enum · L484-L489 — enum TurnEnd
+- translate · function · L491-L560 — fn translate(line: &str) -> Translated
+- content_blocks · function · L563-L568 — fn content_blocks(message: &Value) -> impl Iterator<Item = &Value>
+- assistant_blocks · function · L572-L585 — fn assistant_blocks(message: &Value) -> Vec<Block>
+- tool_use · function · L588-L612 — fn tool_use(block: &Value) -> Option<RuntimeActivity>
+- plan_steps · function · L617-L628 — fn plan_steps(todos: &Value) -> Option<Vec<PlanStepStatus>>
+- tool_results · function · L632-L642 — fn tool_results(message: &Value) -> Vec<Block>
+- Readiness · enum · L646-L651 — enum Readiness
+- Turns · struct · L655-L660 — struct Turns
+- Interrupts · struct · L664-L671 — struct Interrupts
+- Protocol · struct · L674-L684 — struct Protocol
+- new · function · L687-L698 — fn new(events: Arc<dyn RuntimeEventSink>, cli_version: Arc<Mutex<Option<String>>>) -> Self
+- turn_started · function · L701-L703 — fn turn_started(&self)
+- turn_not_started · function · L706-L709 — fn turn_not_started(&self)
+- turn_ended · function · L713-L743 — fn turn_ended(&self, stream: OutputStream, end: TurnEnd)
+- interrupt_started · function · L748-L760 — fn interrupt_started(&self) -> Option<String>
+- interrupt_answer · function · L762-L768 — fn interrupt_answer(&self, request_id: &str, error: Option<String>)
+- await_interrupt · function · L773-L795 — fn await_interrupt(&self, request_id: &str, timeout: Duration) -> Result<(), String>
+- interrupt_not_sent · function · L798-L801 — fn interrupt_not_sent(&self, request_id: &str)
+- settle · function · L804-L810 — fn settle(&self, outcome: Readiness)
+- output · function · L812-L814 — fn output(&self, stream: OutputStream, text: String)
+- exit_reason · function · L817-L827 — fn exit_reason(&self, exit: &ProcessExit) -> String
+- on_output · function · L831-L860 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L864-L864 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L866-L871 — fn on_exit(&self, exit: &ProcessExit)
+- ClaudeCodeSession · struct · L874-L878 — struct ClaudeCodeSession
+- process_id · function · L881-L883 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L885-L912 — fn wait_ready(
+- send · function · L914-L925 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- interrupt · function · L930-L949 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L951-L953 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- start_failed · function · L956-L964 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
+- interrupt_failed · function · L966-L974 — fn interrupt_failed(reason: String, correlation_id: &CorrelationId) -> CortexError
+- lock · function · L976-L978 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L981-L981 — mod tests;

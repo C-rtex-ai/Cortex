@@ -22,24 +22,24 @@
 - wait_empty · function · L213-L220 — pub(crate) fn wait_empty(&self, timeout: Duration) -> bool
 - leave · function · L222-L225 — fn leave(&self, execution_id: &ExecutionId)
 - run · function · L227-L254 — fn run(&self, api: &Arc<CortexApi>, job: &Arc<Job>, run: Run)
-- execute · function · L258-L355 — fn execute(
-- end_tree · function · L359-L381 — fn end_tree(
-- release · function · L383-L394 — fn release(&self, api: &Arc<CortexApi>, run: &Run, cid: &CorrelationId)
-- finish · function · L397-L413 — fn finish(
-- not_run · function · L415-L425 — fn not_run(reason: String) -> VerificationOutcome
-- record · function · L429-L434 — fn record(level: LogLevel, event: &'static str, run: &Run, cid: &CorrelationId) -> LogRecord
-- Ended · enum · L438-L442 — enum Ended
-- is_cancelled · function · L445-L447 — fn is_cancelled(&self) -> bool
-- wait · function · L450-L469 — fn wait(&self, deadline: Instant) -> Ended
-- tails · function · L471-L474 — fn tails(&self) -> (OutputTail, OutputTail)
-- JobObserver · struct · L478-L481 — struct JobObserver
-- on_output · function · L484-L500 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L502-L502 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L504-L507 — fn on_exit(&self, exit: &ProcessExit)
-- Tail · struct · L512-L517 — struct Tail
-- push · function · L520-L533 — fn push(&mut self, raw_bytes: usize, line: String)
-- persisted · function · L536-L549 — fn persisted(&self) -> OutputTail
-- lock · function · L552-L554 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L557-L609 — mod tests
-- the_fingerprint_names_the_spec_and_changes_with_it · function · L561-L579 — fn the_fingerprint_names_the_spec_and_changes_with_it()
-- a_tail_keeps_whole_recent_lines_and_says_what_it_dropped · function · L582-L608 — fn a_tail_keeps_whole_recent_lines_and_says_what_it_dropped()
+- execute · function · L258-L345 — fn execute(
+- end_tree · function · L349-L371 — fn end_tree(
+- release · function · L373-L384 — fn release(&self, api: &Arc<CortexApi>, run: &Run, cid: &CorrelationId)
+- finish · function · L387-L403 — fn finish(
+- not_run · function · L405-L415 — fn not_run(reason: String) -> VerificationOutcome
+- record · function · L419-L424 — fn record(level: LogLevel, event: &'static str, run: &Run, cid: &CorrelationId) -> LogRecord
+- Ended · enum · L428-L432 — enum Ended
+- is_cancelled · function · L435-L437 — fn is_cancelled(&self) -> bool
+- wait · function · L440-L459 — fn wait(&self, deadline: Instant) -> Ended
+- tails · function · L461-L464 — fn tails(&self) -> (OutputTail, OutputTail)
+- JobObserver · struct · L468-L471 — struct JobObserver
+- on_output · function · L474-L490 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L492-L492 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L494-L497 — fn on_exit(&self, exit: &ProcessExit)
+- Tail · struct · L502-L507 — struct Tail
+- push · function · L510-L523 — fn push(&mut self, raw_bytes: usize, line: String)
+- persisted · function · L526-L539 — fn persisted(&self) -> OutputTail
+- lock · function · L542-L544 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L547-L599 — mod tests
+- the_fingerprint_names_the_spec_and_changes_with_it · function · L551-L569 — fn the_fingerprint_names_the_spec_and_changes_with_it()
+- a_tail_keeps_whole_recent_lines_and_says_what_it_dropped · function · L572-L598 — fn a_tail_keeps_whole_recent_lines_and_says_what_it_dropped()

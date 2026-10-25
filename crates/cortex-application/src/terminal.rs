@@ -882,6 +882,7 @@ mod tests {
                 assigned_agent_id: assigned.map(|agent| agent.agent_id().clone()),
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: None,
             }],
         })

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApplyButton, createBeta } from "./beta.js";
+import { createApplyButton, createBeta } from "../public/beta/beta.js";
 
 const BASE = "https://api.test/beta";
 const T0 = Date.parse("2026-10-14T12:00:00.000Z");

@@ -1,48 +1,50 @@
 # crates/cortex-domain/src/execution.rs
 
-- ExecutionState · enum · L30-L36 — pub enum ExecutionState
-- MACHINE · constant · L39-L39 — pub const MACHINE: &'static str = "execution_lifecycle";
-- as_str · function · L41-L49 — pub fn as_str(self) -> &'static str
-- transition_to · function · L52-L63 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
-- is_terminal · function · L65-L67 — pub fn is_terminal(self) -> bool
-- outcome · function · L70-L78 — pub fn outcome(self) -> Option<AttemptOutcome>
-- from · function · L82-L89 — fn from(outcome: AttemptOutcome) -> Self
-- Execution · struct · L95-L128 — pub struct Execution
-- duplicate_id_error · function · L132-L142 — pub fn duplicate_id_error(
-- execution_id · function · L144-L146 — pub fn execution_id(&self) -> &ExecutionId
-- task_id · function · L148-L150 — pub fn task_id(&self) -> &TaskId
-- objective_id · function · L152-L154 — pub fn objective_id(&self) -> &ObjectiveId
-- attempt_number · function · L156-L158 — pub fn attempt_number(&self) -> u32
-- parent_execution_id · function · L160-L162 — pub fn parent_execution_id(&self) -> Option<&ExecutionId>
-- agent_id · function · L164-L166 — pub fn agent_id(&self) -> &AgentId
-- runtime_id · function · L168-L170 — pub fn runtime_id(&self) -> &RuntimeId
-- session_id · function · L172-L174 — pub fn session_id(&self) -> &SessionId
-- process_refs · function · L176-L178 — pub fn process_refs(&self) -> &[ProcessId]
-- state · function · L180-L182 — pub fn state(&self) -> ExecutionState
-- started_at · function · L184-L186 — pub fn started_at(&self) -> Timestamp
-- finished_at · function · L188-L190 — pub fn finished_at(&self) -> Option<Timestamp>
-- outcome · function · L192-L194 — pub fn outcome(&self) -> Option<AttemptOutcome>
-- cause · function · L196-L198 — pub fn cause(&self) -> Option<&Cause>
-- failure_class · function · L200-L202 — pub fn failure_class(&self) -> Option<FailureClass>
-- result · function · L204-L206 — pub fn result(&self) -> Option<&ResultText>
-- routing · function · L208-L210 — pub fn routing(&self) -> Option<&RoutingDecision>
-- verification · function · L212-L214 — pub fn verification(&self) -> Option<&VerificationRecord>
-- is_running · function · L216-L218 — pub fn is_running(&self) -> bool
-- is_failure · function · L222-L224 — pub fn is_failure(&self) -> bool
-- start · function · L228-L255 — pub(crate) fn start(
-- add_process · function · L258-L264 — pub(crate) fn add_process(&mut self, process_id: ProcessId) -> bool
-- set_verification · function · L268-L274 — pub(crate) fn set_verification(&mut self, record: VerificationRecord) -> bool
-- open_verification_mut · function · L277-L282 — pub(crate) fn open_verification_mut(&mut self) -> Option<&mut VerificationRecord>
-- finish · function · L288-L317 — pub(crate) fn finish(
-- tests · module · L321-L558 — mod tests
-- ALL · constant · L326-L332 — const ALL: [ExecutionState; 5] = [
-- running · function · L334-L351 — fn running() -> Execution
-- end · function · L353-L364 — fn end(outcome: AttemptOutcome, code: &str) -> AttemptEnd
-- pending · function · L366-L380 — fn pending() -> VerificationRecord
-- only_running_moves_and_only_to_an_end · function · L383-L405 — fn only_running_moves_and_only_to_an_end()
-- a_started_execution_runs_and_names_its_task_objective_and_parent · function · L408-L422 — fn a_started_execution_runs_and_names_its_task_objective_and_parent()
-- a_terminal_execution_never_changes_again · function · L425-L459 — fn a_terminal_execution_never_changes_again()
-- the_end_records_the_result_only_of_a_completed_execution · function · L462-L487 — fn the_end_records_the_result_only_of_a_completed_execution()
-- a_process_and_a_verification_are_recorded_once_while_it_runs · function · L490-L503 — fn a_process_and_a_verification_are_recorded_once_while_it_runs()
-- an_open_verification_ends_as_what_ended_the_execution_says · function · L506-L533 — fn an_open_verification_ends_as_what_ended_the_execution_says()
-- an_execution_round_trips_through_json_with_its_state_as_text · function · L536-L557 — fn an_execution_round_trips_through_json_with_its_state_as_text()
+- ExecutionState · enum · L32-L38 — pub enum ExecutionState
+- MACHINE · constant · L41-L41 — pub const MACHINE: &'static str = "execution_lifecycle";
+- as_str · function · L43-L51 — pub fn as_str(self) -> &'static str
+- transition_to · function · L54-L65 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
+- is_terminal · function · L67-L69 — pub fn is_terminal(self) -> bool
+- outcome · function · L72-L80 — pub fn outcome(self) -> Option<AttemptOutcome>
+- from · function · L84-L91 — fn from(outcome: AttemptOutcome) -> Self
+- Execution · struct · L97-L137 — pub struct Execution
+- duplicate_id_error · function · L141-L151 — pub fn duplicate_id_error(
+- execution_id · function · L153-L155 — pub fn execution_id(&self) -> &ExecutionId
+- task_id · function · L157-L159 — pub fn task_id(&self) -> &TaskId
+- objective_id · function · L161-L163 — pub fn objective_id(&self) -> &ObjectiveId
+- attempt_number · function · L165-L167 — pub fn attempt_number(&self) -> u32
+- parent_execution_id · function · L169-L171 — pub fn parent_execution_id(&self) -> Option<&ExecutionId>
+- agent_id · function · L173-L175 — pub fn agent_id(&self) -> &AgentId
+- runtime_id · function · L177-L179 — pub fn runtime_id(&self) -> &RuntimeId
+- session_id · function · L181-L183 — pub fn session_id(&self) -> &SessionId
+- process_refs · function · L185-L187 — pub fn process_refs(&self) -> &[ProcessId]
+- state · function · L189-L191 — pub fn state(&self) -> ExecutionState
+- started_at · function · L193-L195 — pub fn started_at(&self) -> Timestamp
+- finished_at · function · L197-L199 — pub fn finished_at(&self) -> Option<Timestamp>
+- outcome · function · L201-L203 — pub fn outcome(&self) -> Option<AttemptOutcome>
+- cause · function · L205-L207 — pub fn cause(&self) -> Option<&Cause>
+- failure_class · function · L209-L211 — pub fn failure_class(&self) -> Option<FailureClass>
+- result · function · L213-L215 — pub fn result(&self) -> Option<&ResultText>
+- routing · function · L217-L219 — pub fn routing(&self) -> Option<&RoutingDecision>
+- handoff · function · L221-L223 — pub fn handoff(&self) -> Option<&Handoff>
+- verification · function · L225-L227 — pub fn verification(&self) -> Option<&VerificationRecord>
+- is_running · function · L229-L231 — pub fn is_running(&self) -> bool
+- is_failure · function · L235-L237 — pub fn is_failure(&self) -> bool
+- start · function · L241-L269 — pub(crate) fn start(
+- publish_handoff · function · L274-L280 — pub(crate) fn publish_handoff(&mut self, handoff: Handoff) -> bool
+- add_process · function · L283-L289 — pub(crate) fn add_process(&mut self, process_id: ProcessId) -> bool
+- set_verification · function · L293-L299 — pub(crate) fn set_verification(&mut self, record: VerificationRecord) -> bool
+- open_verification_mut · function · L302-L307 — pub(crate) fn open_verification_mut(&mut self) -> Option<&mut VerificationRecord>
+- finish · function · L313-L342 — pub(crate) fn finish(
+- tests · module · L346-L583 — mod tests
+- ALL · constant · L351-L357 — const ALL: [ExecutionState; 5] = [
+- running · function · L359-L376 — fn running() -> Execution
+- end · function · L378-L389 — fn end(outcome: AttemptOutcome, code: &str) -> AttemptEnd
+- pending · function · L391-L405 — fn pending() -> VerificationRecord
+- only_running_moves_and_only_to_an_end · function · L408-L430 — fn only_running_moves_and_only_to_an_end()
+- a_started_execution_runs_and_names_its_task_objective_and_parent · function · L433-L447 — fn a_started_execution_runs_and_names_its_task_objective_and_parent()
+- a_terminal_execution_never_changes_again · function · L450-L484 — fn a_terminal_execution_never_changes_again()
+- the_end_records_the_result_only_of_a_completed_execution · function · L487-L512 — fn the_end_records_the_result_only_of_a_completed_execution()
+- a_process_and_a_verification_are_recorded_once_while_it_runs · function · L515-L528 — fn a_process_and_a_verification_are_recorded_once_while_it_runs()
+- an_open_verification_ends_as_what_ended_the_execution_says · function · L531-L558 — fn an_open_verification_ends_as_what_ended_the_execution_says()
+- an_execution_round_trips_through_json_with_its_state_as_text · function · L561-L582 — fn an_execution_round_trips_through_json_with_its_state_as_text()

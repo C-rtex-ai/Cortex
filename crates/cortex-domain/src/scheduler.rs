@@ -22,6 +22,7 @@ use crate::routing::{
 };
 use crate::task::{Cause, Objective, REQUIRED_CAPABILITY, Task, TaskState};
 use crate::time::Timestamp;
+use crate::workspace;
 
 /// The waiting time one level of priority is worth (ADR 0023): a Task goes
 /// before one of a higher level once it has been ready longer by this much
@@ -199,7 +200,7 @@ pub enum Decision {
     /// Eligible: start an attempt now.
     Dispatch(Assignment),
     /// Not now: a dependency, its backoff, a capable or free Agent, the
-    /// parallel limit, or a person (`BLOCKED`).
+    /// parallel limit, a lease on its paths, or a person (`BLOCKED`).
     Wait(WaitReason),
     /// An attempt of it runs.
     Running,
@@ -225,7 +226,9 @@ pub struct TaskDecision {
 /// the Agent of each, one Task per Agent and none on a runtime at its
 /// ceiling, while the Tasks that run and those started in this round stay
 /// within `limits`; a Task it finds no Agent for waits and never holds up
-/// the ones after it. No spawn.
+/// the ones after it. A Task whose `paths` overlap those of a running Task,
+/// or of one this round starts, waits for that lease without asking the
+/// Router (ADR 0027). No spawn.
 ///
 /// `policy` is the routing policy of a Task, resolved from the behaviors of
 /// its project (mode, rules, fallbacks and the preferred runtime of TODO
@@ -251,8 +254,23 @@ pub fn schedule(
     due.sort_by_key(|&(_, task)| queue_key(task));
     let mut load = Load::of(objectives);
     let mut taken: HashSet<AgentId> = HashSet::new();
+    // The Tasks with a write scope this round starts: they hold their lease
+    // from now on (ADR 0027).
+    let mut leasing: Vec<&Task> = Vec::new();
     let mut decided = Vec::with_capacity(due.len() + others.len());
     for (objective, task) in due {
+        if let Some((holder, path)) =
+            lease_holder(objectives, task).or_else(|| holder(leasing.iter().copied(), task))
+        {
+            decided.push((
+                task.task_id().clone(),
+                Decision::Wait(WaitReason::PathsLeased {
+                    task_id: holder.task_id().clone(),
+                    path: path.to_owned(),
+                }),
+            ));
+            continue;
+        }
         let route = routing::decide(&RouteRequest {
             task,
             executions: &objective.executions_of(task.task_id()),
@@ -269,6 +287,9 @@ pub fn schedule(
                 None => {
                     taken.insert(choice.agent_id.clone());
                     load.add(task.project_id(), Some(&choice.runtime_id));
+                    if !task.paths().is_empty() {
+                        leasing.push(task);
+                    }
                     Decision::Dispatch(Assignment {
                         task_id: task.task_id().clone(),
                         agent_id: choice.agent_id,
@@ -288,6 +309,39 @@ pub fn schedule(
             correlation_id: correlation_id.clone(),
         })
         .collect()
+}
+
+/// The `RUNNING` Task of `task`'s project whose lease its write scope
+/// overlaps, with the path of that lease it meets (ADR 0027); `None` for a
+/// Task that declares no `paths`. The running Execution is the lease, so the
+/// end of every attempt, and the boot recovery that ends them, release it.
+pub(crate) fn lease_holder<'a>(
+    objectives: &'a [Objective],
+    task: &Task,
+) -> Option<(&'a Task, &'a str)> {
+    holder(
+        objectives
+            .iter()
+            .flat_map(Objective::tasks)
+            .filter(|held| held.status() == TaskState::Running),
+        task,
+    )
+}
+
+/// The first of `held`, another Task of `task`'s project, whose `paths`
+/// overlap `task`'s, and the path of its that overlaps.
+fn holder<'a>(
+    held: impl IntoIterator<Item = &'a Task>,
+    task: &Task,
+) -> Option<(&'a Task, &'a str)> {
+    if task.paths().is_empty() {
+        return None;
+    }
+    held.into_iter()
+        .filter(|held| held.project_id() == task.project_id() && held.task_id() != task.task_id())
+        .find_map(|held| {
+            workspace::overlapping(held.paths(), task.paths()).map(|path| (held, path))
+        })
 }
 
 /// Whether every Task `task` depends on is `COMPLETED` (with evidence, ADR
@@ -399,6 +453,9 @@ pub enum WaitReason {
     /// Every Agent that could run it now is on a runtime that runs as many
     /// Tasks as `max_parallel_tasks_per_runtime` allows.
     RuntimeLimit { runtime_id: RuntimeId, limit: usize },
+    /// A running Task of the project writes `path`, which its own `paths`
+    /// overlap (ADR 0027): it starts once that attempt ends.
+    PathsLeased { task_id: TaskId, path: String },
     /// The assigned Agent does not exist any more.
     AssignedAgentMissing { agent_id: AgentId },
     /// The assigned Agent can never run it (another project, terminal mode, a
@@ -430,6 +487,7 @@ impl WaitReason {
             Self::ParallelLimit { .. } => "waiting.parallel_limit",
             Self::ProjectLimit { .. } => "waiting.project_limit",
             Self::RuntimeLimit { .. } => "waiting.runtime_limit",
+            Self::PathsLeased { .. } => "waiting.paths_leased",
             Self::AssignedAgentMissing { .. } => "waiting.assigned_agent_missing",
             Self::AssignedAgentIneligible { .. } => "waiting.assigned_agent_ineligible",
             Self::AgentUnavailable { .. } => "waiting.agent_unavailable",
@@ -460,6 +518,9 @@ impl WaitReason {
             Self::RuntimeLimit { runtime_id, limit } => {
                 format!("Runtime {runtime_id} already runs {limit} task(s) or is starting them, the most at once (orchestrator.max_parallel_tasks_per_runtime)")
             }
+            Self::PathsLeased { task_id, path } => format!(
+                "Waiting for task {task_id}, which writes \"{path}\" (a path its own paths overlap), to end its attempt"
+            ),
             Self::AssignedAgentMissing { agent_id } => {
                 format!("Its assigned agent {agent_id} no longer exists; cancel the task")
             }
@@ -471,7 +532,7 @@ impl WaitReason {
                 AgentState::Busy => format!("Its agent {agent_id} is working on another task"),
                 other => format!("Its agent {agent_id} is {}; start it", other.as_str()),
             },
-            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn and, for a task that depends on others, declares `context_handoff`".to_owned(),
+            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn and declares what the task requires (`context_handoff` for a task that depends on others, `workspace_isolation` for an isolated one)".to_owned(),
             Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
             Self::NotRoutable { reason } => format!("The router finds no agent for it: {reason}"),
             Self::Blocked { cause } => {

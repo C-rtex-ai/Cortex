@@ -30,6 +30,7 @@ use crate::verification::{
     Approver, DecisionKind, Evidence, HumanDecision, OutputTail, SpecSnapshot, VerificationOutcome,
     VerificationRecord, VerificationStatus,
 };
+use crate::workspace::{self, Integrated, Integration, WORKSPACE_CAUSE_PREFIX, Workspace};
 
 /// The cause of a Task whose turn ended in a project without verification.
 pub const NOT_CONFIGURED: &str = "verification.not_configured";
@@ -160,12 +161,14 @@ impl Orchestrator {
     }
 
     /// `READY → RUNNING` with a new Execution, if the Task is still `READY`,
-    /// past its backoff, every Task it depends on is `COMPLETED`, and one
-    /// more running Task of its project on `start.runtime_id` stays within
+    /// past its backoff, every Task it depends on is `COMPLETED`, no running
+    /// Task of its project holds a lease its `paths` overlap (ADR 0027), and
+    /// one more running Task of its project on `start.runtime_id` stays within
     /// the [`ParallelLimits`]. `Ok(None)` means it no longer is (cancelled,
-    /// another dispatch took it or the place): nothing changed. Checked and
-    /// written under the lock, so concurrent starts never pass a ceiling
-    /// together. An `execution_id` already
+    /// another dispatch took it, the place or the paths): nothing changed.
+    /// Checked and written under the lock, so concurrent starts never pass a
+    /// ceiling together, and the lease is taken in the write that starts the
+    /// attempt. An `execution_id` already
     /// used by any Objective is refused (`execution.duplicate_id`): a retry
     /// is a new Execution. Publishes `task.started`.
     pub fn start_attempt(
@@ -188,20 +191,27 @@ impl Orchestrator {
                 ));
             }
             let load = Load::of(&objectives);
+            let leased = objectives
+                .iter()
+                .find_map(|objective| objective.task(task_id))
+                .is_some_and(|task| scheduler::lease_holder(&objectives, task).is_some());
             let mut objective = objectives
                 .into_iter()
                 .find(|objective| objective.task(task_id).is_some())
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             // A dependent never starts before every Task it depends on is
             // `COMPLETED`, whatever made it `READY` (ADR 0023); no Task starts
-            // past a ceiling, whatever the caller decided (ADR 0024).
-            if !objective.task(task_id).is_some_and(|task| {
-                task.is_due(now)
-                    && scheduler::dependencies_completed(&objective, task)
-                    && load
-                        .refusal(&self.limits, task.project_id(), &start.runtime_id)
-                        .is_none()
-            }) {
+            // past a ceiling, whatever the caller decided (ADR 0024), nor on
+            // paths another running Task writes (ADR 0027).
+            if leased
+                || !objective.task(task_id).is_some_and(|task| {
+                    task.is_due(now)
+                        && scheduler::dependencies_completed(&objective, task)
+                        && load
+                            .refusal(&self.limits, task.project_id(), &start.runtime_id)
+                            .is_none()
+                })
+            {
                 return Ok(None);
             }
             let task = objective
@@ -271,6 +281,77 @@ impl Orchestrator {
             self.objectives.update(&objective, correlation_id)?;
         }
         Ok(())
+    }
+
+    /// Records the worktree the running attempt `execution_id` runs in (ADR
+    /// 0027), before its turn is sent: the owner of the worktree, persisted.
+    /// An attempt that ended, or recorded one already, is left as it is.
+    /// Publishes nothing.
+    pub fn record_workspace(
+        &self,
+        execution_id: &ExecutionId,
+        workspace: Workspace,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let _guard = lock(&self.mutation);
+        let Some((mut objective, _)) = self.running(execution_id, correlation_id)? else {
+            return Ok(());
+        };
+        let recorded = objective
+            .running_execution_mut(execution_id)
+            .is_some_and(|execution| execution.set_workspace(workspace));
+        if recorded {
+            self.objectives.update(&objective, correlation_id)?;
+        }
+        Ok(())
+    }
+
+    /// A person brought the changes of the workspace of `execution_id` into
+    /// the project folder (ADR 0027): the integration is kept on its Task,
+    /// once, and `task.integrated` published. Refused as
+    /// [`Objective::workspace_to_integrate`] says when the Task is not
+    /// `COMPLETED`, its result did not come from `execution_id` in a
+    /// workspace, or it was integrated already.
+    pub fn record_integration(
+        &self,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        integrated: Integrated,
+        approver: &Approver,
+        note: Option<String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let (_, completed_by, _) = objective.workspace_to_integrate(task_id, correlation_id)?;
+            if completed_by != execution_id {
+                return Err(workspace::not_integrable(
+                    task_id,
+                    "its result comes from another attempt than the one integrated",
+                    correlation_id,
+                ));
+            }
+            let now = self.clock.now();
+            let integration = Integration {
+                execution_id: execution_id.clone(),
+                commit: integrated.commit,
+                files: integrated.files,
+                approver: approver.clone(),
+                integrated_at: now,
+                note,
+            };
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let change = Change::integrated(task, &integration);
+            task.set_integration(integration);
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(updated)
     }
 
     /// Ends the running attempt `execution_id` and decides the Task's next
@@ -946,14 +1027,20 @@ impl Orchestrator {
         let Some(evidence) = task.result().and_then(|result| result.evidence.clone()) else {
             return Ok(());
         };
-        let sealed = if task.outputs().is_empty() {
-            Vec::new()
-        } else {
-            self.sealer.seal(task.project_id(), task.outputs())
-        };
         let execution = objective
             .execution(execution_id)
             .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+        // The outputs of an isolated attempt are in its worktree, not in the
+        // project folder until a person integrates them (ADR 0027).
+        let sealed = if task.outputs().is_empty() {
+            Vec::new()
+        } else {
+            let workspace = execution
+                .workspace()
+                .map(|workspace| workspace.path.as_path());
+            self.sealer
+                .seal(task.project_id(), workspace, task.outputs())
+        };
         let handoff = Handoff::completed(objective, task, execution, evidence, sealed, now);
         let change = Change::handoff(task, &handoff);
         let published = objective
@@ -1118,6 +1205,24 @@ impl Change {
         }
     }
 
+    fn integrated(task: &Task, integration: &Integration) -> Self {
+        Self {
+            event_type: event_types::TASK_INTEGRATED,
+            payload: with_origin(
+                task,
+                json!({
+                    "task_id": task.task_id().as_str(),
+                    "objective_id": task.objective_id().as_str(),
+                    "execution_id": integration.execution_id.as_str(),
+                    "commit": integration.commit,
+                    "files": integration.files,
+                    "origin": integration.approver.origin,
+                    "caller": integration.approver.caller,
+                }),
+            ),
+        }
+    }
+
     /// The event of `task`, which just moved from `from`.
     fn moved(task: &Task, from: TaskState, reason: &str) -> Self {
         let to = task.status();
@@ -1164,8 +1269,9 @@ pub fn task_state_event_type(state: TaskState) -> &'static str {
 /// cause it keeps, and the reason of the event (ADR 0020). A completed
 /// attempt completes the Task only with `evidence`; without it the Task is
 /// `BLOCKED` until a person decides. A failure the retry policy would end in
-/// `FAILED` blocks the Task instead when a verification caused it or a
-/// person asked for the attempt: a person can still decide.
+/// `FAILED` blocks the Task instead when a verification or the Task's
+/// workspace (ADR 0027) caused it, or a person asked for the attempt: a
+/// person can still decide.
 fn next_after(
     task: &Task,
     failures: u32,
@@ -1195,15 +1301,24 @@ fn next_after(
     if next != TaskState::Failed {
         return (next, cause, reason);
     }
-    let by_verification = end
-        .cause
-        .as_ref()
-        .is_some_and(|cause| cause.code.starts_with(VERIFICATION_CAUSE_PREFIX));
-    if by_verification {
+    let caused_by = |prefix: &str| {
+        end.cause
+            .as_ref()
+            .is_some_and(|cause| cause.code.starts_with(prefix))
+    };
+    if caused_by(VERIFICATION_CAUSE_PREFIX) {
         (
             TaskState::Blocked,
             end.cause.clone().or(cause),
             "the verification did not pass and is not retried",
+        )
+    } else if caused_by(WORKSPACE_CAUSE_PREFIX) {
+        // Its worktree may hold what earlier attempts did (ADR 0027): a
+        // person decides, never a failure that ends the dependents.
+        (
+            TaskState::Blocked,
+            end.cause.clone().or(cause),
+            "the task's workspace needs a person",
         )
     } else if task.was_retried_by_a_person() {
         (
@@ -1787,6 +1902,7 @@ mod tests {
             assigned_agent_id: None,
             requirements: Vec::new(),
             outputs: Vec::new(),
+            paths: Vec::new(),
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -3270,7 +3386,7 @@ mod tests {
         let artifact = delivery_of(&handoff).artifacts[0].clone();
 
         sealer.set_state("out/a.txt", ArtifactState::Changed);
-        let state = sealer.check(&ProjectId::from_string("project-1"), &artifact);
+        let state = sealer.check(&ProjectId::from_string("project-1"), None, &artifact);
         let context = render_context(&[crate::handoff::Checked {
             incoming: incoming[0].clone(),
             artifacts: vec![state],
@@ -3281,5 +3397,165 @@ mod tests {
                 .text
                 .contains("out/a.txt: 5 bytes, sha256 one, changed since the handoff")
         );
+    }
+
+    /// A Task that runs in its own worktree (ADR 0027).
+    fn isolated(key: &str, outputs: &[&str]) -> TaskDraft {
+        TaskDraft {
+            requirements: vec![workspace::WORKSPACE_ISOLATION.to_owned()],
+            ..drafted_with_outputs(key, &[], outputs)
+        }
+    }
+
+    fn worktree(name: &str) -> Workspace {
+        Workspace {
+            path: std::path::PathBuf::from(format!("data/worktrees/{name}")),
+            branch: format!("cortex/{name}"),
+            base: "base-commit".to_owned(),
+        }
+    }
+
+    fn staged() -> Integrated {
+        Integrated {
+            commit: "c0ffee".to_owned(),
+            files: 2,
+        }
+    }
+
+    #[test]
+    fn the_workspace_of_a_running_attempt_is_recorded_once_and_its_outputs_are_sealed_there() {
+        let sealer = Arc::new(ScriptedSealer::new().with_file("out/a.txt", 5, "abc"));
+        let fixture = Fixture::sealing(sealer.clone());
+        let objective = fixture.create(vec![isolated("a", &["out/a.txt"]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        for name in ["a", "other"] {
+            fixture
+                .orchestrator
+                .record_workspace(&execution, worktree(name), &cid())
+                .unwrap();
+        }
+        fixture.complete(&execution, "done");
+        fixture
+            .orchestrator
+            .record_workspace(&execution, worktree("late"), &cid())
+            .unwrap();
+
+        assert_eq!(
+            fixture.attempts(&objective, 0)[0].workspace(),
+            Some(&worktree("a")),
+            "the first record stays, and an ended attempt takes none"
+        );
+        assert_eq!(
+            sealer.roots(),
+            [Some(worktree("a").path)],
+            "the outputs are sealed in the worktree, not in the project folder"
+        );
+        let after = stored(&fixture, &objective);
+        let incoming = after.incoming_handoffs(after.tasks()[1].task_id());
+        assert_eq!(
+            incoming[0].workspace,
+            Some(worktree("a").path),
+            "the dependent is told where the artifacts wait"
+        );
+        let context = render_context(&[crate::handoff::Checked {
+            incoming: incoming[0].clone(),
+            artifacts: vec![ArtifactState::Intact],
+        }]);
+        assert!(
+            context
+                .text
+                .contains("not integrated into the project yet"),
+            "{}",
+            context.text
+        );
+    }
+
+    #[test]
+    fn a_workspace_failure_blocks_the_task_for_a_person_and_spares_its_dependents() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![isolated("a", &[]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let after = fixture
+            .finish(
+                &execution,
+                AttemptEnd {
+                    outcome: AttemptOutcome::Failed,
+                    cause: Some(Cause::new("workspace.lost", "the worktree is gone")),
+                    failure_class: Some(FailureClass::Fatal),
+                    result: None,
+                },
+            )
+            .unwrap();
+
+        let task = &after.tasks()[0];
+        assert_eq!(task.status(), TaskState::Blocked);
+        assert_eq!(task.cause().map(|cause| cause.code.as_str()), Some("workspace.lost"));
+        assert_eq!(
+            after.tasks()[1].status(),
+            TaskState::Created,
+            "a dependent waits for the person, it does not fail"
+        );
+    }
+
+    #[test]
+    fn only_the_attempt_that_completed_an_isolated_task_is_integrated_and_only_once() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![isolated("a", &[]), draft("plain", &[])]);
+        let (task, plain_task) = (fixture.task(&objective, 0), fixture.task(&objective, 1));
+        let execution = fixture.start(&task, "agent-1");
+        fixture
+            .orchestrator
+            .record_workspace(&execution, worktree("a"), &cid())
+            .unwrap();
+        let integrate = |task_id: &TaskId, execution_id: &ExecutionId| {
+            fixture.orchestrator.record_integration(
+                task_id,
+                execution_id,
+                staged(),
+                &person(),
+                Some("looks right".to_owned()),
+                &cid(),
+            )
+        };
+
+        let early = integrate(task.task_id(), &execution).unwrap_err();
+        assert!(early.message().contains("RUNNING"), "{}", early.message());
+        fixture.complete(&execution, "done");
+        let plain = fixture.start(&plain_task, "agent-2");
+        fixture.complete(&plain, "done");
+        let in_place = integrate(plain_task.task_id(), &plain).unwrap_err();
+        assert!(in_place.message().contains("project folder"), "{}", in_place.message());
+        let other = integrate(task.task_id(), &plain).unwrap_err();
+        assert!(other.message().contains("another attempt"), "{}", other.message());
+
+        fixture.clock.advance(500);
+        let after = integrate(task.task_id(), &execution).unwrap();
+
+        assert_eq!(
+            after.task(task.task_id()).unwrap().integration(),
+            Some(&Integration {
+                execution_id: execution.clone(),
+                commit: "c0ffee".to_owned(),
+                files: 2,
+                approver: person(),
+                integrated_at: fixture.clock.now(),
+                note: Some("looks right".to_owned()),
+            })
+        );
+        let again = integrate(task.task_id(), &execution).unwrap_err();
+        assert_eq!(again.code(), "task.state_conflict");
+        assert!(again.message().contains("integrated already"), "{}", again.message());
+        let published: Vec<Event> = fixture
+            .bus
+            .published()
+            .into_iter()
+            .filter(|event| event.event_type == event_types::TASK_INTEGRATED)
+            .collect();
+        assert_eq!(published.len(), 1, "one event, for the one integration");
+        assert_eq!(published[0].payload["commit"], "c0ffee");
+        assert_eq!(published[0].payload["files"], 2);
+        assert!(published[0].payload.get("path").is_none(), "no path in a fact");
     }
 }

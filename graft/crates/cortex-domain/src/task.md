@@ -1,142 +1,145 @@
 # crates/cortex-domain/src/task.rs
 
-- MAX_TASKS_PER_OBJECTIVE · constant · L32-L32 — pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
-- MAX_RETRIES · constant · L34-L34 — pub const MAX_RETRIES: u32 = 5;
-- MAX_TITLE_CHARS · constant · L35-L35 — pub(crate) const MAX_TITLE_CHARS: usize = 200;
-- MAX_DESCRIPTION_CHARS · constant · L36-L36 — pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
-- MAX_KEY_CHARS · constant · L37-L37 — const MAX_KEY_CHARS: usize = 64;
-- KNOWN_REQUIREMENTS · constant · L40-L45 — pub const KNOWN_REQUIREMENTS: [&str; 4] = [
-- REQUIRED_CAPABILITY · constant · L47-L47 — pub const REQUIRED_CAPABILITY: &str = "turn_completion";
-- TaskState · enum · L64-L72 — pub enum TaskState
-- MACHINE · constant · L75-L75 — pub const MACHINE: &'static str = "task_lifecycle";
-- as_str · function · L77-L87 — pub fn as_str(self) -> &'static str
-- transition_to · function · L90-L105 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
-- is_terminal · function · L107-L109 — pub fn is_terminal(self) -> bool
-- TaskType · enum · L118-L125 — pub enum TaskType
-- ALL · constant · L128-L134 — pub const ALL: [Self; 5] = [
-- as_str · function · L136-L144 — pub fn as_str(self) -> &'static str
-- parse · function · L146-L153 — pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError>
-- TaskPriority · enum · L159-L164 — pub enum TaskPriority
-- ALL · constant · L167-L167 — pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
-- as_str · function · L169-L175 — pub fn as_str(self) -> &'static str
-- parse · function · L177-L184 — pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError>
-- rank · function · L186-L192 — pub(crate) fn rank(self) -> u8
-- TaskOwner · enum · L199-L202 — pub enum TaskOwner
-- RetryPolicy · struct · L210-L217 — pub struct RetryPolicy
-- default · function · L220-L227 — fn default() -> Self
-- RetryOn · struct · L236-L239 — pub struct RetryOn
-- default · function · L242-L247 — fn default() -> Self
-- delay_after · function · L252-L257 — pub fn delay_after(&self, failures: u32) -> u64
-- Cause · struct · L262-L265 — pub struct Cause
-- new · function · L268-L273 — pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self
-- from_error · function · L275-L277 — pub fn from_error(error: &CortexError) -> Self
-- FailureClass · enum · L284-L288 — pub enum FailureClass
-- AttemptOutcome · enum · L294-L299 — pub enum AttemptOutcome
-- as_str · function · L302-L309 — pub fn as_str(self) -> &'static str
-- AttemptStart · struct · L314-L322 — pub struct AttemptStart
-- AttemptEnd · struct · L327-L332 — pub struct AttemptEnd
-- ResultText · struct · L336-L339 — pub struct ResultText
-- TaskResult · struct · L345-L353 — pub struct TaskResult
-- Task · struct · L358-L395 — pub struct Task
-- not_found_error · function · L398-L406 — pub fn not_found_error(task_id: &TaskId, correlation_id: &CorrelationId) -> CortexError
-- task_id · function · L408-L410 — pub fn task_id(&self) -> &TaskId
-- objective_id · function · L412-L414 — pub fn objective_id(&self) -> &ObjectiveId
-- project_id · function · L416-L418 — pub fn project_id(&self) -> &ProjectId
-- title · function · L420-L422 — pub fn title(&self) -> &str
-- description · function · L424-L426 — pub fn description(&self) -> &str
-- task_type · function · L428-L430 — pub fn task_type(&self) -> TaskType
-- status · function · L432-L434 — pub fn status(&self) -> TaskState
-- priority · function · L436-L438 — pub fn priority(&self) -> TaskPriority
-- dependencies · function · L440-L442 — pub fn dependencies(&self) -> &[TaskId]
-- requirements · function · L444-L446 — pub fn requirements(&self) -> &[String]
-- owner · function · L448-L450 — pub fn owner(&self) -> TaskOwner
-- parent_task_id · function · L452-L454 — pub fn parent_task_id(&self) -> Option<&TaskId>
-- assigned_agent_id · function · L456-L458 — pub fn assigned_agent_id(&self) -> Option<&AgentId>
-- retry_policy · function · L460-L462 — pub fn retry_policy(&self) -> RetryPolicy
-- result · function · L464-L466 — pub fn result(&self) -> Option<&TaskResult>
-- not_before · function · L468-L470 — pub fn not_before(&self) -> Option<Timestamp>
-- origin · function · L472-L474 — pub fn origin(&self) -> Option<&HookOrigin>
-- cause · function · L476-L478 — pub fn cause(&self) -> Option<&Cause>
-- decisions · function · L480-L482 — pub fn decisions(&self) -> &[HumanDecision]
-- was_retried_by_a_person · function · L487-L491 — pub fn was_retried_by_a_person(&self) -> bool
-- created_at · function · L493-L495 — pub fn created_at(&self) -> Timestamp
-- updated_at · function · L497-L499 — pub fn updated_at(&self) -> Timestamp
-- started_at · function · L501-L503 — pub fn started_at(&self) -> Option<Timestamp>
-- finished_at · function · L505-L507 — pub fn finished_at(&self) -> Option<Timestamp>
-- correlation_id · function · L509-L511 — pub fn correlation_id(&self) -> &CorrelationId
-- is_due · function · L514-L516 — pub fn is_due(&self, now: Timestamp) -> bool
-- move_to · function · L520-L540 — pub(crate) fn move_to(
-- set_not_before · function · L542-L544 — pub(crate) fn set_not_before(&mut self, not_before: Option<Timestamp>)
-- set_result · function · L546-L548 — pub(crate) fn set_result(&mut self, result: TaskResult)
-- push_decision · function · L550-L552 — pub(crate) fn push_decision(&mut self, decision: HumanDecision)
-- TaskDraft · struct · L558-L568 — pub struct TaskDraft
-- ObjectiveDraft · struct · L572-L578 — pub struct ObjectiveDraft
-- PlannedObjective · struct · L584-L587 — struct PlannedObjective
-- PlannedTask · struct · L591-L603 — struct PlannedTask
-- from_plan · function · L613-L659 — pub fn from_plan(
-- validate · function · L663-L678 — pub fn validate(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- Discarded · struct · L665-L665 — struct Discarded;
-- new_id · function · L667-L669 — fn new_id(&self) -> String
-- parse_goal · function · L684-L699 — pub fn parse_goal<'a>(
-- ObjectiveStatus · enum · L704-L716 — pub enum ObjectiveStatus
-- as_str · function · L719-L727 — pub fn as_str(self) -> &'static str
-- Objective · struct · L735-L744 — pub struct Objective
-- plan · function · L751-L856 — pub fn plan(
-- not_found_error · function · L858-L869 — pub fn not_found_error(
-- objective_id · function · L871-L873 — pub fn objective_id(&self) -> &ObjectiveId
-- project_id · function · L875-L877 — pub fn project_id(&self) -> &ProjectId
-- title · function · L879-L881 — pub fn title(&self) -> &str
-- created_at · function · L883-L885 — pub fn created_at(&self) -> Timestamp
-- correlation_id · function · L887-L889 — pub fn correlation_id(&self) -> &CorrelationId
-- tasks · function · L892-L894 — pub fn tasks(&self) -> &[Task]
-- task · function · L896-L898 — pub fn task(&self, task_id: &TaskId) -> Option<&Task>
-- executions · function · L901-L903 — pub fn executions(&self) -> &[Execution]
-- execution · function · L905-L909 — pub fn execution(&self, execution_id: &ExecutionId) -> Option<&Execution>
-- executions_of · function · L912-L917 — pub fn executions_of(&self, task_id: &TaskId) -> Vec<&Execution>
-- running_execution · function · L920-L924 — pub fn running_execution(&self, task_id: &TaskId) -> Option<&Execution>
-- last_execution · function · L927-L931 — pub fn last_execution(&self, task_id: &TaskId) -> Option<&Execution>
-- failures · function · L934-L941 — pub fn failures(&self, task_id: &TaskId) -> u32
-- status · function · L945-L963 — pub fn status(&self) -> ObjectiveStatus
-- final_tasks · function · L967-L977 — pub fn final_tasks(&self) -> Vec<&Task>
-- instruction_for · function · L981-L1022 — pub fn instruction_for(&self, task_id: &TaskId) -> Option<String>
-- task_mut · function · L1024-L1026 — pub(crate) fn task_mut(&mut self, task_id: &TaskId) -> Option<&mut Task>
-- start_execution · function · L1032-L1073 — pub(crate) fn start_execution(
-- running_execution_mut · function · L1076-L1083 — pub(crate) fn running_execution_mut(
-- tasks_mut · function · L1085-L1087 — pub(crate) fn tasks_mut(&mut self) -> &mut [Task]
-- dependents_of · function · L1091-L1106 — pub(crate) fn dependents_of(&self, task_id: &TaskId) -> Vec<TaskId>
-- verification_feedback · function · L1113-L1155 — fn verification_feedback(execution: &Execution) -> Option<String>
-- GraphViolation · enum · L1160-L1165 — pub enum GraphViolation
-- into_error · function · L1168-L1194 — pub fn into_error(self, correlation_id: &CorrelationId) -> CortexError
-- validate_graph · function · L1200-L1272 — pub fn validate_graph(nodes: &[(&str, &[String])]) -> Result<(), GraphViolation>
-- Mark · enum · L1224-L1228 — enum Mark
-- parse_title · function · L1274-L1290 — fn parse_title(
-- has_control · function · L1292-L1296 — pub(crate) fn has_control(text: &str, allow_breaks: bool) -> bool
-- invalid_objective · function · L1298-L1306 — fn invalid_objective(problem: String, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L1309-L1983 — mod tests
-- cid · function · L1314-L1316 — fn cid() -> CorrelationId
-- task_draft · function · L1318-L1330 — pub(crate) fn task_draft(key: &str, depends_on: &[&str]) -> TaskDraft
-- draft · function · L1332-L1339 — fn draft(tasks: Vec<TaskDraft>) -> ObjectiveDraft
-- plan · function · L1341-L1348 — fn plan(tasks: Vec<TaskDraft>) -> Result<Objective, CortexError>
-- ALL · constant · L1350-L1358 — const ALL: [TaskState; 7] = [
-- VALID · constant · L1360-L1374 — const VALID: [(TaskState, TaskState); 13] = [
-- the_task_lifecycle_accepts_exactly_the_documented_transitions · function · L1377-L1401 — fn the_task_lifecycle_accepts_exactly_the_documented_transitions()
-- only_completed_failed_and_cancelled_are_terminal · function · L1404-L1415 — fn only_completed_failed_and_cancelled_are_terminal()
-- a_planned_objective_has_created_tasks_without_agents_and_resolved_dependencies · function · L1418-L1445 — fn a_planned_objective_has_created_tasks_without_agents_and_resolved_dependencies()
-- an_objective_round_trips_through_json_with_every_field · function · L1448-L1487 — fn an_objective_round_trips_through_json_with_every_field()
-- cycles_unknown_dependencies_and_repeated_keys_are_refused · function · L1490-L1512 — fn cycles_unknown_dependencies_and_repeated_keys_are_refused()
-- invalid_fields_and_sizes_are_refused · function · L1515-L1535 — fn invalid_fields_and_sizes_are_refused()
-- from_plan · function · L1537-L1539 — fn from_plan(raw: &str) -> Result<ObjectiveDraft, CortexError>
-- planned · function · L1541-L1543 — fn planned(tasks: serde_json::Value) -> String
-- a_planner_answer_becomes_a_draft_the_creation_rules_accept · function · L1546-L1580 — fn a_planner_answer_becomes_a_draft_the_creation_rules_accept()
-- a_planner_answer_that_is_not_exactly_one_known_object_is_refused · function · L1583-L1604 — fn a_planner_answer_that_is_not_exactly_one_known_object_is_refused()
-- a_planner_draft_obeys_every_rule_of_creation · function · L1607-L1641 — fn a_planner_draft_obeys_every_rule_of_creation()
-- a_goal_is_trimmed_and_must_say_something · function · L1644-L1657 — fn a_goal_is_trimmed_and_must_say_something()
-- the_instruction_names_the_task_and_carries_the_results_it_depends_on · function · L1660-L1683 — fn the_instruction_names_the_task_and_carries_the_results_it_depends_on()
-- the_backoff_doubles_up_to_its_cap · function · L1686-L1692 — fn the_backoff_doubles_up_to_its_cap()
-- a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed · function · L1695-L1735 — fn a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed()
-- each_attempt_is_a_new_execution_after_the_last_and_only_one_runs · function · L1738-L1826 — fn each_attempt_is_a_new_execution_after_the_last_and_only_one_runs()
-- attempt_start · function · L1828-L1837 — fn attempt_start(execution: &str) -> AttemptStart
-- snapshot · function · L1839-L1847 — fn snapshot() -> crate::verification::SpecSnapshot
-- a_blocked_task_makes_its_objective_blocked_only_when_nothing_else_moves · function · L1850-L1892 — fn a_blocked_task_makes_its_objective_blocked_only_when_nothing_else_moves()
-- the_next_attempt_is_told_why_the_verification_of_the_last_did_not_pass · function · L1895-L1955 — fn the_next_attempt_is_told_why_the_verification_of_the_last_did_not_pass()
-- a_record_written_before_schema_2_reads_without_the_new_fields · function · L1958-L1982 — fn a_record_written_before_schema_2_reads_without_the_new_fields()
+- MAX_TASKS_PER_OBJECTIVE · constant · L33-L33 — pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
+- MAX_RETRIES · constant · L35-L35 — pub const MAX_RETRIES: u32 = 5;
+- MAX_TITLE_CHARS · constant · L36-L36 — pub(crate) const MAX_TITLE_CHARS: usize = 200;
+- MAX_DESCRIPTION_CHARS · constant · L37-L37 — pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
+- MAX_KEY_CHARS · constant · L38-L38 — const MAX_KEY_CHARS: usize = 64;
+- KNOWN_REQUIREMENTS · constant · L41-L46 — pub const KNOWN_REQUIREMENTS: [&str; 4] = [
+- REQUIRED_CAPABILITY · constant · L48-L48 — pub const REQUIRED_CAPABILITY: &str = "turn_completion";
+- TaskState · enum · L65-L73 — pub enum TaskState
+- MACHINE · constant · L76-L76 — pub const MACHINE: &'static str = "task_lifecycle";
+- as_str · function · L78-L88 — pub fn as_str(self) -> &'static str
+- transition_to · function · L91-L106 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
+- is_terminal · function · L108-L110 — pub fn is_terminal(self) -> bool
+- TaskType · enum · L119-L126 — pub enum TaskType
+- ALL · constant · L129-L135 — pub const ALL: [Self; 5] = [
+- as_str · function · L137-L145 — pub fn as_str(self) -> &'static str
+- parse · function · L147-L154 — pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError>
+- TaskPriority · enum · L160-L165 — pub enum TaskPriority
+- ALL · constant · L168-L168 — pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+- as_str · function · L170-L176 — pub fn as_str(self) -> &'static str
+- parse · function · L178-L185 — pub fn parse(raw: &str, correlation_id: &CorrelationId) -> Result<Self, CortexError>
+- rank · function · L187-L193 — pub(crate) fn rank(self) -> u8
+- TaskOwner · enum · L200-L203 — pub enum TaskOwner
+- RetryPolicy · struct · L211-L218 — pub struct RetryPolicy
+- default · function · L221-L228 — fn default() -> Self
+- RetryOn · struct · L237-L240 — pub struct RetryOn
+- default · function · L243-L248 — fn default() -> Self
+- delay_after · function · L253-L258 — pub fn delay_after(&self, failures: u32) -> u64
+- Cause · struct · L263-L266 — pub struct Cause
+- new · function · L269-L274 — pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self
+- from_error · function · L276-L278 — pub fn from_error(error: &CortexError) -> Self
+- FailureClass · enum · L285-L289 — pub enum FailureClass
+- AttemptOutcome · enum · L295-L300 — pub enum AttemptOutcome
+- as_str · function · L303-L310 — pub fn as_str(self) -> &'static str
+- AttemptStart · struct · L315-L323 — pub struct AttemptStart
+- AttemptEnd · struct · L328-L333 — pub struct AttemptEnd
+- ResultText · struct · L337-L340 — pub struct ResultText
+- TaskResult · struct · L346-L354 — pub struct TaskResult
+- Task · struct · L359-L400 — pub struct Task
+- not_found_error · function · L403-L411 — pub fn not_found_error(task_id: &TaskId, correlation_id: &CorrelationId) -> CortexError
+- task_id · function · L413-L415 — pub fn task_id(&self) -> &TaskId
+- objective_id · function · L417-L419 — pub fn objective_id(&self) -> &ObjectiveId
+- project_id · function · L421-L423 — pub fn project_id(&self) -> &ProjectId
+- title · function · L425-L427 — pub fn title(&self) -> &str
+- description · function · L429-L431 — pub fn description(&self) -> &str
+- task_type · function · L433-L435 — pub fn task_type(&self) -> TaskType
+- status · function · L437-L439 — pub fn status(&self) -> TaskState
+- priority · function · L441-L443 — pub fn priority(&self) -> TaskPriority
+- dependencies · function · L445-L447 — pub fn dependencies(&self) -> &[TaskId]
+- requirements · function · L449-L451 — pub fn requirements(&self) -> &[String]
+- outputs · function · L453-L455 — pub fn outputs(&self) -> &[String]
+- owner · function · L457-L459 — pub fn owner(&self) -> TaskOwner
+- parent_task_id · function · L461-L463 — pub fn parent_task_id(&self) -> Option<&TaskId>
+- assigned_agent_id · function · L465-L467 — pub fn assigned_agent_id(&self) -> Option<&AgentId>
+- retry_policy · function · L469-L471 — pub fn retry_policy(&self) -> RetryPolicy
+- result · function · L473-L475 — pub fn result(&self) -> Option<&TaskResult>
+- not_before · function · L477-L479 — pub fn not_before(&self) -> Option<Timestamp>
+- origin · function · L481-L483 — pub fn origin(&self) -> Option<&HookOrigin>
+- cause · function · L485-L487 — pub fn cause(&self) -> Option<&Cause>
+- decisions · function · L489-L491 — pub fn decisions(&self) -> &[HumanDecision]
+- was_retried_by_a_person · function · L496-L500 — pub fn was_retried_by_a_person(&self) -> bool
+- created_at · function · L502-L504 — pub fn created_at(&self) -> Timestamp
+- updated_at · function · L506-L508 — pub fn updated_at(&self) -> Timestamp
+- started_at · function · L510-L512 — pub fn started_at(&self) -> Option<Timestamp>
+- finished_at · function · L514-L516 — pub fn finished_at(&self) -> Option<Timestamp>
+- correlation_id · function · L518-L520 — pub fn correlation_id(&self) -> &CorrelationId
+- is_due · function · L523-L525 — pub fn is_due(&self, now: Timestamp) -> bool
+- move_to · function · L529-L549 — pub(crate) fn move_to(
+- set_not_before · function · L551-L553 — pub(crate) fn set_not_before(&mut self, not_before: Option<Timestamp>)
+- set_result · function · L555-L557 — pub(crate) fn set_result(&mut self, result: TaskResult)
+- push_decision · function · L559-L561 — pub(crate) fn push_decision(&mut self, decision: HumanDecision)
+- TaskDraft · struct · L567-L579 — pub struct TaskDraft
+- ObjectiveDraft · struct · L583-L589 — pub struct ObjectiveDraft
+- PlannedObjective · struct · L595-L598 — struct PlannedObjective
+- PlannedTask · struct · L602-L614 — struct PlannedTask
+- from_plan · function · L624-L671 — pub fn from_plan(
+- validate · function · L675-L690 — pub fn validate(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- Discarded · struct · L677-L677 — struct Discarded;
+- new_id · function · L679-L681 — fn new_id(&self) -> String
+- parse_goal · function · L696-L711 — pub fn parse_goal<'a>(
+- ObjectiveStatus · enum · L716-L728 — pub enum ObjectiveStatus
+- as_str · function · L731-L739 — pub fn as_str(self) -> &'static str
+- Objective · struct · L747-L756 — pub struct Objective
+- plan · function · L763-L895 — pub fn plan(
+- not_found_error · function · L897-L908 — pub fn not_found_error(
+- objective_id · function · L910-L912 — pub fn objective_id(&self) -> &ObjectiveId
+- project_id · function · L914-L916 — pub fn project_id(&self) -> &ProjectId
+- title · function · L918-L920 — pub fn title(&self) -> &str
+- created_at · function · L922-L924 — pub fn created_at(&self) -> Timestamp
+- correlation_id · function · L926-L928 — pub fn correlation_id(&self) -> &CorrelationId
+- tasks · function · L931-L933 — pub fn tasks(&self) -> &[Task]
+- task · function · L935-L937 — pub fn task(&self, task_id: &TaskId) -> Option<&Task>
+- executions · function · L940-L942 — pub fn executions(&self) -> &[Execution]
+- execution · function · L944-L948 — pub fn execution(&self, execution_id: &ExecutionId) -> Option<&Execution>
+- executions_of · function · L951-L956 — pub fn executions_of(&self, task_id: &TaskId) -> Vec<&Execution>
+- running_execution · function · L959-L963 — pub fn running_execution(&self, task_id: &TaskId) -> Option<&Execution>
+- last_execution · function · L966-L970 — pub fn last_execution(&self, task_id: &TaskId) -> Option<&Execution>
+- failures · function · L973-L980 — pub fn failures(&self, task_id: &TaskId) -> u32
+- status · function · L984-L1002 — pub fn status(&self) -> ObjectiveStatus
+- final_tasks · function · L1006-L1016 — pub fn final_tasks(&self) -> Vec<&Task>
+- instruction_for · function · L1021-L1048 — pub fn instruction_for(&self, task_id: &TaskId, handoffs: &str) -> Option<String>
+- task_mut · function · L1050-L1052 — pub(crate) fn task_mut(&mut self, task_id: &TaskId) -> Option<&mut Task>
+- start_execution · function · L1058-L1099 — pub(crate) fn start_execution(
+- running_execution_mut · function · L1102-L1109 — pub(crate) fn running_execution_mut(
+- execution_mut · function · L1113-L1117 — pub(crate) fn execution_mut(&mut self, execution_id: &ExecutionId) -> Option<&mut Execution>
+- tasks_mut · function · L1119-L1121 — pub(crate) fn tasks_mut(&mut self) -> &mut [Task]
+- dependents_of · function · L1125-L1140 — pub(crate) fn dependents_of(&self, task_id: &TaskId) -> Vec<TaskId>
+- verification_feedback · function · L1147-L1189 — fn verification_feedback(execution: &Execution) -> Option<String>
+- GraphViolation · enum · L1194-L1199 — pub enum GraphViolation
+- into_error · function · L1202-L1228 — pub fn into_error(self, correlation_id: &CorrelationId) -> CortexError
+- validate_graph · function · L1234-L1306 — pub fn validate_graph(nodes: &[(&str, &[String])]) -> Result<(), GraphViolation>
+- Mark · enum · L1258-L1262 — enum Mark
+- parse_title · function · L1308-L1324 — fn parse_title(
+- has_control · function · L1326-L1330 — pub(crate) fn has_control(text: &str, allow_breaks: bool) -> bool
+- invalid_objective · function · L1332-L1340 — fn invalid_objective(problem: String, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L1343-L2049 — mod tests
+- cid · function · L1348-L1350 — fn cid() -> CorrelationId
+- task_draft · function · L1352-L1365 — pub(crate) fn task_draft(key: &str, depends_on: &[&str]) -> TaskDraft
+- draft · function · L1367-L1374 — fn draft(tasks: Vec<TaskDraft>) -> ObjectiveDraft
+- plan · function · L1376-L1383 — fn plan(tasks: Vec<TaskDraft>) -> Result<Objective, CortexError>
+- ALL · constant · L1385-L1393 — const ALL: [TaskState; 7] = [
+- VALID · constant · L1395-L1409 — const VALID: [(TaskState, TaskState); 13] = [
+- the_task_lifecycle_accepts_exactly_the_documented_transitions · function · L1412-L1436 — fn the_task_lifecycle_accepts_exactly_the_documented_transitions()
+- only_completed_failed_and_cancelled_are_terminal · function · L1439-L1450 — fn only_completed_failed_and_cancelled_are_terminal()
+- a_planned_objective_has_created_tasks_without_agents_and_resolved_dependencies · function · L1453-L1480 — fn a_planned_objective_has_created_tasks_without_agents_and_resolved_dependencies()
+- an_objective_round_trips_through_json_with_every_field · function · L1483-L1522 — fn an_objective_round_trips_through_json_with_every_field()
+- cycles_unknown_dependencies_and_repeated_keys_are_refused · function · L1525-L1547 — fn cycles_unknown_dependencies_and_repeated_keys_are_refused()
+- invalid_fields_and_sizes_are_refused · function · L1550-L1570 — fn invalid_fields_and_sizes_are_refused()
+- from_plan · function · L1572-L1574 — fn from_plan(raw: &str) -> Result<ObjectiveDraft, CortexError>
+- planned · function · L1576-L1578 — fn planned(tasks: serde_json::Value) -> String
+- a_planner_answer_becomes_a_draft_the_creation_rules_accept · function · L1581-L1615 — fn a_planner_answer_becomes_a_draft_the_creation_rules_accept()
+- a_planner_answer_that_is_not_exactly_one_known_object_is_refused · function · L1618-L1639 — fn a_planner_answer_that_is_not_exactly_one_known_object_is_refused()
+- a_planner_draft_obeys_every_rule_of_creation · function · L1642-L1676 — fn a_planner_draft_obeys_every_rule_of_creation()
+- a_goal_is_trimmed_and_must_say_something · function · L1679-L1692 — fn a_goal_is_trimmed_and_must_say_something()
+- the_instruction_names_the_task_and_carries_the_handoffs_it_is_given · function · L1695-L1715 — fn the_instruction_names_the_task_and_carries_the_handoffs_it_is_given()
+- the_outputs_a_task_declares_are_checked_deduplicated_and_kept_in_order · function · L1718-L1749 — fn the_outputs_a_task_declares_are_checked_deduplicated_and_kept_in_order()
+- the_backoff_doubles_up_to_its_cap · function · L1752-L1758 — fn the_backoff_doubles_up_to_its_cap()
+- a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed · function · L1761-L1801 — fn a_finished_attempt_counts_as_a_failure_only_when_it_failed_or_crashed()
+- each_attempt_is_a_new_execution_after_the_last_and_only_one_runs · function · L1804-L1892 — fn each_attempt_is_a_new_execution_after_the_last_and_only_one_runs()
+- attempt_start · function · L1894-L1903 — fn attempt_start(execution: &str) -> AttemptStart
+- snapshot · function · L1905-L1913 — fn snapshot() -> crate::verification::SpecSnapshot
+- a_blocked_task_makes_its_objective_blocked_only_when_nothing_else_moves · function · L1916-L1958 — fn a_blocked_task_makes_its_objective_blocked_only_when_nothing_else_moves()
+- the_next_attempt_is_told_why_the_verification_of_the_last_did_not_pass · function · L1961-L2021 — fn the_next_attempt_is_told_why_the_verification_of_the_last_did_not_pass()
+- a_record_written_before_schema_2_reads_without_the_new_fields · function · L2024-L2048 — fn a_record_written_before_schema_2_reads_without_the_new_fields()

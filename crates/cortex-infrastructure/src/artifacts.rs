@@ -1,5 +1,7 @@
 //! The sealer of S10 (ADR 0026): the files a Task declares as its outputs,
-//! looked up under the root of its project and nowhere else. A declared path
+//! looked up under the root of its project and nowhere else, or, for an
+//! attempt that ran isolated (S11, ADR 0027), under its worktree, which is
+//! accepted only as a real folder right under the worktrees folder. A declared path
 //! must be plain and relative (`check_output_path`); no part of it may be a
 //! link or a junction, and what it resolves to must stay under the canonical
 //! root, so a malicious path or a link planted by an agent reads as a refusal,
@@ -28,15 +30,43 @@ use sha2::{Digest, Sha256};
 pub struct FsOutputSealer {
     projects: Arc<dyn ProjectRepository>,
     ids: Arc<dyn IdPort>,
+    /// Where the worktrees of isolated Tasks are; without it every workspace
+    /// is refused.
+    worktrees: Option<PathBuf>,
 }
 
 impl FsOutputSealer {
     pub fn new(projects: Arc<dyn ProjectRepository>, ids: Arc<dyn IdPort>) -> Self {
-        Self { projects, ids }
+        Self {
+            projects,
+            ids,
+            worktrees: None,
+        }
     }
 
-    /// The canonical root of the project's folder.
-    fn root(&self, project_id: &ProjectId) -> Result<PathBuf, Refusal> {
+    /// Accepts the worktrees right under `dir` as roots (ADR 0027).
+    pub fn with_worktrees(mut self, dir: PathBuf) -> Self {
+        self.worktrees = Some(dir);
+        self
+    }
+
+    /// The canonical root: the project's folder, or `workspace` when it is a
+    /// real folder right under the worktrees folder.
+    fn root(&self, project_id: &ProjectId, workspace: Option<&Path>) -> Result<PathBuf, Refusal> {
+        if let Some(workspace) = workspace {
+            let link = fs::symlink_metadata(workspace)
+                .map(|metadata| metadata.file_type().is_symlink())
+                .unwrap_or(true);
+            let real = fs::canonicalize(workspace).map_err(|_| Refusal::Unreadable)?;
+            let dir = self
+                .worktrees
+                .as_deref()
+                .and_then(|dir| fs::canonicalize(dir).ok());
+            return match dir {
+                Some(dir) if !link && real.parent() == Some(dir.as_path()) => Ok(real),
+                _ => Err(Refusal::OutsideProject),
+            };
+        }
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
         let project = self
             .projects
@@ -49,8 +79,13 @@ impl FsOutputSealer {
 }
 
 impl OutputSealer for FsOutputSealer {
-    fn seal(&self, project_id: &ProjectId, outputs: &[String]) -> Vec<Sealed> {
-        let root = self.root(project_id);
+    fn seal(
+        &self,
+        project_id: &ProjectId,
+        workspace: Option<&Path>,
+        outputs: &[String],
+    ) -> Vec<Sealed> {
+        let root = self.root(project_id, workspace);
         outputs
             .iter()
             .map(|path| {
@@ -73,9 +108,14 @@ impl OutputSealer for FsOutputSealer {
             .collect()
     }
 
-    fn check(&self, project_id: &ProjectId, artifact: &Artifact) -> ArtifactState {
+    fn check(
+        &self,
+        project_id: &ProjectId,
+        workspace: Option<&Path>,
+        artifact: &Artifact,
+    ) -> ArtifactState {
         let found = self
-            .root(project_id)
+            .root(project_id, workspace)
             .and_then(|root| resolve(&root, &artifact.path))
             .and_then(|real| digest(&real));
         match found {
@@ -238,7 +278,7 @@ mod tests {
         write(&dir.path().join("out/a.txt"), b"hello");
         let sealer = sealer(&[project("p1", dir.path())]);
 
-        let sealed = sealer.seal(&ProjectId::from_string("p1"), &outputs(&["out/a.txt"]));
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&["out/a.txt"]));
 
         assert_eq!(
             sealed,
@@ -257,9 +297,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("folder")).unwrap();
         let sealer = sealer(&[project("p1", dir.path())]);
 
-        let sealed = sealer.seal(
-            &ProjectId::from_string("p1"),
-            &outputs(&["a.txt", "gone.txt", "folder", "nested/gone.txt"]),
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&["a.txt", "gone.txt", "folder", "nested/gone.txt"]),
         );
 
         assert_eq!(
@@ -284,9 +322,7 @@ mod tests {
         let secret = base.path().join("secret.txt");
         let absolute = secret.to_string_lossy().into_owned();
 
-        let sealed = sealer.seal(
-            &ProjectId::from_string("p1"),
-            &outputs(&[
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&[
                 "../secret.txt",
                 "ok.txt/../../secret.txt",
                 "./ok.txt",
@@ -325,7 +361,7 @@ mod tests {
             return;
         }
 
-        let sealed = sealer.seal(&ProjectId::from_string("p1"), &outputs(&paths));
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&paths));
 
         assert!(
             reasons(&sealed)
@@ -345,7 +381,7 @@ mod tests {
         }
         let sealer = sealer(&[project("p1", dir.path())]);
 
-        let sealed = sealer.seal(&ProjectId::from_string("p1"), &outputs(&["alias/a.txt"]));
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&["alias/a.txt"]));
 
         assert_eq!(reasons(&sealed), [Err(Refusal::OutsideProject)]);
     }
@@ -365,9 +401,7 @@ mod tests {
             .unwrap();
         let sealer = sealer(&[project("p1", dir.path())]);
 
-        let sealed = sealer.seal(
-            &ProjectId::from_string("p1"),
-            &outputs(&["big.bin", "fits.bin", "exact.bin"]),
+        let sealed = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&["big.bin", "fits.bin", "exact.bin"]),
         );
 
         assert_eq!(
@@ -384,25 +418,25 @@ mod tests {
         let sealer = sealer(&[project("p1", dir.path())]);
         let project_id = ProjectId::from_string("p1");
         let Sealed::Artifact(artifact) =
-            sealer.seal(&project_id, &outputs(&["out/a.txt"])).remove(0)
+            sealer.seal(&project_id, None, &outputs(&["out/a.txt"])).remove(0)
         else {
             panic!("sealed");
         };
-        assert_eq!(sealer.check(&project_id, &artifact), ArtifactState::Intact);
+        assert_eq!(sealer.check(&project_id, None, &artifact), ArtifactState::Intact);
 
         write(&file, b"HELLO");
         assert_eq!(
-            sealer.check(&project_id, &artifact),
+            sealer.check(&project_id, None, &artifact),
             ArtifactState::Changed,
             "same size, other content"
         );
         write(&file, b"hello, and more");
-        assert_eq!(sealer.check(&project_id, &artifact), ArtifactState::Changed);
+        assert_eq!(sealer.check(&project_id, None, &artifact), ArtifactState::Changed);
         write(&file, b"hello");
-        assert_eq!(sealer.check(&project_id, &artifact), ArtifactState::Intact);
+        assert_eq!(sealer.check(&project_id, None, &artifact), ArtifactState::Intact);
         fs::remove_file(&file).unwrap();
         assert_eq!(
-            sealer.check(&project_id, &artifact),
+            sealer.check(&project_id, None, &artifact),
             ArtifactState::Unavailable(Refusal::Missing)
         );
     }
@@ -421,7 +455,7 @@ mod tests {
         };
 
         assert_eq!(
-            sealer.check(&ProjectId::from_string("p1"), &forged),
+            sealer.check(&ProjectId::from_string("p1"), None, &forged),
             ArtifactState::Unavailable(Refusal::Invalid)
         );
     }
@@ -433,9 +467,9 @@ mod tests {
         write(&first.path().join("a.txt"), b"hello");
         let sealer = sealer(&[project("p1", first.path()), project("p2", second.path())]);
 
-        let in_first = sealer.seal(&ProjectId::from_string("p1"), &outputs(&["a.txt"]));
-        let in_second = sealer.seal(&ProjectId::from_string("p2"), &outputs(&["a.txt"]));
-        let nowhere = sealer.seal(&ProjectId::from_string("p3"), &outputs(&["a.txt"]));
+        let in_first = sealer.seal(&ProjectId::from_string("p1"), None, &outputs(&["a.txt"]));
+        let in_second = sealer.seal(&ProjectId::from_string("p2"), None, &outputs(&["a.txt"]));
+        let nowhere = sealer.seal(&ProjectId::from_string("p3"), None, &outputs(&["a.txt"]));
 
         assert_eq!(reasons(&in_first), [Ok("a.txt")]);
         assert_eq!(reasons(&in_second), [Err(Refusal::Missing)]);
@@ -444,9 +478,64 @@ mod tests {
             panic!("sealed");
         };
         assert_eq!(
-            sealer.check(&ProjectId::from_string("p2"), artifact),
+            sealer.check(&ProjectId::from_string("p2"), None, artifact),
             ArtifactState::Unavailable(Refusal::Missing),
             "an artifact of one project is not found in another"
         );
+    }
+
+    #[test]
+    fn an_isolated_attempt_is_sealed_in_its_worktree_and_only_a_worktree_is_taken_as_one() {
+        let base = TempDir::new().unwrap();
+        let root = base.path().join("project");
+        let worktrees = base.path().join("worktrees");
+        let workspace = worktrees.join("task-1");
+        fs::create_dir_all(&root).unwrap();
+        write(&workspace.join("out").join("a.txt"), b"hello");
+        let sealer = sealer(&[project("p1", &root)]).with_worktrees(worktrees.clone());
+        let p1 = ProjectId::from_string("p1");
+
+        let sealed = sealer.seal(&p1, Some(&workspace), &outputs(&["out/a.txt"]));
+
+        assert_eq!(reasons(&sealed), [Ok("out/a.txt")]);
+        let Sealed::Artifact(artifact) = &sealed[0] else {
+            panic!("sealed");
+        };
+        assert_eq!(artifact.sha256, HELLO_SHA256);
+        assert_eq!(
+            sealer.check(&p1, Some(&workspace), artifact),
+            ArtifactState::Intact
+        );
+        assert_eq!(
+            sealer.check(&p1, None, artifact),
+            ArtifactState::Unavailable(Refusal::Missing),
+            "not in the project folder until a person integrates it"
+        );
+        for not_a_worktree in [
+            root.clone(),
+            worktrees.clone(),
+            workspace.join("out"),
+            base.path().to_path_buf(),
+        ] {
+            assert_eq!(
+                reasons(&sealer.seal(&p1, Some(&not_a_worktree), &outputs(&["out/a.txt"]))),
+                [Err(Refusal::OutsideProject)],
+                "{not_a_worktree:?}"
+            );
+        }
+        let without = super::tests::sealer(&[project("p1", &root)]);
+        assert_eq!(
+            reasons(&without.seal(&p1, Some(&workspace), &outputs(&["out/a.txt"]))),
+            [Err(Refusal::OutsideProject)],
+            "a sealer that knows no worktrees takes none"
+        );
+        let link = worktrees.join("task-2");
+        if link_dir(&link, &root) {
+            assert_eq!(
+                reasons(&sealer.seal(&p1, Some(&link), &outputs(&["f.txt"]))),
+                [Err(Refusal::OutsideProject)],
+                "a link among the worktrees is not one"
+            );
+        }
     }
 }

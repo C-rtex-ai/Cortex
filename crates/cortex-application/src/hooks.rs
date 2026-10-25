@@ -852,6 +852,7 @@ impl CortexApi {
                             assigned_agent_id: agent_id.clone(),
                             requirements: Vec::new(),
                             outputs: Vec::new(),
+                            paths: Vec::new(),
                             max_retries: None,
                         }],
                     },

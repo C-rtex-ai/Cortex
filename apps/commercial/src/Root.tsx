@@ -17,6 +17,7 @@ import { Scene3Mechanics } from "./v1_5/scenes/Scene3Mechanics";
 import { Scene4ProductDemo } from "./v1_5/scenes/Scene4ProductDemo";
 import { Scene5Positioning } from "./v1_5/scenes/Scene5Positioning";
 import { Scene6BrandReveal } from "./v1_5/scenes/Scene6BrandReveal";
+import { RootBeta } from "./beta/RootBeta";
 
 export const RemotionRoot: React.FC = () => {
   return (

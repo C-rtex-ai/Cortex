@@ -12,19 +12,19 @@
 - failed · function · L86-L88 — fn failed(hook: &str, code: &str) -> (String, String, String)
 - first_agent_id · function · L92-L98 — fn first_agent_id(runtime_id: &str) -> String
 - ready_agent · function · L100-L107 — fn ready_agent(fixture: &Fixture, runtime_id: &str) -> crate::Agent
-- objective · function · L109-L129 — fn objective(fixture: &Fixture, task_type: &str) -> ObjectiveView
-- wait_tasks_completed · function · L131-L154 — fn wait_tasks_completed(fixture: &Fixture, count: usize) -> Vec<Task>
-- hooks_of_one_trigger_run_in_their_order_with_a_stable_tie_break · function · L157-L206 — fn hooks_of_one_trigger_run_in_their_order_with_a_stable_tie_break()
-- a_filter_a_scope_or_a_disabled_flag_keeps_a_hook_from_running · function · L209-L233 — fn a_filter_a_scope_or_a_disabled_flag_keeps_a_hook_from_running()
-- a_filter_selects_on_the_typed_facts_of_a_task · function · L236-L263 — fn a_filter_selects_on_the_typed_facts_of_a_task()
-- a_failing_or_panicking_action_never_stops_the_next_hooks_nor_the_publisher · function · L266-L310 — fn a_failing_or_panicking_action_never_stops_the_next_hooks_nor_the_publisher()
-- an_action_past_its_timeout_is_recorded_with_an_unknown_outcome_and_the_next_hook_runs · function · L313-L359 — fn an_action_past_its_timeout_is_recorded_with_an_unknown_outcome_and_the_next_hook_runs()
-- a_hook_whose_task_completes_is_not_triggered_again_by_it · function · L362-L403 — fn a_hook_whose_task_completes_is_not_triggered_again_by_it()
-- a_hook_on_agent_ready_is_not_triggered_again_by_the_release_after_its_own_task · function · L406-L423 — fn a_hook_on_agent_ready_is_not_triggered_again_by_the_release_after_its_own_task()
-- a_chain_of_distinct_hooks_stops_at_the_maximum_depth · function · L426-L461 — fn a_chain_of_distinct_hooks_stops_at_the_maximum_depth()
-- a_full_queue_and_too_many_abandoned_actions_drop_work_without_blocking_anyone · function · L464-L513 — fn a_full_queue_and_too_many_abandoned_actions_drop_work_without_blocking_anyone()
-- a_hook_caller_may_read_but_never_control_a_process_nor_create_an_agent · function · L516-L555 — fn a_hook_caller_may_read_but_never_control_a_process_nor_create_an_agent()
-- events_published_while_the_core_is_not_ready_trigger_no_hook · function · L558-L593 — fn events_published_while_the_core_is_not_ready_trigger_no_hook()
-- the_facts_of_a_task_event_come_from_the_attempt_it_names · function · L596-L667 — fn the_facts_of_a_task_event_come_from_the_attempt_it_names()
-- the_hooks_screen_lists_the_definitions_the_invalid_entries_and_the_latest_runs_newest_first · function · L670-L705 — fn the_hooks_screen_lists_the_definitions_the_invalid_entries_and_the_latest_runs_newest_first()
-- the_hooks_screen_keeps_only_the_latest_runs · function · L708-L716 — fn the_hooks_screen_keeps_only_the_latest_runs()
+- objective · function · L109-L130 — fn objective(fixture: &Fixture, task_type: &str) -> ObjectiveView
+- wait_tasks_completed · function · L132-L155 — fn wait_tasks_completed(fixture: &Fixture, count: usize) -> Vec<Task>
+- hooks_of_one_trigger_run_in_their_order_with_a_stable_tie_break · function · L158-L207 — fn hooks_of_one_trigger_run_in_their_order_with_a_stable_tie_break()
+- a_filter_a_scope_or_a_disabled_flag_keeps_a_hook_from_running · function · L210-L234 — fn a_filter_a_scope_or_a_disabled_flag_keeps_a_hook_from_running()
+- a_filter_selects_on_the_typed_facts_of_a_task · function · L237-L264 — fn a_filter_selects_on_the_typed_facts_of_a_task()
+- a_failing_or_panicking_action_never_stops_the_next_hooks_nor_the_publisher · function · L267-L311 — fn a_failing_or_panicking_action_never_stops_the_next_hooks_nor_the_publisher()
+- an_action_past_its_timeout_is_recorded_with_an_unknown_outcome_and_the_next_hook_runs · function · L314-L360 — fn an_action_past_its_timeout_is_recorded_with_an_unknown_outcome_and_the_next_hook_runs()
+- a_hook_whose_task_completes_is_not_triggered_again_by_it · function · L363-L404 — fn a_hook_whose_task_completes_is_not_triggered_again_by_it()
+- a_hook_on_agent_ready_is_not_triggered_again_by_the_release_after_its_own_task · function · L407-L424 — fn a_hook_on_agent_ready_is_not_triggered_again_by_the_release_after_its_own_task()
+- a_chain_of_distinct_hooks_stops_at_the_maximum_depth · function · L427-L462 — fn a_chain_of_distinct_hooks_stops_at_the_maximum_depth()
+- a_full_queue_and_too_many_abandoned_actions_drop_work_without_blocking_anyone · function · L465-L514 — fn a_full_queue_and_too_many_abandoned_actions_drop_work_without_blocking_anyone()
+- a_hook_caller_may_read_but_never_control_a_process_nor_create_an_agent · function · L517-L556 — fn a_hook_caller_may_read_but_never_control_a_process_nor_create_an_agent()
+- events_published_while_the_core_is_not_ready_trigger_no_hook · function · L559-L594 — fn events_published_while_the_core_is_not_ready_trigger_no_hook()
+- the_facts_of_a_task_event_come_from_the_attempt_it_names · function · L597-L669 — fn the_facts_of_a_task_event_come_from_the_attempt_it_names()
+- the_hooks_screen_lists_the_definitions_the_invalid_entries_and_the_latest_runs_newest_first · function · L672-L707 — fn the_hooks_screen_lists_the_definitions_the_invalid_entries_and_the_latest_runs_newest_first()
+- the_hooks_screen_keeps_only_the_latest_runs · function · L710-L718 — fn the_hooks_screen_keeps_only_the_latest_runs()
