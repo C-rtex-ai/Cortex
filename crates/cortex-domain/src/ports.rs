@@ -12,6 +12,7 @@ use crate::agent::Agent;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
+use crate::message::MessageLog;
 use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
@@ -276,6 +277,14 @@ pub trait ObjectiveRepository: Send + Sync {
         correlation_id: &CorrelationId,
     ) -> Result<Option<Objective>, CortexError>;
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
+}
+
+/// Persistence of the Message Bus (ADR 0025): the whole log, read and
+/// replaced whole. Only the bus writes, one change at a time.
+pub trait MessageRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>;
+    fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
 }
 
 /// The planner of F14 (ADR 0021): asks the reference runtime, with no person

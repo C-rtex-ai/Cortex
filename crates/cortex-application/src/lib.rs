@@ -17,10 +17,11 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
-    ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository, RuntimeRegistryPort,
-    SecretPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
-    VerificationCommandPort,
+    MessageRepository, ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository,
+    RuntimeRegistryPort, SecretPort, SetupRecordRepository, SkillApprovalRepository,
+    SkillSourcePort, VerificationCommandPort,
 };
+use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
 use cortex_domain::verification::VerificationSpec;
@@ -30,6 +31,7 @@ use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
+use crate::messages::InboxNotifier;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
@@ -46,6 +48,7 @@ mod events;
 mod fixture;
 mod hooks;
 mod idle;
+mod messages;
 mod oauth;
 mod orchestration;
 mod project;
@@ -71,9 +74,15 @@ pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
+    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
 };
 pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::message::{
+    Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
+    MAX_BODY_BYTES as MAX_MESSAGE_BODY_BYTES, MAX_DEDUPE_KEY_CHARS,
+    MAX_TTL_SECONDS as MAX_MESSAGE_TTL_SECONDS, Message, MessageKind, MessageState, Posted,
+    Recipient as MessageRecipient, Sender as MessageSender,
+};
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
@@ -102,6 +111,7 @@ pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, 
 pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use hooks::{HookOutcome, HookRun, HooksView};
+pub use messages::{PostMessageRequest, ReadMessagesRequest};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
     ClientAuth, ClientRedirect, ClientRegistration, CodeExchange, ConnectedClient, IssuedTokens,
@@ -178,6 +188,8 @@ pub struct ApiDependencies {
     pub verification_commands: Arc<dyn VerificationCommandPort>,
     /// Turns a goal into a draft of Tasks (F14, ADR 0021).
     pub planner: Arc<dyn PlannerPort>,
+    /// The Message Bus's log (ADR 0025).
+    pub messages: Arc<dyn MessageRepository>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -238,6 +250,11 @@ pub struct CortexApi {
     verifications: Arc<Verifications>,
     verification_commands: Arc<dyn VerificationCommandPort>,
     planner: Arc<dyn PlannerPort>,
+    /// The Message Bus's log (ADR 0025) and the lock of its writes.
+    messages: Arc<dyn MessageRepository>,
+    message_writer: Mutex<()>,
+    /// Tells an Agent of its waiting messages in the turns it is given.
+    notifier: Arc<InboxNotifier>,
 }
 
 impl CortexApi {
@@ -274,6 +291,11 @@ impl CortexApi {
             .with_limits(deps.orchestration.limits),
         );
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
+        let notifier = Arc::new(InboxNotifier::new(
+            deps.mcp.as_ref().map(|_| Arc::clone(&deps.messages)),
+            deps.clock.clone(),
+            deps.log.clone(),
+        ));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
@@ -287,6 +309,7 @@ impl CortexApi {
             behaviors: Arc::clone(&behaviors),
             health: Arc::clone(&runtime_health),
             verifications: Arc::clone(&verifications),
+            notifier: Arc::clone(&notifier),
         });
         let task_facts = deps
             .events
@@ -358,6 +381,9 @@ impl CortexApi {
             verifications,
             verification_commands: deps.verification_commands,
             planner: deps.planner,
+            messages: deps.messages,
+            message_writer: Mutex::new(()),
+            notifier,
         }
     }
 
@@ -591,6 +617,22 @@ impl CortexApi {
             correlation_id: correlation_id.clone(),
             payload,
         });
+    }
+
+    /// Redacts every secret value Cortex knows (the verification's, the
+    /// Sessions' credentials, the MCP user token) and the token shapes.
+    fn redactor(&self) -> Redactor {
+        let mut secrets: Vec<String> = self
+            .verification_commands
+            .secret_values()
+            .iter()
+            .map(|secret| secret.expose().to_owned())
+            .collect();
+        secrets.extend(self.credentials.values());
+        if let Some(mcp) = &self.mcp {
+            secrets.push(mcp.user_credential.expose().to_owned());
+        }
+        Redactor::new(secrets)
     }
 
     /// A failure from a surface other than the desktop also names the surface

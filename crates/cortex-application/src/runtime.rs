@@ -181,7 +181,8 @@ impl CortexApi {
             // The Session counts the turn, so the Orchestrator never binds a
             // Task to it while this input runs.
             let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
-            turn.runtime.send(input, correlation_id).inspect_err(|_| {
+            let input = self.notifier.notify(agent_id, input, correlation_id);
+            turn.runtime.send(&input, correlation_id).inspect_err(|_| {
                 self.sessions.abandon_turn(agent_id, &turn.session_id);
                 // The Agent may be free for a Task again.
                 self.dispatcher.wake();

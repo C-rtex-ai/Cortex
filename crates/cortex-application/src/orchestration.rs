@@ -45,6 +45,7 @@ use cortex_domain::verification::{Approver, parse_note};
 use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
+use crate::messages::InboxNotifier;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
 use crate::verification::{Run, Verifications, snapshot};
 
@@ -854,6 +855,8 @@ pub(crate) struct Orchestration {
     pub(crate) health: Arc<RuntimeHealthBoard>,
     /// The verifications of attempts whose turn ended well (ADR 0020).
     pub(crate) verifications: Arc<Verifications>,
+    /// Adds the count of waiting messages to the Task's turn (ADR 0025).
+    pub(crate) notifier: Arc<InboxNotifier>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1365,6 +1368,7 @@ impl Orchestration {
         let input = objective
             .instruction_for(task_id)
             .expect("the started task is in its objective");
+        let input = self.notifier.notify(agent_id, &input, correlation_id);
         let turn = match self
             .sessions
             .begin_turn(agent_id, Some(&execution_id), correlation_id)

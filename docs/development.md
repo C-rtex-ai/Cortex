@@ -69,10 +69,12 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 15 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
-messages, events, objectives, tasks and skills. Every request is authenticated through
-`CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets the user and authorized
-OAuth clients do what the desktop can, and lets an agent (Session credential) only read. If the
+the 21 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+messages, events, objectives, tasks, skills and the message bus between agents. Every request is
+authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
+the user and authorized OAuth clients do what the desktop can, and lets an agent (Session
+credential) read and use the message bus (`post_message`, `ack_message`;
+[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
