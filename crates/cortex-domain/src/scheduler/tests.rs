@@ -188,6 +188,7 @@ fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
         depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
         assigned_agent_id: None,
         requirements: Vec::new(),
+        outputs: Vec::new(),
         retry_policy: RetryPolicy::default(),
     }
 }
@@ -213,7 +214,7 @@ fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate {
         runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
         state,
         structured: true,
-        capabilities: vec!["interrupt", "turn_completion"],
+        capabilities: vec!["interrupt", "turn_completion", "context_handoff"],
         idle,
         runtime_registered: true,
         runtime_unavailable: None,

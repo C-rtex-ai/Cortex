@@ -189,6 +189,7 @@ fn an_agent_busy_with_a_task_is_not_released() {
                 depends_on: Vec::new(),
                 assigned_agent_id: None,
                 requirements: Vec::new(),
+                outputs: Vec::new(),
                 max_retries: None,
             }],
         })

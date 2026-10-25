@@ -78,6 +78,7 @@ impl From<NewTask> for CreateTaskRequest {
             depends_on: task.depends_on,
             assigned_agent_id: task.assigned_agent_id.map(AgentId::from_string),
             requirements: task.requirements,
+            outputs: Vec::new(),
             max_retries: task.max_retries,
         }
     }

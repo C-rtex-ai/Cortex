@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::agent::{Agent, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
+use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
 use crate::message::MessageLog;
 use crate::oauth::{OAuthRecords, OAuthStore};
@@ -307,6 +308,81 @@ impl SkillApprovalRepository for InMemorySkillApprovals {
             None => approvals.push(approval.clone()),
         }
         Ok(())
+    }
+}
+
+/// An [`OutputSealer`] that seals what the test scripted: a path given with
+/// `with_file` is sealed as that artifact, any other is refused as missing.
+/// `check` answers what `set_state` scripted for the path (intact when
+/// nothing was).
+#[derive(Default)]
+pub struct ScriptedSealer {
+    artifacts: Mutex<Vec<Artifact>>,
+    states: Mutex<Vec<(String, ArtifactState)>>,
+    sealed: Mutex<Vec<String>>,
+}
+
+impl ScriptedSealer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `path` exists, with `bytes` and the digest `sha256`.
+    pub fn with_file(self, path: &str, bytes: u64, sha256: &str) -> Self {
+        self.add_file(path, bytes, sha256);
+        self
+    }
+
+    /// Like `with_file`, for a sealer already shared.
+    pub fn add_file(&self, path: &str, bytes: u64, sha256: &str) {
+        lock(&self.artifacts).push(Artifact {
+            path: path.to_owned(),
+            bytes,
+            sha256: sha256.to_owned(),
+        });
+    }
+
+    /// How `check` finds the artifact at `path` from now on.
+    pub fn set_state(&self, path: &str, state: ArtifactState) {
+        let mut states = lock(&self.states);
+        states.retain(|(known, _)| known != path);
+        states.push((path.to_owned(), state));
+    }
+
+    /// Every path `seal` was asked for, in order.
+    pub fn sealed(&self) -> Vec<String> {
+        lock(&self.sealed).clone()
+    }
+}
+
+impl OutputSealer for ScriptedSealer {
+    fn seal(&self, _: &ProjectId, outputs: &[String]) -> Vec<Sealed> {
+        lock(&self.sealed).extend(outputs.iter().cloned());
+        let artifacts = lock(&self.artifacts);
+        outputs
+            .iter()
+            .map(|path| {
+                artifacts
+                    .iter()
+                    .find(|artifact| artifact.path == *path)
+                    .map_or_else(
+                        || {
+                            Sealed::Refused(RefusedOutput {
+                                path: path.clone(),
+                                reason: Refusal::Missing,
+                            })
+                        },
+                        |artifact| Sealed::Artifact(artifact.clone()),
+                    )
+            })
+            .collect()
+    }
+
+    fn check(&self, _: &ProjectId, artifact: &Artifact) -> ArtifactState {
+        lock(&self.states)
+            .iter()
+            .find(|(path, _)| *path == artifact.path)
+            .map_or(ArtifactState::Intact, |(_, state)| *state)
     }
 }
 
@@ -795,6 +871,7 @@ impl FakeRuntime {
             interrupt: true,
             streaming: true,
             turn_completion: true,
+            context_handoff: true,
             process_strategy,
             ..RuntimeCapabilities::default()
         }

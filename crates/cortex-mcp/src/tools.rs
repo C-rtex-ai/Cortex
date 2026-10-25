@@ -9,11 +9,11 @@ use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
     CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, Execution, ExecutionId, FailureClass, Inbox, InteractionMode,
-    MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_RETRIES,
-    MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind, MessageRecipient, MessageSender,
-    ObjectiveDraft, ObjectiveId, ObjectiveView, PostMessageRequest, Posted, Project, ProjectId,
-    ReadMessagesRequest, RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView,
-    Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_OUTPUTS_PER_TASK,
+    MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind, MessageRecipient,
+    MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView, PostMessageRequest, Posted, Project,
+    ProjectId, ReadMessagesRequest, RuntimeView, SkillId, SkillScope, SkillSource, SkillState,
+    SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -436,6 +436,12 @@ fn new_task_schema() -> Value {
                 "items": { "type": "string" },
                 "description": "Capabilities the runtime of the agent must declare (see list_runtimes), such as interrupt.",
             },
+            "outputs": {
+                "type": "array",
+                "items": { "type": "string" },
+                "maxItems": MAX_OUTPUTS_PER_TASK,
+                "description": "Files of the project this task produces, relative to its folder and `/` separated (no `..`, no drive). Only these may reach the tasks that depend on it, sealed with size and SHA-256 once the task is approved; a link is never followed.",
+            },
             "max_retries": {
                 "type": "integer",
                 "minimum": 0,
@@ -578,6 +584,8 @@ struct NewTask {
     assigned_agent_id: Option<Id>,
     #[serde(default)]
     requirements: Vec<String>,
+    #[serde(default)]
+    outputs: Vec<String>,
     max_retries: Option<u32>,
 }
 
@@ -592,6 +600,7 @@ impl From<NewTask> for CreateTaskRequest {
             depends_on: task.depends_on,
             assigned_agent_id: task.assigned_agent_id.map(|id| AgentId::from_string(id.0)),
             requirements: task.requirements,
+            outputs: task.outputs,
             max_retries: task.max_retries,
         }
     }
@@ -1104,6 +1113,7 @@ fn task(view: &TaskView) -> Value {
         "priority": task.priority().as_str(),
         "dependencies": task.dependencies().iter().map(TaskId::as_str).collect::<Vec<_>>(),
         "requirements": task.requirements(),
+        "outputs": task.outputs(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
         "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),
@@ -1190,6 +1200,8 @@ fn attempt(attempt: &Execution) -> Value {
         "routing": attempt.routing().and_then(|decision| serde_json::to_value(decision).ok()),
         // Its verification (ADR 0020), as it is stored: output redacted and bounded.
         "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
+        // What it handed over to the tasks that depend on it (S10, ADR 0026); `null` until its task is approved.
+        "handoff": attempt.handoff().and_then(|handoff| serde_json::to_value(handoff).ok()).map(with_rfc3339_timestamps),
     })
 }
 
@@ -1364,6 +1376,7 @@ mod tests {
             "depends_on",
             "assigned_agent_id",
             "requirements",
+            "outputs",
             "max_retries",
         ] {
             assert!(item["properties"].get(field).is_some(), "{field}");

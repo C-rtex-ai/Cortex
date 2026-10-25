@@ -2,6 +2,7 @@
 //! and the OS-facing pieces of startup (directories, instance lock,
 //! configuration). It depends only on the Domain.
 
+pub mod artifacts;
 pub mod clock;
 pub mod commands;
 pub mod config;

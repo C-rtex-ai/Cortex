@@ -279,6 +279,99 @@ fn task(key: &str, depends_on: &[&str]) -> Value {
     })
 }
 
+/// S10 (ADR 0026) over HTTP and on the real disk: the producer declares its
+/// outputs, the Core seals the ones that exist when it is approved, and the
+/// dependent is told what it got, with the digest it can check. A path that
+/// leaves the project is refused when the objective is created.
+#[test]
+fn a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools() {
+    const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let harness = Harness::start();
+    harness.ready_agent("Worker");
+    let project = harness.project.root_path().to_path_buf();
+    fs::create_dir_all(project.join("out")).unwrap();
+    fs::write(project.join("out").join("report.txt"), "hello").unwrap();
+
+    for bad in ["../outside.txt", "/etc/passwd", "C:\\Windows\\win.ini", ""] {
+        let refused = harness.fails(
+            "create_objective",
+            json!({
+                "project_id": harness.project_id(),
+                "title": "Escape",
+                "tasks": [{"key": "a", "title": "A", "outputs": [bad]}],
+            }),
+        );
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("inside the project")),
+            "{bad:?}: {refused}"
+        );
+    }
+    assert_eq!(
+        harness.ok("list_tasks", json!({})),
+        json!({"objectives": []})
+    );
+
+    let created = harness.ok(
+        "create_objective",
+        json!({
+            "project_id": harness.project_id(),
+            "title": "Report",
+            "tasks": [
+                {"key": "a", "title": "Task a", "description": "Do a.",
+                 "outputs": ["out/report.txt", "out/missing.txt", "out/report.txt"]},
+                task("b", &["a"]),
+            ],
+        }),
+    );
+    let tasks = created["objective"]["tasks"].as_array().unwrap();
+    assert_eq!(
+        tasks[0]["outputs"],
+        json!(["out/report.txt", "out/missing.txt"]),
+        "declared once each, in order"
+    );
+    let (a, b) = (
+        tasks[0]["task_id"].as_str().unwrap(),
+        tasks[1]["task_id"].as_str().unwrap(),
+    );
+
+    let done_a = harness.wait_status(a, "COMPLETED");
+    let done_b = harness.wait_status(b, "COMPLETED");
+
+    let handoff = &done_a["attempts"][0]["handoff"];
+    assert_eq!(handoff["version"], 1);
+    assert_eq!(handoff["source"]["task_id"], a);
+    assert_eq!(handoff["source"]["project_id"], harness.project_id());
+    assert_eq!(
+        handoff["source"]["execution_id"],
+        done_a["result"]["execution_id"]
+    );
+    assert_eq!(handoff["outcome"]["status"], "completed");
+    assert_eq!(handoff["outcome"]["evidence"]["kind"], "verification");
+    assert_eq!(
+        handoff["outcome"]["artifacts"],
+        json!([{"path": "out/report.txt", "bytes": 5, "sha256": HELLO_SHA256}])
+    );
+    assert_eq!(
+        handoff["outcome"]["refused"],
+        json!([{"path": "out/missing.txt", "reason": "missing"}])
+    );
+    assert_eq!(done_b["attempts"][0]["handoff"]["source"]["task_id"], b);
+    // The fake echoes the instruction B received as its result.
+    let received = done_b["result"]["text"].as_str().unwrap();
+    for expected in [
+        format!(
+            "execution {}",
+            done_a["result"]["execution_id"].as_str().unwrap()
+        ),
+        format!("out/report.txt: 5 bytes, sha256 {HELLO_SHA256}, intact"),
+        "out/missing.txt: not handed over (missing)".to_owned(),
+    ] {
+        assert!(received.contains(&expected), "{expected}: {received}");
+    }
+}
+
 /// TODO 8.10: an objective of two tasks, B after A, created and followed
 /// through the tools, and the same state shown by the API.
 #[test]
@@ -358,11 +451,21 @@ fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_s
     let inputs = harness.runtime.sessions()[0].inputs();
     assert_eq!(inputs.len(), 2);
     assert!(
-        inputs[1].contains("Results of the tasks it depends on"),
+        inputs[1].contains("Handoffs from the tasks it depends on"),
         "{}",
         inputs[1]
     );
-    assert!(inputs[1].contains(done_a["result"]["text"].as_str().unwrap()));
+    let first_line = done_a["result"]["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    assert!(
+        inputs[1].contains(&format!("summary: {first_line}")),
+        "{}",
+        inputs[1]
+    );
     harness.wait_agent(agent_id, "READY");
 
     // The tool and the UI show the same state.
@@ -404,6 +507,7 @@ fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_s
                 depends_on: Vec::new(),
                 assigned_agent_id: Some(agent.agent_id().clone()),
                 requirements: vec!["interrupt".to_owned()],
+                outputs: Vec::new(),
                 max_retries: Some(0),
             }],
         })

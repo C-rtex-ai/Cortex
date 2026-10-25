@@ -265,6 +265,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             streaming: true,
             turn_completion: true,
             skills: true,
+            context_handoff: true,
             ..RuntimeCapabilities::default()
         }
     }

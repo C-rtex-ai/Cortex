@@ -30,7 +30,7 @@ use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
     FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryMessageRepository,
     InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectRepository,
-    InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus, SequentialIds,
+    InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -357,6 +357,8 @@ pub(crate) struct Fixture {
     pub(crate) commands: Arc<FakeCommands>,
     pub(crate) setup_record: Arc<InMemorySetupRecord>,
     pub(crate) messages: Arc<InMemoryMessageRepository>,
+    /// What the approved Tasks seal and their dependents find (S10).
+    pub(crate) sealer: Arc<ScriptedSealer>,
 }
 
 impl Fixture {
@@ -559,6 +561,7 @@ impl Fixture {
         let commands = Arc::new(FakeCommands::default());
         let setup_record = Arc::new(InMemorySetupRecord::default());
         let messages = Arc::new(InMemoryMessageRepository::default());
+        let sealer = Arc::new(ScriptedSealer::new());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -598,6 +601,7 @@ impl Fixture {
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
             messages: messages.clone(),
+            sealer: sealer.clone(),
         });
         Self {
             api,
@@ -620,6 +624,7 @@ impl Fixture {
             commands,
             setup_record,
             messages,
+            sealer,
         }
     }
 }

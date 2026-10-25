@@ -592,6 +592,7 @@ fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) -> TaskId {
                 depends_on: Vec::new(),
                 assigned_agent_id: Some(agent.clone()),
                 requirements: Vec::new(),
+                outputs: Vec::new(),
                 max_retries: None,
             }],
         })

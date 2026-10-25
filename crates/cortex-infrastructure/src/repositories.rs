@@ -1090,6 +1090,7 @@ mod tests {
                         depends_on: Vec::new(),
                         assigned_agent_id: None,
                         requirements: Vec::new(),
+                        outputs: Vec::new(),
                         retry_policy: RetryPolicy::default(),
                     }],
                     origin: None,
@@ -1155,6 +1156,7 @@ line two"
             depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
             assigned_agent_id: Some(AgentId::from_string("agent-1")),
             requirements: vec!["interrupt".to_owned()],
+            outputs: Vec::new(),
             retry_policy: RetryPolicy::default(),
         };
         let created = orchestrator

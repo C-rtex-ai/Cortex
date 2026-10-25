@@ -267,6 +267,7 @@ impl AgentRuntime for CodexRuntime {
             streaming: true,
             turn_completion: true,
             skills: true,
+            context_handoff: true,
             process_strategy: ProcessStrategy::PerTurn,
             ..RuntimeCapabilities::default()
         }

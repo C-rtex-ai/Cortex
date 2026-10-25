@@ -9,6 +9,7 @@ use std::time::Duration;
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::event::event_types;
+use cortex_domain::handoff::OutputSealer;
 use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
@@ -76,6 +77,7 @@ pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
     AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
 };
+pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::lifecycle::AgentState;
 pub use cortex_domain::message::{
     Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
@@ -190,6 +192,9 @@ pub struct ApiDependencies {
     pub planner: Arc<dyn PlannerPort>,
     /// The Message Bus's log (ADR 0025).
     pub messages: Arc<dyn MessageRepository>,
+    /// Seals the outputs of approved Tasks and checks them for the Tasks that
+    /// depend on them (S10, ADR 0026).
+    pub sealer: Arc<dyn OutputSealer>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -288,7 +293,8 @@ impl CortexApi {
                 deps.clock.clone(),
                 deps.ids.clone(),
             )
-            .with_limits(deps.orchestration.limits),
+            .with_limits(deps.orchestration.limits)
+            .with_sealer(Arc::clone(&deps.sealer)),
         );
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let notifier = Arc::new(InboxNotifier::new(
@@ -310,6 +316,7 @@ impl CortexApi {
             health: Arc::clone(&runtime_health),
             verifications: Arc::clone(&verifications),
             notifier: Arc::clone(&notifier),
+            sealer: Arc::clone(&deps.sealer),
         });
         let task_facts = deps
             .events

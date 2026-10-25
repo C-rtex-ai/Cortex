@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::handoff;
 use crate::ids::{AgentId, CorrelationId, ProjectId, RuntimeId, TaskId};
 use crate::lifecycle::AgentState;
 use crate::orchestrator::VERIFICATION_CAUSE_PREFIX;
@@ -165,11 +166,13 @@ impl Candidate {
             && self.missing_capabilities(task).is_empty()
     }
 
-    /// What `task` needs that its runtime does not declare: `turn_completion`
-    /// and the Task's requirements.
+    /// What `task` needs that its runtime does not declare: `turn_completion`,
+    /// the Task's requirements and, when it depends on other Tasks, the
+    /// handoff of their results (`context_handoff`, S10).
     pub fn missing_capabilities(&self, task: &Task) -> Vec<String> {
         std::iter::once(REQUIRED_CAPABILITY)
             .chain(task.requirements().iter().map(String::as_str))
+            .chain((!task.dependencies().is_empty()).then_some(handoff::CAPABILITY))
             .filter(|required| !self.capabilities.contains(required))
             .map(str::to_owned)
             .collect()
@@ -468,7 +471,7 @@ impl WaitReason {
                 AgentState::Busy => format!("Its agent {agent_id} is working on another task"),
                 other => format!("Its agent {agent_id} is {}; start it", other.as_str()),
             },
-            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn".to_owned(),
+            Self::NoEligibleAgent => "No agent of the project can run it: create a structured agent whose runtime reports the end of a turn and, for a task that depends on others, declares `context_handoff`".to_owned(),
             Self::NoAvailableAgent => "No eligible agent is READY and free; start one or wait".to_owned(),
             Self::NotRoutable { reason } => format!("The router finds no agent for it: {reason}"),
             Self::Blocked { cause } => {

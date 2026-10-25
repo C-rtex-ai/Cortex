@@ -997,6 +997,7 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             streaming: true,
             turn_completion: true,
             skills: true,
+            context_handoff: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );

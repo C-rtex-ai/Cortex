@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use cortex_domain::agent::AgentDraft;
 use cortex_domain::lifecycle::{AgentState, CorePhase};
 use cortex_domain::name::DisplayName;
-use cortex_domain::testing::{FakeRuntimeSession, FakeTurns, SequentialIds};
+use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities};
+use cortex_domain::testing::{
+    FakeRuntime, FakeRuntimeRegistry, FakeRuntimeSession, FakeTurns, SequentialIds,
+};
 
 use super::*;
 use crate::fixture::{Fixture, PARALLEL_TASKS, PER_TURN_RUNTIME, RUNTIME, TURN_RUNTIME};
@@ -43,6 +46,7 @@ fn task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
         depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
         assigned_agent_id: None,
         requirements: Vec::new(),
+        outputs: Vec::new(),
         max_retries: None,
     }
 }
@@ -182,15 +186,201 @@ fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
     assert_eq!(agent_state(&fixture, &first), AgentState::Busy);
     assert_eq!(agent_state(&fixture, &second), AgentState::Busy);
     let inputs = session_of(&fixture, TURN_RUNTIME, 1).inputs();
+    let input = inputs.last().unwrap();
     assert!(
-        inputs.last().unwrap().contains("- \"Task a\": the plan"),
-        "a dependent receives the result it depends on"
+        input.contains("Handoffs from the tasks it depends on")
+            && input.contains("task \"Task a\"")
+            && input.contains("summary: the plan"),
+        "a dependent receives the result it depends on: {input}"
     );
     for index in 0..2 {
         session_of(&fixture, TURN_RUNTIME, index).complete_turn("done");
     }
     wait_status(&fixture, &b, TaskState::Completed);
     wait_status(&fixture, &c, TaskState::Completed);
+}
+
+/// Waits until `session` was sent `count` inputs: its turn is held then. A
+/// Task is `RUNNING` before its instruction reaches the runtime, and
+/// `complete_turn` on a session with no turn does nothing.
+fn wait_sent(session: &FakeRuntimeSession, count: usize) {
+    let deadline = Instant::now() + PATIENCE;
+    while session.inputs().len() < count {
+        assert!(Instant::now() < deadline, "the turn was never sent");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The input the dispatcher sent last through the Agent's only session.
+fn last_input(fixture: &Fixture) -> String {
+    session_of(fixture, TURN_RUNTIME, 0)
+        .inputs()
+        .last()
+        .cloned()
+        .expect("a turn was sent")
+}
+
+#[test]
+fn a_fan_in_receives_the_handoff_of_each_attempt_that_completed_its_dependencies_in_order() {
+    let fixture = Fixture::new();
+    fixture.sealer.add_file("out/a.txt", 5, "sha-a");
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(
+        &fixture,
+        vec![
+            CreateTaskRequest {
+                outputs: vec!["out/a.txt".to_owned(), "out/missing.txt".to_owned()],
+                ..task("a", &[])
+            },
+            task("b", &[]),
+            task("c", &["b", "a"]),
+        ],
+    );
+    let (a, b, c) = (
+        task_id(&created, 0),
+        task_id(&created, 1),
+        task_id(&created, 2),
+    );
+    let session = session_of(&fixture, TURN_RUNTIME, 0);
+    wait_status(&fixture, &a, TaskState::Running);
+    wait_sent(&session, 1);
+    session.complete_turn("alpha result");
+    let a_view = wait_status(&fixture, &a, TaskState::Completed);
+    wait_status(&fixture, &b, TaskState::Running);
+    wait_sent(&session, 2);
+    session.complete_turn("beta result\nsecond line");
+    let b_view = wait_status(&fixture, &b, TaskState::Completed);
+    wait_status(&fixture, &c, TaskState::Running);
+
+    let input = last_input(&fixture);
+
+    assert!(input.starts_with("Cortex task \"Task c\""), "{input}");
+    let b_block = format!(
+        "task \"Task b\" ({b}), attempt 1, execution {}",
+        b_view.executions[0].execution_id()
+    );
+    let a_block = format!(
+        "task \"Task a\" ({a}), attempt 1, execution {}",
+        a_view.executions[0].execution_id()
+    );
+    assert!(input.contains(&b_block), "{input}");
+    assert!(input.contains(&a_block), "{input}");
+    assert!(
+        input.find(&b_block) < input.find(&a_block),
+        "in the order the Task declared its dependencies"
+    );
+    for expected in [
+        "summary: alpha result",
+        "summary: beta result",
+        "  | beta result",
+        "  | second line",
+        "out/a.txt: 5 bytes, sha256 sha-a, intact",
+        "out/missing.txt: not handed over (missing)",
+    ] {
+        assert!(input.contains(expected), "{expected}: {input}");
+    }
+    assert!(input.len() < 16 * 1024 + 1024, "the block is bounded");
+}
+
+#[test]
+fn an_artifact_gone_after_the_handoff_reaches_the_dependent_as_unavailable_and_the_preparation_warns()
+ {
+    let fixture = Fixture::new();
+    fixture.sealer.add_file("out/a.txt", 5, "sha-a");
+    fixture.sealer.set_state(
+        "out/a.txt",
+        ArtifactState::Unavailable(handoff::Refusal::Missing),
+    );
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Hold);
+    let created = objective(
+        &fixture,
+        vec![
+            CreateTaskRequest {
+                outputs: vec!["out/a.txt".to_owned()],
+                ..task("a", &[])
+            },
+            task("b", &["a"]),
+        ],
+    );
+    let session = session_of(&fixture, TURN_RUNTIME, 0);
+    wait_status(&fixture, &task_id(&created, 0), TaskState::Running);
+    wait_sent(&session, 1);
+    session.complete_turn("done");
+    wait_status(&fixture, &task_id(&created, 1), TaskState::Running);
+
+    let input = last_input(&fixture);
+
+    assert!(
+        input.contains("out/a.txt: 5 bytes, sha256 sha-a, unavailable (missing)"),
+        "{input}"
+    );
+    let prepared = fixture
+        .log
+        .records()
+        .into_iter()
+        .find(|record| format!("{record:?}").contains("orchestrator.context_prepared"))
+        .expect("the preparation is logged");
+    let record = format!("{prepared:?}");
+    assert!(
+        record.contains("artifacts_unavailable") && record.contains("Warn"),
+        "a context with a problem is a warning: {record}"
+    );
+}
+
+#[test]
+fn a_dependent_of_a_failed_task_never_runs_and_no_result_reaches_any_agent() {
+    let fixture = Fixture::new();
+    ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Fail("boom".to_owned()));
+    let created = objective(
+        &fixture,
+        vec![
+            CreateTaskRequest {
+                max_retries: Some(0),
+                ..task("a", &[])
+            },
+            task("b", &["a"]),
+        ],
+    );
+
+    wait_status(&fixture, &task_id(&created, 0), TaskState::Failed);
+    let b = wait_status(&fixture, &task_id(&created, 1), TaskState::Failed);
+
+    assert_eq!(b.task.cause().unwrap().code, "task.dependency_failed");
+    assert!(b.executions.is_empty(), "it never got an attempt");
+    let inputs = session_of(&fixture, TURN_RUNTIME, 0).inputs();
+    assert_eq!(inputs.len(), 1, "only a was ever sent: {inputs:?}");
+    assert!(!inputs[0].contains("Handoffs"));
+}
+
+#[test]
+fn a_runtime_without_context_handoff_never_gets_a_dependent_and_the_wait_says_so() {
+    const NO_HANDOFF: &str = "no-handoff";
+    let runtimes = FakeRuntimeRegistry::with([RUNTIME]).with_runtime(FakeRuntime::declaring(
+        NO_HANDOFF,
+        RuntimeCapabilities {
+            turn_completion: true,
+            process_strategy: ProcessStrategy::Persistent,
+            ..RuntimeCapabilities::default()
+        },
+    ));
+    let fixture = Fixture::with_runtimes(runtimes);
+    let agent = ready_agent(&fixture, NO_HANDOFF, FakeTurns::Complete);
+    let created = objective(&fixture, vec![task("a", &[]), task("b", &["a"])]);
+
+    wait_status(&fixture, &task_id(&created, 0), TaskState::Completed);
+    let b = wait_for(&fixture, &task_id(&created, 1), |view| {
+        view.waiting.is_some() && view.task.status() == TaskState::Ready
+    });
+
+    let waiting = b.waiting.unwrap();
+    assert_eq!(waiting.code, "waiting.no_eligible_agent");
+    assert!(
+        waiting.message.contains("context_handoff"),
+        "{}",
+        waiting.message
+    );
+    assert!(b.executions.is_empty());
+    wait_agent(&fixture, &agent, AgentState::Ready);
 }
 
 fn prioritized(key: &str, priority: &str) -> CreateTaskRequest {
@@ -966,6 +1156,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                     depends_on: Vec::new(),
                     assigned_agent_id: None,
                     requirements: Vec::new(),
+                    outputs: Vec::new(),
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,
@@ -2354,6 +2545,7 @@ fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
                 depends_on: task.depends_on,
                 assigned_agent_id: task.assigned_agent_id,
                 requirements: task.requirements,
+                outputs: task.outputs,
                 max_retries: None,
             })
             .collect(),

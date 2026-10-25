@@ -98,6 +98,7 @@ use std::time::Duration;
 
 use crate::agent::{AgentConfig, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
+use crate::handoff;
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
 use crate::process::{EnvVar, OutputStream, ProcessExit};
 use crate::setup::{CommandOutcome, RuntimeSetup};
@@ -161,6 +162,9 @@ pub struct RuntimeCapabilities {
     /// The session's CLI is told about the Agent's active skills
     /// (`RuntimeStartRequest::skills`).
     pub skills: bool,
+    /// A turn's input may carry the handoffs of the Tasks it depends on
+    /// (S10, ADR 0026) and the runtime passes them to the model as data.
+    pub context_handoff: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -174,6 +178,7 @@ impl RuntimeCapabilities {
             (self.streaming, "streaming"),
             (self.turn_completion, "turn_completion"),
             (self.skills, "skills"),
+            (self.context_handoff, handoff::CAPABILITY),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))

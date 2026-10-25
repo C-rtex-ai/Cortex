@@ -25,6 +25,9 @@ use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
+use cortex_domain::handoff::{
+    self, ArtifactState, Checked, Context, Handoff, HandoffOutcome, OutputSealer, render_context,
+};
 use cortex_domain::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
 };
@@ -86,6 +89,8 @@ pub struct CreateTaskRequest {
     pub depends_on: Vec<String>,
     pub assigned_agent_id: Option<AgentId>,
     pub requirements: Vec<String>,
+    /// Project-relative files the Task produces (S10, ADR 0026).
+    pub outputs: Vec<String>,
     pub max_retries: Option<u32>,
 }
 
@@ -171,6 +176,7 @@ impl CortexApi {
                     depends_on: task.depends_on,
                     assigned_agent_id: task.assigned_agent_id,
                     requirements: task.requirements,
+                    outputs: task.outputs,
                     retry_policy: RetryPolicy {
                         max_retries: task.max_retries.unwrap_or(policy.max_retries),
                         ..policy
@@ -857,6 +863,9 @@ pub(crate) struct Orchestration {
     pub(crate) verifications: Arc<Verifications>,
     /// Adds the count of waiting messages to the Task's turn (ADR 0025).
     pub(crate) notifier: Arc<InboxNotifier>,
+    /// Checks the artifacts a Task receives against the project's files
+    /// (S10, ADR 0026).
+    pub(crate) sealer: Arc<dyn OutputSealer>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1365,8 +1374,20 @@ impl Orchestration {
         if !self.hosts(agent_id, &execution_id, correlation_id) {
             return self.lost(agent_id, &execution_id, correlation_id);
         }
+        let context = match self.handoff_context(
+            &objective,
+            task_id,
+            agent_id,
+            &execution_id,
+            correlation_id,
+        ) {
+            Ok(context) => context,
+            // The Task never goes to a runtime that cannot take its handoffs
+            // without them.
+            Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
+        };
         let input = objective
-            .instruction_for(task_id)
+            .instruction_for(task_id, &context.text)
             .expect("the started task is in its objective");
         let input = self.notifier.notify(agent_id, &input, correlation_id);
         let turn = match self
@@ -1437,6 +1458,101 @@ impl Orchestration {
                 self.fail(agent_id, &execution_id, &error, correlation_id)
             }
         }
+    }
+
+    /// The block of handoffs the Task's input carries (S10, ADR 0026): one
+    /// per dependency, from the attempt that completed it, each artifact
+    /// checked against the project's files just now. Empty for a Task without
+    /// dependencies. `handoff.unsupported` when the Agent's runtime does not
+    /// declare `context_handoff`: the scheduler never routes such a Task
+    /// there, so this is the guard for a runtime that changed since.
+    fn handoff_context(
+        &self,
+        objective: &Objective,
+        task_id: &TaskId,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Context, CortexError> {
+        let incoming = objective.incoming_handoffs(task_id);
+        if incoming.is_empty() {
+            return Ok(Context::default());
+        }
+        let agent = self.agents.get(agent_id, correlation_id)?;
+        let supported = self
+            .runtimes
+            .runtime(agent.runtime_id())
+            .is_some_and(|runtime| runtime.capabilities().context_handoff);
+        if !supported {
+            return Err(CortexError::new(
+                "handoff.unsupported",
+                ErrorCategory::User,
+                format!(
+                    "Runtime \"{}\" does not declare `{}`, so it cannot take the results of the tasks this one depends on",
+                    agent.runtime_id(),
+                    handoff::CAPABILITY
+                ),
+                correlation_id,
+            )
+            .with_remediation("Run the task on a runtime that declares `context_handoff`."));
+        }
+        let mut changed = 0;
+        let mut unavailable = 0;
+        let mut undelivered = 0;
+        let checked: Vec<Checked> = incoming
+            .into_iter()
+            .map(|incoming| {
+                let artifacts: Vec<ArtifactState> = match &incoming.handoff {
+                    Ok(Handoff {
+                        outcome: HandoffOutcome::Completed(delivery),
+                        ..
+                    }) => delivery
+                        .artifacts
+                        .iter()
+                        .map(|artifact| self.sealer.check(objective.project_id(), artifact))
+                        .collect(),
+                    Ok(_) | Err(_) => {
+                        undelivered += 1;
+                        Vec::new()
+                    }
+                };
+                changed += artifacts
+                    .iter()
+                    .filter(|state| **state == ArtifactState::Changed)
+                    .count();
+                unavailable += artifacts
+                    .iter()
+                    .filter(|state| matches!(state, ArtifactState::Unavailable(_)))
+                    .count();
+                Checked {
+                    incoming,
+                    artifacts,
+                }
+            })
+            .collect();
+        let context = render_context(&checked);
+        let clean = changed + unavailable + undelivered + context.omitted == 0;
+        self.log.log(
+            LogRecord::new(
+                if clean {
+                    LogLevel::Info
+                } else {
+                    LogLevel::Warn
+                },
+                MODULE,
+                "orchestrator.context_prepared",
+                correlation_id,
+            )
+            .field("task_id", task_id.as_str())
+            .field("execution_id", execution_id.as_str())
+            .field("handoffs", checked.len().to_string())
+            .field("bytes", context.text.len().to_string())
+            .field("omitted", context.omitted.to_string())
+            .field("undelivered", undelivered.to_string())
+            .field("artifacts_changed", changed.to_string())
+            .field("artifacts_unavailable", unavailable.to_string()),
+        );
+        Ok(context)
     }
 
     /// The attempt could not be instructed: it ends `FAILED` with the cause,

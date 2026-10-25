@@ -2736,7 +2736,8 @@ fn the_adapter_declares_only_what_the_integration_provides() {
             "interrupt",
             "streaming",
             "turn_completion",
-            "skills"
+            "skills",
+            "context_handoff"
         ]
     );
     assert_eq!(

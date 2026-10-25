@@ -102,6 +102,9 @@ pub mod event_types {
     /// (ADR 0020); the payload never carries its output nor its command line.
     pub const VERIFICATION_STARTED: &str = "verification.started";
     pub const VERIFICATION_FINISHED: &str = "verification.finished";
+    /// The handoff of an approved attempt was published (S10, ADR 0026); the
+    /// payload counts its artifacts and never names a path nor a digest.
+    pub const HANDOFF_PUBLISHED: &str = "handoff.published";
     /// The Router chose who runs an attempt of a Task (TODO 12.5), published
     /// just before the `task.started` of that attempt.
     pub const ROUTING_DECISION: &str = "routing.decision";

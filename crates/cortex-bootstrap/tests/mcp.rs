@@ -1881,7 +1881,12 @@ fn list_runtimes_shows_what_each_runtime_declares_and_its_health() {
     let turns = &runtimes[1];
     assert_eq!(
         turns["capabilities"],
-        json!(["interrupt", "streaming", "turn_completion"])
+        json!([
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "context_handoff"
+        ])
     );
     assert_eq!(turns["capability_state"], "declared");
     assert_eq!(turns["process_strategy"], "persistent");

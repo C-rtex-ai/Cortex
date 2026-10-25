@@ -275,6 +275,7 @@ Properties of each item of `tasks`. The schema is closed, so other properties ar
 | `depends_on` | array of strings | no | Keys of the tasks of this objective that must `COMPLETE` first. Default empty. An unknown key is refused with `task.unknown_dependency` and a cycle (a task depending on itself included) with `task.dependency_cycle` |
 | `assigned_agent_id` | string | no | 1 to 128 characters. Run the task on this agent of the project (see `list_agents`); omit to let any eligible `READY` agent take it. The agent must exist (`agent.not_found`) and belong to the project, be structured and run on a runtime that reports the end of a turn (`task.agent_not_eligible`) |
 | `requirements` | array of strings | no | Capabilities the runtime of the agent must declare (see `list_runtimes`). Default empty. Allowed values: `interactive_input`, `interrupt`, `streaming`, `turn_completion` |
+| `outputs` | array of strings | no | Files of the project this task produces, relative to its folder and `/` separated (no `..`, no drive, no `\`; at most 8, each at most 200 characters; repeated paths count once). Only these may reach the tasks that depend on it: when the task is approved, each one that exists is sealed with its size and SHA-256 in the attempt's `handoff`; a link is never followed and a file over 4 MiB is refused. A path that is not a plain relative one fails with `validation.invalid_objective`. Default empty |
 | `max_retries` | integer | no | 0 to 5. New attempts after a retryable failure. Default 1. A retry waits 5 s, doubling for each further retry up to 60 s |
 
 **Returns** `{ "objective": Objective }`, with every task in `CREATED` or already `READY` (tasks without dependencies are made `READY` at once). Invalid objectives fail with `validation.invalid_objective` (kind `invalid_argument`).
@@ -463,7 +464,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `adapter_version` | string | Version of the adapter |
 | `cli_version` | string | Optional. Version of the CLI, once known |
 | `process_strategy` | string | `persistent` (one long-lived process per session) or `per_turn` (one short process per turn) |
-| `capabilities` | array of strings | What the runtime declares, from `interactive_terminal`, `interactive_input`, `interrupt`, `streaming`, `turn_completion` |
+| `capabilities` | array of strings | What the runtime declares, from `interactive_terminal`, `interactive_input`, `interrupt`, `streaming`, `turn_completion`, `skills`, `context_handoff` (its turns may carry the handoffs of the tasks a task depends on; a task with dependencies runs only on a runtime that declares it) |
 | `capability_state` | string | Always `declared`: capabilities are what the adapter says, not tested |
 | `model` | object | `{ "selectable": bool, "hint": string }`. `selectable` says whether the `model` entry of `config` chooses the model; `hint` (optional) says what a model value looks like |
 | `health` | object | `{ "state": "unknown" \| "available" \| "unavailable", "checked_at"?, "detail"?, "code"?, "message"?, "remediation"? }`. `checked_at` is absent while `unknown`; `detail` says what an available runtime's check found; `code`, `message` and `remediation` say why an unavailable runtime cannot start |
@@ -491,6 +492,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `priority` | string | `low`, `normal` or `high` |
 | `dependencies` | array of strings | `task_id`s of the tasks it waits for (the `depends_on` keys, resolved to ids) |
 | `requirements` | array of strings | Capabilities required, sorted without duplicates |
+| `outputs` | array of strings | The project-relative files it declared it produces, in order, without duplicates |
 | `assigned_agent_id` | string or null | The pinned agent, if any |
 | `max_retries` | integer | New attempts allowed after a retryable failure |
 | `attempts` | array | The Attempts, oldest first |
@@ -515,6 +517,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `outcome` | string or null | `COMPLETED`, `FAILED`, `CRASHED` or `CANCELLED`; `null` while running |
 | `cause` | object or null | `{ "code": string, "message": string }` when it did not complete |
 | `failure_class` | string or null | For `FAILED` and `CRASHED`: `retryable`, `fatal` or `user_action_required`. Decides whether a retry follows |
+| `handoff` | object or null | What the attempt handed over to the tasks that depend on its task (ADR 0026), published in the write that approves the task: `{ "version": 1, "source": { "execution_id", "task_id", "objective_id", "project_id", "attempt_number" }, "published_at", "outcome": { "status": "completed", "summary", "result", "truncated", "artifacts": [{ "path", "bytes", "sha256" }], "refused": [{ "path", "reason" }], "evidence" } }`. `summary` is the first line of the result (at most 240 characters), `result` at most 4 KiB. `reason` is `invalid`, `outside_project`, `missing`, `not_a_file`, `too_large` or `unreadable`. `null` for an attempt that failed, crashed or was cancelled (its `outcome`, `cause` and `failure_class` say why: nothing of it reaches a dependent) and until a task blocked for approval is approved |
 | `verification` | object or null | The verification of its turn's result: `status` (`PENDING`, `RUNNING`, `PASSED`, `FAILED`, `TIMED_OUT`, `NOT_RUN`, `CANCELLED`, `ABORTED`, `INTERRUPTED`, `NOT_CONFIGURED`), `spec` (`command`, `expected_exit_code`, `timeout_secs`, `env_allow`, `fingerprint`), `candidate_result`, `started_at`, `finished_at`, `duration_ms`, `exit_code`, `process_id`, `stdout` and `stderr` (`{ "text", "truncated", "total_bytes" }`, the last 4 KiB, redacted) and `cause`. `null` when its turn did not end well |
 
 **Event** (an element of `events` of `poll_agent_events`)

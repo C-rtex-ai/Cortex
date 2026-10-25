@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, event_types};
 use crate::execution::Execution;
+use crate::handoff::{Handoff, HandoffOutcome, NoOutputs, OutputSealer};
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
 use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
@@ -67,6 +68,8 @@ pub struct Orchestrator {
     ids: Arc<dyn IdPort>,
     /// No attempt starts past them, whoever asks (ADR 0024).
     limits: ParallelLimits,
+    /// Seals the outputs of an approved attempt into its handoff (ADR 0026).
+    sealer: Arc<dyn OutputSealer>,
     mutation: Mutex<()>,
     outbox: Outbox,
 }
@@ -84,9 +87,17 @@ impl Orchestrator {
             clock,
             ids,
             limits: ParallelLimits::UNLIMITED,
+            sealer: Arc::new(NoOutputs),
             mutation: Mutex::new(()),
             outbox: Outbox::default(),
         }
+    }
+
+    /// Who seals the declared outputs of a Task when it is approved. Without
+    /// one, every output is handed over as refused.
+    pub fn with_sealer(mut self, sealer: Arc<dyn OutputSealer>) -> Self {
+        self.sealer = sealer;
+        self
     }
 
     /// The ceilings of running Tasks `start_attempt` holds to.
@@ -478,6 +489,16 @@ impl Orchestrator {
                 &mut changes,
                 correlation_id,
             )?;
+            if outcome.status == VerificationStatus::Passed {
+                self.publish_handoff(
+                    &mut objective,
+                    &task_id,
+                    execution_id,
+                    now,
+                    &mut changes,
+                    correlation_id,
+                )?;
+            }
             self.objectives.update(&objective, correlation_id)?;
             self.enqueue(changes, now, correlation_id);
             objective
@@ -602,7 +623,7 @@ impl Orchestrator {
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             task.push_decision(record);
             task.set_result(TaskResult {
-                execution_id,
+                execution_id: execution_id.clone(),
                 text: candidate.text,
                 truncated: candidate.truncated,
                 evidence: Some(Evidence::HumanApproval {
@@ -617,6 +638,14 @@ impl Orchestrator {
             change.payload["evidence"] = json!("human_approval");
             change.payload["decision"] = json!(DecisionKind::Approve.as_str());
             let mut changes = vec![change];
+            self.publish_handoff(
+                &mut objective,
+                task_id,
+                &execution_id,
+                now,
+                &mut changes,
+                correlation_id,
+            )?;
             promote_ready(&mut objective, now, &mut changes, correlation_id)?;
             self.objectives.update(&objective, correlation_id)?;
             self.enqueue(changes, now, correlation_id);
@@ -897,6 +926,50 @@ impl Orchestrator {
         Ok(None)
     }
 
+    /// Publishes the handoff of the attempt that just completed `task_id`
+    /// (S10, ADR 0026), in the write that completes the Task, so a dependent
+    /// never becomes `READY` without it: seals the outputs the Task declared
+    /// and gives the Execution its envelope. Nothing when the Task has no
+    /// evidence; the caller holds `mutation` and writes the Objective.
+    fn publish_handoff(
+        &self,
+        objective: &mut Objective,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        now: Timestamp,
+        changes: &mut Vec<Change>,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let task = objective
+            .task(task_id)
+            .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+        let Some(evidence) = task.result().and_then(|result| result.evidence.clone()) else {
+            return Ok(());
+        };
+        let sealed = if task.outputs().is_empty() {
+            Vec::new()
+        } else {
+            self.sealer.seal(task.project_id(), task.outputs())
+        };
+        let execution = objective
+            .execution(execution_id)
+            .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+        let handoff = Handoff::completed(objective, task, execution, evidence, sealed, now);
+        let change = Change::handoff(task, &handoff);
+        let published = objective
+            .execution_mut(execution_id)
+            .is_some_and(|execution| execution.publish_handoff(handoff));
+        if published {
+            // Right after the Task's completion, before its dependents are ready.
+            let after = changes
+                .iter()
+                .rposition(|queued| queued.event_type == event_types::TASK_COMPLETED)
+                .map_or(changes.len(), |completed| completed + 1);
+            changes.insert(after, change);
+        }
+        Ok(())
+    }
+
     fn flush(&self) {
         self.outbox.flush(self.events.as_ref());
     }
@@ -1017,6 +1090,32 @@ impl Change {
                 }),
             ),
         })
+    }
+
+    /// `handoff.published` for the Execution `handoff` comes from: how many
+    /// artifacts it seals and refuses, never their paths nor digests.
+    fn handoff(task: &Task, handoff: &Handoff) -> Self {
+        let (artifacts, refused) = match &handoff.outcome {
+            HandoffOutcome::Completed(delivery) => {
+                (delivery.artifacts.len(), delivery.refused.len())
+            }
+            _ => (0, 0),
+        };
+        Self {
+            event_type: event_types::HANDOFF_PUBLISHED,
+            payload: with_origin(
+                task,
+                json!({
+                    "task_id": task.task_id().as_str(),
+                    "objective_id": task.objective_id().as_str(),
+                    "execution_id": handoff.source.execution_id.as_str(),
+                    "attempt_number": handoff.source.attempt_number,
+                    "version": handoff.version,
+                    "artifacts": artifacts,
+                    "refused": refused,
+                }),
+            ),
+        }
     }
 
     /// The event of `task`, which just moved from `from`.
@@ -1542,10 +1641,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handoff::{
+        Artifact, ArtifactState, Gap, HANDOFF_VERSION, Refusal, RefusedOutput, render_context,
+    };
     use crate::ids::{ProjectId, RuntimeId, SessionId};
     use crate::task::{ObjectiveStatus, RetryPolicy, TaskDraft, TaskPriority, TaskType};
     use crate::testing::{
-        FakeClock, InMemoryObjectiveRepository, RecordingEventBus, SequentialIds,
+        FakeClock, InMemoryObjectiveRepository, RecordingEventBus, ScriptedSealer, SequentialIds,
     };
 
     struct Fixture {
@@ -1558,6 +1660,11 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::sealing(Arc::new(ScriptedSealer::new()))
+        }
+
+        /// A Core whose approved Tasks seal their outputs with `sealer`.
+        fn sealing(sealer: Arc<ScriptedSealer>) -> Self {
             let repository = Arc::new(InMemoryObjectiveRepository::new());
             let bus = Arc::new(RecordingEventBus::new());
             let clock = Arc::new(FakeClock::new(1_000));
@@ -1567,7 +1674,8 @@ mod tests {
                     bus.clone(),
                     clock.clone(),
                     Arc::new(SequentialIds::new("id")),
-                ),
+                )
+                .with_sealer(sealer),
                 repository,
                 bus,
                 clock,
@@ -1678,6 +1786,7 @@ mod tests {
             depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
             assigned_agent_id: None,
             requirements: Vec::new(),
+            outputs: Vec::new(),
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -1849,6 +1958,7 @@ mod tests {
                 "verification.started",
                 "verification.finished",
                 "task.completed",
+                "handoff.published",
                 "task.ready",
                 "task.ready"
             ]
@@ -2226,7 +2336,8 @@ mod tests {
                 "task.started",
                 "verification.started",
                 "verification.finished",
-                "task.completed"
+                "task.completed",
+                "handoff.published"
             ]
         );
         for event in &events {
@@ -2349,7 +2460,7 @@ mod tests {
         let record = attempt.verification().unwrap();
         assert_eq!(record.status, VerificationStatus::Failed);
         assert_eq!(record.exit_code, Some(1));
-        let input = after.instruction_for(a.task_id()).unwrap();
+        let input = after.instruction_for(a.task_id(), "").unwrap();
         assert!(
             input.contains("did not pass the project's verification"),
             "{input}"
@@ -2595,7 +2706,10 @@ mod tests {
             TaskState::Ready,
             "b may start now"
         );
-        assert_eq!(fixture.types(), ["task.completed", "task.ready"]);
+        assert_eq!(
+            fixture.types(),
+            ["task.completed", "handoff.published", "task.ready"]
+        );
         assert_eq!(
             fixture.bus.published()[0].payload["evidence"],
             "human_approval"
@@ -2819,6 +2933,353 @@ mod tests {
             refused.category(),
             ErrorCategory::Internal,
             "only natural ends"
+        );
+    }
+
+    fn drafted_with_outputs(key: &str, depends_on: &[&str], outputs: &[&str]) -> TaskDraft {
+        TaskDraft {
+            outputs: outputs.iter().map(|path| (*path).to_owned()).collect(),
+            ..draft(key, depends_on)
+        }
+    }
+
+    fn stored(fixture: &Fixture, objective: &Objective) -> Objective {
+        fixture
+            .orchestrator
+            .get(objective.objective_id(), &cid())
+            .unwrap()
+    }
+
+    fn delivery_of(handoff: &Handoff) -> &crate::handoff::Delivery {
+        match &handoff.outcome {
+            HandoffOutcome::Completed(delivery) => delivery,
+            other => panic!("not a success: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_approved_task_hands_over_its_sealed_outputs_in_the_write_that_releases_its_dependents() {
+        let sealer = Arc::new(ScriptedSealer::new().with_file("out/a.txt", 12, "abc123"));
+        let fixture = Fixture::sealing(sealer.clone());
+        let objective = fixture.create(vec![
+            drafted_with_outputs("a", &[], &["out/a.txt", "out/gone.txt"]),
+            draft("b", &["a"]),
+        ]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        assert_eq!(fixture.attempts(&objective, 0)[0].handoff(), None);
+        fixture.bus.clear();
+
+        fixture.complete(&execution, "Wrote out/a.txt.\nSecond line.");
+
+        let after = stored(&fixture, &objective);
+        let handoff = after.handoff_of(&execution).expect("published");
+        assert_eq!(handoff.version, HANDOFF_VERSION);
+        assert_eq!(handoff.source.execution_id, execution);
+        assert_eq!(handoff.source.task_id, *objective.tasks()[0].task_id());
+        assert_eq!(handoff.source.objective_id, *objective.objective_id());
+        assert_eq!(
+            handoff.source.project_id,
+            ProjectId::from_string("project-1")
+        );
+        assert_eq!(handoff.source.attempt_number, 1);
+        let delivery = delivery_of(&handoff);
+        assert_eq!(delivery.summary, "Wrote out/a.txt.");
+        assert_eq!(
+            delivery.result.as_deref(),
+            Some("Wrote out/a.txt.\nSecond line.")
+        );
+        assert_eq!(
+            delivery.artifacts,
+            [Artifact {
+                path: "out/a.txt".to_owned(),
+                bytes: 12,
+                sha256: "abc123".to_owned()
+            }]
+        );
+        assert_eq!(
+            delivery.refused,
+            [RefusedOutput {
+                path: "out/gone.txt".to_owned(),
+                reason: Refusal::Missing
+            }]
+        );
+        assert!(matches!(delivery.evidence, Evidence::Verification { .. }));
+        assert_eq!(sealer.sealed(), ["out/a.txt", "out/gone.txt"]);
+        // The dependent is ready in the very write that carries the handoff.
+        assert_eq!(after.tasks()[1].status(), TaskState::Ready);
+        let incoming = after.incoming_handoffs(after.tasks()[1].task_id());
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].title, "Task a");
+        assert_eq!(incoming[0].handoff, Ok(handoff));
+        let published = &fixture.bus.published();
+        let event = published
+            .iter()
+            .find(|event| event.event_type == "handoff.published")
+            .expect("announced");
+        assert_eq!(event.payload["execution_id"], execution.as_str());
+        assert_eq!(event.payload["artifacts"], 1);
+        assert_eq!(event.payload["refused"], 1);
+        let payload = event.payload.to_string();
+        assert!(
+            !payload.contains("out/a.txt") && !payload.contains("abc123"),
+            "the event counts artifacts, it never names them: {payload}"
+        );
+    }
+
+    #[test]
+    fn a_task_that_declares_no_output_never_asks_the_sealer() {
+        let sealer = Arc::new(ScriptedSealer::new());
+        let fixture = Fixture::sealing(sealer.clone());
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        fixture.complete(&execution, "done");
+
+        assert!(sealer.sealed().is_empty());
+        let handoff = stored(&fixture, &objective).handoff_of(&execution).unwrap();
+        assert!(delivery_of(&handoff).artifacts.is_empty());
+    }
+
+    #[test]
+    fn a_person_s_approval_publishes_the_handoff_with_that_evidence_and_not_before() {
+        let sealer = Arc::new(ScriptedSealer::new().with_file("out/a.txt", 3, "def"));
+        let fixture = Fixture::sealing(sealer);
+        let objective = fixture.create(vec![
+            drafted_with_outputs("a", &[], &["out/a.txt"]),
+            draft("b", &["a"]),
+        ]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+        fixture
+            .orchestrator
+            .complete_without_verification(&execution, result("my answer"), &cid())
+            .unwrap();
+
+        // The attempt completed but nobody approved it: nothing is handed over.
+        let blocked = stored(&fixture, &objective);
+        assert_eq!(blocked.tasks()[0].status(), TaskState::Blocked);
+        assert_eq!(blocked.handoff_of(&execution), None);
+
+        fixture
+            .orchestrator
+            .approve_task(a.task_id(), Some(&execution), &person(), None, &cid())
+            .unwrap();
+
+        let approved = stored(&fixture, &objective);
+        let handoff = approved
+            .handoff_of(&execution)
+            .expect("published on approval");
+        let delivery = delivery_of(&handoff);
+        assert_eq!(delivery.artifacts.len(), 1);
+        assert!(matches!(
+            delivery.evidence,
+            Evidence::HumanApproval { ref approver, .. } if *approver == person()
+        ));
+        assert_eq!(
+            approved.incoming_handoffs(approved.tasks()[1].task_id())[0].handoff,
+            Ok(handoff)
+        );
+    }
+
+    #[test]
+    fn a_failure_or_a_cancellation_hands_over_its_status_and_cause_never_a_result() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![
+            drafted_with_outputs("a", &[], &["out/a.txt"]),
+            draft("b", &["a"]),
+            draft("c", &[]),
+        ]);
+        let a = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let c = fixture.start(&fixture.task(&objective, 2), "agent-2");
+        assert_eq!(stored(&fixture, &objective).handoff_of(&a), None, "it runs");
+
+        fixture.finish(&a, failed(FailureClass::Fatal));
+        fixture.finish(&c, stopped());
+
+        let after = stored(&fixture, &objective);
+        let failed_handoff = after.handoff_of(&a).expect("a failure is handed over too");
+        assert_eq!(failed_handoff.outcome.status(), "failed");
+        assert!(matches!(
+            &failed_handoff.outcome,
+            HandoffOutcome::Failed(why)
+                if why.cause.as_ref().is_some_and(|cause| cause.code == "runtime.turn_failed")
+        ));
+        let cancelled_handoff = after.handoff_of(&c).expect("a cancellation too");
+        assert_eq!(cancelled_handoff.outcome.status(), "cancelled");
+        assert_eq!(cancelled_handoff.source.execution_id, c);
+        // The dependent of the failed Task is failed, and no result reaches it.
+        assert_eq!(after.tasks()[1].status(), TaskState::Failed);
+        assert_eq!(
+            after.incoming_handoffs(after.tasks()[1].task_id())[0].handoff,
+            Err(Gap::NotCompleted)
+        );
+    }
+
+    #[test]
+    fn a_retry_hands_over_only_the_attempt_that_passed() {
+        let sealer = Arc::new(ScriptedSealer::new().with_file("out/a.txt", 5, "second"));
+        let fixture = Fixture::sealing(sealer);
+        let objective = fixture.create(vec![
+            drafted_with_outputs("a", &[], &["out/a.txt"]),
+            draft("b", &["a"]),
+        ]);
+        let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.verify(&first, "first try");
+        fixture
+            .orchestrator
+            .finish_verification(&first, ended(VerificationStatus::Failed, Some(1)), &cid())
+            .unwrap();
+        let mid = stored(&fixture, &objective);
+        assert_eq!(mid.tasks()[0].status(), TaskState::Ready, "retried");
+        assert_eq!(
+            mid.incoming_handoffs(mid.tasks()[1].task_id())[0].handoff,
+            Err(Gap::NotCompleted),
+            "the failed attempt is no result"
+        );
+        fixture.clock.advance(120_000);
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        fixture.complete(&second, "second try");
+
+        let after = stored(&fixture, &objective);
+        assert_eq!(
+            after.handoff_of(&first).unwrap().outcome.status(),
+            "failed",
+            "the obsolete attempt stays a failure"
+        );
+        let received = after
+            .incoming_handoffs(after.tasks()[1].task_id())
+            .remove(0);
+        let handoff = received.handoff.expect("delivered");
+        assert_eq!(handoff.source.execution_id, second);
+        assert_eq!(handoff.source.attempt_number, 2);
+        assert_eq!(delivery_of(&handoff).result.as_deref(), Some("second try"));
+        assert_eq!(delivery_of(&handoff).artifacts[0].sha256, "second");
+    }
+
+    #[test]
+    fn a_handoff_that_is_not_the_one_of_the_attempt_that_completed_the_task_is_not_delivered() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.complete(&execution, "done");
+        let after = stored(&fixture, &objective);
+        let b = after.tasks()[1].task_id().clone();
+        assert!(after.incoming_handoffs(&b)[0].handoff.is_ok());
+
+        let tampered = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = serde_json::to_value(&after).unwrap();
+            edit(&mut value["executions"][0]["handoff"]);
+            let objective: Objective = serde_json::from_value(value).unwrap();
+            objective.incoming_handoffs(&b)[0].handoff.clone()
+        };
+
+        assert_eq!(
+            tampered(&|handoff| handoff["source"]["execution_id"] = json!("exec-other")),
+            Err(Gap::Mismatch),
+            "another attempt"
+        );
+        assert_eq!(
+            tampered(&|handoff| handoff["source"]["project_id"] = json!("project-2")),
+            Err(Gap::Mismatch),
+            "another project"
+        );
+        assert_eq!(
+            tampered(&|handoff| handoff["source"]["objective_id"] = json!("objective-x")),
+            Err(Gap::Mismatch),
+            "another objective"
+        );
+        assert_eq!(
+            tampered(&|handoff| handoff["source"]["task_id"] = json!("task-x")),
+            Err(Gap::Mismatch),
+            "another task"
+        );
+        assert_eq!(
+            tampered(&|handoff| handoff["outcome"] = json!({"status": "failed", "cause": null})),
+            Err(Gap::Mismatch),
+            "not a success"
+        );
+        assert_eq!(
+            tampered(&|handoff| handoff["version"] = json!(HANDOFF_VERSION + 1)),
+            Err(Gap::UnknownVersion)
+        );
+        // A Task approved before handoffs existed has none.
+        let mut legacy = serde_json::to_value(&after).unwrap();
+        legacy["executions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("handoff");
+        let legacy: Objective = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            legacy.incoming_handoffs(&b)[0].handoff,
+            Err(Gap::NotPublished)
+        );
+    }
+
+    #[test]
+    fn a_fan_in_receives_one_handoff_per_declared_dependency_in_the_order_declared() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![
+            draft("a", &[]),
+            draft("b", &[]),
+            draft("c", &["b", "a"]),
+        ]);
+        for index in [0, 1] {
+            let execution = fixture.start(&fixture.task(&objective, index), "agent-1");
+            fixture.complete(&execution, &format!("result {index}"));
+        }
+
+        let after = stored(&fixture, &objective);
+        let c = after.tasks()[2].task_id().clone();
+        assert_eq!(after.tasks()[2].status(), TaskState::Ready);
+        let incoming = after.incoming_handoffs(&c);
+
+        assert_eq!(
+            incoming
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Task b", "Task a"]
+        );
+        let results: Vec<_> = incoming
+            .iter()
+            .map(|i| delivery_of(i.handoff.as_ref().unwrap()).summary.clone())
+            .collect();
+        assert_eq!(results, ["result 1", "result 0"]);
+        // An Objective that is not its own gets nothing: the Task itself is unknown.
+        assert!(
+            after
+                .incoming_handoffs(&TaskId::from_string("task-x"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_artifact_that_changed_after_the_handoff_is_a_state_the_consumer_is_told() {
+        let sealer = Arc::new(ScriptedSealer::new().with_file("out/a.txt", 5, "one"));
+        let fixture = Fixture::sealing(sealer.clone());
+        let objective = fixture.create(vec![
+            drafted_with_outputs("a", &[], &["out/a.txt"]),
+            draft("b", &["a"]),
+        ]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.complete(&execution, "done");
+        let after = stored(&fixture, &objective);
+        let incoming = after.incoming_handoffs(after.tasks()[1].task_id());
+        let handoff = incoming[0].handoff.clone().unwrap();
+        let artifact = delivery_of(&handoff).artifacts[0].clone();
+
+        sealer.set_state("out/a.txt", ArtifactState::Changed);
+        let state = sealer.check(&ProjectId::from_string("project-1"), &artifact);
+        let context = render_context(&[crate::handoff::Checked {
+            incoming: incoming[0].clone(),
+            artifacts: vec![state],
+        }]);
+
+        assert!(
+            context
+                .text
+                .contains("out/a.txt: 5 bytes, sha256 one, changed since the handoff")
         );
     }
 }

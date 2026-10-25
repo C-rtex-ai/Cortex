@@ -23,6 +23,7 @@ use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::ExecutableLocator;
+use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
@@ -336,6 +337,7 @@ pub fn start_with(
     let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
     let orchestrator = &loaded.config.orchestrator;
+    let projects = Arc::new(FileProjectRepository::new(storage.clone()));
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -359,7 +361,8 @@ pub fn start_with(
         commands: Arc::new(SystemCommands::new(locator)),
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
         messages: Arc::new(FileMessageRepository::new(storage.clone())),
-        projects: Arc::new(FileProjectRepository::new(storage)),
+        sealer: Arc::new(FsOutputSealer::new(projects.clone(), ids.clone())),
+        projects,
         agents,
         sessions,
         runtimes,

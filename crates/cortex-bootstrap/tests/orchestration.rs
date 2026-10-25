@@ -101,6 +101,7 @@ fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest {
         depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
         assigned_agent_id: Some(agent.clone()),
         requirements: Vec::new(),
+        outputs: Vec::new(),
         max_retries: None,
     }
 }
@@ -194,7 +195,7 @@ fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellatio
             .text
             .as_deref()
             .unwrap()
-            .contains("Results of the tasks it depends on"),
+            .contains("Handoffs from the tasks it depends on"),
         "B received A's result"
     );
     assert_eq!(c_done.executions[0].agent_id(), first.agent_id());

@@ -416,7 +416,8 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal() {
             "interrupt",
             "streaming",
             "turn_completion",
-            "skills"
+            "skills",
+            "context_handoff"
         ]
     );
     let identity = fixture.runtime.identity();

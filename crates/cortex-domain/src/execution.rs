@@ -3,8 +3,9 @@
 //! Objective (`objectives.json` schema 3): a Task neither holds its
 //! Executions nor copies their state. Only the
 //! [`crate::orchestrator::Orchestrator`] starts and ends one, through the
-//! transitions below. A terminal Execution never changes again; a retry is a
-//! new Execution, with its own id, that names the one it follows.
+//! transitions below. A terminal Execution never changes again, except that a
+//! completed one takes its handoff once; a retry is a new Execution, with its
+//! own id, that names the one it follows.
 //!
 //! ```text
 //! RUNNING → COMPLETED | FAILED | CRASHED | CANCELLED
@@ -16,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
+use crate::handoff::Handoff;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, SessionId, TaskId,
 };
@@ -125,6 +127,13 @@ pub struct Execution {
     /// schema 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verification: Option<VerificationRecord>,
+    /// What it handed over to the Tasks that depend on its Task (S10, ADR
+    /// 0026), published once, in the write that approves the Task. Absent for
+    /// an Execution that did not complete, for one whose Task is still
+    /// `BLOCKED`, and for those recorded before S10 (an optional field: the
+    /// schema of `objectives.json` stays 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<Handoff>,
 }
 
 impl Execution {
@@ -209,6 +218,10 @@ impl Execution {
         self.routing.as_ref()
     }
 
+    pub fn handoff(&self) -> Option<&Handoff> {
+        self.handoff.as_ref()
+    }
+
     pub fn verification(&self) -> Option<&VerificationRecord> {
         self.verification.as_ref()
     }
@@ -251,7 +264,19 @@ impl Execution {
             result: None,
             routing: start.routing,
             verification: None,
+            handoff: None,
         }
+    }
+
+    /// Publishes the handoff of a `COMPLETED` Execution: the one write a
+    /// terminal Execution still takes, once. `false` when it is not
+    /// completed or has one.
+    pub(crate) fn publish_handoff(&mut self, handoff: Handoff) -> bool {
+        if self.state != ExecutionState::Completed || self.handoff.is_some() {
+            return false;
+        }
+        self.handoff = Some(handoff);
+        true
     }
 
     /// `false` when the process is already recorded or the Execution ended.

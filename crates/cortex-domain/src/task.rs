@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::execution::Execution;
+use crate::handoff::{MAX_OUTPUT_PATH_CHARS, MAX_OUTPUTS_PER_TASK, check_output_path};
 use crate::hook::HookOrigin;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
@@ -367,6 +368,10 @@ pub struct Task {
     priority: TaskPriority,
     dependencies: Vec<TaskId>,
     requirements: Vec<String>,
+    /// The project-relative files the Task declares it produces (S10, ADR
+    /// 0026): the only paths its handoff may seal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<String>,
     owner: TaskOwner,
     parent_task_id: Option<TaskId>,
     /// Affinity: only this Agent may run the Task. `None` lets the dispatch
@@ -443,6 +448,10 @@ impl Task {
 
     pub fn requirements(&self) -> &[String] {
         &self.requirements
+    }
+
+    pub fn outputs(&self) -> &[String] {
+        &self.outputs
     }
 
     pub fn owner(&self) -> TaskOwner {
@@ -564,6 +573,8 @@ pub struct TaskDraft {
     pub depends_on: Vec<String>,
     pub assigned_agent_id: Option<AgentId>,
     pub requirements: Vec<String>,
+    /// Project-relative files the Task produces (S10); see [`Task::outputs`].
+    pub outputs: Vec<String>,
     pub retry_policy: RetryPolicy,
 }
 
@@ -645,6 +656,7 @@ impl ObjectiveDraft {
                 depends_on: task.depends_on,
                 assigned_agent_id: None,
                 requirements: task.requirements,
+                outputs: Vec::new(),
                 retry_policy: RetryPolicy::default(),
             });
         }
@@ -810,9 +822,35 @@ impl Objective {
                     correlation_id,
                 ));
             }
+            if task.outputs.len() > MAX_OUTPUTS_PER_TASK {
+                return Err(invalid_objective(
+                    format!("{label} declares at most {MAX_OUTPUTS_PER_TASK} outputs"),
+                    correlation_id,
+                ));
+            }
+            if let Some(bad) = task
+                .outputs
+                .iter()
+                .find(|path| check_output_path(path).is_err())
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} output \"{bad}\" must be a path inside the project, relative \
+                         and `/` separated (no `..`, no drive, at most {MAX_OUTPUT_PATH_CHARS} \
+                         characters)"
+                    ),
+                    correlation_id,
+                ));
+            }
             let mut requirements = task.requirements.clone();
             requirements.sort();
             requirements.dedup();
+            let mut outputs: Vec<String> = Vec::new();
+            for path in &task.outputs {
+                if !outputs.contains(path) {
+                    outputs.push(path.clone());
+                }
+            }
             tasks.push(Task {
                 task_id: task_ids[task.key.as_str()].clone(),
                 objective_id: objective_id.clone(),
@@ -828,6 +866,7 @@ impl Objective {
                     .map(|key| task_ids[key.as_str()].clone())
                     .collect(),
                 requirements,
+                outputs,
                 owner: TaskOwner::User,
                 parent_task_id: None,
                 assigned_agent_id: task.assigned_agent_id.clone(),
@@ -977,8 +1016,9 @@ impl Objective {
     }
 
     /// The input the Agent of `task_id` receives: the Task, the Objective it
-    /// belongs to and the results of the Tasks it depends on.
-    pub fn instruction_for(&self, task_id: &TaskId) -> Option<String> {
+    /// belongs to and `handoffs`, the rendered handoffs of the Tasks it
+    /// depends on (S10; empty when it depends on none).
+    pub fn instruction_for(&self, task_id: &TaskId, handoffs: &str) -> Option<String> {
         let task = self.task(task_id)?;
         let mut text = format!(
             "Cortex task \"{}\" ({}) of the objective \"{}\".\n",
@@ -989,23 +1029,9 @@ impl Objective {
             text.push_str(&task.description);
             text.push('\n');
         }
-        let results: Vec<String> = task
-            .dependencies
-            .iter()
-            .filter_map(|dependency| self.task(dependency))
-            .map(|dependency| {
-                let answer = dependency
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.text.as_deref())
-                    .unwrap_or("(no final message)");
-                format!("- \"{}\": {answer}", dependency.title)
-            })
-            .collect();
-        if !results.is_empty() {
-            text.push_str("\nResults of the tasks it depends on:\n");
-            text.push_str(&results.join("\n"));
+        if !handoffs.is_empty() {
             text.push('\n');
+            text.push_str(handoffs);
         }
         // The attempt being instructed already runs: the feedback is that of
         // the last one that ended.
@@ -1080,6 +1106,14 @@ impl Objective {
         self.executions
             .iter_mut()
             .find(|execution| execution.execution_id() == execution_id && execution.is_running())
+    }
+
+    /// Any Execution of this Objective, for the one write a terminal one
+    /// takes: its handoff.
+    pub(crate) fn execution_mut(&mut self, execution_id: &ExecutionId) -> Option<&mut Execution> {
+        self.executions
+            .iter_mut()
+            .find(|execution| execution.execution_id() == execution_id)
     }
 
     pub(crate) fn tasks_mut(&mut self) -> &mut [Task] {
@@ -1325,6 +1359,7 @@ mod tests {
             depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
             assigned_agent_id: None,
             requirements: Vec::new(),
+            outputs: Vec::new(),
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -1657,28 +1692,59 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_names_the_task_and_carries_the_results_it_depends_on() {
-        let mut objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
+    fn the_instruction_names_the_task_and_carries_the_handoffs_it_is_given() {
+        let objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
         let a = objective.tasks()[0].task_id().clone();
         let b = objective.tasks()[1].task_id().clone();
-        objective.task_mut(&a).unwrap().set_result(TaskResult {
-            execution_id: ExecutionId::from_string("exec-1"),
-            text: Some("the API has 3 endpoints".to_owned()),
-            truncated: false,
-            evidence: None,
-        });
 
-        let text = objective.instruction_for(&b).unwrap();
+        let text = objective
+            .instruction_for(&b, "Handoffs from the tasks it depends on:\n- task a\n")
+            .unwrap();
 
         assert!(text.contains("Cortex task \"Task b\""));
         assert!(text.contains("objective \"Ship the feature\""));
         assert!(text.contains("Do b."));
-        assert!(text.contains("- \"Task a\": the API has 3 endpoints"));
+        assert!(text.contains("Handoffs from the tasks it depends on:\n- task a\n"));
         assert!(
             !objective
-                .instruction_for(&a)
+                .instruction_for(&a, "")
                 .unwrap()
-                .contains("Results of the tasks")
+                .contains("Handoffs"),
+            "a Task that depends on none gets no block"
+        );
+    }
+
+    #[test]
+    fn the_outputs_a_task_declares_are_checked_deduplicated_and_kept_in_order() {
+        let mut draft = task_draft("a", &[]);
+        draft.outputs = vec![
+            "out/b.txt".to_owned(),
+            "a.txt".to_owned(),
+            "out/b.txt".to_owned(),
+        ];
+        let objective = plan(vec![draft]).unwrap();
+        assert_eq!(objective.tasks()[0].outputs(), ["out/b.txt", "a.txt"]);
+
+        for bad in ["../x", "/abs", r"C:\x", "a/../b", ""] {
+            let mut draft = task_draft("a", &[]);
+            draft.outputs = vec![bad.to_owned()];
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{bad:?}");
+            assert!(
+                error.message().contains("inside the project"),
+                "{}",
+                error.message()
+            );
+        }
+        let mut draft = task_draft("a", &[]);
+        draft.outputs = (0..=MAX_OUTPUTS_PER_TASK)
+            .map(|n| format!("f{n}"))
+            .collect();
+        assert!(
+            plan(vec![draft])
+                .unwrap_err()
+                .message()
+                .contains("at most 8 outputs")
         );
     }
 
@@ -1934,7 +2000,7 @@ AssertionError: 'x' == 'y'
             )
             .unwrap();
 
-        let text = objective.instruction_for(&a).unwrap();
+        let text = objective.instruction_for(&a, "").unwrap();
 
         assert!(
             text.contains("did not pass the project's verification"),
