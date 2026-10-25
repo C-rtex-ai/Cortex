@@ -315,7 +315,19 @@ impl AgentRuntime for OpenCodeRuntime {
             Generation::Two => (
                 vec!["acp".to_owned()],
                 with_permission_config(request.environment, &request.skills, inherited.as_deref())
-                    .ok_or_else(|| config_not_an_object(correlation_id))?,
+                    .ok_or_else(|| {
+                        CortexError::new(
+                            "runtime.invalid_config",
+                            ErrorCategory::User,
+                            format!(
+                                "{CONFIG_VARIABLE} is not a JSON object, so it cannot carry the permission rules OpenCode 2 needs"
+                            ),
+                            correlation_id,
+                        )
+                        .with_remediation(format!(
+                            "Make {CONFIG_VARIABLE} in Cortex's environment a JSON object, or remove it, then restart Cortex."
+                        ))
+                    })?,
             ),
         };
         let protocol = Arc::new(Protocol::new(
