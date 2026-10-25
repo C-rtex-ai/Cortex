@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
 import type { AgentDto, ProjectDto } from "../api/types";
 import { NOT_AVAILABLE } from "../notAvailable";
@@ -37,6 +37,52 @@ function Row({ label, value, title }: { label: string; value: ReactNode; title?:
   );
 }
 
+/** The card's own size: a height in pixels and a width in grid columns. */
+interface CardSize {
+  height: number;
+  span: number;
+}
+
+const DEFAULT_SIZE: CardSize = { height: 300, span: 1 };
+const MIN_HEIGHT = 220;
+const MAX_HEIGHT = 900;
+const MAX_SPAN = 3;
+const HEIGHT_STEP = 20;
+/** The `gap` of the agent grid. */
+const GRID_GAP = 12;
+
+const sizeKey = (agentId: string) => `cortex.agentCardSize.${agentId}`;
+
+function clampSize({ height, span }: CardSize, columns: number): CardSize {
+  return {
+    height: Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.round(height))),
+    span: Math.min(MAX_SPAN, columns, Math.max(1, Math.round(span))),
+  };
+}
+
+// Storage is a convenience of this window: when it is missing or holds junk, the card keeps its default size.
+function loadSize(agentId: string): CardSize {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(sizeKey(agentId)) ?? "null");
+    if (saved && typeof saved === "object") {
+      const { height, span } = saved as Record<string, unknown>;
+      if (typeof height === "number" && typeof span === "number") return clampSize({ height, span }, MAX_SPAN);
+    }
+  } catch {
+    // Default size.
+  }
+  return DEFAULT_SIZE;
+}
+
+function saveSize(agentId: string, size: CardSize | null) {
+  try {
+    if (size) localStorage.setItem(sizeKey(agentId), JSON.stringify(size));
+    else localStorage.removeItem(sizeKey(agentId));
+  } catch {
+    // The size lasts until the window closes.
+  }
+}
+
 const PHASE_TONE_CLASS: Record<PhaseTone, string> = {
   neutral: "",
   healthy: styles.phaseHealthy,
@@ -48,10 +94,16 @@ interface AgentCardProps {
   project: ProjectDto | undefined;
   selected: boolean;
   onSelect: () => void;
+  /** Columns the grid has now: a card never spans more. */
+  columns: number;
 }
 
-export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
+export function AgentCard({ agent, project, selected, onSelect, columns }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
+  const [size, setSize] = useState(() => loadSize(agent.agent_id));
+  const slot = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; width: number; column: number; size: CardSize } | null>(null);
+  const span = Math.min(size.span, Math.max(1, columns));
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const { state, dismissCommandError, removeAgent } = useAgents();
@@ -85,8 +137,61 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   };
   const faceClass = (extra: string) => `${styles.face} ${extra} ${selected ? styles.selected : ""}`;
 
+  const resizeTo = (next: CardSize, save: boolean) => {
+    const clamped = clampSize(next, Math.max(1, columns));
+    setSize(clamped);
+    if (save) saveSize(agent.agent_id, clamped);
+  };
+  const startResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const width = slot.current?.offsetWidth ?? 0;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      x: event.clientX,
+      y: event.clientY,
+      width,
+      column: (width - (span - 1) * GRID_GAP) / span,
+      size: { height: size.height, span },
+    };
+  };
+  const moveResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const start = drag.current;
+    if (!start) return;
+    resizeTo(
+      {
+        height: start.size.height + event.clientY - start.y,
+        span: (start.width + event.clientX - start.x + GRID_GAP) / (start.column + GRID_GAP),
+      },
+      false,
+    );
+  };
+  const endResize = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    saveSize(agent.agent_id, size);
+  };
+  const resizeOnKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const steps: Record<string, Partial<CardSize>> = {
+      ArrowUp: { height: size.height - HEIGHT_STEP },
+      ArrowDown: { height: size.height + HEIGHT_STEP },
+      ArrowLeft: { span: span - 1 },
+      ArrowRight: { span: span + 1 },
+    };
+    const step = steps[event.key];
+    if (!step) return;
+    event.preventDefault();
+    resizeTo({ height: size.height, span, ...step }, true);
+  };
+  const resetSize = () => {
+    setSize(DEFAULT_SIZE);
+    saveSize(agent.agent_id, null);
+  };
+
   return (
-    <div className={styles.slot}>
+    <div
+      ref={slot}
+      className={styles.slot}
+      style={{ height: size.height, gridColumn: span > 1 ? `span ${span}` : undefined }}
+    >
       <div className={`${styles.inner} ${flipped ? styles.flipped : ""}`}>
         <div
           className={faceClass(styles.front)}
@@ -229,6 +334,19 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
           </div>
         </div>
       </div>
+      <button
+        type="button"
+        className={styles.resize}
+        aria-label={`Resize ${agent.display_name}`}
+        title="Drag or use the arrow keys to resize; double-click to reset"
+        onClick={stopSelection}
+        onDoubleClick={resetSize}
+        onKeyDown={resizeOnKey}
+        onPointerDown={startResize}
+        onPointerMove={moveResize}
+        onPointerUp={endResize}
+        onPointerCancel={endResize}
+      />
     </div>
   );
 }

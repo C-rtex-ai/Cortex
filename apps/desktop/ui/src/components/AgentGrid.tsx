@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from "react";
+
 import type { AgentDto, RuntimeDto } from "../api/types";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
@@ -17,6 +19,20 @@ function matches(agent: AgentDto, query: string, runtimes: RuntimeDto[]): boolea
 export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }) {
   const { state, selectAgent, dismissSyncError, reload } = useAgents();
   const visible = state.agents.filter((agent) => matches(agent, query, state.runtimes));
+  const grid = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(1);
+  const showsGrid = visible.length > 0;
+
+  // How many columns the grid has now, so a wide card never adds an implicit one.
+  useEffect(() => {
+    const element = grid.current;
+    if (!element) return;
+    const count = () => setColumns(getComputedStyle(element).gridTemplateColumns.split(" ").length);
+    count();
+    const observer = new ResizeObserver(count);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [showsGrid]);
 
   let content;
   if (state.loadError) {
@@ -45,7 +61,7 @@ export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }
     content = <p className={styles.empty}>No agents match the filter.</p>;
   } else {
     content = (
-      <div className={styles.grid}>
+      <div ref={grid} className={styles.grid}>
         {visible.map((agent) => (
           <AgentCard
             key={agent.agent_id}
@@ -53,6 +69,7 @@ export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }
             project={state.projects.find((project) => project.project_id === agent.project_id)}
             selected={state.selectedId === agent.agent_id}
             onSelect={() => selectAgent(agent.agent_id)}
+            columns={columns}
           />
         ))}
       </div>
