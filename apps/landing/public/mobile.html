@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cortex: more agents won't fix a coordination problem</title>
+<meta name="description" content="Cortex is a Windows desktop app that runs Claude Code, Codex and OpenCode as processes it owns, shows the state each agent is really in, and runs tasks across them. In early development.">
+<meta name="theme-color" content="#0D0F0E">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Cortex">
+<meta property="og:title" content="More agents won't fix a coordination problem. Cortex">
+<meta property="og:description" content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development.">
+<meta property="og:image" content="/og.png">
+<link rel="icon" href="/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0D0F0E;--line:#1C201D;--border:#2A2E2B;--text:#F2F3F2;--text2:#A5AAA6;--text3:#868B87;--accent:#5E9E7A}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
+a{color:var(--text);text-decoration:underline;text-decoration-color:#4A4F4B;text-underline-offset:3px}
+a:active{color:#9FC7AF}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::selection{background:#315C46;color:var(--text)}
+.wrap{max-width:560px;margin:0 auto;padding:0 20px}
+header{border-bottom:1px solid var(--line)}
+header .wrap{height:56px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;letter-spacing:.16em;text-decoration:none}
+.brand img{display:block;width:20px;height:20px}
+nav a{font-size:14px;color:var(--text2);text-decoration:none}
+.label{margin:0;font:500 11px/1.4 'JetBrains Mono',monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--text3)}
+h1,h2{margin:0;font-family:Archivo,sans-serif;font-weight:800;font-stretch:62%;letter-spacing:-.03em;line-height:.9}
+h1{margin-top:20px;font-size:clamp(56px,18vw,92px)}
+h2{margin-top:14px;font-size:clamp(38px,11.5vw,56px);font-stretch:66%}
+p{margin:16px 0 0;color:var(--text2);text-wrap:pretty}
+.hero{padding-block:48px 56px}
+.lead{margin-top:24px;font-size:17px}
+figure{margin:40px -20px 0}
+figure img{display:block;width:100%;height:auto;border-block:1px solid var(--border)}
+figcaption{padding:10px 20px 0;font-size:13px;line-height:1.5;color:var(--text3)}
+section{padding:56px 0;border-top:1px solid var(--line)}
+.cli{margin:28px 0 0;padding:0;list-style:none;border-bottom:1px solid var(--border)}
+.cli li{display:flex;gap:14px;align-items:flex-start;padding:18px 0;border-top:1px solid var(--border)}
+.cli img{flex:none;width:26px;height:26px;margin-top:2px;object-fit:contain}
+.cli b{display:block;font:700 26px/1 Archivo,sans-serif;font-stretch:80%;letter-spacing:-.02em}
+.cli span{display:block;margin-top:8px;font:400 13px/1.5 'JetBrains Mono',monospace;color:var(--text2)}
+.items{margin:12px 0 0;padding:0;list-style:none}
+.items li{padding:12px 0;border-top:1px solid var(--line);font-size:15px;line-height:1.5;color:#E6E8E6}
+.tag{margin-top:32px}
+.tag.ok{color:var(--accent)}
+details{margin-top:32px;border-top:1px solid var(--border)}
+summary{display:flex;justify-content:space-between;align-items:center;padding:16px 0;cursor:pointer;list-style:none;font-size:15px;font-weight:600}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font:400 20px/1 'JetBrains Mono',monospace;color:var(--text2)}
+details[open] summary::after{content:"\2212"}
+details .items{margin:0 0 16px}
+.follow a{white-space:nowrap}
+footer{padding:40px 0 48px;border-top:1px solid var(--line);font-size:13px;line-height:1.55;color:var(--text3)}
+footer p{margin-top:14px;color:var(--text3)}
+footer .brand{font-size:12px;letter-spacing:.18em}
+footer .brand img{width:18px;height:18px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/mobile.html" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="20" height="20"><span>CORTEX</span></a>
+    <nav aria-label="Primary"><a href="/docs/">Documentation</a></nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <p class="label">Windows · v0.1.0 · early development</p>
+    <h1>More agents won't fix a coordination problem.</h1>
+    <p class="lead">Your coding agents can work independently. The hard part is making their work move in one direction.</p>
+    <figure>
+      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" alt="The Cortex Agents screen with Claude Code, Codex and OpenCode agents during a recorded run.">
+      <figcaption>The Agents screen during a run recorded in Cortex on 13 Oct 2026, in the real app. The agents' output is real; the project is a small example service with two planted bugs.</figcaption>
+    </figure>
+  </div>
+
+  <section aria-labelledby="what-title">
+    <div class="wrap">
+      <h2 class="label" id="what-title">What Cortex is</h2>
+      <p class="lead">Cortex is a Windows desktop app that starts Claude Code, Codex and OpenCode as processes it owns, shows whether each agent is ready, busy or crashed, and runs tasks across them where one agent's result feeds the next.</p>
+      <p>Cortex has no cloud service, account or telemetry of its own; the agent CLIs talk to their own providers. Agents, tasks and the MCP server stop when you close the window.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="rt-title">
+    <div class="wrap">
+      <p class="label">Runtimes</p>
+      <h2 id="rt-title">Three CLIs behind one contract.</h2>
+      <p>Cortex drives the CLIs already installed and signed in on your machine; it does not bundle them.</p>
+      <ul class="cli">
+        <li><img src="/assets/agents/claude.svg" alt=""><div><b>Claude Code</b><span>stream-json, JSON lines over stdio</span></div></li>
+        <li><img src="/assets/agents/openai.svg" alt=""><div><b>Codex</b><span>exec --json, JSON events on stdout</span></div></li>
+        <li><img src="/assets/agents/opencode-logo-dark.svg" alt=""><div><b>OpenCode</b><span>ACP, Agent Client Protocol over stdio</span></div></li>
+      </ul>
+    </div>
+  </section>
+
+  <section aria-labelledby="status-title">
+    <div class="wrap">
+      <p class="label">What works today</p>
+      <h2 id="status-title">What works today, and what does not yet.</h2>
+      <p>As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on Windows.</p>
+      <p class="label tag ok">Available</p>
+      <ul class="items">
+        <li>Agents with an ID, a project and a runtime; definitions persist across restarts</li>
+        <li>Start, stop and restart, with buttons enabled only by the reported state</li>
+        <li>Structured and terminal interaction modes, chosen per agent</li>
+        <li>A console to send an instruction and read the output</li>
+        <li>Processes screen: PID, parent, command, owner, kind, start time</li>
+        <li>A cap on running agents: 6 by default, 1 to 32 in config.json</li>
+        <li>Job Object ownership and recovery at startup</li>
+        <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
+        <li>MCP server with 14 tools</li>
+        <li>Documentation: installation, user guide, command and MCP tool reference</li>
+        <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
+      </ul>
+      <details>
+        <summary>Planned</summary>
+        <p class="label">Next · v1.5</p>
+        <ul class="items">
+          <li>Messages between agents</li>
+          <li>Global skills, hooks and behaviours</li>
+          <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
+          <li>A command-line interface</li>
+          <li>A public, signed download of the installer</li>
+        </ul>
+        <p class="label tag">Later · v2</p>
+        <ul class="items">
+          <li>Scheduler and resource manager, with CPU and memory</li>
+          <li>Supervisor and timeouts</li>
+          <li>Git worktree isolation and file ownership</li>
+          <li>Loop detection and journal-based recovery</li>
+          <li>Permissions and autonomy modes</li>
+          <li>Execution timeline</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+
+  <section class="follow" aria-label="Follow the project">
+    <div class="wrap">
+      <p style="margin-top:0">Until there is a public build, follow the project on <a href="https://instagram.com/_cortexai" rel="me noopener">Instagram</a>, <a href="https://www.threads.com/@_cortexai" rel="me noopener">Threads</a> and <a href="https://youtube.com/@withcortex-ai" rel="me noopener">YouTube</a>, or read the <a href="/docs/">documentation</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/mobile.html" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="18" height="18"><span>CORTEX</span></a>
+    <p>A control plane for coding agents. Windows, v0.1.0, early development.</p>
+    <p>Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</p>
+    <p><a href="/?desktop">View the full site</a></p>
+  </div>
+</footer>
+</body>
+</html>

@@ -10,6 +10,7 @@ npm run preview  # serves dist/
 ```
 
 - `index.html` and the files it loads (`public/support.js`, `public/beta/`, `public/assets/`, `public/shots/`) come from the design export; replace them as one set.
+- `public/mobile.html` is the phone page: static HTML and CSS, no JavaScript, no scroll motion, no beta form. A script in `index.html`'s head sends viewports up to 767 px wide there; `/?desktop` opts out. Its copy comes from `index.html`, so the content rule below applies to both.
 - Vercel: `vercel.json` at the repo root defines this as service `landing` (Services mode); keep the project Root Directory at the repo root. See ADR 0007.
 - Content rule: every claim about the product must be provable in the repository and labelled Available, Known limit or Planned. Update `index.html` and the screenshots when the product state changes.
 - The run replayed in the first scene ("Replay a run recorded in Cortex on 13 Oct 2026") is backed by `evidence/`: `run-2026-10-13.json` (the objective request, attempt times, dispatcher log lines and results) and `example-project/` (the small service the agents analysed). Update both if the run is recorded again.
