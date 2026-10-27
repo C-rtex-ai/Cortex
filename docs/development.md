@@ -69,7 +69,7 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 21 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+the 22 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
 messages, events, objectives, tasks, skills and the message bus between agents. Every request is
 authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
 the user and authorized OAuth clients do what the desktop can, and lets an agent (Session

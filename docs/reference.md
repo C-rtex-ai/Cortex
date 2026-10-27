@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 17 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 22 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,9 +89,9 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 21 tools |
+| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 22 tools |
 | An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`) |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 21 tools |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 22 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -119,7 +119,7 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 | `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages` | read | allowed |
 | `post_message`, `ack_message` | write | allowed |
 | `create_agent`, `send_message`, `create_objective` | write | denied |
-| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `approve_task`, `retry_task`, `plan_objective` | control | denied |
+| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective` | control | denied |
 
 ### list_projects
 

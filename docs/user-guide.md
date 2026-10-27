@@ -122,7 +122,7 @@ Tasks screen: a table with Objective, Task, Status, Attempts (`count · last out
 
 There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
 
-## 7. Processes, Runtimes and MCP screens
+## 7. Processes, Runtimes, MCP and Skills screens
 
 ### Processes
 
@@ -148,12 +148,30 @@ Each CLI that is not installed has a checkbox, checked by default. **Install sel
 Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
-- The server exposes 21 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `list_tasks`, `get_task_status`, `cancel_task`, `approve_task`, `retry_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`. Agents created over MCP are structured.
+- The server exposes 22 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `list_tasks`, `get_task_status`, `cancel_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`. Agents created over MCP are structured.
 - Local clients authenticate with a user token Cortex stores in `mcp.json` in the data directory. The window never shows it. Treat the file as a secret. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent may read, and talk to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The sidebar MCP item shows the pending count.
 - Connected clients: client, return hosts and authorization time. Revoke asks "Revoke access?" and takes the access away on Confirm revoke.
 - An approved remote client can do everything you can in the window, including creating, starting and instructing agents that execute code on this machine. Approve only clients you started.
+
+### Skills
+
+Lists the skills Cortex finds: the `skills` folder of the data directory (global, `%LOCALAPPDATA%\Cortex\skills` by default) and the `.cortex\skills` folder of each project. A skill is a folder with a `skill.json` manifest (`name`, `version`, `description`, `scope`, `content` and `runtimes`; an unknown field makes it invalid) and a Markdown file (`SKILL.md` by default), and nothing else but files: a subfolder or a link inside it makes the skill invalid. A new skill is disabled. The screen reads the folders when it opens; **Rescan** reads them again.
+
+The table has one row per skill: name and description, scope (`global`, `runtime <id>`, `project <id>`, `agent <id>`), version, origin (`global` or the project's name), state (`enabled`, `disabled` or `changed`) and its action:
+
+- **Enable** (a disabled skill) approves the version and content shown and starts delivering it to the agents it applies to. If the folder changed since the list was read, Cortex refuses it and reads the list again, so you see the new version.
+- **Disable** (an enabled skill) stops delivering it. The folder is kept.
+- **Approve** and **Disable** (a `changed` skill, whose files changed after it was enabled): Approve accepts the content as it is now; Disable turns it off without accepting it.
+
+Below the table:
+
+- **Not valid** lists the folders that are not skills, with the reason.
+- **Conflicts** lists skills with the same name. With different scopes, the most specific one is delivered (agent, then project, runtime, global). With the same scope from different folders (`ambiguous`), none is delivered until you disable one of them. The agents affected are shown.
+- **Effective set** shows, for the agent you pick, every skill that applies to it and its status: Delivered, Disabled, Changed since enabled, Not written for this runtime, Overridden by, Ambiguous with, Over the limit of 32, or The runtime does not take skills.
+
+Claude Code, Codex and OpenCode take skills. An agent receives an index of its delivered skills (name, version, description and file path) and reads a skill's file when the task matches its description. Cortex does not copy the content, and a skill grants no permission. An agent takes at most 32 skills, within a 12,000-character index. A change applies when an agent starts: a running agent keeps the skills it started with. Design record: [ADR 0014](adr/0014-skills-globais.md) (Portuguese).
 
 ## 8. Configuration
 
@@ -206,7 +224,7 @@ These elements are drawn so the layout is complete. They are greyed, show the to
 
 ## 10. Not implemented
 
-Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: communication between agents, routing, a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (execution graph and scheduler, context manager, isolation and git worktrees, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
 
 ## 11. Limitations
 
