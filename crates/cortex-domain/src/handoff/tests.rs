@@ -52,6 +52,7 @@ fn entry(task: &str, delivery: Delivery, artifacts: Vec<ArtifactState>) -> Check
         incoming: Incoming {
             task_id: TaskId::from_string(task),
             title: format!("Title of {task}"),
+            workspace: None,
             handoff: Ok(handoff(
                 task,
                 &format!("exec-{task}"),
@@ -252,6 +253,7 @@ fn a_dependency_without_a_usable_handoff_is_said_not_delivered() {
         incoming: Incoming {
             task_id: TaskId::from_string("task-a"),
             title: "A".to_owned(),
+            workspace: None,
             handoff: Err(gap),
         },
         artifacts: Vec::new(),
@@ -286,6 +288,7 @@ fn an_unsuccessful_handoff_is_never_rendered_as_a_result() {
         incoming: Incoming {
             task_id: TaskId::from_string("task-a"),
             title: "A".to_owned(),
+            workspace: None,
             handoff: Ok(handoff("task-a", "exec-1", failed)),
         },
         artifacts: Vec::new(),
@@ -354,7 +357,11 @@ fn a_handoff_round_trips_through_json_with_its_status_as_text() {
 
 #[test]
 fn a_core_without_files_refuses_every_output() {
-    let sealed = NoOutputs.seal(&ProjectId::from_string("project-1"), &["a.txt".to_owned()]);
+    let sealed = NoOutputs.seal(
+        &ProjectId::from_string("project-1"),
+        None,
+        &["a.txt".to_owned()],
+    );
 
     assert_eq!(
         sealed,
@@ -364,7 +371,11 @@ fn a_core_without_files_refuses_every_output() {
         })]
     );
     assert_eq!(
-        NoOutputs.check(&ProjectId::from_string("project-1"), &artifact("a.txt")),
+        NoOutputs.check(
+            &ProjectId::from_string("project-1"),
+            None,
+            &artifact("a.txt")
+        ),
         ArtifactState::Unavailable(Refusal::Unreadable)
     );
 }

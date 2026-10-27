@@ -189,6 +189,7 @@ fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
         assigned_agent_id: None,
         requirements: Vec::new(),
         outputs: Vec::new(),
+        paths: Vec::new(),
         retry_policy: RetryPolicy::default(),
     }
 }
@@ -984,5 +985,151 @@ fn concurrent_starts_never_pass_a_ceiling_and_start_each_task_once() {
             .filter(|task| task.status() == TaskState::Running)
             .count(),
         4
+    );
+}
+
+/// A Task that writes `paths` (ADR 0027).
+fn writing(key: &str, paths: &[&str]) -> TaskDraft {
+    TaskDraft {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        ..draft(key, &[])
+    }
+}
+
+#[test]
+fn a_task_whose_paths_a_running_task_writes_waits_for_that_lease() {
+    let graph = Graph::new();
+    let holder = graph.create(vec![writing("holder", &["src"])]);
+    graph.start(&id(&holder, 0), "a1");
+    graph.clock.advance(10);
+    let others = graph.create(vec![
+        writing("overlapping", &["docs", "src/lib.rs"]),
+        writing("disjoint", &["docs"]),
+        draft("unscoped", &[]),
+    ]);
+    let elsewhere = graph.create_in("project-2", vec![writing("elsewhere", &["src"])]);
+    let mut agents = free(&["a2", "a3", "a4"]);
+    let mut other_project = candidate("b1", AgentState::Ready, true);
+    other_project.project_id = ProjectId::from_string("project-2");
+    agents.push(other_project);
+
+    let decided = graph.schedule(&agents, 8);
+
+    let reason = waiting(&decided, &id(&others, 0));
+    assert_eq!(
+        reason,
+        &WaitReason::PathsLeased {
+            task_id: id(&holder, 0),
+            path: "src".to_owned(),
+        }
+    );
+    assert_eq!(reason.code(), "waiting.paths_leased");
+    assert!(reason.message().contains("\"src\""), "{}", reason.message());
+    let started: Vec<TaskId> = dispatched(&decided)
+        .into_iter()
+        .map(|(task_id, _)| task_id)
+        .collect();
+    assert!(
+        started.contains(&id(&others, 1)),
+        "disjoint paths run at once"
+    );
+    assert!(
+        started.contains(&id(&others, 2)),
+        "a task without paths takes and meets no lease"
+    );
+    assert!(
+        started.contains(&id(&elsewhere, 0)),
+        "another project's paths are its own"
+    );
+    assert!(!started.contains(&id(&others, 0)));
+}
+
+#[test]
+fn of_two_due_tasks_writing_the_same_file_only_the_first_starts_in_a_round() {
+    let graph = Graph::new();
+    let first = graph.create(vec![writing("first", &["src/a.rs"])]);
+    graph.clock.advance(10);
+    let second = graph.create(vec![writing("second", &["SRC"])]);
+
+    let decided = graph.schedule(&free(&["a1", "a2"]), 8);
+
+    assert_eq!(dispatched(&decided), [on(&id(&first, 0), "a1")]);
+    assert_eq!(
+        waiting(&decided, &id(&second, 0)),
+        &WaitReason::PathsLeased {
+            task_id: id(&first, 0),
+            path: "src/a.rs".to_owned(),
+        },
+        "the lease the round just gave counts, whatever the case of the path"
+    );
+}
+
+#[test]
+fn every_end_of_the_holders_attempt_releases_its_lease() {
+    type End = fn(&Graph, &ExecutionId, &TaskId);
+    let ends: [(&str, End); 4] = [
+        ("completed", |graph, execution, _| graph.complete(execution)),
+        ("failed", |graph, execution, _| {
+            graph.fail(execution);
+        }),
+        ("cancelled", |graph, _, task| {
+            graph
+                .orchestrator
+                .cancel_task(task, "the user cancelled it", None, &cid())
+                .unwrap();
+        }),
+        ("restarted", |graph, _, _| {
+            graph.orchestrator.reconcile_after_restart(&cid()).unwrap();
+        }),
+    ];
+    for (how, end) in ends {
+        let graph = Graph::new();
+        let holder = graph.create(vec![writing("holder", &["src"])]);
+        let execution = graph.start(&id(&holder, 0), "a1");
+        let next = graph.create(vec![writing("next", &["src/x.rs"])]);
+        assert!(
+            graph.start_on(&id(&next, 0), "a2", "claude-code").is_none(),
+            "{how}: no start while the lease is held, whoever asks"
+        );
+
+        end(&graph, &execution, &id(&holder, 0));
+
+        assert!(
+            graph.start_on(&id(&next, 0), "a2", "claude-code").is_some(),
+            "{how}: the lease ended with the attempt"
+        );
+    }
+}
+
+#[test]
+fn concurrent_starts_of_tasks_writing_the_same_paths_take_the_lease_once() {
+    let graph = Graph::new();
+    let objective = graph.create(
+        (0..8)
+            .map(|n| writing(&format!("t{n}"), &["src"]))
+            .collect(),
+    );
+
+    let started: Vec<Option<ExecutionId>> = std::thread::scope(|scope| {
+        let starts: Vec<_> = (0..8)
+            .map(|n| {
+                let (graph, task_id) = (&graph, id(&objective, n));
+                scope.spawn(move || graph.start_on(&task_id, &format!("a{n}"), "claude-code"))
+            })
+            .collect();
+        starts
+            .into_iter()
+            .map(|start| start.join().unwrap())
+            .collect()
+    });
+
+    assert_eq!(started.iter().flatten().count(), 1, "{started:?}");
+    assert_eq!(
+        graph.objectives()[0]
+            .tasks()
+            .iter()
+            .filter(|task| task.status() == TaskState::Running)
+            .count(),
+        1
     );
 }

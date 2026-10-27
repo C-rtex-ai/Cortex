@@ -31,10 +31,11 @@ pub enum Action {
     PostMessage,
     ReadMessages,
     AckMessage,
+    IntegrateTask,
 }
 
 impl Action {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -57,6 +58,7 @@ impl Action {
         Self::PostMessage,
         Self::ReadMessages,
         Self::AckMessage,
+        Self::IntegrateTask,
     ];
 
     /// The action named `name` (its `as_str`), if there is one.
@@ -88,6 +90,7 @@ impl Action {
             Self::PostMessage => "post_message",
             Self::ReadMessages => "read_messages",
             Self::AckMessage => "ack_message",
+            Self::IntegrateTask => "integrate_task",
         }
     }
 
@@ -122,6 +125,10 @@ impl Action {
             // The Message Bus (S09, ADR 0025) stores a message or its ack and
             // reaches no runtime: the recipient reads it when it asks.
             Self::PostMessage | Self::AckMessage => ActionClass::Write,
+            // A person brings a Task's worktree into the project folder (ADR
+            // 0027): it changes what the user works on, so Agents and hooks
+            // never take it.
+            Self::IntegrateTask => ActionClass::Control,
         }
     }
 }
@@ -257,6 +264,11 @@ mod tests {
             (Action::PostMessage, "post_message", ActionClass::Write),
             (Action::ReadMessages, "read_messages", ActionClass::Read),
             (Action::AckMessage, "ack_message", ActionClass::Write),
+            (
+                Action::IntegrateTask,
+                "integrate_task",
+                ActionClass::Control,
+            ),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -334,6 +346,7 @@ mod tests {
             Action::RetryTask,
             Action::CancelObjective,
             Action::PlanObjective,
+            Action::IntegrateTask,
         ] {
             assert_eq!(
                 BasicPermissions.check(CallerKind::Hook, denied),

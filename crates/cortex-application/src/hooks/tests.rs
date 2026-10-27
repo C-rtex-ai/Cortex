@@ -123,6 +123,7 @@ fn objective(fixture: &Fixture, task_type: &str) -> ObjectiveView {
                 assigned_agent_id: None,
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: None,
             }],
         })
@@ -617,6 +618,7 @@ fn the_facts_of_a_task_event_come_from_the_attempt_it_names() {
                 assigned_agent_id: None,
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: Some(2),
             }],
         })

@@ -14,6 +14,8 @@
 //! state of their artifacts as the Application just checked it, into the
 //! bounded block the Task's input carries.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::execution::{Execution, ExecutionState};
@@ -170,21 +172,33 @@ pub enum ArtifactState {
 }
 
 /// Seals the outputs a Task declared and checks sealed ones later (S10). The
-/// implementation resolves paths under the root of the project, refusing
-/// anything that leaves it; the domain only states the rules
-/// ([`check_output_path`], [`MAX_ARTIFACT_BYTES`]).
+/// implementation resolves paths under the root of the project, or under
+/// `workspace`, the worktree an isolated attempt ran in (ADR 0027), which it
+/// accepts only where Cortex keeps worktrees; it refuses anything that leaves
+/// that root. The domain only states the rules ([`check_output_path`],
+/// [`MAX_ARTIFACT_BYTES`]).
 pub trait OutputSealer: Send + Sync {
     /// One entry per `outputs`, in order.
-    fn seal(&self, project_id: &ProjectId, outputs: &[String]) -> Vec<Sealed>;
+    fn seal(
+        &self,
+        project_id: &ProjectId,
+        workspace: Option<&Path>,
+        outputs: &[String],
+    ) -> Vec<Sealed>;
 
-    fn check(&self, project_id: &ProjectId, artifact: &Artifact) -> ArtifactState;
+    fn check(
+        &self,
+        project_id: &ProjectId,
+        workspace: Option<&Path>,
+        artifact: &Artifact,
+    ) -> ArtifactState;
 }
 
 /// A sealer for a Core with no file access: every output is refused.
 pub struct NoOutputs;
 
 impl OutputSealer for NoOutputs {
-    fn seal(&self, _: &ProjectId, outputs: &[String]) -> Vec<Sealed> {
+    fn seal(&self, _: &ProjectId, _: Option<&Path>, outputs: &[String]) -> Vec<Sealed> {
         outputs
             .iter()
             .map(|path| {
@@ -196,7 +210,7 @@ impl OutputSealer for NoOutputs {
             .collect()
     }
 
-    fn check(&self, _: &ProjectId, _: &Artifact) -> ArtifactState {
+    fn check(&self, _: &ProjectId, _: Option<&Path>, _: &Artifact) -> ArtifactState {
         ArtifactState::Unavailable(Refusal::Unreadable)
     }
 }
@@ -353,6 +367,9 @@ pub struct Incoming {
     pub task_id: TaskId,
     pub title: String,
     pub handoff: Result<Handoff, Gap>,
+    /// Where its artifacts are: the worktree of the attempt that completed it
+    /// while nobody integrated it (ADR 0027); `None` for the project folder.
+    pub workspace: Option<PathBuf>,
 }
 
 /// An [`Incoming`] with the state of each of its artifacts, in order.
@@ -388,8 +405,21 @@ impl Objective {
                 task_id: dependency.task_id().clone(),
                 title: dependency.title().to_owned(),
                 handoff: self.handoff_from(dependency),
+                workspace: self.unintegrated_workspace(dependency),
             })
             .collect()
+    }
+
+    /// The worktree the result of `task` waits in: the one of the attempt
+    /// that completed it, until a person integrates it.
+    fn unintegrated_workspace(&self, task: &Task) -> Option<PathBuf> {
+        if task.integration().is_some() {
+            return None;
+        }
+        let result = task.result()?;
+        self.execution(&result.execution_id)?
+            .workspace()
+            .map(|workspace| workspace.path.clone())
     }
 
     fn handoff_from(&self, dependency: &Task) -> Result<Handoff, Gap> {
@@ -487,7 +517,13 @@ fn block(entry: &Checked, share: usize) -> String {
         evidence_text(&delivery.evidence),
     );
     if !delivery.artifacts.is_empty() {
-        head.push_str("  artifacts (project-relative, checked just now):\n");
+        match &incoming.workspace {
+            None => head.push_str("  artifacts (project-relative, checked just now):\n"),
+            Some(workspace) => head.push_str(&format!(
+                "  artifacts (relative to that task's workspace {}, not integrated into the project yet, checked just now):\n",
+                workspace.display()
+            )),
+        }
         for (artifact, state) in delivery.artifacts.iter().zip(artifacts) {
             let how = match state {
                 ArtifactState::Intact => "intact".to_owned(),

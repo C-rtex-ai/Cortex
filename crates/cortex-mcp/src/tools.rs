@@ -10,10 +10,11 @@ use cortex_application::{
     CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, Execution, ExecutionId, FailureClass, Inbox, InteractionMode,
     MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_OUTPUTS_PER_TASK,
-    MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind, MessageRecipient,
-    MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView, PostMessageRequest, Posted, Project,
-    ProjectId, ReadMessagesRequest, RuntimeView, SkillId, SkillScope, SkillSource, SkillState,
-    SkillsView, Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    MAX_PATHS_PER_TASK, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind,
+    MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
+    PostMessageRequest, Posted, Project, ProjectId, ReadMessagesRequest, RuntimeView, SkillId,
+    SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId, TaskPriority, TaskType,
+    TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -234,6 +235,24 @@ pub(crate) fn catalog() -> Value {
             Hints::Control,
         ),
         tool(
+            "integrate_task",
+            "Bring the result of a COMPLETED task that ran in a Git worktree of its own \
+             (requirement workspace_isolation) into its project folder: its changes are \
+             committed on its branch cortex/<task_id> and staged in the project folder, never \
+             committed there, for you to review and commit. Refused with nothing changed when \
+             the project folder has staged changes, when the changes conflict with its HEAD, or \
+             when they would overwrite a local change. The worktree is removed afterwards; the \
+             branch stays. Agents cannot integrate. A task is integrated once.",
+            schema(
+                json!({
+                    "task_id": task_id(),
+                    "note": note_schema(),
+                }),
+                &["task_id"],
+            ),
+            Hints::Control,
+        ),
+        tool(
             "list_skills",
             "List the skills Cortex found (global ones and each project's .cortex/skills): \
              each with its scope, version and state (enabled, disabled, or changed since it \
@@ -442,6 +461,12 @@ fn new_task_schema() -> Value {
                 "maxItems": MAX_OUTPUTS_PER_TASK,
                 "description": "Files of the project this task produces, relative to its folder and `/` separated (no `..`, no drive). Only these may reach the tasks that depend on it, sealed with size and SHA-256 once the task is approved; a link is never followed.",
             },
+            "paths": {
+                "type": "array",
+                "items": { "type": "string" },
+                "maxItems": MAX_PATHS_PER_TASK,
+                "description": "Files or folders of the project this task writes, with the syntax of outputs; a folder covers what it holds. While an attempt of it runs it holds a lease on them: a task whose paths overlap waits (waiting.paths_leased). With the requirement workspace_isolation it also runs in a Git worktree of its own, integrated only by integrate_task.",
+            },
             "max_retries": {
                 "type": "integer",
                 "minimum": 0,
@@ -527,6 +552,13 @@ struct DecisionArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct IntegrateArguments {
+    task_id: Id,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateObjectiveArguments {
     project_id: Id,
     title: String,
@@ -586,6 +618,8 @@ struct NewTask {
     requirements: Vec<String>,
     #[serde(default)]
     outputs: Vec<String>,
+    #[serde(default)]
+    paths: Vec<String>,
     max_retries: Option<u32>,
 }
 
@@ -601,6 +635,7 @@ impl From<NewTask> for CreateTaskRequest {
             assigned_agent_id: task.assigned_agent_id.map(|id| AgentId::from_string(id.0)),
             requirements: task.requirements,
             outputs: task.outputs,
+            paths: task.paths,
             max_retries: task.max_retries,
         }
     }
@@ -796,6 +831,16 @@ pub(crate) fn call(
                 )
                 .map_err(Failure::core)?;
             Ok(json!({ "task": task(&retried) }))
+        }),
+        "integrate_task" => parse::<IntegrateArguments>(name, arguments).and_then(|input| {
+            let integrated = api
+                .integrate_task_as(
+                    context,
+                    &TaskId::from_string(input.task_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "task": task(&integrated) }))
         }),
         "list_skills" => parse::<SkillsArguments>(name, arguments).and_then(|input| {
             let agent_id = input.agent_id.map(|id| AgentId::from_string(id.0));
@@ -1114,6 +1159,7 @@ fn task(view: &TaskView) -> Value {
         "dependencies": task.dependencies().iter().map(TaskId::as_str).collect::<Vec<_>>(),
         "requirements": task.requirements(),
         "outputs": task.outputs(),
+        "paths": task.paths(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
         "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),
@@ -1126,6 +1172,8 @@ fn task(view: &TaskView) -> Value {
             "evidence": result.evidence.as_ref().and_then(|evidence| serde_json::to_value(evidence).ok()).map(with_rfc3339_timestamps),
         })),
         "decisions": with_rfc3339_timestamps(serde_json::to_value(task.decisions()).unwrap_or_default()),
+        // Who brought its worktree into the project folder (S11, ADR 0027); `null` until someone does.
+        "integration": task.integration().and_then(|integration| serde_json::to_value(integration).ok()).map(with_rfc3339_timestamps),
         "waiting": view.waiting.as_ref().map(|waiting| json!({
             "code": waiting.code,
             "message": waiting.message,
@@ -1202,6 +1250,12 @@ fn attempt(attempt: &Execution) -> Value {
         "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
         // What it handed over to the tasks that depend on it (S10, ADR 0026); `null` until its task is approved.
         "handoff": attempt.handoff().and_then(|handoff| serde_json::to_value(handoff).ok()).map(with_rfc3339_timestamps),
+        // The worktree it ran in (S11, ADR 0027); `null` when it ran in the project folder.
+        "workspace": attempt.workspace().map(|workspace| json!({
+            "path": workspace.path.display().to_string(),
+            "branch": workspace.branch,
+            "base": workspace.base,
+        })),
     })
 }
 
@@ -1307,6 +1361,7 @@ mod tests {
                 "cancel_task",
                 "approve_task",
                 "retry_task",
+                "integrate_task",
                 "list_skills",
                 "post_message",
                 "read_messages",

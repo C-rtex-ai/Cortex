@@ -274,8 +274,9 @@ Properties of each item of `tasks`. The schema is closed, so other properties ar
 | `priority` | string | no | Order among tasks ready to run: higher first. One of `low`, `normal` (default), `high` |
 | `depends_on` | array of strings | no | Keys of the tasks of this objective that must `COMPLETE` first. Default empty. An unknown key is refused with `task.unknown_dependency` and a cycle (a task depending on itself included) with `task.dependency_cycle` |
 | `assigned_agent_id` | string | no | 1 to 128 characters. Run the task on this agent of the project (see `list_agents`); omit to let any eligible `READY` agent take it. The agent must exist (`agent.not_found`) and belong to the project, be structured and run on a runtime that reports the end of a turn (`task.agent_not_eligible`) |
-| `requirements` | array of strings | no | Capabilities the runtime of the agent must declare (see `list_runtimes`). Default empty. Allowed values: `interactive_input`, `interrupt`, `streaming`, `turn_completion` |
+| `requirements` | array of strings | no | Capabilities the runtime of the agent must declare (see `list_runtimes`). Default empty. Allowed values: `interactive_input`, `interrupt`, `streaming`, `turn_completion`, `workspace_isolation`. With `workspace_isolation` every attempt runs in a Git worktree of its own, `<data dir>/worktrees/<task_id>` on the branch `cortex/<task_id>`, created from the project's `HEAD` (the project folder must be the top of a Git repository with a commit), and its result stays there until `integrate_task`; only a runtime that can run a turn in another folder takes it (today Codex) |
 | `outputs` | array of strings | no | Files of the project this task produces, relative to its folder and `/` separated (no `..`, no drive, no `\`; at most 8, each at most 200 characters; repeated paths count once). Only these may reach the tasks that depend on it: when the task is approved, each one that exists is sealed with its size and SHA-256 in the attempt's `handoff`; a link is never followed and a file over 4 MiB is refused. A path that is not a plain relative one fails with `validation.invalid_objective`. Default empty |
+| `paths` | array of strings | no | Files or folders of the project this task writes, with the syntax of `outputs` (at most 8); a folder covers what it holds, and paths compare without case. While an attempt of the task runs it holds a lease on them: a task of the project whose paths overlap waits with `waiting.paths_leased` until that attempt ends. Default empty: no lease |
 | `max_retries` | integer | no | 0 to 5. New attempts after a retryable failure. Default 1. A retry waits 5 s, doubling for each further retry up to 60 s |
 
 **Returns** `{ "objective": Objective }`, with every task in `CREATED` or already `READY` (tasks without dependencies are made `READY` at once). Invalid objectives fail with `validation.invalid_objective` (kind `invalid_argument`).
@@ -354,6 +355,19 @@ Annotations: not read-only, not destructive, idempotent.
 | `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
 
 **Returns** `{ "task": Task }`, the task, `READY`. Fails with `task.state_conflict` for a task that is not `BLOCKED`, and with `permission.denied` for an agent.
+
+### integrate_task
+
+Bring the result of a `COMPLETED` task that ran in a Git worktree of its own (requirement `workspace_isolation`) into its project folder. The changes of the worktree of the attempt that completed it are committed on its branch `cortex/<task_id>`, then squashed onto the project folder: they are staged there, never committed, for you to review and commit. Nothing is merged into your branch, pushed or deleted. The worktree is removed afterwards; the branch stays. Agents cannot integrate. A task is integrated once.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `note` | string | no | Up to 1,000 characters, no control characters. Kept with the integration |
+
+**Returns** `{ "task": Task }`, with `integration` set. Fails, with nothing changed, with `task.state_conflict` for a task that is not `COMPLETED`, ran in the project folder or was integrated already; `workspace.index_not_clean` when the project folder has staged changes; `workspace.conflict` when the changes conflict with its `HEAD` (the paths are named; merge the branch yourself); `workspace.local_changes` when they would overwrite a change you have not committed; `workspace.unowned` when the worktree is not proven to be the task's; `permission.denied` for an agent.
 
 ### list_skills
 
@@ -493,13 +507,15 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `dependencies` | array of strings | `task_id`s of the tasks it waits for (the `depends_on` keys, resolved to ids) |
 | `requirements` | array of strings | Capabilities required, sorted without duplicates |
 | `outputs` | array of strings | The project-relative files it declared it produces, in order, without duplicates |
+| `paths` | array of strings | The project-relative files and folders it declared it writes, leased while an attempt runs |
 | `assigned_agent_id` | string or null | The pinned agent, if any |
 | `max_retries` | integer | New attempts allowed after a retryable failure |
 | `attempts` | array | The Attempts, oldest first |
 | `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool, "evidence": object or null }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one. `evidence` is `{ "kind": "verification", "execution_id", "fingerprint", "exit_code" }` or `{ "kind": "human_approval", "approver": { "origin", "caller" }, "decided_at" }`; `null` only for a task completed before verification existed |
 | `decisions` | array | What people decided about the task while `BLOCKED`: `decision` (`approve`, `retry`, `cancel`), `task_id`, `objective_id`, `execution_id` (the attempt whose block it resolved; `null` in a record made before it was kept), `blocked_cause`, `approver` (`origin`: `desktop` or `mcp`; `caller`: `user` or `client:<id>`), `decided_at`, `note` |
-| `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.dependency_blocked` (a task it depends on is `BLOCKED`), `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.project_limit` (its project runs `orchestrator.max_parallel_tasks_per_project` tasks), `waiting.runtime_limit` (every agent that could run it is on a runtime that runs `orchestrator.max_parallel_tasks_per_runtime` tasks), `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, and `waiting.blocked` for a `BLOCKED` task |
-| `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED`, `CANCELLED` or `BLOCKED` (`verification.not_configured`, `verification.failed`, `verification.timed_out`, `verification.not_run`, or the cause of an attempt a person asked for), or why it went back to `READY` |
+| `integration` | object or null | Set once `integrate_task` brought its worktree into the project folder: `execution_id`, `commit` (on `cortex/<task_id>`), `files` (how many the changes touch), `approver`, `integrated_at`, `note`. `null` until then |
+| `waiting` | object or null | `{ "code": string, "message": string }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. Codes: `waiting.dependencies`, `waiting.dependency_blocked` (a task it depends on is `BLOCKED`), `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.project_limit` (its project runs `orchestrator.max_parallel_tasks_per_project` tasks), `waiting.runtime_limit` (every agent that could run it is on a runtime that runs `orchestrator.max_parallel_tasks_per_runtime` tasks), `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, `waiting.paths_leased` (a running task writes paths its `paths` overlap), and `waiting.blocked` for a `BLOCKED` task |
+| `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED`, `CANCELLED` or `BLOCKED` (`verification.not_configured`, `verification.failed`, `verification.timed_out`, `verification.not_run`, a `workspace.*` cause when its worktree could not be prepared, or the cause of an attempt a person asked for), or why it went back to `READY` |
 | `not_before` | string or null | While `READY` after a failure: no attempt starts before this time |
 | `created_at` | string | Creation time |
 | `started_at`, `finished_at` | string or null | First start and end |
@@ -518,6 +534,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `cause` | object or null | `{ "code": string, "message": string }` when it did not complete |
 | `failure_class` | string or null | For `FAILED` and `CRASHED`: `retryable`, `fatal` or `user_action_required`. Decides whether a retry follows |
 | `handoff` | object or null | What the attempt handed over to the tasks that depend on its task (ADR 0026), published in the write that approves the task: `{ "version": 1, "source": { "execution_id", "task_id", "objective_id", "project_id", "attempt_number" }, "published_at", "outcome": { "status": "completed", "summary", "result", "truncated", "artifacts": [{ "path", "bytes", "sha256" }], "refused": [{ "path", "reason" }], "evidence" } }`. `summary` is the first line of the result (at most 240 characters), `result` at most 4 KiB. `reason` is `invalid`, `outside_project`, `missing`, `not_a_file`, `too_large` or `unreadable`. `null` for an attempt that failed, crashed or was cancelled (its `outcome`, `cause` and `failure_class` say why: nothing of it reaches a dependent) and until a task blocked for approval is approved |
+| `workspace` | object or null | The Git worktree it ran in, for a task that requires `workspace_isolation`: `{ "path", "branch", "base" }` (`base` is the commit it was created from). `null` when it ran in the project folder |
 | `verification` | object or null | The verification of its turn's result: `status` (`PENDING`, `RUNNING`, `PASSED`, `FAILED`, `TIMED_OUT`, `NOT_RUN`, `CANCELLED`, `ABORTED`, `INTERRUPTED`, `NOT_CONFIGURED`), `spec` (`command`, `expected_exit_code`, `timeout_secs`, `env_allow`, `fingerprint`), `candidate_result`, `started_at`, `finished_at`, `duration_ms`, `exit_code`, `process_id`, `stdout` and `stderr` (`{ "text", "truncated", "total_bytes" }`, the last 4 KiB, redacted) and `cause`. `null` when its turn did not end well |
 
 **Event** (an element of `events` of `poll_agent_events`)

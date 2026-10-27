@@ -508,6 +508,7 @@ fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_s
                 assigned_agent_id: Some(agent.agent_id().clone()),
                 requirements: vec!["interrupt".to_owned()],
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: Some(0),
             }],
         })

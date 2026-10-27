@@ -28,6 +28,7 @@ use crate::time::Timestamp;
 use crate::verification::{
     DecisionKind, Evidence, HumanDecision, MAX_FEEDBACK_TAIL_BYTES, OutputTail, VerificationStatus,
 };
+use crate::workspace::{Integration, MAX_PATHS_PER_TASK, WORKSPACE_ISOLATION};
 
 /// The most Tasks one Objective may have.
 pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
@@ -38,11 +39,12 @@ pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
 const MAX_KEY_CHARS: usize = 64;
 /// The capabilities a Task may require of its Agent's runtime: the declared
 /// ones that make sense for a structured turn (Plan §15.1 `requirements`).
-pub const KNOWN_REQUIREMENTS: [&str; 4] = [
+pub const KNOWN_REQUIREMENTS: [&str; 5] = [
     "interactive_input",
     "interrupt",
     "streaming",
     "turn_completion",
+    WORKSPACE_ISOLATION,
 ];
 /// What every attempt needs: a turn's end is the only completion signal.
 pub const REQUIRED_CAPABILITY: &str = "turn_completion";
@@ -372,6 +374,13 @@ pub struct Task {
     /// 0026): the only paths its handoff may seal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outputs: Vec<String>,
+    /// The project-relative paths the Task writes (S11, ADR 0027): a running
+    /// attempt holds a lease on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<String>,
+    /// Who brought the result of its workspace into the project folder, once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integration: Option<Integration>,
     owner: TaskOwner,
     parent_task_id: Option<TaskId>,
     /// Affinity: only this Agent may run the Task. `None` lets the dispatch
@@ -452,6 +461,21 @@ impl Task {
 
     pub fn outputs(&self) -> &[String] {
         &self.outputs
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    /// Its attempts run in a worktree of their own (S11).
+    pub fn requires_isolation(&self) -> bool {
+        self.requirements
+            .iter()
+            .any(|name| name == WORKSPACE_ISOLATION)
+    }
+
+    pub fn integration(&self) -> Option<&Integration> {
+        self.integration.as_ref()
     }
 
     pub fn owner(&self) -> TaskOwner {
@@ -559,6 +583,10 @@ impl Task {
     pub(crate) fn push_decision(&mut self, decision: HumanDecision) {
         self.decisions.push(decision);
     }
+
+    pub(crate) fn set_integration(&mut self, integration: Integration) {
+        self.integration = Some(integration);
+    }
 }
 
 /// What the user asks for one Task of an Objective. `key` names it inside the
@@ -575,6 +603,8 @@ pub struct TaskDraft {
     pub requirements: Vec<String>,
     /// Project-relative files the Task produces (S10); see [`Task::outputs`].
     pub outputs: Vec<String>,
+    /// Project-relative paths the Task writes (S11); see [`Task::paths`].
+    pub paths: Vec<String>,
     pub retry_policy: RetryPolicy,
 }
 
@@ -657,6 +687,7 @@ impl ObjectiveDraft {
                 assigned_agent_id: None,
                 requirements: task.requirements,
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 retry_policy: RetryPolicy::default(),
             });
         }
@@ -822,35 +853,23 @@ impl Objective {
                     correlation_id,
                 ));
             }
-            if task.outputs.len() > MAX_OUTPUTS_PER_TASK {
-                return Err(invalid_objective(
-                    format!("{label} declares at most {MAX_OUTPUTS_PER_TASK} outputs"),
-                    correlation_id,
-                ));
-            }
-            if let Some(bad) = task
-                .outputs
-                .iter()
-                .find(|path| check_output_path(path).is_err())
-            {
-                return Err(invalid_objective(
-                    format!(
-                        "{label} output \"{bad}\" must be a path inside the project, relative \
-                         and `/` separated (no `..`, no drive, at most {MAX_OUTPUT_PATH_CHARS} \
-                         characters)"
-                    ),
-                    correlation_id,
-                ));
-            }
+            let outputs = declared_paths(
+                &label,
+                "output",
+                &task.outputs,
+                MAX_OUTPUTS_PER_TASK,
+                correlation_id,
+            )?;
+            let paths = declared_paths(
+                &label,
+                "path",
+                &task.paths,
+                MAX_PATHS_PER_TASK,
+                correlation_id,
+            )?;
             let mut requirements = task.requirements.clone();
             requirements.sort();
             requirements.dedup();
-            let mut outputs: Vec<String> = Vec::new();
-            for path in &task.outputs {
-                if !outputs.contains(path) {
-                    outputs.push(path.clone());
-                }
-            }
             tasks.push(Task {
                 task_id: task_ids[task.key.as_str()].clone(),
                 objective_id: objective_id.clone(),
@@ -867,6 +886,8 @@ impl Objective {
                     .collect(),
                 requirements,
                 outputs,
+                paths,
+                integration: None,
                 owner: TaskOwner::User,
                 parent_task_id: None,
                 assigned_agent_id: task.assigned_agent_id.clone(),
@@ -1323,6 +1344,44 @@ fn parse_title(
     Ok(title.to_owned())
 }
 
+/// The project-relative paths a Task declares as `kind`s (`outputs`, S10;
+/// `paths`, S11): at most `max`, each by [`check_output_path`], repeats
+/// counted once in the order given.
+fn declared_paths(
+    label: &str,
+    kind: &str,
+    declared: &[String],
+    max: usize,
+    correlation_id: &CorrelationId,
+) -> Result<Vec<String>, CortexError> {
+    if declared.len() > max {
+        return Err(invalid_objective(
+            format!("{label} declares at most {max} {kind}s"),
+            correlation_id,
+        ));
+    }
+    if let Some(bad) = declared
+        .iter()
+        .find(|path| check_output_path(path).is_err())
+    {
+        return Err(invalid_objective(
+            format!(
+                "{label} {kind} \"{bad}\" must be a path inside the project, relative \
+                 and `/` separated (no `..`, no drive, at most {MAX_OUTPUT_PATH_CHARS} \
+                 characters)"
+            ),
+            correlation_id,
+        ));
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for path in declared {
+        if !kept.contains(path) {
+            kept.push(path.clone());
+        }
+    }
+    Ok(kept)
+}
+
 pub(crate) fn has_control(text: &str, allow_breaks: bool) -> bool {
     text.chars().any(|character| {
         character.is_control() && !(allow_breaks && matches!(character, '\n' | '\r' | '\t'))
@@ -1360,6 +1419,7 @@ mod tests {
             assigned_agent_id: None,
             requirements: Vec::new(),
             outputs: Vec::new(),
+            paths: Vec::new(),
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -1746,6 +1806,49 @@ mod tests {
                 .message()
                 .contains("at most 8 outputs")
         );
+    }
+
+    #[test]
+    fn the_paths_a_task_writes_are_checked_like_its_outputs_and_ask_for_no_isolation() {
+        let mut draft = task_draft("a", &[]);
+        draft.paths = vec!["src".to_owned(), "docs/a.md".to_owned(), "src".to_owned()];
+        let objective = plan(vec![draft]).unwrap();
+        let task = &objective.tasks()[0];
+        assert_eq!(task.paths(), ["src", "docs/a.md"]);
+        assert!(
+            !task.requires_isolation(),
+            "a write scope is a lease, not a worktree"
+        );
+
+        for bad in [
+            "../x",
+            "/abs",
+            r"C:\x",
+            r"src\a.rs",
+            "a/../b",
+            "./a",
+            "a//b",
+            "src:stream",
+            "",
+        ] {
+            let mut draft = task_draft("a", &[]);
+            draft.paths = vec![bad.to_owned()];
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{bad:?}");
+            assert!(error.message().contains("path"), "{}", error.message());
+        }
+        let mut draft = task_draft("a", &[]);
+        draft.paths = (0..=MAX_PATHS_PER_TASK).map(|n| format!("f{n}")).collect();
+        assert!(
+            plan(vec![draft])
+                .unwrap_err()
+                .message()
+                .contains("at most 8 paths")
+        );
+
+        let mut draft = task_draft("a", &[]);
+        draft.requirements = vec![WORKSPACE_ISOLATION.to_owned()];
+        assert!(plan(vec![draft]).unwrap().tasks()[0].requires_isolation());
     }
 
     #[test]

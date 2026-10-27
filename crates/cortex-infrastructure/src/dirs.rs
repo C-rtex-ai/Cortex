@@ -14,6 +14,7 @@ pub const DATA_DIR_ENV: &str = "CORTEX_DATA_DIR";
 const APP_DIR_NAME: &str = "Cortex";
 const LOGS_DIR_NAME: &str = "logs";
 const SKILLS_DIR_NAME: &str = "skills";
+const WORKTREES_DIR_NAME: &str = "worktrees";
 
 /// Single source of the Cortex directory layout (Plan §6.4, §47.14). Everything
 /// Cortex persists lives under one per-user data directory owned by a single
@@ -150,6 +151,11 @@ impl CortexDirs {
     /// The global skills (ADR 0014), one folder per skill.
     pub fn skills_dir(&self) -> PathBuf {
         self.data_dir.join(SKILLS_DIR_NAME)
+    }
+
+    /// The worktrees of isolated Tasks (ADR 0027), one folder per Task.
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.data_dir.join(WORKTREES_DIR_NAME)
     }
 }
 

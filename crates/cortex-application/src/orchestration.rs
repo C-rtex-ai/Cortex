@@ -34,7 +34,9 @@ use cortex_domain::ids::{
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
-use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
+use cortex_domain::ports::{
+    ClockPort, IdPort, LogLevel, LogPort, LogRecord, ProjectRepository, RuntimeRegistryPort,
+};
 use cortex_domain::routing::RoutingDecision;
 use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
 use cortex_domain::session::SessionRegistry;
@@ -44,6 +46,7 @@ use cortex_domain::task::{
     parse_goal,
 };
 use cortex_domain::verification::{Approver, parse_note};
+use cortex_domain::workspace::{Workspace, WorkspacePort};
 
 use crate::CortexApi;
 use crate::agent::project_not_found;
@@ -91,6 +94,9 @@ pub struct CreateTaskRequest {
     pub requirements: Vec<String>,
     /// Project-relative files the Task produces (S10, ADR 0026).
     pub outputs: Vec<String>,
+    /// Project-relative paths the Task writes, leased while it runs (S11,
+    /// ADR 0027).
+    pub paths: Vec<String>,
     pub max_retries: Option<u32>,
 }
 
@@ -177,6 +183,7 @@ impl CortexApi {
                     assigned_agent_id: task.assigned_agent_id,
                     requirements: task.requirements,
                     outputs: task.outputs,
+                    paths: task.paths,
                     retry_policy: RetryPolicy {
                         max_retries: task.max_retries.unwrap_or(policy.max_retries),
                         ..policy
@@ -427,6 +434,86 @@ impl CortexApi {
                 self.orchestrator
                     .retry_task(task_id, seen, &approver, note, correlation_id)?;
             self.log_decision("retry", task_id, &approver, correlation_id);
+            task_view(
+                self.view(objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
+    /// A person brings the result of a `COMPLETED` Task that ran isolated into
+    /// its project folder (ADR 0027): the changes of the worktree of the
+    /// attempt that completed it are committed on the Task's own branch and
+    /// staged in the project folder, never committed there. The integration
+    /// is recorded on the Task, then the worktree, now clean, is removed; its
+    /// branch stays. Refused with nothing changed when the Task cannot be
+    /// integrated, or when the project folder has staged changes, a conflict
+    /// or a local change the integration would overwrite.
+    pub fn integrate_task(
+        &self,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.integrate_task_as(&CallContext::DESKTOP, task_id, note)
+    }
+
+    /// `integrate_task` for `context`, a control action: the desktop and the
+    /// MCP decide alike, and Agents and hooks are refused.
+    pub fn integrate_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::IntegrateTask, |correlation_id| {
+            let note = valid_note(note, correlation_id)?;
+            let approver = approver_of(context);
+            let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+            let (task, execution_id, workspace) =
+                objective.workspace_to_integrate(task_id, correlation_id)?;
+            let (execution_id, workspace) = (execution_id.clone(), workspace.clone());
+            let project = self
+                .projects
+                .get(task.project_id(), correlation_id)?
+                .ok_or_else(|| project_not_found(task.project_id(), correlation_id))?;
+            let message = format!(
+                "cortex: {} (task {task_id}, execution {execution_id})",
+                task.title()
+            );
+            let integrated = self.workspaces.integrate(
+                project.root_path(),
+                task_id,
+                &workspace,
+                &message,
+                correlation_id,
+            )?;
+            let objective = self
+                .orchestrator
+                .record_integration(
+                    task_id,
+                    &execution_id,
+                    integrated,
+                    &approver,
+                    note,
+                    correlation_id,
+                )
+                // The changes are staged already: say so where it is looked for.
+                .inspect_err(|error| {
+                    log_problem(
+                        self.log.as_ref(),
+                        "workspace.integration_not_recorded",
+                        None,
+                        error,
+                    );
+                })?;
+            self.log_decision("integrate", task_id, &approver, correlation_id);
+            if let Err(error) =
+                self.workspaces
+                    .remove(project.root_path(), task_id, &workspace, correlation_id)
+            {
+                log_problem(self.log.as_ref(), "workspace.not_removed", None, &error);
+            }
             task_view(
                 self.view(objective, correlation_id)?,
                 task_id,
@@ -866,6 +953,10 @@ pub(crate) struct Orchestration {
     /// Checks the artifacts a Task receives against the project's files
     /// (S10, ADR 0026).
     pub(crate) sealer: Arc<dyn OutputSealer>,
+    /// Where the projects' folders are.
+    pub(crate) projects: Arc<dyn ProjectRepository>,
+    /// The worktrees isolated Tasks run in (S11, ADR 0027).
+    pub(crate) workspaces: Arc<dyn WorkspacePort>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1009,6 +1100,8 @@ impl Orchestration {
                     session_id: attempt.session_id().clone(),
                     project_id: task.project_id().clone(),
                     spec,
+                    // What an isolated attempt did is in its worktree.
+                    workspace: attempt.workspace().map(|workspace| workspace.path.clone()),
                 });
                 None
             }
@@ -1386,6 +1479,11 @@ impl Orchestration {
             // without them.
             Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
         };
+        let workspace = match self.workspace(&objective, task_id, &execution_id, correlation_id) {
+            Ok(workspace) => workspace,
+            // `workspace.*`: the Task waits BLOCKED for a person.
+            Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
+        };
         let input = objective
             .instruction_for(task_id, &context.text)
             .expect("the started task is in its objective");
@@ -1410,8 +1508,11 @@ impl Orchestration {
         }
         // An adapter that panics refuses the Task like one that errs, so its
         // turn is given back and the Agent released.
-        let sent = panic::catch_unwind(AssertUnwindSafe(|| {
-            turn.runtime.send(&input, correlation_id)
+        let sent = panic::catch_unwind(AssertUnwindSafe(|| match &workspace {
+            Some(workspace) => turn
+                .runtime
+                .send_in(&input, &workspace.path, correlation_id),
+            None => turn.runtime.send(&input, correlation_id),
         }))
         .unwrap_or_else(|_| Err(panicked("sending the task", correlation_id)));
         match sent {
@@ -1458,6 +1559,56 @@ impl Orchestration {
                 self.fail(agent_id, &execution_id, &error, correlation_id)
             }
         }
+    }
+
+    /// The worktree the attempt of an isolated Task runs in (ADR 0027): the
+    /// Task's own, prepared from its project's repository with what earlier
+    /// attempts left in it, and recorded on the Execution, its owner, before
+    /// the turn is sent. `None` for a Task that runs in the project folder.
+    ///
+    /// shortcut: it is prepared on the dispatcher's thread, so a slow first
+    /// checkout holds back the other instructions of the round; move it to a
+    /// worker when large repositories are in use.
+    fn workspace(
+        &self,
+        objective: &Objective,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Workspace>, CortexError> {
+        let Some(task) = objective
+            .task(task_id)
+            .filter(|task| task.requires_isolation())
+        else {
+            return Ok(None);
+        };
+        let project = self
+            .projects
+            .get(task.project_id(), correlation_id)?
+            .ok_or_else(|| project_not_found(task.project_id(), correlation_id))?;
+        let earlier = objective
+            .executions_of(task_id)
+            .into_iter()
+            .rev()
+            .find_map(Execution::workspace);
+        let workspace =
+            self.workspaces
+                .prepare(project.root_path(), task_id, earlier, correlation_id)?;
+        self.orchestrator
+            .record_workspace(execution_id, workspace.clone(), correlation_id)?;
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "orchestrator.workspace_prepared",
+                correlation_id,
+            )
+            .field("task_id", task_id.as_str())
+            .field("execution_id", execution_id.as_str())
+            .field("branch", workspace.branch.as_str())
+            .field("base", workspace.base.as_str()),
+        );
+        Ok(Some(workspace))
     }
 
     /// The block of handoffs the Task's input carries (S10, ADR 0026): one
@@ -1509,7 +1660,13 @@ impl Orchestration {
                     }) => delivery
                         .artifacts
                         .iter()
-                        .map(|artifact| self.sealer.check(objective.project_id(), artifact))
+                        .map(|artifact| {
+                            self.sealer.check(
+                                objective.project_id(),
+                                incoming.workspace.as_deref(),
+                                artifact,
+                            )
+                        })
                         .collect(),
                     Ok(_) | Err(_) => {
                         undelivered += 1;

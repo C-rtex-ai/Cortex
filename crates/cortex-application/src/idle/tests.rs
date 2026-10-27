@@ -190,6 +190,7 @@ fn an_agent_busy_with_a_task_is_not_released() {
                 assigned_agent_id: None,
                 requirements: Vec::new(),
                 outputs: Vec::new(),
+                paths: Vec::new(),
                 max_retries: None,
             }],
         })

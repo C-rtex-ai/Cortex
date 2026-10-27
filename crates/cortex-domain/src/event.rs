@@ -105,6 +105,10 @@ pub mod event_types {
     /// The handoff of an approved attempt was published (S10, ADR 0026); the
     /// payload counts its artifacts and never names a path nor a digest.
     pub const HANDOFF_PUBLISHED: &str = "handoff.published";
+    /// A person brought the result of a Task's workspace into the project
+    /// folder (S11, ADR 0027); the payload names the commit and counts files,
+    /// never a path.
+    pub const TASK_INTEGRATED: &str = "task.integrated";
     /// The Router chose who runs an attempt of a Task (TODO 12.5), published
     /// just before the `task.started` of that attempt.
     pub const ROUTING_DECISION: &str = "routing.decision";

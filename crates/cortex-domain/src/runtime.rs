@@ -57,6 +57,11 @@
 //!   is reading the skill's own folder, when the CLI would otherwise refuse
 //!   to read its content. The field and the capability were added without a
 //!   version change: an adapter that does not declare `skills` gets none.
+//! - `send_in` (ADR 0027) is `send` for a turn that runs in another folder,
+//!   the worktree of an isolated Task, only for a runtime that declares
+//!   `workspace_isolation`: every process of that turn starts there, and no
+//!   conversation started in another folder is resumed in it. Also added
+//!   without a version change: the default refuses it.
 //! - Errors are `CortexError`s with stable codes: `runtime.not_installed`,
 //!   `runtime.invalid_config`, `runtime.start_failed`,
 //!   `runtime.capability_missing`, `runtime.unsupported_in_terminal_mode`,
@@ -92,7 +97,7 @@
 //! completion and the per-turn strategy, and made the session's process
 //! optional (`process_id`, `stop`, `Exited`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,6 +110,7 @@ use crate::setup::{CommandOutcome, RuntimeSetup};
 use crate::skill::SkillRef;
 use crate::terminal::TerminalSize;
 use crate::work::RuntimeActivity;
+use crate::workspace;
 
 /// The version of the `AgentRuntime` contract this Core implements.
 pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
@@ -165,6 +171,10 @@ pub struct RuntimeCapabilities {
     /// A turn's input may carry the handoffs of the Tasks it depends on
     /// (S10, ADR 0026) and the runtime passes them to the model as data.
     pub context_handoff: bool,
+    /// A turn can run in a folder other than the session's
+    /// ([`RuntimeSession::send_in`]): the worktree of an isolated Task (S11,
+    /// ADR 0027).
+    pub workspace_isolation: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -179,6 +189,7 @@ impl RuntimeCapabilities {
             (self.turn_completion, "turn_completion"),
             (self.skills, "skills"),
             (self.context_handoff, handoff::CAPABILITY),
+            (self.workspace_isolation, workspace::WORKSPACE_ISOLATION),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -318,6 +329,23 @@ pub trait RuntimeSession: Send + Sync {
     /// [`turn_in_progress`] while a turn runs unless the runtime declares
     /// `interactive_input`.
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+
+    /// [`send`](Self::send), with the turn running in `working_dir` instead of
+    /// the session's folder: every process of that turn starts there, and no
+    /// conversation of another folder is resumed in it. Only for a runtime
+    /// that declares `workspace_isolation`.
+    fn send_in(
+        &self,
+        _input: &str,
+        _working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Err(capability_missing(
+            "this runtime",
+            workspace::WORKSPACE_ISOLATION,
+            correlation_id,
+        ))
+    }
 
     /// Ends the current turn without ending the session: the turn then ends
     /// with a `TurnEnded` failed as interrupted. Does nothing when no turn
@@ -487,5 +515,10 @@ mod tests {
             ["interrupt", "turn_completion", "skills"]
         );
         assert_eq!(capabilities.process_strategy.as_str(), "per_turn");
+        let isolating = RuntimeCapabilities {
+            workspace_isolation: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(isolating.declared(), ["workspace_isolation"]);
     }
 }

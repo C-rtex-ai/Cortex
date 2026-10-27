@@ -998,6 +998,9 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             turn_completion: true,
             skills: true,
             context_handoff: true,
+            // One process in the project folder for the whole session: no
+            // turn can run elsewhere (ADR 0027).
+            workspace_isolation: false,
             process_strategy: ProcessStrategy::Persistent,
         }
     );

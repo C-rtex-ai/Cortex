@@ -12,7 +12,7 @@ use crate::agent::{Agent, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
-use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
+use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId, TaskId};
 use crate::message::MessageLog;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
@@ -40,6 +40,7 @@ use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
 use crate::work::RuntimeActivity;
+use crate::workspace::{Integrated, WORKSPACE_ISOLATION, Workspace, WorkspacePort, branch_of};
 
 pub mod runtime_contract;
 
@@ -320,6 +321,8 @@ pub struct ScriptedSealer {
     artifacts: Mutex<Vec<Artifact>>,
     states: Mutex<Vec<(String, ArtifactState)>>,
     sealed: Mutex<Vec<String>>,
+    /// The workspace of each `seal`, then of each `check`, in order.
+    roots: Mutex<Vec<Option<PathBuf>>>,
 }
 
 impl ScriptedSealer {
@@ -353,10 +356,17 @@ impl ScriptedSealer {
     pub fn sealed(&self) -> Vec<String> {
         lock(&self.sealed).clone()
     }
+
+    /// The workspace every `seal` and `check` was asked in (`None`: the
+    /// project folder), in the order they were called.
+    pub fn roots(&self) -> Vec<Option<PathBuf>> {
+        lock(&self.roots).clone()
+    }
 }
 
 impl OutputSealer for ScriptedSealer {
-    fn seal(&self, _: &ProjectId, outputs: &[String]) -> Vec<Sealed> {
+    fn seal(&self, _: &ProjectId, workspace: Option<&Path>, outputs: &[String]) -> Vec<Sealed> {
+        lock(&self.roots).push(workspace.map(Path::to_path_buf));
         lock(&self.sealed).extend(outputs.iter().cloned());
         let artifacts = lock(&self.artifacts);
         outputs
@@ -378,11 +388,127 @@ impl OutputSealer for ScriptedSealer {
             .collect()
     }
 
-    fn check(&self, _: &ProjectId, artifact: &Artifact) -> ArtifactState {
+    fn check(&self, _: &ProjectId, workspace: Option<&Path>, artifact: &Artifact) -> ArtifactState {
+        lock(&self.roots).push(workspace.map(Path::to_path_buf));
         lock(&self.states)
             .iter()
             .find(|(path, _)| *path == artifact.path)
             .map_or(ArtifactState::Intact, |(_, state)| *state)
+    }
+}
+
+/// A [`WorkspacePort`] without Git (ADR 0027): the workspace of a Task is
+/// `<base>/<task_id>` on its branch, from the commit `base-commit`, or what
+/// an earlier attempt recorded. It records what it was asked; `fail_prepare`
+/// and `fail_integrate` script the error of the calls from then on.
+pub struct FakeWorkspaces {
+    base: PathBuf,
+    prepared: Mutex<Vec<(TaskId, Option<Workspace>)>>,
+    integrated: Mutex<Vec<(PathBuf, TaskId)>>,
+    removed: Mutex<Vec<TaskId>>,
+    prepare_failure: Mutex<Option<&'static str>>,
+    integrate_failure: Mutex<Option<&'static str>>,
+}
+
+impl FakeWorkspaces {
+    pub fn new(base: impl Into<PathBuf>) -> Self {
+        Self {
+            base: base.into(),
+            prepared: Mutex::default(),
+            integrated: Mutex::default(),
+            removed: Mutex::default(),
+            prepare_failure: Mutex::default(),
+            integrate_failure: Mutex::default(),
+        }
+    }
+
+    /// Where the workspace of `task_id` is.
+    pub fn path_of(&self, task_id: &TaskId) -> PathBuf {
+        self.base.join(task_id.as_str())
+    }
+
+    /// From now on `prepare` fails with `code` (a `User` error); `None`
+    /// makes it work again.
+    pub fn fail_prepare(&self, code: Option<&'static str>) {
+        *lock(&self.prepare_failure) = code;
+    }
+
+    /// From now on `integrate` fails with `code`; `None` makes it work again.
+    pub fn fail_integrate(&self, code: Option<&'static str>) {
+        *lock(&self.integrate_failure) = code;
+    }
+
+    /// Every `prepare`: the Task and what an earlier attempt recorded.
+    pub fn prepared(&self) -> Vec<(TaskId, Option<Workspace>)> {
+        lock(&self.prepared).clone()
+    }
+
+    /// Every `integrate` that worked: the project folder and the Task.
+    pub fn integrated(&self) -> Vec<(PathBuf, TaskId)> {
+        lock(&self.integrated).clone()
+    }
+
+    pub fn removed(&self) -> Vec<TaskId> {
+        lock(&self.removed).clone()
+    }
+
+    fn injected(code: &'static str, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            code,
+            ErrorCategory::User,
+            "Injected workspace failure",
+            correlation_id,
+        )
+        .with_remediation("Fix the workspace.")
+    }
+}
+
+impl WorkspacePort for FakeWorkspaces {
+    fn prepare(
+        &self,
+        _: &Path,
+        task_id: &TaskId,
+        earlier: Option<&Workspace>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Workspace, CortexError> {
+        lock(&self.prepared).push((task_id.clone(), earlier.cloned()));
+        if let Some(code) = *lock(&self.prepare_failure) {
+            return Err(Self::injected(code, correlation_id));
+        }
+        Ok(earlier.cloned().unwrap_or_else(|| Workspace {
+            path: self.path_of(task_id),
+            branch: branch_of(task_id),
+            base: "base-commit".to_owned(),
+        }))
+    }
+
+    fn integrate(
+        &self,
+        root: &Path,
+        task_id: &TaskId,
+        _: &Workspace,
+        _: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Integrated, CortexError> {
+        if let Some(code) = *lock(&self.integrate_failure) {
+            return Err(Self::injected(code, correlation_id));
+        }
+        lock(&self.integrated).push((root.to_path_buf(), task_id.clone()));
+        Ok(Integrated {
+            commit: format!("commit-of-{task_id}"),
+            files: 1,
+        })
+    }
+
+    fn remove(
+        &self,
+        _: &Path,
+        task_id: &TaskId,
+        _: &Workspace,
+        _: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.removed).push(task_id.clone());
+        Ok(())
     }
 }
 
@@ -866,6 +992,18 @@ impl FakeRuntime {
         )
     }
 
+    /// A per-turn fake that also runs a turn in another folder
+    /// (`workspace_isolation`, ADR 0027), like Codex.
+    pub fn isolating(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                workspace_isolation: true,
+                ..Self::turn_capabilities(ProcessStrategy::PerTurn)
+            },
+        )
+    }
+
     fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities {
         RuntimeCapabilities {
             interrupt: true,
@@ -1077,6 +1215,11 @@ struct FakeProcess {
     /// Turns started so far.
     turns: usize,
     inputs: Vec<String>,
+    /// The folder of each input: `None` for the session's, the folder given
+    /// to `send_in` otherwise.
+    dirs: Vec<Option<PathBuf>>,
+    /// The folder of the input `send_in` is delivering.
+    next_dir: Option<PathBuf>,
     /// `send` fails while the session lives, like a broken pipe.
     failing_sends: bool,
     /// How long `send` blocks before it echoes, like a full pipe.
@@ -1134,6 +1277,12 @@ impl FakeRuntimeSession {
 
     pub fn inputs(&self) -> Vec<String> {
         lock(&self.state).inputs.clone()
+    }
+
+    /// The folder each input ran in, in the order of [`Self::inputs`]: `None`
+    /// for the session's own.
+    pub fn dirs(&self) -> Vec<Option<PathBuf>> {
+        lock(&self.state).dirs.clone()
     }
 
     /// What was written to the terminal, one entry per write.
@@ -1272,6 +1421,15 @@ impl RuntimeSession for FakeSessionHandle {
         self.0.send(input, correlation_id)
     }
 
+    fn send_in(
+        &self,
+        input: &str,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.0.send_in(input, working_dir, correlation_id)
+    }
+
     fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         self.0.interrupt(correlation_id)
     }
@@ -1351,6 +1509,7 @@ impl RuntimeSession for FakeRuntimeSession {
     /// Echoes the input. With `turn_completion` the input is a turn, which
     /// ends as [`FakeTurns`] says; a second input while one runs is refused.
     fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let dir = lock(&self.state).next_dir.take();
         if self.interaction == InteractionMode::Terminal {
             return Err(unsupported_in_terminal_mode(correlation_id));
         }
@@ -1381,6 +1540,7 @@ impl RuntimeSession for FakeRuntimeSession {
                 )));
             }
             process.inputs.push(input.to_owned());
+            process.dirs.push(dir);
         }
         let echo = format!("echo: {input}");
         self.emit_output(OutputStream::Stdout, &echo);
@@ -1403,6 +1563,25 @@ impl RuntimeSession for FakeRuntimeSession {
             }
         }
         Ok(())
+    }
+
+    /// `send`, recording `working_dir` as the folder of the turn; refused
+    /// without `workspace_isolation`.
+    fn send_in(
+        &self,
+        input: &str,
+        working_dir: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if !self.capabilities.workspace_isolation {
+            return Err(capability_missing(
+                "fake",
+                WORKSPACE_ISOLATION,
+                correlation_id,
+            ));
+        }
+        lock(&self.state).next_dir = Some(working_dir.to_path_buf());
+        self.send(input, correlation_id)
     }
 
     fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {

@@ -102,6 +102,7 @@ fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest {
         assigned_agent_id: Some(agent.clone()),
         requirements: Vec::new(),
         outputs: Vec::new(),
+        paths: Vec::new(),
         max_retries: None,
     }
 }

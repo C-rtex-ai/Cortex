@@ -22,7 +22,7 @@ use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
-use cortex_domain::setup::ExecutableLocator;
+use cortex_domain::setup::{CommandPort, ExecutableLocator};
 use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::commands::SystemCommands;
@@ -49,6 +49,7 @@ use cortex_infrastructure::storage::FileStorage;
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
+use cortex_infrastructure::worktrees::GitWorkspaces;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
@@ -338,6 +339,9 @@ pub fn start_with(
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
     let orchestrator = &loaded.config.orchestrator;
     let projects = Arc::new(FileProjectRepository::new(storage.clone()));
+    let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
+    // The worktrees of isolated Tasks (ADR 0027), under the data directory.
+    let worktrees = GitWorkspaces::new(dirs.worktrees_dir(), Arc::clone(&commands), locator);
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -358,10 +362,13 @@ pub fn start_with(
         },
         skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
-        commands: Arc::new(SystemCommands::new(locator)),
+        commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
         messages: Arc::new(FileMessageRepository::new(storage.clone())),
-        sealer: Arc::new(FsOutputSealer::new(projects.clone(), ids.clone())),
+        sealer: Arc::new(
+            FsOutputSealer::new(projects.clone(), ids.clone()).with_worktrees(dirs.worktrees_dir()),
+        ),
+        workspaces: Arc::new(worktrees),
         projects,
         agents,
         sessions,
