@@ -80,6 +80,7 @@ impl From<NewTask> for CreateTaskRequest {
             requirements: task.requirements,
             outputs: Vec::new(),
             paths: Vec::new(),
+            timeout_secs: None,
             max_retries: task.max_retries,
         }
     }

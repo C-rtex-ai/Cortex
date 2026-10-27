@@ -108,6 +108,7 @@ fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId {
                 requirements: Vec::new(),
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 max_retries,
             }],
         })

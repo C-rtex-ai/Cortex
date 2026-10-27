@@ -103,6 +103,7 @@ fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest {
         requirements: Vec::new(),
         outputs: Vec::new(),
         paths: Vec::new(),
+        timeout_secs: None,
         max_retries: None,
     }
 }

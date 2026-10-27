@@ -28,10 +28,10 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, InMemoryAgentRepository,
-    InMemoryMessageRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
-    InMemoryProjectRepository, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
-    ScriptedSealer, SequentialIds,
+    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    InMemoryAgentRepository, InMemoryMessageRepository, InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySetupRecord,
+    InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -362,6 +362,8 @@ pub(crate) struct Fixture {
     pub(crate) sealer: Arc<ScriptedSealer>,
     /// The worktrees of isolated Tasks, without Git (S11).
     pub(crate) workspaces: Arc<FakeWorkspaces>,
+    /// The jitter of every backoff: none until a test sets it (S12).
+    pub(crate) jitter: Arc<FixedJitter>,
 }
 
 impl Fixture {
@@ -459,10 +461,12 @@ impl Fixture {
             .api
             .advance_lifecycle(CorePhase::Ready, &startup)
             .unwrap();
-        // The first rounds of the dispatcher and of the idle monitor take an
-        // id: once they are over, the ids follow from what the test does.
+        // The first rounds of the dispatcher, of the idle monitor and of the
+        // Supervisor take an id: once they are over, the ids follow from what
+        // the test does.
         fixture.api.dispatcher.wait_quiet();
         fixture.api.idle_monitor.wait_quiet();
+        fixture.api.supervisor.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
@@ -570,6 +574,7 @@ impl Fixture {
                 .join("Cortex Fixture")
                 .join("worktrees"),
         ));
+        let jitter = Arc::new(FixedJitter::new(0));
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -611,6 +616,7 @@ impl Fixture {
             messages: messages.clone(),
             sealer: sealer.clone(),
             workspaces: workspaces.clone(),
+            jitter: jitter.clone(),
         });
         Self {
             api,
@@ -635,6 +641,7 @@ impl Fixture {
             messages,
             sealer,
             workspaces,
+            jitter,
         }
     }
 }

@@ -594,6 +594,7 @@ fn give_task(core: &RunningCore, project: &Project, agent: &AgentId) -> TaskId {
                 requirements: Vec::new(),
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: None,
             }],
         })

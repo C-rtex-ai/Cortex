@@ -1092,6 +1092,7 @@ mod tests {
                         requirements: Vec::new(),
                         outputs: Vec::new(),
                         paths: Vec::new(),
+                        timeout_secs: None,
                         retry_policy: RetryPolicy::default(),
                     }],
                     origin: None,
@@ -1159,6 +1160,7 @@ line two"
             requirements: vec!["interrupt".to_owned()],
             outputs: Vec::new(),
             paths: Vec::new(),
+            timeout_secs: Some(900),
             retry_policy: RetryPolicy::default(),
         };
         let created = orchestrator
@@ -1264,6 +1266,11 @@ line two"
         assert_eq!(stored["objectives"][0]["tasks"][0]["status"], "COMPLETED");
         let task = &stored["objectives"][0]["tasks"][0];
         assert_eq!(task["result"]["evidence"]["kind"], "verification");
+        assert_eq!(
+            task["timeout_secs"], 900,
+            "the declared timeout is kept (S12)"
+        );
+        assert_eq!(tasks[0].timeout_secs(), Some(900));
         assert!(task.get("attempts").is_none(), "a Task keeps no attempts");
         let execution = &stored["objectives"][0]["executions"][0];
         assert_eq!(execution["task_id"], a.as_str());

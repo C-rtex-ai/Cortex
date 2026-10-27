@@ -42,6 +42,10 @@
 //! - `TurnEnded` comes once per turn, only from a runtime that declares
 //!   `turn_completion`, after the turn's output and, for a per-turn session,
 //!   once the turn's process is gone.
+//! - `Heartbeat` (S12, ADR 0028) comes only from a runtime that declares
+//!   `heartbeat`: at least every 30 s while a turn runs, never after the
+//!   turn's `TurnEnded`. A runtime that does not declare it is not failing: its
+//!   liveness is unknown. Also added without a version change.
 //! - `RuntimeStartRequest::environment` is forwarded unchanged to the
 //!   `ProcessSpec` of every process of the session (ADR 0008): the Core
 //!   decides which variables the process gets (the Cortex MCP endpoint and
@@ -175,6 +179,11 @@ pub struct RuntimeCapabilities {
     /// ([`RuntimeSession::send_in`]): the worktree of an isolated Task (S11,
     /// ADR 0027).
     pub workspace_isolation: bool,
+    /// While a turn runs the session reports [`RuntimeEvent::Heartbeat`] at
+    /// least every [`crate::supervision::HEARTBEAT_INTERVAL_SECS`], so the
+    /// Supervisor can tell a turn that thinks from one that hung (S12, ADR
+    /// 0028). Without it the liveness of a turn is unknown, never a failure.
+    pub heartbeat: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -190,6 +199,7 @@ impl RuntimeCapabilities {
             (self.skills, "skills"),
             (self.context_handoff, handoff::CAPABILITY),
             (self.workspace_isolation, workspace::WORKSPACE_ISOLATION),
+            (self.heartbeat, "heartbeat"),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -474,6 +484,11 @@ pub enum RuntimeEvent {
     /// What the runtime is doing in the running turn (ADR 0018), normalized
     /// by the adapter; a runtime that reports none leaves the phase unknown.
     Activity(RuntimeActivity),
+    /// The turn is alive; only from a runtime that declares `heartbeat`, at
+    /// least every [`crate::supervision::HEARTBEAT_INTERVAL_SECS`] while a
+    /// turn runs and never after its `TurnEnded`. It carries nothing and is
+    /// not published.
+    Heartbeat,
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
     /// The session ended; nothing follows. How its process ended, `None` when
@@ -520,5 +535,10 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(isolating.declared(), ["workspace_isolation"]);
+        let beating = RuntimeCapabilities {
+            heartbeat: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(beating.declared(), ["heartbeat"]);
     }
 }

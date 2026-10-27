@@ -190,6 +190,7 @@ fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
         requirements: Vec::new(),
         outputs: Vec::new(),
         paths: Vec::new(),
+        timeout_secs: None,
         retry_policy: RetryPolicy::default(),
     }
 }

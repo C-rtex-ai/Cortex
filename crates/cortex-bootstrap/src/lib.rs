@@ -32,6 +32,7 @@ use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
+use cortex_infrastructure::jitter::SystemJitter;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
@@ -369,6 +370,7 @@ pub fn start_with(
             FsOutputSealer::new(projects.clone(), ids.clone()).with_worktrees(dirs.worktrees_dir()),
         ),
         workspaces: Arc::new(worktrees),
+        jitter: Arc::new(SystemJitter),
         projects,
         agents,
         sessions,

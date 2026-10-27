@@ -48,6 +48,7 @@ fn task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
         requirements: Vec::new(),
         outputs: Vec::new(),
         paths: Vec::new(),
+        timeout_secs: None,
         max_retries: None,
     }
 }
@@ -1159,6 +1160,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                     requirements: Vec::new(),
                     outputs: Vec::new(),
                     paths: Vec::new(),
+                    timeout_secs: None,
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,
@@ -2549,6 +2551,7 @@ fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
                 requirements: task.requirements,
                 outputs: task.outputs,
                 paths: task.paths,
+                timeout_secs: task.timeout_secs,
                 max_retries: None,
             })
             .collect(),

@@ -1001,6 +1001,10 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             // One process in the project folder for the whole session: no
             // turn can run elsewhere (ADR 0027).
             workspace_isolation: false,
+            // No stream-json event is a promised periodic beat: a long
+            // silent thinking is normal, so the liveness of a turn is
+            // unknown, never a failure (ADR 0028).
+            heartbeat: false,
             process_strategy: ProcessStrategy::Persistent,
         }
     );

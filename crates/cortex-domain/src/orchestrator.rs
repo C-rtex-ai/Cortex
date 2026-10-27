@@ -18,9 +18,10 @@ use crate::event::{Event, Outbox, event_types};
 use crate::execution::Execution;
 use crate::handoff::{Handoff, HandoffOutcome, NoOutputs, OutputSealer};
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
-use crate::ports::{ClockPort, EventBusPort, IdPort, ObjectiveRepository};
+use crate::ports::{ClockPort, EventBusPort, IdPort, JitterPort, NoJitter, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
 use crate::scheduler::{self, Load, ParallelLimits};
+use crate::supervision;
 use crate::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
     ResultText, Task, TaskResult, TaskState,
@@ -71,6 +72,8 @@ pub struct Orchestrator {
     limits: ParallelLimits,
     /// Seals the outputs of an approved attempt into its handoff (ADR 0026).
     sealer: Arc<dyn OutputSealer>,
+    /// Spreads the backoff of a retry (S12, ADR 0028).
+    jitter: Arc<dyn JitterPort>,
     mutation: Mutex<()>,
     outbox: Outbox,
 }
@@ -89,9 +92,17 @@ impl Orchestrator {
             ids,
             limits: ParallelLimits::UNLIMITED,
             sealer: Arc::new(NoOutputs),
+            jitter: Arc::new(NoJitter),
             mutation: Mutex::new(()),
             outbox: Outbox::default(),
         }
+    }
+
+    /// Who spreads the backoff of a retry. Without one, a retry waits its
+    /// whole backoff.
+    pub fn with_jitter(mut self, jitter: Arc<dyn JitterPort>) -> Self {
+        self.jitter = jitter;
+        self
     }
 
     /// Who seals the declared outputs of a Task when it is approved. Without
@@ -383,6 +394,7 @@ impl Orchestrator {
                 &end,
                 None,
                 now,
+                self.jitter.as_ref(),
                 &mut changes,
                 correlation_id,
             )?;
@@ -567,6 +579,7 @@ impl Orchestrator {
                 &end,
                 evidence,
                 now,
+                self.jitter.as_ref(),
                 &mut changes,
                 correlation_id,
             )?;
@@ -627,6 +640,7 @@ impl Orchestrator {
                 },
                 None,
                 now,
+                self.jitter.as_ref(),
                 &mut changes,
                 correlation_id,
             )?;
@@ -1271,7 +1285,9 @@ pub fn task_state_event_type(state: TaskState) -> &'static str {
 /// `BLOCKED` until a person decides. A failure the retry policy would end in
 /// `FAILED` blocks the Task instead when a verification or the Task's
 /// workspace (ADR 0027) caused it, or a person asked for the attempt: a
-/// person can still decide.
+/// person can still decide. So does an attempt the Supervisor ended in a Task
+/// that writes the project folder (ADR 0028): what it did there before it
+/// stopped is nobody's, so it is not retried unseen.
 fn next_after(
     task: &Task,
     failures: u32,
@@ -1297,15 +1313,22 @@ fn next_after(
             )
         };
     }
-    let (next, cause, reason) = retry_decision(task, failures, end);
-    if next != TaskState::Failed {
-        return (next, cause, reason);
-    }
     let caused_by = |prefix: &str| {
         end.cause
             .as_ref()
             .is_some_and(|cause| cause.code.starts_with(prefix))
     };
+    if caused_by(supervision::CAUSE_PREFIX) && task.writes_shared_folder() {
+        return (
+            TaskState::Blocked,
+            end.cause.clone(),
+            "the supervisor ended an attempt that may have changed the project folder",
+        );
+    }
+    let (next, cause, reason) = retry_decision(task, failures, end);
+    if next != TaskState::Failed {
+        return (next, cause, reason);
+    }
     if caused_by(VERIFICATION_CAUSE_PREFIX) {
         (
             TaskState::Blocked,
@@ -1399,6 +1422,7 @@ fn end_attempt(
     end: &AttemptEnd,
     evidence: Option<Evidence>,
     now: Timestamp,
+    jitter: &dyn JitterPort,
     changes: &mut Vec<Change>,
     correlation_id: &CorrelationId,
 ) -> Result<(), CortexError> {
@@ -1431,7 +1455,9 @@ fn end_attempt(
         .move_to(next, cause, now)
         .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
     if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
-        let delay = task.retry_policy().delay_after(failures);
+        let delay = task
+            .retry_policy()
+            .jittered_delay_after(failures, jitter.permille());
         task.set_not_before(Some(Timestamp::from_unix_millis(
             now.as_unix_millis()
                 .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)),
@@ -1760,9 +1786,11 @@ mod tests {
         Artifact, ArtifactState, Gap, HANDOFF_VERSION, Refusal, RefusedOutput, render_context,
     };
     use crate::ids::{ProjectId, RuntimeId, SessionId};
+    use crate::supervision::Breach;
     use crate::task::{ObjectiveStatus, RetryPolicy, TaskDraft, TaskPriority, TaskType};
     use crate::testing::{
-        FakeClock, InMemoryObjectiveRepository, RecordingEventBus, ScriptedSealer, SequentialIds,
+        FakeClock, FixedJitter, InMemoryObjectiveRepository, RecordingEventBus, ScriptedSealer,
+        SequentialIds,
     };
 
     struct Fixture {
@@ -1903,6 +1931,7 @@ mod tests {
             requirements: Vec::new(),
             outputs: Vec::new(),
             paths: Vec::new(),
+            timeout_secs: None,
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -3572,6 +3601,157 @@ mod tests {
         assert!(
             published[0].payload.get("path").is_none(),
             "no path in a fact"
+        );
+    }
+
+    /// An attempt the Supervisor ended, as the Application records it.
+    fn supervised(breach: Breach) -> AttemptEnd {
+        AttemptEnd {
+            outcome: match breach {
+                Breach::Deadline => AttemptOutcome::Failed,
+                Breach::HeartbeatLost => AttemptOutcome::Crashed,
+            },
+            cause: Some(Cause::new(breach.cause_code(), "the supervisor ended it")),
+            failure_class: Some(FailureClass::Retryable),
+            result: None,
+        }
+    }
+
+    #[test]
+    fn the_jitter_shortens_the_backoff_of_every_retry_and_the_ceiling_is_unchanged() {
+        for (permille, wait) in [(0, 5_000), (500, 3_750), (1_000, 2_500)] {
+            let fixture = Fixture::new();
+            let fixture = Fixture {
+                orchestrator: fixture
+                    .orchestrator
+                    .with_jitter(Arc::new(FixedJitter::new(permille))),
+                ..fixture
+            };
+            let objective = fixture.create(vec![draft("a", &[])]);
+            let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+            let after = fixture
+                .finish(&first, failed(FailureClass::Retryable))
+                .unwrap();
+
+            assert_eq!(
+                after.tasks()[0].not_before(),
+                Some(Timestamp::from_unix_millis(1_000 + wait)),
+                "jitter {permille}"
+            );
+            let event = fixture.bus.published().into_iter().last().unwrap();
+            assert_eq!(
+                event.payload["not_before"],
+                Timestamp::from_unix_millis(1_000 + wait).to_rfc3339(),
+                "the event says when the retry is due"
+            );
+        }
+    }
+
+    #[test]
+    fn a_supervisor_failure_retries_within_the_ceiling_as_a_new_attempt_and_then_fails() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+
+        let after = fixture
+            .finish(&first, supervised(Breach::Deadline))
+            .unwrap();
+
+        let task = &after.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready, "the ceiling allows one");
+        assert_eq!(task.cause().unwrap().code, "supervisor.deadline_exceeded");
+        assert_eq!(task.not_before(), Some(Timestamp::from_unix_millis(6_000)));
+        let event = fixture.bus.published().into_iter().last().unwrap();
+        assert_eq!(event.event_type, "task.ready");
+        assert_eq!(event.payload["cause_code"], "supervisor.deadline_exceeded");
+        assert_eq!(event.payload["execution_id"], first.as_str());
+        assert_eq!(event.payload["attempt_outcome"], "FAILED");
+
+        fixture.clock.set(6_000);
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let after = fixture
+            .finish(&second, supervised(Breach::HeartbeatLost))
+            .unwrap();
+
+        assert_eq!(after.tasks()[0].status(), TaskState::Failed);
+        assert_eq!(
+            after.tasks()[0].cause().unwrap().code,
+            "task.retries_exhausted"
+        );
+        assert_eq!(
+            after.tasks()[1].status(),
+            TaskState::Failed,
+            "the dependent"
+        );
+        assert_eq!(fixture.attempts(&objective, 0).len(), 2, "never a third");
+        assert_ne!(first, second, "a retry is a new Execution");
+        // The observation of either attempt again, late or at once, is nothing.
+        for old in [&first, &second] {
+            assert!(fixture.finish(old, supervised(Breach::Deadline)).is_none());
+        }
+        assert_eq!(fixture.attempts(&objective, 0).len(), 2);
+    }
+
+    #[test]
+    fn a_supervisor_failure_blocks_a_task_that_writes_the_project_folder_and_retries_the_others() {
+        let fixture = Fixture::new();
+        let mut writes = draft("writes", &[]);
+        writes.paths = vec!["src".to_owned()];
+        let mut worktree_writes = isolated("isolated", &[]);
+        worktree_writes.paths = vec!["docs".to_owned()];
+        let mut crashes = draft("crashes", &[]);
+        crashes.paths = vec!["lib".to_owned()];
+        let objective = fixture.create(vec![
+            writes,
+            worktree_writes,
+            draft("reads", &[]),
+            draft("after", &["writes"]),
+            crashes,
+        ]);
+
+        let blocked = {
+            let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+            fixture
+                .finish(&execution, supervised(Breach::Deadline))
+                .unwrap()
+        };
+
+        let task = &blocked.tasks()[0];
+        assert_eq!(task.status(), TaskState::Blocked, "a person decides");
+        assert_eq!(task.cause().unwrap().code, "supervisor.deadline_exceeded");
+        assert_eq!(task.not_before(), None, "no retry is scheduled");
+        assert_eq!(
+            blocked.tasks()[3].status(),
+            TaskState::Created,
+            "the dependent waits for the person, it does not fail"
+        );
+        let event = fixture.bus.published().into_iter().last().unwrap();
+        assert_eq!(event.event_type, "task.blocked");
+        assert_eq!(
+            event.payload["reason"],
+            "the supervisor ended an attempt that may have changed the project folder"
+        );
+
+        for index in [1, 2] {
+            let execution = fixture.start(&fixture.task(&objective, index), "agent-1");
+            let after = fixture
+                .finish(&execution, supervised(Breach::HeartbeatLost))
+                .unwrap();
+            assert_eq!(
+                after.tasks()[index].status(),
+                TaskState::Ready,
+                "task {index} is retried: a worktree holds what it did, or it writes nothing"
+            );
+        }
+        let execution = fixture.start(&fixture.task(&objective, 4), "agent-1");
+        let after = fixture
+            .finish(&execution, failed(FailureClass::Retryable))
+            .unwrap();
+        assert_eq!(
+            after.tasks()[4].status(),
+            TaskState::Ready,
+            "only a cause of the supervisor blocks: any other failure is retried as before"
         );
     }
 }

@@ -97,6 +97,8 @@ pub struct CreateTaskRequest {
     /// Project-relative paths the Task writes, leased while it runs (S11,
     /// ADR 0027).
     pub paths: Vec<String>,
+    /// The longest an attempt may run (S12, ADR 0028); `None` declares none.
+    pub timeout_secs: Option<u32>,
     pub max_retries: Option<u32>,
 }
 
@@ -184,6 +186,7 @@ impl CortexApi {
                     requirements: task.requirements,
                     outputs: task.outputs,
                     paths: task.paths,
+                    timeout_secs: task.timeout_secs,
                     retry_policy: RetryPolicy {
                         max_retries: task.max_retries.unwrap_or(policy.max_retries),
                         ..policy

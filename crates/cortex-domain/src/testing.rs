@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
@@ -16,9 +16,10 @@ use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, Runt
 use crate::message::MessageLog;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, MessageRepository,
-    ObjectiveRepository, ProcessHandle, ProcessObserver, ProcessPort, ProjectRepository,
-    RuntimeRegistryPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort,
+    MessageRepository, ObjectiveRepository, ProcessHandle, ProcessObserver, ProcessPort,
+    ProjectRepository, RuntimeRegistryPort, SetupRecordRepository, SkillApprovalRepository,
+    SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
@@ -106,6 +107,25 @@ impl FakeClock {
 impl ClockPort for FakeClock {
     fn now(&self) -> Timestamp {
         Timestamp::from_unix_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+/// Jitter that only changes when told to: always the same `permille`.
+pub struct FixedJitter(AtomicU32);
+
+impl FixedJitter {
+    pub fn new(permille: u32) -> Self {
+        Self(AtomicU32::new(permille))
+    }
+
+    pub fn set(&self, permille: u32) {
+        self.0.store(permille, Ordering::SeqCst);
+    }
+}
+
+impl JitterPort for FixedJitter {
+    fn permille(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -1004,6 +1024,18 @@ impl FakeRuntime {
         )
     }
 
+    /// A persistent fake that also declares `heartbeat` (S12): its test
+    /// sends the beats with [`FakeRuntimeSession::emit_heartbeat`].
+    pub fn heartbeating(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                heartbeat: true,
+                ..Self::turn_capabilities(ProcessStrategy::Persistent)
+            },
+        )
+    }
+
     fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities {
         RuntimeCapabilities {
             interrupt: true,
@@ -1359,6 +1391,11 @@ impl FakeRuntimeSession {
     /// Reports what the runtime is doing (ADR 0018), as an adapter would.
     pub fn emit_activity(&self, activity: RuntimeActivity) {
         self.report(RuntimeEvent::Activity(activity));
+    }
+
+    /// The turn is alive: a beat of a runtime that declares `heartbeat`.
+    pub fn emit_heartbeat(&self) {
+        self.report(RuntimeEvent::Heartbeat);
     }
 
     /// Ends the held turn as completed, with `result`. Does nothing when no

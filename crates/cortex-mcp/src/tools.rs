@@ -13,8 +13,8 @@ use cortex_application::{
     MAX_PATHS_PER_TASK, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind,
     MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
     PostMessageRequest, Posted, Project, ProjectId, ReadMessagesRequest, RuntimeView, SkillId,
-    SkillScope, SkillSource, SkillState, SkillsView, Task, TaskId, TaskPriority, TaskType,
-    TaskView, with_rfc3339_timestamps,
+    SkillScope, SkillSource, SkillState, SkillsView, TIMEOUT_SECS_RANGE, Task, TaskId,
+    TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -467,6 +467,12 @@ fn new_task_schema() -> Value {
                 "maxItems": MAX_PATHS_PER_TASK,
                 "description": "Files or folders of the project this task writes, with the syntax of outputs; a folder covers what it holds. While an attempt of it runs it holds a lease on them: a task whose paths overlap waits (waiting.paths_leased). With the requirement workspace_isolation it also runs in a Git worktree of its own, integrated only by integrate_task.",
             },
+            "timeout_secs": {
+                "type": "integer",
+                "minimum": TIMEOUT_SECS_RANGE.0,
+                "maximum": TIMEOUT_SECS_RANGE.1,
+                "description": "The longest one attempt may run, counted from its start. Past it the attempt ends as failed, its agent is stopped, and the retry policy decides what follows; a task that declares paths and does not run in a worktree is blocked for a person instead. Default: none, and an attempt on a runtime that sends no heartbeat is then not supervised.",
+            },
             "max_retries": {
                 "type": "integer",
                 "minimum": 0,
@@ -620,6 +626,7 @@ struct NewTask {
     outputs: Vec<String>,
     #[serde(default)]
     paths: Vec<String>,
+    timeout_secs: Option<u32>,
     max_retries: Option<u32>,
 }
 
@@ -636,6 +643,7 @@ impl From<NewTask> for CreateTaskRequest {
             requirements: task.requirements,
             outputs: task.outputs,
             paths: task.paths,
+            timeout_secs: task.timeout_secs,
             max_retries: task.max_retries,
         }
     }
@@ -1160,6 +1168,7 @@ fn task(view: &TaskView) -> Value {
         "requirements": task.requirements(),
         "outputs": task.outputs(),
         "paths": task.paths(),
+        "timeout_secs": task.timeout_secs(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
         "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),

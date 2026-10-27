@@ -17,7 +17,7 @@ use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
+    ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel, LogPort, LogRecord,
     MessageRepository, ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository,
     RuntimeRegistryPort, SecretPort, SetupRecordRepository, SkillApprovalRepository,
     SkillSourcePort, VerificationCommandPort,
@@ -38,6 +38,7 @@ use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
 use crate::setup::RuntimeSetupBoard;
+use crate::supervisor::Supervisor;
 use crate::threads::{Spawn, os_thread};
 use crate::verification::Verifications;
 
@@ -59,6 +60,7 @@ mod runtime;
 mod runtimes;
 mod setup;
 mod skills;
+mod supervisor;
 mod terminal;
 mod threads;
 mod verification;
@@ -99,6 +101,7 @@ pub use cortex_domain::skill::{
     ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
     SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
 };
+pub use cortex_domain::supervision::TIMEOUT_SECS_RANGE;
 pub use cortex_domain::task::{
     AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
     ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
@@ -199,6 +202,8 @@ pub struct ApiDependencies {
     pub sealer: Arc<dyn OutputSealer>,
     /// The worktrees of isolated Tasks and their integration (S11, ADR 0027).
     pub workspaces: Arc<dyn WorkspacePort>,
+    /// Spreads the backoff of a retry (S12, ADR 0028).
+    pub jitter: Arc<dyn JitterPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -265,6 +270,11 @@ pub struct CortexApi {
     /// Tells an Agent of its waiting messages in the turns it is given.
     notifier: Arc<InboxNotifier>,
     workspaces: Arc<dyn WorkspacePort>,
+    /// Keeps the Supervisor woken when a Task starts.
+    _supervisor_wake: Subscription,
+    /// Ends Executions past their deadline or without their heartbeat while
+    /// the Core is `READY` (S12, ADR 0028).
+    supervisor: Supervisor,
 }
 
 impl CortexApi {
@@ -299,7 +309,8 @@ impl CortexApi {
                 deps.ids.clone(),
             )
             .with_limits(deps.orchestration.limits)
-            .with_sealer(Arc::clone(&deps.sealer)),
+            .with_sealer(Arc::clone(&deps.sealer))
+            .with_jitter(Arc::clone(&deps.jitter)),
         );
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let notifier = Arc::new(InboxNotifier::new(
@@ -352,6 +363,8 @@ impl CortexApi {
         let idle_monitor =
             IdleMonitor::start(idle_enabled, me.clone(), deps.log.clone(), deps.ids.clone());
         let idle_wake = deps.events.subscribe(Arc::new(idle_monitor.waker()));
+        let supervisor = Supervisor::start(me.clone(), deps.log.clone(), deps.ids.clone());
+        let supervisor_wake = deps.events.subscribe(Arc::new(supervisor.waker()));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -399,6 +412,8 @@ impl CortexApi {
             message_writer: Mutex::new(()),
             notifier,
             workspaces: deps.workspaces,
+            _supervisor_wake: supervisor_wake,
+            supervisor,
         }
     }
 
@@ -418,8 +433,8 @@ impl CortexApi {
     /// The dispatcher of Tasks follows the phase: it starts handing Tasks to
     /// Agents at `READY`, stops at `DRAINING` (once its round in progress is
     /// over) and its thread ends before `STOPPED`. So do the hooks (events
-    /// published before `READY` or after `DRAINING` trigger none) and the
-    /// idle monitor.
+    /// published before `READY` or after `DRAINING` trigger none), the idle
+    /// monitor and the Supervisor.
     pub fn advance_lifecycle(
         &self,
         next: CorePhase,
@@ -434,6 +449,7 @@ impl CortexApi {
             self.dispatcher.stop();
             self.hooks.stop();
             self.idle_monitor.stop();
+            self.supervisor.stop();
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -464,12 +480,14 @@ impl CortexApi {
                 self.dispatcher.resume();
                 self.hooks.resume();
                 self.idle_monitor.resume();
+                self.supervisor.resume();
             }
             CorePhase::Draining => {
                 self.verifications.stop_accepting();
                 self.dispatcher.pause();
                 self.hooks.pause();
                 self.idle_monitor.pause();
+                self.supervisor.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
             }

@@ -198,6 +198,10 @@ struct Entry {
     /// opened or became `ACTIVE`, an input or a turn started or ended, the
     /// process printed, or the user typed into its terminal.
     last_activity: Timestamp,
+    /// The latest heartbeat of the bound attempt's turn (S12, ADR 0028), on
+    /// the Core's clock. Kept in memory only, and dropped with the binding, so
+    /// a beat of one attempt never counts for the next.
+    heartbeat: Option<Timestamp>,
     /// An idle release claimed the session: no input, turn or attempt starts
     /// on it any more, so nothing that comes after the decision is lost when
     /// it closes.
@@ -295,6 +299,7 @@ impl SessionRegistry {
                 task_id: None,
                 turn_correlation: None,
                 last_activity: self.clock.now(),
+                heartbeat: None,
                 releasing: false,
                 _reservation: reservation,
             },
@@ -688,6 +693,7 @@ impl SessionRegistry {
         }
         entry.execution = Some(execution_id.clone());
         entry.task_id = Some(task_id.clone());
+        entry.heartbeat = None;
         Ok(TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -821,6 +827,36 @@ impl SessionRegistry {
         if let Some(buffer) = registry.outputs.get_mut(agent_id) {
             buffer.push(stream, text);
         }
+    }
+
+    /// Keeps the time of a heartbeat of the Agent's current, `ACTIVE` session
+    /// while an attempt is bound to it (S12, ADR 0028). A beat of another
+    /// session, of a session that is not `ACTIVE`, or with no attempt bound
+    /// changes nothing. Publishes nothing: a beat is not an event.
+    pub fn record_heartbeat(&self, agent_id: &AgentId, session_id: &SessionId) {
+        let now = self.clock.now();
+        let mut registry = self.lock();
+        if let Some(entry) = current_mut(&mut registry, agent_id, session_id)
+            && entry.state == SessionState::Active
+            && entry.execution.is_some()
+        {
+            entry.heartbeat = Some(now);
+        }
+    }
+
+    /// The latest heartbeat of the turn of the attempt `execution_id`, while
+    /// it is bound to the Agent's `ACTIVE` session: how the Supervisor reads
+    /// it. `None` when the attempt is not bound, or none came yet.
+    pub fn heartbeat_of(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+    ) -> Option<Timestamp> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        (entry.state == SessionState::Active && entry.execution.as_ref() == Some(execution_id))
+            .then_some(entry.heartbeat)
+            .flatten()
     }
 
     /// Applies what the runtime reported in a turn of the Agent's current,
@@ -1245,6 +1281,7 @@ fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionI
     {
         entry.execution = None;
         entry.task_id = None;
+        entry.heartbeat = None;
     }
 }
 
@@ -2164,6 +2201,56 @@ mod tests {
             bus.published()[0].payload.get("execution_id"),
             None,
             "a turn after the binding is nobody's attempt"
+        );
+    }
+
+    #[test]
+    fn a_heartbeat_counts_only_for_the_attempt_bound_to_the_session_it_came_from() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_session(&registry, &agent);
+        let first = ExecutionId::from_string("exec-1");
+        let second = ExecutionId::from_string("exec-2");
+
+        registry.record_heartbeat(&agent, &session);
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            None,
+            "no attempt is bound: a beat is nobody's"
+        );
+
+        registry
+            .bind_execution(&agent, &first, &task(), &cid())
+            .unwrap();
+        assert_eq!(registry.heartbeat_of(&agent, &first), None, "none came yet");
+        clock.advance(30_000);
+        registry.record_heartbeat(&agent, &session);
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            Some(Timestamp::from_unix_millis(31_000))
+        );
+        clock.advance(30_000);
+        registry.record_heartbeat(&agent, &SessionId::from_string("an-old-session"));
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            Some(Timestamp::from_unix_millis(31_000)),
+            "a beat of another session changes nothing"
+        );
+        assert_eq!(
+            registry.heartbeat_of(&agent, &second),
+            None,
+            "the beat belongs to the attempt bound when it came"
+        );
+
+        registry.unbind(&agent, &first);
+        assert_eq!(registry.heartbeat_of(&agent, &first), None);
+        registry
+            .bind_execution(&agent, &second, &task(), &cid())
+            .unwrap();
+        assert_eq!(
+            registry.heartbeat_of(&agent, &second),
+            None,
+            "the next attempt starts without the beats of the last"
         );
     }
 

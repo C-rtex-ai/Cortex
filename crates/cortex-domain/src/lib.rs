@@ -30,6 +30,7 @@ pub mod secret;
 pub mod session;
 pub mod setup;
 pub mod skill;
+pub mod supervision;
 pub mod task;
 pub mod terminal;
 pub mod terminal_session;

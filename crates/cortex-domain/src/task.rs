@@ -24,6 +24,7 @@ use crate::ids::{
 };
 use crate::ports::IdPort;
 use crate::routing::RoutingDecision;
+use crate::supervision::TIMEOUT_SECS_RANGE;
 use crate::time::Timestamp;
 use crate::verification::{
     DecisionKind, Evidence, HumanDecision, MAX_FEEDBACK_TAIL_BYTES, OutputTail, VerificationStatus,
@@ -206,9 +207,10 @@ pub enum TaskOwner {
 
 /// How the Orchestrator retries a failed attempt (Plan §15.4, §45.3): at most
 /// `max_retries` new attempts after failures, the n-th one no earlier than
-/// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure.
-/// Only a retryable failure of a class in `retry_on` is retried. A behavior
-/// may set every field (TODO 11.3).
+/// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure; a
+/// jitter (S12, ADR 0028) takes up to half of that wait off, so Tasks that
+/// failed together do not retry together. Only a retryable failure of a class
+/// in `retry_on` is retried. A behavior may set every field (TODO 11.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
     pub max_retries: u32,
@@ -258,7 +260,21 @@ impl RetryPolicy {
             .saturating_mul(1_u64 << doublings)
             .min(self.max_backoff_ms)
     }
+
+    /// [`Self::delay_after`] less its jitter: `permille` (0 to 1000, from the
+    /// `JitterPort`) of the most the jitter may take off, which is half. Never
+    /// more than `delay_after`, so `max_backoff_ms` still holds.
+    pub fn jittered_delay_after(&self, failures: u32, permille: u32) -> u64 {
+        let delay = self.delay_after(failures);
+        let cut = delay.saturating_mul(JITTER_SPREAD_PERMILLE) / 1_000
+            * u64::from(permille.min(1_000))
+            / 1_000;
+        delay - cut
+    }
 }
+
+/// The share of a backoff its jitter may take off, in thousandths.
+pub const JITTER_SPREAD_PERMILLE: u64 = 500;
 
 /// Why something ended or changed, for people and for the stable `code`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,8 +371,9 @@ pub struct TaskResult {
     pub evidence: Option<Evidence>,
 }
 
-/// Immutable snapshot of a Task (Plan §15.1). `timeout` and `isolation` come
-/// with the Supervisor and the Isolation Policy (V2).
+/// Immutable snapshot of a Task (Plan §15.1). Its `timeout_secs` came with the
+/// Supervisor (S12) and its isolation is the `workspace_isolation` requirement
+/// (S11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     task_id: TaskId,
@@ -378,6 +395,11 @@ pub struct Task {
     /// attempt holds a lease on them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<String>,
+    /// The longest one attempt may run, counted from its start (S12, ADR
+    /// 0028); `None` declares none, and an attempt of a runtime that sends no
+    /// heartbeat is then not supervised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_secs: Option<u32>,
     /// Who brought the result of its workspace into the project folder, once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration: Option<Integration>,
@@ -467,11 +489,22 @@ impl Task {
         &self.paths
     }
 
+    pub fn timeout_secs(&self) -> Option<u32> {
+        self.timeout_secs
+    }
+
     /// Its attempts run in a worktree of their own (S11).
     pub fn requires_isolation(&self) -> bool {
         self.requirements
             .iter()
             .any(|name| name == WORKSPACE_ISOLATION)
+    }
+
+    /// It declares paths it writes and runs in the project folder: what an
+    /// attempt did there before it stopped is in nobody's worktree, so the
+    /// Supervisor does not retry it unseen (S12, ADR 0028).
+    pub fn writes_shared_folder(&self) -> bool {
+        !self.paths.is_empty() && !self.requires_isolation()
     }
 
     pub fn integration(&self) -> Option<&Integration> {
@@ -605,6 +638,8 @@ pub struct TaskDraft {
     pub outputs: Vec<String>,
     /// Project-relative paths the Task writes (S11); see [`Task::paths`].
     pub paths: Vec<String>,
+    /// See [`Task::timeout_secs`].
+    pub timeout_secs: Option<u32>,
     pub retry_policy: RetryPolicy,
 }
 
@@ -688,6 +723,7 @@ impl ObjectiveDraft {
                 requirements: task.requirements,
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 retry_policy: RetryPolicy::default(),
             });
         }
@@ -853,6 +889,17 @@ impl Objective {
                     correlation_id,
                 ));
             }
+            if let Some(secs) = task.timeout_secs
+                && !(TIMEOUT_SECS_RANGE.0..=TIMEOUT_SECS_RANGE.1).contains(&secs)
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} timeout_secs must be {} to {} seconds",
+                        TIMEOUT_SECS_RANGE.0, TIMEOUT_SECS_RANGE.1
+                    ),
+                    correlation_id,
+                ));
+            }
             let outputs = declared_paths(
                 &label,
                 "output",
@@ -887,6 +934,7 @@ impl Objective {
                 requirements,
                 outputs,
                 paths,
+                timeout_secs: task.timeout_secs,
                 integration: None,
                 owner: TaskOwner::User,
                 parent_task_id: None,
@@ -1420,6 +1468,7 @@ mod tests {
             requirements: Vec::new(),
             outputs: Vec::new(),
             paths: Vec::new(),
+            timeout_secs: None,
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -1858,6 +1907,91 @@ mod tests {
         assert_eq!(policy.delay_after(2), 10_000);
         assert_eq!(policy.delay_after(5), 60_000);
         assert_eq!(policy.delay_after(u32::MAX), 60_000);
+    }
+
+    #[test]
+    fn the_jitter_takes_at_most_half_off_a_backoff_and_never_adds_to_it() {
+        let policy = RetryPolicy::default();
+        for failures in [1, 2, 3, 5, u32::MAX] {
+            let full = policy.delay_after(failures);
+            assert_eq!(policy.jittered_delay_after(failures, 0), full, "no jitter");
+            assert_eq!(policy.jittered_delay_after(failures, 500), full - full / 4);
+            assert_eq!(policy.jittered_delay_after(failures, 1_000), full / 2);
+            assert_eq!(
+                policy.jittered_delay_after(failures, u32::MAX),
+                full / 2,
+                "a value past the scale is the most the jitter takes"
+            );
+        }
+        let capped = RetryPolicy {
+            max_backoff_ms: 8_000,
+            ..policy
+        };
+        assert_eq!(capped.jittered_delay_after(9, 0), 8_000, "the cap holds");
+        let none = RetryPolicy {
+            backoff_ms: 0,
+            ..policy
+        };
+        assert_eq!(none.jittered_delay_after(3, 1_000), 0);
+    }
+
+    #[test]
+    fn a_declared_timeout_is_kept_and_must_be_within_its_bounds() {
+        let mut draft = task_draft("a", &[]);
+        draft.timeout_secs = Some(600);
+        let objective = plan(vec![draft]).unwrap();
+        assert_eq!(objective.tasks()[0].timeout_secs(), Some(600));
+        let json = serde_json::to_value(&objective).unwrap();
+        assert_eq!(json["tasks"][0]["timeout_secs"], 600);
+        assert_eq!(
+            serde_json::from_value::<Objective>(json).unwrap(),
+            objective
+        );
+
+        let undeclared = plan(vec![task_draft("a", &[])]).unwrap();
+        assert_eq!(undeclared.tasks()[0].timeout_secs(), None);
+        assert!(
+            serde_json::to_value(&undeclared).unwrap()["tasks"][0]
+                .get("timeout_secs")
+                .is_none(),
+            "an undeclared timeout stores nothing, so schema 3 reads as before"
+        );
+
+        let (shortest, longest) = TIMEOUT_SECS_RANGE;
+        for secs in [shortest, longest] {
+            let mut draft = task_draft("a", &[]);
+            draft.timeout_secs = Some(secs);
+            assert!(plan(vec![draft]).is_ok(), "{secs}");
+        }
+        for secs in [0, shortest - 1, longest + 1, u32::MAX] {
+            let mut draft = task_draft("a", &[]);
+            draft.timeout_secs = Some(secs);
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{secs}");
+            assert!(
+                error.message().contains("timeout_secs"),
+                "{}",
+                error.message()
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_writes_the_shared_folder_only_with_paths_and_without_a_worktree() {
+        let writer = |paths: &[&str], requirements: &[&str]| {
+            let mut draft = task_draft("a", &[]);
+            draft.paths = paths.iter().map(|path| (*path).to_owned()).collect();
+            draft.requirements = requirements.iter().map(|name| (*name).to_owned()).collect();
+            plan(vec![draft]).unwrap().tasks()[0].writes_shared_folder()
+        };
+
+        assert!(writer(&["src"], &[]));
+        assert!(!writer(&[], &[]), "no declared write scope");
+        assert!(
+            !writer(&["src"], &[WORKSPACE_ISOLATION]),
+            "its worktree holds what it wrote"
+        );
+        assert!(!writer(&[], &[WORKSPACE_ISOLATION]));
     }
 
     #[test]

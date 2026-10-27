@@ -11,6 +11,7 @@ pub mod event_bus;
 pub mod filesystem;
 pub mod ids;
 pub mod instance_lock;
+pub mod jitter;
 pub mod locator;
 pub mod logger;
 pub mod oauth_store;

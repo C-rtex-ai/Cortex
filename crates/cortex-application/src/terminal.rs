@@ -883,6 +883,7 @@ mod tests {
                 requirements: Vec::new(),
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: None,
             }],
         })

@@ -710,6 +710,10 @@ impl RuntimeEventSink for SessionEvents {
                 self.sessions
                     .record_activity(&self.agent_id, &self.session_id, &activity);
             }
+            RuntimeEvent::Heartbeat => {
+                self.sessions
+                    .record_heartbeat(&self.agent_id, &self.session_id);
+            }
             RuntimeEvent::TurnEnded(outcome) => {
                 self.sessions.record_turn(
                     &self.agent_id,

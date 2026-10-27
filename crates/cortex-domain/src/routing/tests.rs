@@ -90,6 +90,7 @@ impl Tasks {
                         requirements: Vec::new(),
                         outputs: Vec::new(),
                         paths: Vec::new(),
+                        timeout_secs: None,
                         retry_policy: RetryPolicy {
                             max_retries: 3,
                             ..RetryPolicy::default()

@@ -70,6 +70,24 @@ pub trait IdPort: Send + Sync {
     fn new_id(&self) -> String;
 }
 
+/// Source of the jitter a retry's backoff is spread with (S12, ADR 0028),
+/// injected so a test fixes it. Not a secret: nothing depends on its being
+/// unpredictable.
+pub trait JitterPort: Send + Sync {
+    /// A fresh value from 0 to 1000, in thousandths of the most a jitter may
+    /// take off a wait.
+    fn permille(&self) -> u32;
+}
+
+/// No jitter: every wait is its whole backoff.
+pub struct NoJitter;
+
+impl JitterPort for NoJitter {
+    fn permille(&self) -> u32 {
+        0
+    }
+}
+
 /// Source of fresh secrets (tokens, credentials): unpredictable and unique,
 /// from a cryptographically secure generator, injected so the Core is
 /// deterministic in tests.

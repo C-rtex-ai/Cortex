@@ -138,6 +138,7 @@ fn isolated(key: &str, paths: &[&str], agent: &AgentId) -> CreateTaskRequest {
         requirements: vec![WORKSPACE_ISOLATION.to_owned()],
         outputs: Vec::new(),
         paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        timeout_secs: None,
         max_retries: None,
     }
 }

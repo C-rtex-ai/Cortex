@@ -124,6 +124,7 @@ fn objective(fixture: &Fixture, task_type: &str) -> ObjectiveView {
                 requirements: Vec::new(),
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: None,
             }],
         })
@@ -619,6 +620,7 @@ fn the_facts_of_a_task_event_come_from_the_attempt_it_names() {
                 requirements: Vec::new(),
                 outputs: Vec::new(),
                 paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: Some(2),
             }],
         })
