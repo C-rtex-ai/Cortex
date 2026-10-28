@@ -4,6 +4,7 @@ use super::*;
 use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
 use crate::orchestrator::Orchestrator;
 use crate::ports::{ClockPort, IdPort, ObjectiveRepository};
+use crate::routing::SelectionCode;
 use crate::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, FailureClass, ObjectiveDraft, ResultText,
     RetryPolicy, TaskDraft, TaskPriority, TaskType,
@@ -450,11 +451,11 @@ fn a_fan_out_runs_in_parallel_and_the_fan_in_waits_for_every_branch() {
     assert_eq!(decision(&decided, &a), &Decision::Completed);
     assert_eq!(
         dispatched(&decided),
-        [on(&b, "a1"), on(&c, "a2")],
-        "the branches run at once, on two agents"
+        [on(&b, "a2"), on(&c, "a1")],
+        "the branches run at once, on two agents, the one that ran no attempt yet first"
     );
-    let on_b = graph.start(&b, "a1");
-    let on_c = graph.start(&c, "a2");
+    let on_b = graph.start(&b, "a2");
+    let on_c = graph.start(&c, "a1");
     graph.complete(&on_b);
     assert_eq!(
         waiting(&graph.schedule(&agents, 4), &d),
@@ -1132,5 +1133,117 @@ fn concurrent_starts_of_tasks_writing_the_same_paths_take_the_lease_once() {
             .filter(|task| task.status() == TaskState::Running)
             .count(),
         1
+    );
+}
+
+#[test]
+fn one_round_spreads_its_tasks_over_runtimes_by_load() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![draft("a", &[]), draft("b", &[]), draft("c", &[])]);
+    let [a, b, c] = [0, 1, 2].map(|index| id(&objective, index));
+    let agents = [
+        on_runtime("a1", "claude-code"),
+        on_runtime("a2", "claude-code"),
+        on_runtime("b1", "codex"),
+    ];
+
+    let decided = graph.schedule(&agents, 3);
+
+    assert_eq!(
+        dispatched(&decided),
+        [on(&a, "a1"), on(&b, "b1"), on(&c, "a2")],
+        "a1, taken by the first task, counts on claude-code for the second"
+    );
+    let codes: Vec<_> = decided
+        .iter()
+        .filter_map(|decided| match &decided.decision {
+            Decision::Dispatch(assignment) => assignment.route.selected_by,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            SelectionCode::CreationOrder,
+            SelectionCode::LeastLoaded,
+            SelectionCode::OnlyEligible
+        ]
+    );
+}
+
+#[test]
+fn across_rounds_the_agent_whose_last_attempt_is_oldest_goes_first() {
+    let graph = Graph::new();
+    let first = graph.create(vec![draft("a", &[])]);
+    let agents = free(&["a1", "a2"]);
+    let on_a1 = graph.start(&id(&first, 0), "a1");
+    graph.complete(&on_a1);
+    graph.clock.advance(MINUTE);
+
+    let second = graph.create(vec![draft("b", &[])]);
+    let b = id(&second, 0);
+    assert_eq!(dispatched(&graph.schedule(&agents, 4)), [on(&b, "a2")]);
+    let on_a2 = graph.start(&b, "a2");
+    graph.complete(&on_a2);
+    graph.clock.advance(MINUTE);
+
+    let third = graph.create(vec![draft("c", &[])]);
+    assert_eq!(
+        dispatched(&graph.schedule(&agents, 4)),
+        [on(&id(&third, 0), "a1")],
+        "a1 ran longest ago now"
+    );
+}
+
+#[test]
+fn a_task_no_agent_can_run_waits_with_every_exclusion_of_the_router() {
+    let graph = Graph::new();
+    let objective = graph.create(vec![
+        TaskDraft {
+            requirements: vec!["heartbeat".to_owned()],
+            ..draft("a", &[])
+        },
+        draft("b", &[]),
+    ]);
+    let [a, b] = [0, 1].map(|index| id(&objective, index));
+    let mut terminal = candidate("t1", AgentState::Ready, true);
+    terminal.structured = false;
+    let agents = [candidate("a1", AgentState::Ready, true), terminal];
+
+    let decided = graph.schedule(&agents, 4);
+
+    assert_eq!(dispatched(&decided), [on(&b, "a1")]);
+    assert_eq!(waiting(&decided, &a), &WaitReason::NoEligibleAgent);
+    let routed = decided
+        .iter()
+        .find(|decided| decided.task_id == a)
+        .and_then(|decided| decided.route.as_ref())
+        .expect("the wait keeps the router's decision");
+    let excluded: Vec<_> = routed
+        .excluded
+        .iter()
+        .map(|exclusion| {
+            (
+                exclusion.agent_id.as_str(),
+                exclusion.code,
+                exclusion.missing.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        excluded,
+        [
+            (
+                "a1",
+                ExclusionCode::CapabilityMissing,
+                vec!["heartbeat".to_owned()]
+            ),
+            ("t1", ExclusionCode::TerminalMode, Vec::new()),
+        ]
+    );
+    let started = decided.iter().find(|decided| decided.task_id == b).unwrap();
+    assert_eq!(
+        started.route, None,
+        "a dispatch carries its route in the assignment"
     );
 }

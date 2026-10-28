@@ -48,7 +48,7 @@ function seed() {
         {
           title: "Document the parser",
           status: "CREATED",
-          waiting: { code: "waiting.dependencies", message: "Waiting for Write the parser" },
+          waiting: { code: "waiting.dependencies", message: "Waiting for Write the parser", excluded: [] },
         },
       ],
       { title: "Parser" },
@@ -84,7 +84,7 @@ function seed() {
       { title: "Database" },
     ),
     makeObjective(
-      [{ title: "Index the docs", status: "READY", waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it" } }],
+      [{ title: "Index the docs", status: "READY", waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it", excluded: [] } }],
       { title: "Docs" },
     ),
   ];
@@ -432,7 +432,7 @@ describe("Orchestrator panel", () => {
     act(() =>
       core.updateTask(task.task_id, {
         status: "READY",
-        waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it" },
+        waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it", excluded: [] },
       }),
     );
     expect(await within(entry).findByText("No agent is ready to take it")).toBeInTheDocument();
@@ -595,10 +595,12 @@ describe("Tasks screen: routing decisions", () => {
                     code: "route.missing_capability",
                     message: "The runtime has no interactive terminal",
                     rule: "needs-terminal",
+                    missing: [],
                   },
                 ],
                 selected: { agent_id: alpha.agent_id, runtime_id: "claude-code" },
                 fallbacks: [{ agent_id: beta.agent_id, runtime_id: "codex" }],
+                selected_by: "routing.least_loaded",
                 rule_applied: "prefer-idle",
                 reasons: ["Least loaded agent that can take the task"],
               },
@@ -613,7 +615,7 @@ describe("Tasks screen: routing decisions", () => {
         {
           title: "Nobody fits",
           status: "READY",
-          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability", excluded: [] },
         },
       ]),
     ];
@@ -656,6 +658,49 @@ describe("Tasks screen: routing decisions", () => {
     expect(decision.getByText("route.missing_capability, rule needs-terminal")).toBeVisible();
     expect(decision.getByText("beta · codex")).toBeVisible();
     expect(decision.getByText("Least loaded agent that can take the task")).toBeVisible();
+    // The stable code of why the selected Agent went first.
+    expect(decision.getByText("Selected by")).toBeVisible();
+    expect(decision.getByText("routing.least_loaded")).toBeVisible();
+  });
+
+  it("lists the Agents the Router excluded for a Task that waits, each with its code", async () => {
+    const { core, beta } = routed();
+    core.objectives = [
+      makeObjective([
+        {
+          title: "Needs a heartbeat",
+          status: "READY",
+          waiting: {
+            code: "waiting.no_eligible_agent",
+            message: "No agent of the project can run it",
+            excluded: [
+              {
+                agent_id: beta.agent_id,
+                runtime_id: "codex",
+                code: "routing.capability_missing",
+                message: "runtime codex does not declare heartbeat",
+                rule: null,
+                missing: ["heartbeat"],
+              },
+            ],
+          },
+        },
+        { title: "Plain wait", status: "READY", waiting: { code: "waiting.dependencies", message: "Waiting", excluded: [] } },
+      ]),
+    ];
+    const { user } = await openTasks(core);
+
+    const table = within(screen.getByRole("table", { name: "Tasks" }));
+    expect(table.getAllByText(/^Router excluded/)).toHaveLength(1);
+    const summary = table.getByText("Router excluded 1 agent");
+    const reason = table.getByText(/runtime codex does not declare heartbeat/);
+    expect(reason).not.toBeVisible();
+
+    await user.click(summary);
+
+    expect(reason).toBeVisible();
+    expect(table.getByText("routing.capability_missing")).toBeVisible();
+    expect(table.getByText("beta")).toBeVisible();
   });
 
   it("says when the Router selected nobody, and still shows a Task that waits because nothing is routable", async () => {
@@ -665,7 +710,7 @@ describe("Tasks screen: routing decisions", () => {
         {
           title: "Nobody fits",
           status: "READY",
-          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability", excluded: [] },
           attempts: [
             makeAttempt(alpha.agent_id, {
               routing: {
@@ -676,6 +721,7 @@ describe("Tasks screen: routing decisions", () => {
                 excluded: [],
                 selected: null,
                 fallbacks: [],
+                selected_by: null,
                 rule_applied: null,
                 reasons: [],
               },

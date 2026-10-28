@@ -37,7 +37,8 @@ use cortex_domain::permission::Action;
 use cortex_domain::ports::{
     ClockPort, IdPort, LogLevel, LogPort, LogRecord, ProjectRepository, RuntimeRegistryPort,
 };
-use cortex_domain::routing::RoutingDecision;
+use cortex_domain::routing::{self, Exclusion, RoutingDecision};
+use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities};
 use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
@@ -125,6 +126,9 @@ pub struct TaskView {
 pub struct Waiting {
     pub code: &'static str,
     pub message: String,
+    /// When the Router was asked: every Agent it excluded and why, by stable
+    /// code (ADR 0029). Empty for a wait that is not the Router's.
+    pub excluded: Vec<Exclusion>,
 }
 
 impl CortexApi {
@@ -713,6 +717,10 @@ impl CortexApi {
                 Waiting {
                     code: reason.code(),
                     message: reason.message(),
+                    excluded: decided
+                        .route
+                        .map(|route| route.excluded)
+                        .unwrap_or_default(),
                 },
             )),
             _ => None,
@@ -762,12 +770,7 @@ fn task_view(
         .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
 }
 
-/// What the Router knows about every Agent, in creation order: its runtime's
-/// declarations and last known health come from the runtime registry and the
-/// health board, never from a check made here. A `READY` or `BUSY` Agent has a
-/// live Session, which proves its runtime runs whatever an older check said,
-/// so the health of the board only excludes the Agents that would need a
-/// start.
+/// What the Router knows about every Agent, in creation order.
 fn candidates(
     agents: &[Agent],
     sessions: &SessionRegistry,
@@ -776,32 +779,54 @@ fn candidates(
 ) -> Vec<Candidate> {
     agents
         .iter()
-        .map(|agent| {
-            let runtime = runtimes.runtime(agent.runtime_id());
-            let known = health.health(agent.runtime_id().as_str());
-            Candidate {
-                agent_id: agent.agent_id().clone(),
-                project_id: agent.project_id().clone(),
-                runtime_id: agent.runtime_id().clone(),
-                state: agent.state(),
-                structured: agent.interaction() == InteractionMode::Structured,
-                capabilities: runtime
-                    .as_ref()
-                    .map(|runtime| runtime.capabilities().declared())
-                    .unwrap_or_default(),
-                idle: sessions.is_idle(agent.agent_id()),
-                runtime_registered: runtime.is_some(),
-                runtime_unavailable: (known.state == HealthState::Unavailable
-                    && !matches!(agent.state(), AgentState::Ready | AgentState::Busy))
-                .then(|| {
-                    known
-                        .code
-                        .clone()
-                        .unwrap_or_else(|| "health check failed".to_owned())
-                }),
-            }
-        })
+        .map(|agent| candidate(agent, sessions, runtimes, health))
         .collect()
+}
+
+/// What the Router knows about `agent` now: its runtime's declarations and
+/// last known health come from the runtime registry and the health board,
+/// never from a check made here. A live Session proves its runtime runs
+/// whatever an older check said: a `READY` or `BUSY` Agent of a persistent
+/// runtime keeps its process. A per-turn runtime has no process between
+/// turns, so a check that failed after the Agent's last change (ADR 0029)
+/// says its next turn cannot start, and excludes it too.
+fn candidate(
+    agent: &Agent,
+    sessions: &SessionRegistry,
+    runtimes: &dyn RuntimeRegistryPort,
+    health: &RuntimeHealthBoard,
+) -> Candidate {
+    let runtime = runtimes.runtime(agent.runtime_id());
+    let capabilities = runtime.as_ref().map(|runtime| runtime.capabilities());
+    let known = health.health(agent.runtime_id().as_str());
+    let live = matches!(agent.state(), AgentState::Ready | AgentState::Busy);
+    let per_turn = capabilities
+        .as_ref()
+        .is_some_and(|declared| declared.process_strategy == ProcessStrategy::PerTurn);
+    let failed_since = known
+        .checked_at
+        .is_some_and(|checked| checked > agent.updated_at());
+    Candidate {
+        agent_id: agent.agent_id().clone(),
+        project_id: agent.project_id().clone(),
+        runtime_id: agent.runtime_id().clone(),
+        state: agent.state(),
+        structured: agent.interaction() == InteractionMode::Structured,
+        capabilities: capabilities
+            .as_ref()
+            .map(RuntimeCapabilities::declared)
+            .unwrap_or_default(),
+        idle: sessions.is_idle(agent.agent_id()),
+        runtime_registered: runtime.is_some(),
+        runtime_unavailable: (known.state == HealthState::Unavailable
+            && (!live || (per_turn && failed_since)))
+            .then(|| {
+                known
+                    .code
+                    .clone()
+                    .unwrap_or_else(|| "health check failed".to_owned())
+            }),
+    }
 }
 
 /// The routing policy of `task`: the behaviors of its project (TODO S12).
@@ -812,6 +837,26 @@ fn routing_policy(
     behaviors
         .resolve(Some(task.project_id()), None)
         .routing_policy(task.task_type())
+}
+
+/// The Agent the Router chose for `task_id` failed a hard filter when read
+/// again before its claim (ADR 0029): a lost race, refused like one.
+fn stale_candidate(
+    task_id: &TaskId,
+    exclusion: &Exclusion,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "routing.candidate_stale",
+        ErrorCategory::User,
+        format!(
+            "agent {} no longer passes the route decided for task {task_id}: {} ({})",
+            exclusion.agent_id,
+            exclusion.message,
+            exclusion.code.as_str()
+        ),
+        correlation_id,
+    )
 }
 
 /// `BUSY → READY` for the attempt, once its Session has no turn of it
@@ -1219,7 +1264,12 @@ impl Orchestration {
             if self.verifications.runs_for(&assignment.task_id) {
                 continue;
             }
-            match self.claim(&assignment, &correlation_id) {
+            let task = objectives
+                .iter()
+                .flat_map(|objective| objective.tasks())
+                .find(|task| *task.task_id() == assignment.task_id)
+                .expect("the scheduler assigns only the tasks it was given");
+            match self.claim(&assignment, task, &correlation_id) {
                 Ok(attempt) => claimed.push(attempt),
                 Err(Unclaimed::Lost) => {}
                 Err(Unclaimed::Trouble) => trouble = true,
@@ -1356,10 +1406,15 @@ impl Orchestration {
     /// the ceilings, ADR 0024). The Execution it starts is the reservation:
     /// it holds the Agent and the place until it ends. A step that loses a
     /// race (the Agent moved, the Task was cancelled or lost its place)
-    /// undoes the one before it.
+    /// undoes the one before it. The Router decided on what the round read
+    /// first: under the Agent Manager's lock, the Agent read again must still
+    /// pass every hard filter, or nothing is reserved and the next round
+    /// decides again (`routing.candidate_stale`, ADR 0029); another Agent
+    /// never takes its place here.
     fn claim(
         &self,
         assignment: &Assignment,
+        task: &Task,
         correlation_id: &CorrelationId,
     ) -> Result<Claimed, Unclaimed> {
         let Assignment {
@@ -1383,6 +1438,11 @@ impl Orchestration {
             "task dispatched",
             correlation_id,
             |agent| {
+                let now = candidate(agent, &self.sessions, self.runtimes.as_ref(), &self.health);
+                let policy = routing_policy(&self.behaviors, task);
+                if let Some(exclusion) = routing::recheck(task, &now, route.mode, &policy) {
+                    return Err(stale_candidate(task_id, &exclusion, correlation_id));
+                }
                 bound = Some(self.sessions.bind_execution(
                     agent.agent_id(),
                     &execution_id,
@@ -1802,7 +1862,8 @@ impl Orchestration {
             )
             .field("task_id", task_id.as_str())
             .field("agent_id", agent_id.as_str())
-            .field("code", error.code()),
+            .field("code", error.code())
+            .field("message", error.message()),
         );
     }
 }

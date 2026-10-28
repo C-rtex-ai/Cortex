@@ -402,6 +402,9 @@ pub struct RoutingDecisionDto {
     pub considered: Vec<RouteChoiceDto>,
     pub excluded: Vec<RoutingExclusionDto>,
     pub selected: Option<RouteChoiceDto>,
+    /// Why `selected` went first (`routing.*`, ADR 0029); `None` with no
+    /// selection and for a decision recorded before the codes.
+    pub selected_by: Option<&'static str>,
     pub fallbacks: Vec<RouteChoiceDto>,
     pub rule_applied: Option<String>,
     pub reasons: Vec<String>,
@@ -420,6 +423,22 @@ pub struct RoutingExclusionDto {
     pub code: &'static str,
     pub message: String,
     pub rule: Option<String>,
+    /// What the Task requires that the runtime does not declare
+    /// (`routing.capability_missing`).
+    pub missing: Vec<String>,
+}
+
+impl From<&RoutingExclusion> for RoutingExclusionDto {
+    fn from(exclusion: &RoutingExclusion) -> Self {
+        Self {
+            agent_id: exclusion.agent_id.to_string(),
+            runtime_id: exclusion.runtime_id.to_string(),
+            code: exclusion.code.as_str(),
+            message: exclusion.message.clone(),
+            rule: exclusion.rule.clone(),
+            missing: exclusion.missing.clone(),
+        }
+    }
 }
 
 impl From<&RouteChoice> for RouteChoiceDto {
@@ -442,15 +461,10 @@ impl From<&RoutingDecision> for RoutingDecisionDto {
             excluded: route
                 .excluded
                 .iter()
-                .map(|exclusion: &RoutingExclusion| RoutingExclusionDto {
-                    agent_id: exclusion.agent_id.to_string(),
-                    runtime_id: exclusion.runtime_id.to_string(),
-                    code: exclusion.code.as_str(),
-                    message: exclusion.message.clone(),
-                    rule: exclusion.rule.clone(),
-                })
+                .map(RoutingExclusionDto::from)
                 .collect(),
             selected: route.selected.as_ref().map(RouteChoiceDto::from),
+            selected_by: route.selected_by.map(|code| code.as_str()),
             fallbacks: route.fallbacks.iter().map(RouteChoiceDto::from).collect(),
             rule_applied: route.rule_applied.clone(),
             reasons: route.reasons.clone(),
@@ -520,6 +534,9 @@ impl From<&TaskResult> for TaskResultDto {
 pub struct WaitingDto {
     pub code: &'static str,
     pub message: String,
+    /// The Agents the Router excluded for it, and why (ADR 0029); empty for
+    /// a wait that is not the Router's.
+    pub excluded: Vec<RoutingExclusionDto>,
 }
 
 impl From<&Waiting> for WaitingDto {
@@ -527,6 +544,11 @@ impl From<&Waiting> for WaitingDto {
         Self {
             code: waiting.code,
             message: waiting.message.clone(),
+            excluded: waiting
+                .excluded
+                .iter()
+                .map(RoutingExclusionDto::from)
+                .collect(),
         }
     }
 }
@@ -1661,8 +1683,11 @@ mod tests {
                 ],
                 "excluded": [{"agent_id": "a2", "runtime_id": "codex",
                               "code": "routing.denied_by_rule",
-                              "message": "denied by rule no-codex", "rule": "no-codex"}],
+                              "message": "denied by rule no-codex", "rule": "no-codex",
+                              "missing": []}],
                 "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+                // Recorded before the selection codes (ADR 0029).
+                "selected_by": null,
                 "fallbacks": [],
                 "rule_applied": null,
                 "reasons": ["mode policy"],

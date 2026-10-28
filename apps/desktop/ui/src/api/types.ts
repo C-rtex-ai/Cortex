@@ -223,6 +223,8 @@ export interface RouteExclusionDto {
   code: string;
   message: string;
   rule: string | null;
+  /** What the Task requires that the runtime does not declare (`routing.capability_missing`). */
+  missing: string[];
 }
 
 /** How the Router chose the Agent of an attempt; `selected` is `null` when it found none. */
@@ -234,6 +236,8 @@ export interface RoutingDecisionDto {
   considered: RouteChoiceDto[];
   excluded: RouteExclusionDto[];
   selected: RouteChoiceDto | null;
+  /** Why `selected` went first (`routing.*`); `null` with no selection or for an older decision. */
+  selected_by: string | null;
   fallbacks: RouteChoiceDto[];
   rule_applied: string | null;
   reasons: string[];
@@ -330,6 +334,8 @@ export interface DecisionDto {
 export interface WaitingDto {
   code: string;
   message: string;
+  /** The Agents the Router excluded for it, and why; empty when the wait is not the Router's. */
+  excluded: RouteExclusionDto[];
 }
 
 export interface TaskDto {

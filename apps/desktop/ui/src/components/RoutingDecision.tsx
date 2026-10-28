@@ -1,6 +1,13 @@
 import { Fragment, type ReactNode } from "react";
 
-import type { AgentDto, AttemptDto, RouteChoiceDto, RoutingDecisionDto, RuntimeDto } from "../api/types";
+import type {
+  AgentDto,
+  AttemptDto,
+  RouteChoiceDto,
+  RouteExclusionDto,
+  RoutingDecisionDto,
+  RuntimeDto,
+} from "../api/types";
 import { runtimeLabel } from "../runtimes";
 import { routedAgentLabel } from "../taskView";
 import styles from "./RoutingDecision.module.css";
@@ -30,6 +37,30 @@ function List({ title, items }: { title: string; items: ReactNode[] }) {
         )}
       </dd>
     </>
+  );
+}
+
+function exclusionItems(excluded: RouteExclusionDto[], agents: AgentDto[]): ReactNode[] {
+  return excluded.map((exclusion) => (
+    <>
+      <span className={styles.agent}>{routedAgentLabel(exclusion.agent_id, agents)}</span>
+      {`: ${exclusion.message} `}
+      <span className={styles.code}>{exclusion.rule ? `${exclusion.code}, rule ${exclusion.rule}` : exclusion.code}</span>
+    </>
+  ));
+}
+
+/** The Agents the Router excluded for a Task that waits, behind a disclosure like a decision's. */
+export function WaitingExclusions({ excluded, agents }: { excluded: RouteExclusionDto[]; agents: AgentDto[] }) {
+  return (
+    <details className={styles.details}>
+      <summary className={styles.summary}>
+        <span className={styles.parts}>{`Router excluded ${excluded.length} agent${excluded.length === 1 ? "" : "s"}`}</span>
+      </summary>
+      <dl className={styles.body}>
+        <List title="Excluded" items={exclusionItems(excluded, agents)} />
+      </dl>
+    </details>
   );
 }
 
@@ -79,19 +110,16 @@ export function RoutingDecision({
         </span>
       </summary>
       <dl className={styles.body}>
+        {routing.selected_by ? (
+          <>
+            <dt className={styles.key}>Selected by</dt>
+            <dd className={styles.value}>
+              <span className={styles.code}>{routing.selected_by}</span>
+            </dd>
+          </>
+        ) : null}
         <List title="Fallbacks" items={routing.fallbacks.map((choice) => choiceLabel(choice, context))} />
-        <List
-          title="Excluded"
-          items={routing.excluded.map((excluded) => (
-            <>
-              <span className={styles.agent}>{routedAgentLabel(excluded.agent_id, agents)}</span>
-              {`: ${excluded.message} `}
-              <span className={styles.code}>
-                {excluded.rule ? `${excluded.code}, rule ${excluded.rule}` : excluded.code}
-              </span>
-            </>
-          ))}
-        />
+        <List title="Excluded" items={exclusionItems(routing.excluded, agents)} />
         <List title="Reasons" items={routing.reasons} />
       </dl>
     </details>

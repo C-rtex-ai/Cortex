@@ -1087,6 +1087,8 @@ mod tests {
                     "waiting": task.waiting.as_ref().map(|waiting| json!({
                         "code": waiting.code,
                         "message": waiting.message,
+                        // The project has no agent, so the Router excluded none.
+                        "excluded": [],
                     })),
                     "cause": null,
                     "not_before": null,

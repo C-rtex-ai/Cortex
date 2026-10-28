@@ -218,6 +218,10 @@ pub struct TaskDecision {
     pub decision: Decision,
     /// The round that decided it: the dispatcher's, or the read's.
     pub correlation_id: CorrelationId,
+    /// The Router's decision behind a `Wait`, when it was asked: which
+    /// Agents it excluded and why (ADR 0029). A `Dispatch` carries its own
+    /// in the [`Assignment`].
+    pub route: Option<Route>,
 }
 
 /// The decision for every Task of `objectives`: first the due Tasks whose
@@ -253,6 +257,7 @@ pub fn schedule(
     }
     due.sort_by_key(|&(_, task)| queue_key(task));
     let mut load = Load::of(objectives);
+    let last_started = last_started(objectives);
     let mut taken: HashSet<AgentId> = HashSet::new();
     // The Tasks with a write scope this round starts: they hold their lease
     // from now on (ADR 0027).
@@ -268,6 +273,7 @@ pub fn schedule(
                     task_id: holder.task_id().clone(),
                     path: path.to_owned(),
                 }),
+                None,
             ));
             continue;
         }
@@ -278,37 +284,60 @@ pub fn schedule(
             policy: &policy(task),
             taken: &taken,
             full_runtimes: &load.full_runtimes(limits),
+            last_started: &last_started,
         });
         let selected = route.selected.clone();
-        let decision = match selected {
-            None => Decision::Wait(not_routed(task, candidates, &route, limits)),
+        let (decision, route) = match selected {
+            None => (
+                Decision::Wait(not_routed(task, candidates, &route, limits)),
+                Some(route),
+            ),
             Some(choice) => match load.refusal(limits, task.project_id(), &choice.runtime_id) {
-                Some(reason) => Decision::Wait(reason),
+                Some(reason) => (Decision::Wait(reason), Some(route)),
                 None => {
                     taken.insert(choice.agent_id.clone());
                     load.add(task.project_id(), Some(&choice.runtime_id));
                     if !task.paths().is_empty() {
                         leasing.push(task);
                     }
-                    Decision::Dispatch(Assignment {
+                    let assignment = Assignment {
                         task_id: task.task_id().clone(),
                         agent_id: choice.agent_id,
                         route,
-                    })
+                    };
+                    (Decision::Dispatch(assignment), None)
                 }
             },
         };
-        decided.push((task.task_id().clone(), decision));
+        decided.push((task.task_id().clone(), decision, route));
     }
     decided
         .into_iter()
-        .chain(others)
-        .map(|(task_id, decision)| TaskDecision {
+        .chain(
+            others
+                .into_iter()
+                .map(|(task_id, decision)| (task_id, decision, None)),
+        )
+        .map(|(task_id, decision, route)| TaskDecision {
             task_id,
             decision,
             correlation_id: correlation_id.clone(),
+            route,
         })
         .collect()
+}
+
+/// When each Agent's latest attempt started, over every Execution: the
+/// fairness of the Router (ADR 0029), from stored instants only.
+fn last_started(objectives: &[Objective]) -> HashMap<AgentId, Timestamp> {
+    let mut latest: HashMap<AgentId, Timestamp> = HashMap::new();
+    for execution in objectives.iter().flat_map(Objective::executions) {
+        latest
+            .entry(execution.agent_id().clone())
+            .and_modify(|at| *at = (*at).max(execution.started_at()))
+            .or_insert(execution.started_at());
+    }
+    latest
 }
 
 /// The `RUNNING` Task of `task`'s project whose lease its write scope

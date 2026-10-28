@@ -16,7 +16,7 @@ import {
 } from "../taskView";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
-import { RoutingDecision } from "./RoutingDecision";
+import { RoutingDecision, WaitingExclusions } from "./RoutingDecision";
 import { TaskEvidence } from "./TaskEvidence";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
@@ -137,6 +137,13 @@ export function TaskTable() {
                 <div role="row" className={styles.detailRow}>
                   <div role="cell" aria-colspan={6}>
                     <TaskEvidence task={task} />
+                  </div>
+                </div>
+              ) : null}
+              {detail?.kind === "waiting" && task.waiting && task.waiting.excluded.length > 0 ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <WaitingExclusions excluded={task.waiting.excluded} agents={state.agents} />
                   </div>
                 </div>
               ) : null}

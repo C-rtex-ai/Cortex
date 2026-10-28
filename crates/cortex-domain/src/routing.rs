@@ -14,14 +14,18 @@
 //!    same round;
 //! 3. ranking, deterministic and stable: after a failed attempt, Agents no
 //!    attempt tried yet first, the configured fallbacks of the failed
-//!    runtime first among them; then by mode: `policy` by the first matching
-//!    `prefer` rule, then the runtime the routing behavior prefers for the
-//!    Task's type; `auto` by that preferred runtime, then the least loaded
-//!    runtime (its `BUSY` Agents); last, the given order (Agent creation).
+//!    runtime first among them; then affinity: `policy` by the first matching
+//!    `prefer` rule, then (both modes) the runtime the routing behavior
+//!    prefers for the Task's type; then load: the runtime with the fewest
+//!    working Agents (`BUSY`, in a turn, or taken in this round); then
+//!    fairness: the Agent whose last attempt started longest ago, one that
+//!    never ran one first (ADR 0029); last, the given order (Agent creation).
 //!
-//! The same inputs always give the same decision; nothing is random.
+//! The same inputs always give the same decision; nothing is random. The
+//! decision records why the selected Agent went first as a stable code
+//! ([`SelectionCode`]), as it records each exclusion's ([`ExclusionCode`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -306,6 +310,60 @@ pub struct Exclusion {
     /// The rule that excluded it (`DeniedByRule`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// What the Task requires that its runtime does not declare
+    /// (`CapabilityMissing`), in the order the Task requires them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// Why the selected Agent went before the next eligible one: the first
+/// criterion of the ranking that tells them apart. Recorded as its code
+/// (`as_str`), stable like [`ExclusionCode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelectionCode {
+    /// Manual routing: the Agent the user assigned.
+    #[serde(rename = "routing.assigned")]
+    Assigned,
+    /// No other Agent was eligible.
+    #[serde(rename = "routing.only_eligible")]
+    OnlyEligible,
+    /// After a failed attempt: an Agent no failed attempt tried.
+    #[serde(rename = "routing.untried_after_failure")]
+    UntriedAfterFailure,
+    /// After a failed attempt: a configured fallback of the failed runtime.
+    #[serde(rename = "routing.fallback_after_failure")]
+    FallbackAfterFailure,
+    /// `policy` mode: the first matching `prefer` rule.
+    #[serde(rename = "routing.preferred_by_rule")]
+    PreferredByRule,
+    /// The runtime the routing behavior prefers for the Task's type.
+    #[serde(rename = "routing.preferred_runtime")]
+    PreferredRuntime,
+    /// Its runtime has the fewest working Agents.
+    #[serde(rename = "routing.least_loaded")]
+    LeastLoaded,
+    /// Its last attempt started longest ago (or it never ran one).
+    #[serde(rename = "routing.least_recently_used")]
+    LeastRecentlyUsed,
+    /// Everything else equal: created first.
+    #[serde(rename = "routing.creation_order")]
+    CreationOrder,
+}
+
+impl SelectionCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Assigned => "routing.assigned",
+            Self::OnlyEligible => "routing.only_eligible",
+            Self::UntriedAfterFailure => "routing.untried_after_failure",
+            Self::FallbackAfterFailure => "routing.fallback_after_failure",
+            Self::PreferredByRule => "routing.preferred_by_rule",
+            Self::PreferredRuntime => "routing.preferred_runtime",
+            Self::LeastLoaded => "routing.least_loaded",
+            Self::LeastRecentlyUsed => "routing.least_recently_used",
+            Self::CreationOrder => "routing.creation_order",
+        }
+    }
 }
 
 /// What the Router decided for one Task (Plan §22.5), without the ids of the
@@ -317,6 +375,10 @@ pub struct Route {
     pub considered: Vec<RouteChoice>,
     pub excluded: Vec<Exclusion>,
     pub selected: Option<RouteChoice>,
+    /// Why `selected` went first; `None` when nothing was selected (and in
+    /// decisions recorded before ADR 0029).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_by: Option<SelectionCode>,
     /// The other eligible Agents in the order they would be chosen, the
     /// selected runtime's configured fallbacks first.
     pub fallbacks: Vec<RouteChoice>,
@@ -353,6 +415,9 @@ pub struct RouteRequest<'a> {
     pub taken: &'a HashSet<AgentId>,
     /// Runtimes at their ceiling of running Tasks, counting this round.
     pub full_runtimes: &'a HashSet<RuntimeId>,
+    /// When each Agent's latest attempt (of any Task) started; an Agent
+    /// absent never ran one. The fairness of the ranking.
+    pub last_started: &'a HashMap<AgentId, Timestamp>,
 }
 
 /// Decides who runs the Task. Pure: no I/O, no clock, no randomness.
@@ -364,6 +429,7 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
         policy,
         taken,
         full_runtimes,
+        last_started,
     } = request;
     let assigned = task.assigned_agent_id();
     let mode = if assigned.is_some() {
@@ -392,17 +458,21 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
             None => eligible.push(candidate),
         }
     }
-    let route = |selected: Option<RouteChoice>,
+    let route = |selected: Option<(RouteChoice, SelectionCode)>,
                  fallbacks: Vec<RouteChoice>,
                  rule_applied: Option<String>,
-                 reasons: Vec<String>| Route {
-        mode,
-        considered: considered.iter().map(|c| RouteChoice::of(c)).collect(),
-        excluded: excluded.clone(),
-        selected,
-        fallbacks,
-        rule_applied,
-        reasons,
+                 reasons: Vec<String>| {
+        let (selected, selected_by) = selected.unzip();
+        Route {
+            mode,
+            considered: considered.iter().map(|c| RouteChoice::of(c)).collect(),
+            excluded: excluded.clone(),
+            selected,
+            selected_by,
+            fallbacks,
+            rule_applied,
+            reasons,
+        }
     };
     if mode == RoutingMode::Manual && assigned.is_none() {
         reasons.push("routing mode is manual and the task names no agent: assign one".to_owned());
@@ -420,16 +490,34 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
         });
         return route(None, Vec::new(), None, reasons);
     }
-    let ranking = Ranking::new(task, executions, candidates, policy, mode);
-    let mut ranked: Vec<(usize, &Candidate)> = eligible.iter().copied().enumerate().collect();
-    ranked.sort_by_key(|(index, candidate)| ranking.key(candidate, *index));
-    let (_, selected) = ranked[0];
+    let ranking = Ranking::new(
+        task,
+        executions,
+        candidates,
+        policy,
+        mode,
+        taken,
+        last_started,
+    );
+    let mut ranked: Vec<(Key, &Candidate)> = eligible
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (ranking.key(candidate, index), *candidate))
+        .collect();
+    ranked.sort_by_key(|(key, _)| *key);
+    let (selected_key, selected) = ranked[0];
+    let selected_by = match ranked.get(1) {
+        _ if mode == RoutingMode::Manual => SelectionCode::Assigned,
+        None => SelectionCode::OnlyEligible,
+        Some((next, _)) => ranking.decisive(&selected_key, next, selected),
+    };
     let rule_applied = ranking.prefer_rule(selected).map(|rule| rule.id.clone());
     reasons.push(format!(
-        "selected agent {} ({}): {}",
+        "selected agent {} ({}): {} [{}]",
         selected.agent_id,
         selected.runtime_id,
-        ranking.why(selected)
+        ranking.why(selected),
+        selected_by.as_str()
     ));
     let chain = policy.fallbacks.of(&selected.runtime_id);
     let mut fallbacks: Vec<(usize, &Candidate)> = ranked[1..]
@@ -461,13 +549,35 @@ pub fn decide(request: &RouteRequest<'_>) -> Route {
         ));
     }
     route(
-        Some(RouteChoice::of(selected)),
+        Some((RouteChoice::of(selected), selected_by)),
         fallbacks
             .into_iter()
             .map(|(_, candidate)| RouteChoice::of(candidate))
             .collect(),
         rule_applied,
         reasons,
+    )
+}
+
+/// Whether `candidate`, read again right before its claim, may still take
+/// `task` under the decision's `mode` (ADR 0029): the hard filters of
+/// [`decide`] without the two of the round (taken in it, runtime at its
+/// ceiling), which the round and the Orchestrator apply themselves. `Some`
+/// says why it no longer may; the claim is then refused, never moved to
+/// another Agent.
+pub fn recheck(
+    task: &Task,
+    candidate: &Candidate,
+    mode: RoutingMode,
+    policy: &RoutingPolicy,
+) -> Option<Exclusion> {
+    exclusion(
+        task,
+        candidate,
+        mode,
+        policy,
+        &HashSet::new(),
+        &HashSet::new(),
     )
 }
 
@@ -487,6 +597,7 @@ fn exclusion(
             code,
             message,
             rule,
+            missing: Vec::new(),
         })
     };
     if mode == RoutingMode::Manual
@@ -541,7 +652,11 @@ fn exclusion(
                 missing.join(", ")
             ),
             None,
-        );
+        )
+        .map(|exclusion| Exclusion {
+            missing,
+            ..exclusion
+        });
     }
     if let Some(rule) = policy
         .rules
@@ -587,6 +702,20 @@ fn exclusion(
     None
 }
 
+/// Where an eligible Agent stands in one decision; smaller goes first, the
+/// fields compared in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    tried: bool,
+    fallback: usize,
+    prefer: usize,
+    not_preferred: bool,
+    load: usize,
+    /// `None`, never ran an attempt, goes first.
+    last_started: Option<Timestamp>,
+    index: usize,
+}
+
 /// The order of the eligible Agents of one decision.
 struct Ranking<'a> {
     task_type: TaskType,
@@ -596,8 +725,9 @@ struct Ranking<'a> {
     tried: HashSet<&'a AgentId>,
     /// The fallbacks of the runtime of the latest failed attempt.
     chain: &'a [RuntimeId],
-    /// `BUSY` Agents per runtime, over every candidate.
+    /// Working Agents per runtime, over every candidate.
     load: BTreeMap<&'a RuntimeId, usize>,
+    last_started: &'a HashMap<AgentId, Timestamp>,
 }
 
 impl<'a> Ranking<'a> {
@@ -607,17 +737,23 @@ impl<'a> Ranking<'a> {
         candidates: &'a [Candidate],
         policy: &'a RoutingPolicy,
         mode: RoutingMode,
+        taken: &HashSet<AgentId>,
+        last_started: &'a HashMap<AgentId, Timestamp>,
     ) -> Self {
         let failed: Vec<&Execution> = executions
             .iter()
             .copied()
             .filter(|execution| execution.is_failure())
             .collect();
+        // A runtime's load is what runs on it now or starts in this round:
+        // its `BUSY` Agents, the `READY` ones in a turn, and the ones another
+        // Task of the round took (still `READY` in this snapshot).
         let mut load = BTreeMap::new();
-        for candidate in candidates
-            .iter()
-            .filter(|candidate| candidate.state == AgentState::Busy)
-        {
+        for candidate in candidates.iter().filter(|candidate| {
+            candidate.state == AgentState::Busy
+                || (candidate.state == AgentState::Ready && !candidate.idle)
+                || taken.contains(&candidate.agent_id)
+        }) {
             *load.entry(&candidate.runtime_id).or_insert(0) += 1;
         }
         Self {
@@ -629,11 +765,11 @@ impl<'a> Ranking<'a> {
                 .last()
                 .map_or(&[], |attempt| policy.fallbacks.of(attempt.runtime_id())),
             load,
+            last_started,
         }
     }
 
-    /// Smaller goes first.
-    fn key(&self, candidate: &Candidate, index: usize) -> (bool, usize, usize, bool, usize, usize) {
+    fn key(&self, candidate: &Candidate, index: usize) -> Key {
         let tried = self.tried.contains(&candidate.agent_id);
         let fallback = if tried || self.chain.is_empty() {
             0
@@ -648,12 +784,51 @@ impl<'a> Ranking<'a> {
             .preferred_runtime
             .as_ref()
             .is_none_or(|runtime| *runtime != candidate.runtime_id);
-        let (prefer, load) = match self.mode {
-            RoutingMode::Policy => (self.prefer_index(candidate).unwrap_or(usize::MAX), 0),
-            RoutingMode::Auto => (0, self.load_of(candidate)),
-            RoutingMode::Manual => (0, 0),
+        let prefer = match self.mode {
+            RoutingMode::Policy => self.prefer_index(candidate).unwrap_or(usize::MAX),
+            RoutingMode::Auto | RoutingMode::Manual => 0,
         };
-        (tried, fallback, prefer, not_preferred, load, index)
+        let (load, last_started) = match self.mode {
+            RoutingMode::Policy | RoutingMode::Auto => {
+                (self.load_of(candidate), self.last_started_of(candidate))
+            }
+            RoutingMode::Manual => (0, None),
+        };
+        Key {
+            tried,
+            fallback,
+            prefer,
+            not_preferred,
+            load,
+            last_started,
+            index,
+        }
+    }
+
+    /// The criterion that put `selected` (at `first`) before the Agent at
+    /// `next`: the first field of their keys that differs.
+    fn decisive(&self, first: &Key, next: &Key, selected: &Candidate) -> SelectionCode {
+        if first.tried != next.tried || first.fallback != next.fallback {
+            if self.chain.contains(&selected.runtime_id) {
+                SelectionCode::FallbackAfterFailure
+            } else {
+                SelectionCode::UntriedAfterFailure
+            }
+        } else if first.prefer != next.prefer {
+            SelectionCode::PreferredByRule
+        } else if first.not_preferred != next.not_preferred {
+            SelectionCode::PreferredRuntime
+        } else if first.load != next.load {
+            SelectionCode::LeastLoaded
+        } else if first.last_started != next.last_started {
+            SelectionCode::LeastRecentlyUsed
+        } else {
+            SelectionCode::CreationOrder
+        }
+    }
+
+    fn last_started_of(&self, candidate: &Candidate) -> Option<Timestamp> {
+        self.last_started.get(&candidate.agent_id).copied()
     }
 
     fn prefer_index(&self, candidate: &Candidate) -> Option<usize> {
@@ -706,11 +881,15 @@ impl<'a> Ranking<'a> {
                 self.task_type.as_str()
             ));
         }
-        if self.mode == RoutingMode::Auto {
+        if self.mode != RoutingMode::Manual {
             why.push(format!(
-                "{} busy agent(s) on its runtime",
+                "{} working agent(s) on its runtime",
                 self.load_of(selected)
             ));
+            why.push(match self.last_started_of(selected) {
+                Some(at) => format!("its last attempt started at {}", at.to_rfc3339()),
+                None => "it has not run an attempt yet".to_owned(),
+            });
         }
         if why.is_empty() {
             why.push("the first eligible agent".to_owned());

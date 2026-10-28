@@ -9,12 +9,12 @@ use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
     CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, Execution, ExecutionId, FailureClass, Inbox, InteractionMode,
-    MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_OUTPUTS_PER_TASK,
-    MAX_PATHS_PER_TASK, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind,
-    MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
-    PostMessageRequest, Posted, Project, ProjectId, ReadMessagesRequest, RuntimeView, SkillId,
-    SkillScope, SkillSource, SkillState, SkillsView, TIMEOUT_SECS_RANGE, Task, TaskId,
-    TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    KNOWN_REQUIREMENTS, MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS,
+    MAX_OUTPUTS_PER_TASK, MAX_PATHS_PER_TASK, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message,
+    MessageId, MessageKind, MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId,
+    ObjectiveView, PostMessageRequest, Posted, Project, ProjectId, ReadMessagesRequest,
+    RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, TIMEOUT_SECS_RANGE,
+    Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -193,9 +193,10 @@ pub(crate) fn catalog() -> Value {
         ),
         tool(
             "get_task_status",
-            "Get one task: its status, its attempts (the agent that ran each and how it ended), \
-             why it waits, the cause of a failure or cancellation and, once COMPLETED, its \
-             result.",
+            "Get one task: its status, its attempts (the agent that ran each, how the router \
+             chose it, selected_by, and how it ended), why it waits (with the agents the router \
+             excluded and their codes), the cause of a failure or cancellation and, once \
+             COMPLETED, its result.",
             schema(json!({ "task_id": task_id() }), &["task_id"]),
             Hints::Read,
         ),
@@ -452,8 +453,8 @@ fn new_task_schema() -> Value {
             "assigned_agent_id": id_schema("Run the task on this agent of the project (see list_agents); omit to let any eligible READY agent take it."),
             "requirements": {
                 "type": "array",
-                "items": { "type": "string" },
-                "description": "Capabilities the runtime of the agent must declare (see list_runtimes), such as interrupt.",
+                "items": { "type": "string", "enum": KNOWN_REQUIREMENTS },
+                "description": "Capabilities the runtime of the agent must declare (see list_runtimes). A capability a runtime does not declare counts as missing: its agents are excluded (routing.capability_missing).",
             },
             "outputs": {
                 "type": "array",
@@ -1186,6 +1187,8 @@ fn task(view: &TaskView) -> Value {
         "waiting": view.waiting.as_ref().map(|waiting| json!({
             "code": waiting.code,
             "message": waiting.message,
+            // The agents the router excluded for it and why (ADR 0029); empty when the wait is not the router's.
+            "excluded": serde_json::to_value(&waiting.excluded).unwrap_or_default(),
         })),
         "cause": task.cause().map(|cause| json!({ "code": cause.code, "message": cause.message })),
         "not_before": task.not_before().map(|at| at.to_rfc3339()),

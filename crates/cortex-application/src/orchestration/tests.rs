@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use cortex_domain::agent::AgentDraft;
 use cortex_domain::lifecycle::{AgentState, CorePhase};
 use cortex_domain::name::DisplayName;
+use cortex_domain::routing::ExclusionCode;
 use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities};
 use cortex_domain::testing::{
     FakeRuntime, FakeRuntimeRegistry, FakeRuntimeSession, FakeTurns, SequentialIds,
@@ -3015,4 +3016,149 @@ mod isolation {
         );
         assert!(input.contains(&worktree.display().to_string()), "{input}");
     }
+}
+
+/// Makes the health checks of `runtime_id` fail with `unavailable` (or pass
+/// with `None`), checks again after the Agents' last change, and waits for
+/// the answer.
+fn set_health(fixture: &Fixture, runtime_id: &str, unavailable: Option<&str>) {
+    fixture
+        .runtimes
+        .fake(runtime_id)
+        .set_unavailable(unavailable);
+    fixture.clock.advance(1);
+    fixture.api.refresh_runtime_health();
+    let wanted = if unavailable.is_some() {
+        HealthState::Unavailable
+    } else {
+        HealthState::Available
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while fixture.api.runtime_health.health(runtime_id).state != wanted {
+        assert!(Instant::now() < deadline, "the check never answered");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_per_turn_runtime_whose_check_fails_after_its_agent_started_gets_no_task_until_it_passes() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+    set_health(
+        &fixture,
+        PER_TURN_RUNTIME,
+        Some("per-turn.exe was not found in PATH"),
+    );
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    fixture.api.dispatcher.wake();
+    fixture.api.dispatcher.wait_quiet();
+
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert!(view.executions.is_empty(), "no turn of it can start");
+    let waiting = view.waiting.unwrap();
+    assert_eq!(waiting.code, "waiting.not_routable");
+    let excluded: Vec<_> = waiting
+        .excluded
+        .iter()
+        .map(|exclusion| (exclusion.agent_id.clone(), exclusion.code))
+        .collect();
+    assert_eq!(
+        excluded,
+        [(agent.agent_id().clone(), ExclusionCode::RuntimeUnavailable)],
+        "the surfaces see which agent was excluded and why"
+    );
+
+    // The check that passes again wakes the dispatcher.
+    set_health(&fixture, PER_TURN_RUNTIME, None);
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(done.executions[0].agent_id(), agent.agent_id());
+}
+
+#[test]
+fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_reserved() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+    fixture.api.dispatcher.pause();
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    let orchestration = &fixture.api.dispatcher.orchestration;
+    let objectives = orchestration.orchestrator.list(&cid()).unwrap();
+    let agents = orchestration.agents.list(&cid()).unwrap();
+    let decided = schedule(
+        &objectives,
+        &candidates(
+            &agents,
+            &orchestration.sessions,
+            orchestration.runtimes.as_ref(),
+            &orchestration.health,
+        ),
+        orchestration.orchestrator.limits(),
+        fixture.clock.now(),
+        |task| routing_policy(&orchestration.behaviors, task),
+        &cid(),
+    );
+    let assignment = decided
+        .into_iter()
+        .find_map(|decided| match decided.decision {
+            Decision::Dispatch(assignment) => Some(assignment),
+            _ => None,
+        })
+        .expect("decided while the agent was eligible");
+    assert_eq!(assignment.agent_id, *agent.agent_id());
+
+    // Between the decision and the claim its runtime stops answering.
+    set_health(
+        &fixture,
+        PER_TURN_RUNTIME,
+        Some("per-turn.exe was not found in PATH"),
+    );
+    let task = objectives[0].tasks()[0].clone();
+    assert!(matches!(
+        orchestration.claim(&assignment, &task, &cid()),
+        Err(Unclaimed::Lost)
+    ));
+
+    assert_eq!(
+        agent_state(&fixture, &agent),
+        AgentState::Ready,
+        "nothing reserved"
+    );
+    assert!(fixture.sessions.is_idle(agent.agent_id()), "nothing bound");
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert!(view.executions.is_empty(), "no attempt started");
+    let skipped = fixture
+        .log
+        .records()
+        .into_iter()
+        .find(|record| record.event == "orchestrator.dispatch_skipped")
+        .expect("the refused claim is logged");
+    let fields = format!("{:?}", skipped.fields);
+    assert!(
+        fields.contains("routing.candidate_stale")
+            && fields.contains("routing.runtime_unavailable"),
+        "{fields}"
+    );
+
+    // Once the runtime answers again, a new round decides again.
+    set_health(&fixture, PER_TURN_RUNTIME, None);
+    fixture.api.dispatcher.resume();
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(done.executions.len(), 1);
+    let routing = done.executions[0].routing().unwrap();
+    assert_eq!(
+        routing
+            .route
+            .selected
+            .as_ref()
+            .map(|choice| &choice.agent_id),
+        Some(agent.agent_id())
+    );
+    assert_eq!(
+        routing.route.selected_by,
+        Some(cortex_domain::routing::SelectionCode::OnlyEligible)
+    );
 }

@@ -93,8 +93,8 @@ pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
 pub use cortex_domain::routing::{
-    Exclusion as RoutingExclusion, FallbackChains, RouteChoice, RoutingDecision, RoutingMode,
-    RoutingRule,
+    Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,
+    RoutingMode, RoutingRule, SelectionCode,
 };
 pub use cortex_domain::secret::Secret;
 pub use cortex_domain::skill::{
@@ -103,9 +103,9 @@ pub use cortex_domain::skill::{
 };
 pub use cortex_domain::supervision::TIMEOUT_SECS_RANGE;
 pub use cortex_domain::task::{
-    AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
-    ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
-    TaskState, TaskType,
+    AttemptOutcome, Cause, FailureClass, KNOWN_REQUIREMENTS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE,
+    Objective, ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority,
+    TaskResult, TaskState, TaskType,
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;

@@ -40,12 +40,16 @@ pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
 const MAX_KEY_CHARS: usize = 64;
 /// The capabilities a Task may require of its Agent's runtime: the declared
 /// ones that make sense for a structured turn (Plan §15.1 `requirements`).
-pub const KNOWN_REQUIREMENTS: [&str; 5] = [
+/// Matched by name against what the runtime declares: a name it does not
+/// declare is missing, never assumed (ADR 0029). `heartbeat` asks for a
+/// runtime whose liveness the supervisor can watch (ADR 0028).
+pub const KNOWN_REQUIREMENTS: [&str; 6] = [
     "interactive_input",
     "interrupt",
     "streaming",
     "turn_completion",
     WORKSPACE_ISOLATION,
+    "heartbeat",
 ];
 /// What every attempt needs: a turn's end is the only completion signal.
 pub const REQUIRED_CAPABILITY: &str = "turn_completion";
