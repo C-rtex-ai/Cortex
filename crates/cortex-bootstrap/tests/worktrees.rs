@@ -128,6 +128,7 @@ fn agent(core: &RunningCore, project: &Project, name: &str) -> AgentId {
 /// A Task that writes `paths` in a worktree of its own, on `agent`.
 fn isolated(key: &str, paths: &[&str], agent: &AgentId) -> CreateTaskRequest {
     CreateTaskRequest {
+        model: None,
         key: key.to_owned(),
         title: format!("Task {key}"),
         description: format!("Do {key}."),

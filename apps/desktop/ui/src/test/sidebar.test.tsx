@@ -131,6 +131,7 @@ describe("Sidebar", () => {
       "Runtimes",
       "Resources",
       "Events",
+      "Settings",
     ]);
     const runtimes = screen.getByRole("button", { name: "Runtimes" });
     expect(runtimes).not.toHaveAttribute("aria-disabled");

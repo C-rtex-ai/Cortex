@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::approval::PermissionAnswer;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, RuntimeId, SessionId};
 use cortex_domain::ports::{IdPort, PlannerPort, RuntimeRegistryPort};
@@ -93,7 +94,19 @@ impl PlannerPort for RuntimePlanner {
                 correlation_id,
             )
             .and_then(|()| session.send(&instruction(goal), correlation_id))
-            .and_then(|()| answer.wait(deadline, &self.stopped, self.timeout, correlation_id));
+            .and_then(|()| {
+                // Nobody is there to approve a tool: every request is denied,
+                // as the runtime itself did before S13.1.
+                let deny = |request_id: &str| {
+                    let answer = PermissionAnswer::Deny {
+                        message:
+                            "The Cortex planner only reads; it runs nothing that needs approval."
+                                .to_owned(),
+                    };
+                    let _ = session.answer_permission(request_id, &answer, correlation_id);
+                };
+                answer.wait(deadline, &self.stopped, self.timeout, &deny, correlation_id)
+            });
         // Dropping the session would end its tree too; stopping lets it exit.
         let _ = session.stop(correlation_id);
         result
@@ -147,6 +160,8 @@ fn instruction(goal: &str) -> String {
 struct Answer {
     /// The final text, or why there is none.
     end: Mutex<Option<Result<String, String>>>,
+    /// Permission requests not yet denied.
+    asked: Mutex<Vec<String>>,
     changed: Condvar,
 }
 
@@ -157,10 +172,17 @@ impl Answer {
         deadline: Instant,
         stopped: &AtomicBool,
         timeout: Duration,
+        deny: &dyn Fn(&str),
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
         let mut end = lock(&self.end);
         loop {
+            let asked = std::mem::take(&mut *lock(&self.asked));
+            if !asked.is_empty() {
+                drop(end);
+                asked.iter().for_each(|request_id| deny(request_id));
+                end = lock(&self.end);
+            }
             if let Some(end) = end.take() {
                 return end.map_err(|reason| failed(reason, correlation_id));
             }
@@ -188,6 +210,12 @@ impl RuntimeEventSink for Answer {
             }
             RuntimeEvent::TurnEnded(TurnOutcome::Failed { cause }) => Err(cause.message),
             RuntimeEvent::Exited(_) => Err("its process ended before it answered".to_owned()),
+            RuntimeEvent::PermissionRequested(request) => {
+                lock(&self.asked).push(request.request_id);
+                let _end = lock(&self.end);
+                self.changed.notify_all();
+                return;
+            }
             _ => return,
         };
         let mut end = lock(&self.end);

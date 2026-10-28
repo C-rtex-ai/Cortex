@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod agent_manager;
+pub mod approval;
 pub mod behavior;
 pub mod error;
 pub mod event;
@@ -13,6 +14,7 @@ pub mod hook;
 pub mod ids;
 pub mod lifecycle;
 pub mod message;
+pub mod model_routing;
 pub mod name;
 pub mod oauth;
 pub mod orchestrator;
@@ -28,6 +30,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod secret;
 pub mod session;
+pub mod settings;
 pub mod setup;
 pub mod skill;
 pub mod supervision;

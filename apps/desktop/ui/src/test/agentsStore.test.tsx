@@ -226,7 +226,7 @@ describe("Agent events", () => {
   it("cancels the event subscription on unmount, even under StrictMode", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const { unmount } = await renderApp(core, { strict: true, tab: "console" });
-    expect(core.listenerCount).toBe(5); // the agents, the processes, the MCP requests, the tasks and the hook runs
+    expect(core.listenerCount).toBe(6); // the agents, the processes, the MCP requests, the tasks, the hook runs and the settings
     unmount();
     expect(core.listenerCount).toBe(0);
   });

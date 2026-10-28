@@ -9,9 +9,10 @@ use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
     AgentRepository, FilesystemPort, MessageRepository, ObjectiveRepository, ProjectRepository,
-    SetupRecordRepository, SkillApprovalRepository, StoragePort,
+    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
+use cortex_domain::settings::{CoreSettings, SETTINGS_RECORD, SETTINGS_SCHEMA_VERSION};
 use cortex_domain::skill::SkillApproval;
 use cortex_domain::task::Objective;
 use cortex_domain::time::Timestamp;
@@ -506,6 +507,68 @@ impl SetupRecordRepository for FileSetupRecord {
         })?;
         self.storage
             .write_record(SETUP_RECORD, SCHEMA_VERSION, &fields, correlation_id)
+    }
+}
+
+/// The settings the Core reads while it runs (S13.1, ADR 0030), stored as the
+/// `settings` record `{"automatic_decisions": bool, "default_model": "..."}`
+/// with `schema_version` 1. A field it does not know, a missing one or another
+/// version is an unreadable record, never a silent default.
+pub struct FileSettings {
+    storage: Arc<dyn StoragePort>,
+}
+
+impl FileSettings {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self { storage }
+    }
+}
+
+impl SettingsRepository for FileSettings {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(SETTINGS_RECORD, SETTINGS_SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(None);
+        };
+        serde_path_to_error::deserialize(fields)
+            .map(Some)
+            .map_err(|error| {
+                CortexError::new(
+                    CORRUPT_RECORD,
+                    ErrorCategory::Integration,
+                    format!(
+                        "Record \"{SETTINGS_RECORD}\" is not valid: {}: {}",
+                        error.path(),
+                        error.inner()
+                    ),
+                    correlation_id,
+                )
+                .with_remediation("Save the settings again in Settings, or delete settings.json.")
+            })
+    }
+
+    fn save(
+        &self,
+        settings: &CoreSettings,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let fields = serde_json::to_value(settings).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{SETTINGS_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage.write_record(
+            SETTINGS_RECORD,
+            SETTINGS_SCHEMA_VERSION,
+            &fields,
+            correlation_id,
+        )
     }
 }
 
@@ -1093,6 +1156,7 @@ mod tests {
                         outputs: Vec::new(),
                         paths: Vec::new(),
                         timeout_secs: None,
+                        model: None,
                         retry_policy: RetryPolicy::default(),
                     }],
                     origin: None,
@@ -1161,6 +1225,7 @@ line two"
             outputs: Vec::new(),
             paths: Vec::new(),
             timeout_secs: Some(900),
+            model: None,
             retry_policy: RetryPolicy::default(),
         };
         let created = orchestrator
@@ -1737,6 +1802,55 @@ line two"
                 .unwrap();
         assert_eq!(stored["schema_version"], 1);
         assert_eq!(stored["skills"][0]["enabled"], false);
+    }
+
+    #[test]
+    fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart() {
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        assert_eq!(FileSettings::new(storage()).load(&cid()).unwrap(), None);
+
+        let settings = CoreSettings {
+            automatic_decisions: true,
+            default_model: "opus".to_owned(),
+        };
+        FileSettings::new(storage())
+            .save(&settings, &cid())
+            .unwrap();
+        assert_eq!(
+            FileSettings::new(storage()).load(&cid()).unwrap(),
+            Some(settings)
+        );
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            stored,
+            json!({"schema_version": 1, "automatic_decisions": true, "default_model": "opus"})
+        );
+
+        for broken in [
+            r#"{"schema_version":1,"automatic_decisions":"yes","default_model":"opus"}"#,
+            r#"{"schema_version":1,"automatic_decisions":true}"#,
+            r#"{"schema_version":1,"automatic_decisions":true,"default_model":"opus","theme":"light"}"#,
+            "not json",
+        ] {
+            fs::write(dir.path().join("settings.json"), broken).unwrap();
+            let error = FileSettings::new(storage()).load(&cid()).unwrap_err();
+            assert_eq!(error.code(), CORRUPT_RECORD, "{broken}");
+        }
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"schema_version":2,"automatic_decisions":true,"default_model":"opus"}"#,
+        )
+        .unwrap();
+        let error = FileSettings::new(storage()).load(&cid()).unwrap_err();
+        assert_eq!(error.code(), UNSUPPORTED_SCHEMA_VERSION);
     }
 
     #[test]

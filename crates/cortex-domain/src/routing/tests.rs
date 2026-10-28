@@ -92,6 +92,7 @@ impl Tasks {
                         outputs: Vec::new(),
                         paths: Vec::new(),
                         timeout_secs: None,
+                        model: None,
                         retry_policy: RetryPolicy {
                             max_retries: 3,
                             ..RetryPolicy::default()
@@ -673,6 +674,7 @@ fn requiring(requirements: &[&str]) -> Task {
                     outputs: Vec::new(),
                     paths: Vec::new(),
                     timeout_secs: None,
+                    model: None,
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,

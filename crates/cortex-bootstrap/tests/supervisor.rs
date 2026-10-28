@@ -112,6 +112,7 @@ fn a_held_turn_is_ended_at_its_declared_deadline_and_the_core_still_shuts_down_a
             project_id: project.project_id().clone(),
             title: "Never ends".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Task a".to_owned(),
                 description: "Do a, and never say you did.".to_owned(),

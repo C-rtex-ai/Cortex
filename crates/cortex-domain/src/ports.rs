@@ -19,6 +19,7 @@ use crate::process::{
 use crate::project::Project;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
+use crate::settings::CoreSettings;
 use crate::skill::{SkillApproval, SkillCatalog};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
@@ -323,6 +324,88 @@ pub trait PlannerPort: Send + Sync {
     /// `planner.cancelled` and ends its runtime session, and later ones fail
     /// at once.
     fn stop(&self);
+}
+
+/// The `settings` record (S13.1, ADR 0030).
+pub trait SettingsRepository: Send + Sync {
+    /// `Ok(None)` when none was saved yet; an unreadable record is an error.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>;
+    fn save(
+        &self,
+        settings: &CoreSettings,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// The local model that picks the model of a Task's turns (S13.1, ADR 0030).
+/// It only answers a question: nothing it says authorizes anything.
+pub trait ModelRouterPort: Send + Sync {
+    /// Asks `request` (the `department` question of
+    /// [`crate::model_routing::router_request`]) and returns the option the
+    /// router chose, as it named it. `router.not_configured` when there is no
+    /// router, `router.unavailable` when it cannot answer. May block: the
+    /// Core bounds it with [`Self::timeout`] and never calls it holding a lock.
+    fn route(&self, request: &Value, correlation_id: &CorrelationId)
+    -> Result<String, CortexError>;
+
+    /// How long the Core waits for an answer.
+    fn timeout(&self) -> Duration;
+
+    /// What the router is now, for people.
+    fn status(&self) -> RouterStatus;
+
+    /// Automatic Decisions is on: start what the router needs to answer,
+    /// without waiting for it. Nothing for a router that needs nothing.
+    fn warm(&self) {}
+
+    /// The Core is stopping: whatever the router runs ends.
+    fn stop(&self) {}
+}
+
+/// The state of the model router, for the Settings screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouterStatus {
+    /// The router's name for people, e.g. `KEV-4B`; `None` when none is
+    /// configured.
+    pub name: Option<String>,
+    /// `not_configured`, `starting`, `ready` or `unavailable`.
+    pub state: &'static str,
+    /// Why it is not ready, for people.
+    pub detail: Option<String>,
+}
+
+/// No router configured: every Task with Automatic Decisions on falls back to
+/// the Default Model with `router.not_configured`.
+pub struct NoRouter;
+
+impl ModelRouterPort for NoRouter {
+    fn route(
+        &self,
+        _request: &Value,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        Err(CortexError::new(
+            "router.not_configured",
+            ErrorCategory::User,
+            "No model router is configured",
+            correlation_id,
+        )
+        .with_remediation(
+            "Configure `router` in Cortex's config.json, or turn Automatic Decisions off.",
+        ))
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn status(&self) -> RouterStatus {
+        RouterStatus {
+            name: None,
+            state: "not_configured",
+            detail: Some("No model router is configured in config.json.".to_owned()),
+        }
+    }
 }
 
 /// Finds skill folders (ADR 0014): the global skills directory and the

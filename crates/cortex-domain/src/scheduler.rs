@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use crate::handoff;
 use crate::ids::{AgentId, CorrelationId, ProjectId, RuntimeId, TaskId};
 use crate::lifecycle::AgentState;
+use crate::model_routing;
 use crate::orchestrator::VERIFICATION_CAUSE_PREFIX;
 use crate::routing::{
     self, Exclusion, ExclusionCode, Route, RouteRequest, RoutingMode, RoutingPolicy,
@@ -168,12 +169,14 @@ impl Candidate {
     }
 
     /// What `task` needs that its runtime does not declare: `turn_completion`,
-    /// the Task's requirements and, when it depends on other Tasks, the
-    /// handoff of their results (`context_handoff`, S10).
+    /// the Task's requirements, when it depends on other Tasks, the handoff of
+    /// their results (`context_handoff`, S10) and, when it names a model, a
+    /// switch to it (`model_switching`, S13.1).
     pub fn missing_capabilities(&self, task: &Task) -> Vec<String> {
         std::iter::once(REQUIRED_CAPABILITY)
             .chain(task.requirements().iter().map(String::as_str))
             .chain((!task.dependencies().is_empty()).then_some(handoff::CAPABILITY))
+            .chain(task.model().map(|_| model_routing::MODEL_SWITCHING))
             .filter(|required| !self.capabilities.contains(required))
             .map(str::to_owned)
             .collect()

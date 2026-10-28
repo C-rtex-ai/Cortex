@@ -192,6 +192,7 @@ fn draft(key: &str, depends_on: &[&str]) -> TaskDraft {
         outputs: Vec::new(),
         paths: Vec::new(),
         timeout_secs: None,
+        model: None,
         retry_policy: RetryPolicy::default(),
     }
 }

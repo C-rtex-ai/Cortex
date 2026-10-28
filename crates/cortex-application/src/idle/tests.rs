@@ -181,6 +181,7 @@ fn an_agent_busy_with_a_task_is_not_released() {
             project_id,
             title: "Long".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Long task".to_owned(),
                 description: String::new(),

@@ -9,17 +9,19 @@ use std::thread;
 use std::time::Duration;
 
 use crate::agent::{Agent, InteractionMode};
+use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId, TaskId};
 use crate::message::MessageLog;
+use crate::model_routing::MODEL_SWITCHING;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
     AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort,
-    MessageRepository, ObjectiveRepository, ProcessHandle, ProcessObserver, ProcessPort,
-    ProjectRepository, RuntimeRegistryPort, SetupRecordRepository, SkillApprovalRepository,
-    SkillSourcePort,
+    MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle, ProcessObserver,
+    ProcessPort, ProjectRepository, RouterStatus, RuntimeRegistryPort, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
@@ -32,6 +34,7 @@ use crate::runtime::{
     RuntimeSession, RuntimeStartRequest, RuntimeTerminal, TurnFailure, TurnFailureKind,
     TurnOutcome, capability_missing, turn_in_progress, unsupported_in_terminal_mode,
 };
+use crate::settings::CoreSettings;
 use crate::setup::{
     CommandOutcome, CommandPort, CommandSpec, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup,
@@ -1036,6 +1039,21 @@ impl FakeRuntime {
         )
     }
 
+    /// A persistent fake like Claude Code (S13.1): it switches models between
+    /// turns (`sonnet`, `opus`, `haiku`) and sends its tool permission
+    /// requests to the host.
+    pub fn switching(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                model_switching: true,
+                permission_prompts: true,
+                ..Self::turn_capabilities(ProcessStrategy::Persistent)
+            },
+        )
+        .with_models(ModelOptions::Fixed(&["sonnet", "opus", "haiku"]))
+    }
+
     fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities {
         RuntimeCapabilities {
             interrupt: true,
@@ -1264,6 +1282,16 @@ struct FakeProcess {
     size: TerminalSize,
     resizes: usize,
     stops: usize,
+    /// The model the next turns run on, once `set_model` set one.
+    model: Option<String>,
+    /// Every `set_model`, in order.
+    models: Vec<String>,
+    /// The model of each input, in the order of `inputs`.
+    turn_models: Vec<Option<String>>,
+    /// `set_model` fails while the session lives.
+    failing_model_switch: bool,
+    /// Every `answer_permission`, in order.
+    answers: Vec<(String, PermissionAnswer)>,
 }
 
 impl FakeRuntimeSession {
@@ -1398,6 +1426,52 @@ impl FakeRuntimeSession {
         self.report(RuntimeEvent::Heartbeat);
     }
 
+    /// A tool of the turn asks the host's permission (S13.1).
+    pub fn ask_permission(&self, request: ToolRequest) {
+        self.report(RuntimeEvent::PermissionRequested(request));
+    }
+
+    /// The runtime no longer waits for `request_id`.
+    pub fn withdraw_permission(&self, request_id: &str) {
+        self.report(RuntimeEvent::PermissionWithdrawn {
+            request_id: request_id.to_owned(),
+        });
+    }
+
+    /// Every `set_model` so far, oldest first.
+    pub fn models(&self) -> Vec<String> {
+        lock(&self.state).models.clone()
+    }
+
+    /// The model each input was sent on, in the order of [`Self::inputs`].
+    pub fn turn_models(&self) -> Vec<Option<String>> {
+        lock(&self.state).turn_models.clone()
+    }
+
+    /// While `true`, `set_model` fails.
+    pub fn fail_model_switch(&self, fail: bool) {
+        lock(&self.state).failing_model_switch = fail;
+    }
+
+    /// Every answer to a permission request so far, oldest first.
+    pub fn permission_answers(&self) -> Vec<(String, PermissionAnswer)> {
+        lock(&self.state).answers.clone()
+    }
+
+    /// Waits up to `timeout` for `count` answers; returns them.
+    pub fn wait_permission_answers(
+        &self,
+        count: usize,
+        timeout: Duration,
+    ) -> Vec<(String, PermissionAnswer)> {
+        let process = lock(&self.state);
+        let (process, _) = self
+            .changed
+            .wait_timeout_while(process, timeout, |process| process.answers.len() < count)
+            .unwrap_or_else(PoisonError::into_inner);
+        process.answers.clone()
+    }
+
     /// Ends the held turn as completed, with `result`. Does nothing when no
     /// turn runs.
     pub fn complete_turn(&self, result: &str) {
@@ -1469,6 +1543,23 @@ impl RuntimeSession for FakeSessionHandle {
 
     fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         self.0.interrupt(correlation_id)
+    }
+
+    fn set_model(
+        &self,
+        model: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<String>, CortexError> {
+        self.0.set_model(model, correlation_id)
+    }
+
+    fn answer_permission(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.0.answer_permission(request_id, answer, correlation_id)
     }
 
     fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
@@ -1578,6 +1669,8 @@ impl RuntimeSession for FakeRuntimeSession {
             }
             process.inputs.push(input.to_owned());
             process.dirs.push(dir);
+            let model = process.model.clone();
+            process.turn_models.push(model);
         }
         let echo = format!("echo: {input}");
         self.emit_output(OutputStream::Stdout, &echo);
@@ -1619,6 +1712,51 @@ impl RuntimeSession for FakeRuntimeSession {
         }
         lock(&self.state).next_dir = Some(working_dir.to_path_buf());
         self.send(input, correlation_id)
+    }
+
+    /// Records the model the next turns run on; refused without
+    /// `model_switching`, or while [`Self::fail_model_switch`] says so.
+    fn set_model(
+        &self,
+        model: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<String>, CortexError> {
+        if !self.capabilities.model_switching {
+            return Err(capability_missing("fake", MODEL_SWITCHING, correlation_id));
+        }
+        let mut process = lock(&self.state);
+        if process.failing_model_switch {
+            return Err(CortexError::new(
+                "runtime.set_model_failed",
+                ErrorCategory::Integration,
+                "The fake runtime refused the model",
+                correlation_id,
+            ));
+        }
+        process.model = Some(model.to_owned());
+        process.models.push(model.to_owned());
+        Ok(Some(format!("fake-{model}")))
+    }
+
+    /// Records the answer; refused without `permission_prompts`.
+    fn answer_permission(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if !self.capabilities.permission_prompts {
+            return Err(capability_missing(
+                "fake",
+                PERMISSION_PROMPTS,
+                correlation_id,
+            ));
+        }
+        lock(&self.state)
+            .answers
+            .push((request_id.to_owned(), answer.clone()));
+        self.changed.notify_all();
+        Ok(())
     }
 
     fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError> {
@@ -2215,6 +2353,125 @@ impl ExecutableLocator for FixedLocator {
             .iter()
             .find(|(known, _)| *known == folder)
             .map(|(_, path)| path.clone())
+    }
+}
+
+/// The `settings` record in memory; `set_unreadable` makes `load` fail like a
+/// corrupt file.
+#[derive(Default)]
+pub struct InMemorySettings {
+    saved: Mutex<Option<CoreSettings>>,
+    unreadable: AtomicBool,
+    saves: AtomicUsize,
+}
+
+impl InMemorySettings {
+    pub fn with(settings: CoreSettings) -> Self {
+        let store = Self::default();
+        *lock(&store.saved) = Some(settings);
+        store
+    }
+
+    pub fn set_unreadable(&self, unreadable: bool) {
+        self.unreadable.store(unreadable, Ordering::SeqCst);
+    }
+
+    pub fn saved(&self) -> Option<CoreSettings> {
+        lock(&self.saved).clone()
+    }
+
+    pub fn saves(&self) -> usize {
+        self.saves.load(Ordering::SeqCst)
+    }
+}
+
+impl SettingsRepository for InMemorySettings {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "storage.corrupt_record",
+                ErrorCategory::Integration,
+                "Injected unreadable settings",
+                correlation_id,
+            ));
+        }
+        Ok(lock(&self.saved).clone())
+    }
+
+    fn save(&self, settings: &CoreSettings, _: &CorrelationId) -> Result<(), CortexError> {
+        *lock(&self.saved) = Some(settings.clone());
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// How the [`FakeRouter`] answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeRoute {
+    /// Answers this text after `delay`.
+    Answer(String, Duration),
+    /// Fails with this code (`router.unavailable`, `router.not_configured`).
+    Fail(&'static str),
+}
+
+/// A model router that answers as told and counts its calls and requests.
+pub struct FakeRouter {
+    route: Mutex<FakeRoute>,
+    timeout: Duration,
+    requests: Mutex<Vec<serde_json::Value>>,
+}
+
+impl FakeRouter {
+    pub fn answering(answer: &str) -> Self {
+        Self {
+            route: Mutex::new(FakeRoute::Answer(answer.to_owned(), Duration::ZERO)),
+            timeout: Duration::from_millis(500),
+            requests: Mutex::default(),
+        }
+    }
+
+    pub fn set_route(&self, route: FakeRoute) {
+        *lock(&self.route) = route;
+    }
+
+    /// Every request it was asked, oldest first.
+    pub fn requests(&self) -> Vec<serde_json::Value> {
+        lock(&self.requests).clone()
+    }
+}
+
+impl ModelRouterPort for FakeRouter {
+    fn route(
+        &self,
+        request: &serde_json::Value,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        lock(&self.requests).push(request.clone());
+        let route = lock(&self.route).clone();
+        match route {
+            FakeRoute::Answer(answer, delay) => {
+                thread::sleep(delay);
+                Ok(answer)
+            }
+            FakeRoute::Fail(code) => Err(CortexError::new(
+                code,
+                ErrorCategory::Integration,
+                "Injected router failure",
+                correlation_id,
+            )),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    fn status(&self) -> RouterStatus {
+        RouterStatus {
+            name: Some("Fake router".to_owned()),
+            state: "ready",
+            detail: None,
+        }
     }
 }
 

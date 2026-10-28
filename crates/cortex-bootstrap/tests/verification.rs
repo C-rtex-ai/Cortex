@@ -98,6 +98,7 @@ fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId {
             project_id: project.project_id().clone(),
             title: "Verify it".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Fix the slug".to_owned(),
                 description: "Make the tests pass.".to_owned(),

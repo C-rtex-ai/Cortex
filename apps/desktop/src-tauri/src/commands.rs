@@ -5,18 +5,21 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use cortex_application::CoreSettings;
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
     CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
     ProjectId, SessionId, SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
+use cortex_bootstrap::AppPreferences;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto, ObjectiveDto,
-    OutputSliceDto, PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto,
-    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+    AgentDto, ApprovalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto,
+    ObjectiveDto, OutputSliceDto, PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto,
+    RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto, TerminalInfoDto,
+    TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -65,6 +68,8 @@ pub struct NewTask {
     #[serde(default)]
     requirements: Vec<String>,
     max_retries: Option<u32>,
+    /// The model its turns run on (S13.1); absent: Cortex chooses.
+    model: Option<String>,
 }
 
 impl From<NewTask> for CreateTaskRequest {
@@ -82,6 +87,7 @@ impl From<NewTask> for CreateTaskRequest {
             paths: Vec::new(),
             timeout_secs: None,
             max_retries: task.max_retries,
+            model: task.model,
         }
     }
 }
@@ -621,6 +627,117 @@ pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), Err
     state.call(CortexApi::finish_runtime_setup).await
 }
 
+/// The settings the Core reads (S13.1, ADR 0030).
+#[tauri::command]
+pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto> {
+    state
+        .call(|api| api.settings().map(|view| SettingsDto::from(&view)))
+        .await
+}
+
+/// Replaces them: the next routing decision and permission request read the
+/// change; a request that already waits is left as it is.
+#[tauri::command]
+pub async fn update_settings(
+    state: State<'_, CoreState>,
+    automatic_decisions: bool,
+    default_model: String,
+) -> Result<SettingsDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.update_settings(CoreSettings {
+                automatic_decisions,
+                default_model,
+            })
+            .map(|view| SettingsDto::from(&view))
+        })
+        .await
+}
+
+/// The tool permission requests that wait for the user, then the latest
+/// decided ones.
+#[tauri::command]
+pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_approvals()
+                .map(|approvals| approvals.iter().map(ApprovalDto::from).collect())
+        })
+        .await
+}
+
+/// The user allows or denies a waiting request.
+#[tauri::command]
+pub async fn decide_approval(
+    state: State<'_, CoreState>,
+    approval_id: String,
+    allow: bool,
+) -> Result<ApprovalDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.decide_approval(&approval_id, allow)
+                .map(|view| ApprovalDto::from(&view))
+        })
+        .await
+}
+
+/// The desktop's per-user preferences (S13.1).
+#[tauri::command]
+pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto> {
+    state.preferences()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreferencesUpdate {
+    notify_task_completed: bool,
+    notify_task_failed: bool,
+    notify_approval_required: bool,
+    /// Blank or absent: the default workspace.
+    default_workspace: Option<String>,
+    launch_at_sign_in: bool,
+}
+
+#[tauri::command]
+pub async fn update_preferences(
+    state: State<'_, CoreState>,
+    preferences: PreferencesUpdate,
+) -> Result<PreferencesDto, ErrorDto> {
+    let default_workspace = preferences
+        .default_workspace
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    state.update_preferences(
+        AppPreferences {
+            notify_task_completed: preferences.notify_task_completed,
+            notify_task_failed: preferences.notify_task_failed,
+            notify_approval_required: preferences.notify_approval_required,
+            default_workspace,
+        },
+        preferences.launch_at_sign_in,
+    )
+}
+
+/// Opens the logs folder of the workspace that runs in Explorer.
+#[tauri::command]
+pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    let not_opened = |reason: String| {
+        ErrorDto::system(
+            "diagnostics.not_opened",
+            format!("The logs folder could not be opened: {reason}"),
+            "Open it yourself from the path shown in Settings.",
+        )
+    };
+    let folder = state
+        .logs_dir()
+        .ok_or_else(|| not_opened("no workspace runs".to_owned()))?;
+    std::process::Command::new("explorer.exe")
+        .arg(&folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| not_opened(error.to_string()))
+}
+
 /// The commands that take an Agent id and answer with its new snapshot.
 async fn agent_call(
     state: &CoreState,
@@ -1027,6 +1144,7 @@ mod tests {
 
     fn new_task(key: &str) -> NewTask {
         NewTask {
+            model: None,
             key: key.to_owned(),
             title: format!("Task {key}"),
             description: format!("Do {key}"),
@@ -2276,5 +2394,143 @@ mod tests {
         }
         let error = switch(&harness, &harness.data_dir()).unwrap_err();
         assert_eq!(error.code, "workspace.closing");
+    }
+
+    /// The Settings the Core reads (S13.1): defaults, the registry's models,
+    /// the router's state, and a change applied and kept.
+    #[test]
+    fn settings_serialize_as_the_screen_reads_them_and_a_change_is_kept() {
+        let harness = Harness::start();
+
+        let settings = block_on(get_settings(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            json!({
+                "automatic_decisions": false,
+                "default_model": "sonnet",
+                // Claude Code is the runtime that switches models.
+                "models": ["sonnet", "opus", "haiku"],
+                "router": {
+                    "name": null,
+                    "state": "not_configured",
+                    "detail": "No model router is configured in config.json.",
+                },
+                "problem": null,
+            })
+        );
+
+        let changed = block_on(update_settings(harness.state(), true, "opus".to_owned())).unwrap();
+        assert!(changed.automatic_decisions);
+        assert_eq!(changed.default_model, "opus");
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(harness.data_dir().join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            stored,
+            json!({"schema_version": 1, "automatic_decisions": true, "default_model": "opus"})
+        );
+
+        let error =
+            block_on(update_settings(harness.state(), false, "gpt-5".to_owned())).unwrap_err();
+        assert_eq!(error.code, "settings.invalid");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+    }
+
+    #[test]
+    fn approvals_start_empty_and_an_unknown_one_is_a_user_error() {
+        let harness = Harness::start();
+
+        assert!(
+            block_on(list_approvals(harness.state()))
+                .unwrap()
+                .is_empty()
+        );
+        let error = block_on(decide_approval(
+            harness.state(),
+            "approval-missing".to_owned(),
+            true,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "approval.not_found");
+    }
+
+    fn preferences(default_workspace: Option<String>) -> PreferencesUpdate {
+        PreferencesUpdate {
+            notify_task_completed: false,
+            notify_task_failed: true,
+            notify_approval_required: true,
+            default_workspace,
+            launch_at_sign_in: false,
+        }
+    }
+
+    /// The per-user preferences (S13.1): kept beside the workspace history,
+    /// a default workspace checked and never opened, and the sign-in entry
+    /// read back from the registry (a test key, never the real `Run`).
+    #[test]
+    fn preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing() {
+        let harness = Harness::start();
+
+        let initial = block_on(get_preferences(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&initial).unwrap(),
+            json!({
+                "notify_task_completed": true,
+                "notify_task_failed": true,
+                "notify_approval_required": true,
+                "default_workspace": null,
+                "launch_at_sign_in": false,
+                "remembered": true,
+                "logs_dir": harness.data_dir().join("logs").to_string_lossy(),
+            })
+        );
+
+        let next = harness.project_dir().with_file_name("Next Workspace");
+        let saved = block_on(update_preferences(
+            harness.state(),
+            preferences(Some(next.to_string_lossy().into_owned())),
+        ))
+        .unwrap();
+        assert!(!saved.notify_task_completed);
+        assert_eq!(saved.default_workspace.as_deref(), next.to_str());
+        assert!(!saved.launch_at_sign_in);
+        assert!(!next.exists(), "the default workspace is not opened now");
+        assert_eq!(
+            harness.state().status().data_dir.as_deref(),
+            harness.data_dir().to_str(),
+            "the workspace that runs stays"
+        );
+        assert_eq!(
+            block_on(get_preferences(harness.state()))
+                .unwrap()
+                .default_workspace,
+            saved.default_workspace
+        );
+
+        // A folder with a project in it is not a workspace.
+        let project = harness.project_dir();
+        std::fs::write(project.join("main.rs"), "").unwrap();
+        let error = block_on(update_preferences(
+            harness.state(),
+            preferences(Some(project.to_string_lossy().into_owned())),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "preferences.invalid_workspace");
+        assert_eq!(
+            block_on(get_preferences(harness.state()))
+                .unwrap()
+                .default_workspace,
+            saved.default_workspace,
+            "nothing changed"
+        );
+
+        // Blank clears it.
+        let cleared = block_on(update_preferences(
+            harness.state(),
+            preferences(Some("  ".to_owned())),
+        ))
+        .unwrap();
+        assert_eq!(cleared.default_workspace, None);
     }
 }

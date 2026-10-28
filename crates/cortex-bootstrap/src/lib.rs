@@ -15,8 +15,8 @@ use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    RuntimeRegistryPort, VerificationCommandPort,
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ModelRouterPort,
+    NoRouter, ProcessPort, RuntimeRegistryPort, VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
@@ -38,14 +38,17 @@ use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
+pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
     self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
-    FileProjectRepository, FileSetupRecord, FileSkillApprovals, ObjectivesMigration,
+    FileProjectRepository, FileSettings, FileSetupRecord, FileSkillApprovals, ObjectivesMigration,
 };
+use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
+pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
@@ -343,6 +346,15 @@ pub fn start_with(
     let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
     // The worktrees of isolated Tasks (ADR 0027), under the data directory.
     let worktrees = GitWorkspaces::new(dirs.worktrees_dir(), Arc::clone(&commands), locator);
+    // KEV-4B when `router` is configured (S13.1, ADR 0030); it starts loading
+    // only once Automatic Decisions is on.
+    let router: Arc<dyn ModelRouterPort> = match &loaded.config.router {
+        Some(router) => Arc::new(KevRouter::new(
+            router.clone(),
+            dirs.logs_dir().join("kev-serve.log"),
+        )),
+        None => Arc::new(NoRouter),
+    };
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -371,6 +383,8 @@ pub fn start_with(
         ),
         workspaces: Arc::new(worktrees),
         jitter: Arc::new(SystemJitter),
+        settings: Arc::new(FileSettings::new(storage.clone())),
+        router: Arc::clone(&router),
         projects,
         agents,
         sessions,
@@ -403,6 +417,7 @@ pub fn start_with(
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.
     api.refresh_runtime_health();
+    api.warm_router();
     // The Core is READY: it can answer what the clients ask.
     let mcp = mcp_listener.and_then(|listener| {
         let port = listener.port();
@@ -435,6 +450,7 @@ pub fn start_with(
         instance_lock: Mutex::new(Some(instance_lock)),
         mcp,
         log,
+        router,
     })
 }
 
@@ -454,6 +470,19 @@ pub fn user_workspace_history() -> Option<WorkspaceHistory> {
 /// A workspace history kept in `dir` instead of the default data directory.
 pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
     WorkspaceHistory::new(dir, Arc::new(LocalFilesystem))
+}
+
+/// The desktop's per-user preferences, kept beside `history` (S13.1, ADR 0030).
+pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore {
+    PreferencesStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// Whether `path` may be the workspace the app opens at start (S13.1).
+pub fn check_default_workspace(path: &Path) -> Result<(), CortexError> {
+    cortex_infrastructure::preferences::check_default_workspace(
+        path,
+        &CorrelationId::generate(&UuidV7Ids),
+    )
 }
 
 /// The workspaces of `history` other than `current`, most recent first: the
@@ -748,6 +777,8 @@ pub struct RunningCore {
     /// The MCP server, when it is enabled and started.
     mcp: Option<McpServer>,
     log: Arc<dyn LogPort>,
+    /// The model router, which may run a server of its own (S13.1).
+    router: Arc<dyn ModelRouterPort>,
 }
 
 impl RunningCore {
@@ -846,6 +877,7 @@ impl RunningCore {
         self.api
             .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
         self.api.stop_running_agents(&correlation_id);
+        self.router.stop();
         self.api
             .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;
         if let Some(mcp) = &self.mcp {

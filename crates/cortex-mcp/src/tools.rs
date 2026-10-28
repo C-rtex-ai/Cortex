@@ -10,11 +10,11 @@ use cortex_application::{
     CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, Execution, ExecutionId, FailureClass, Inbox, InteractionMode,
     KNOWN_REQUIREMENTS, MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS,
-    MAX_OUTPUTS_PER_TASK, MAX_PATHS_PER_TASK, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message,
-    MessageId, MessageKind, MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId,
-    ObjectiveView, PostMessageRequest, Posted, Project, ProjectId, ReadMessagesRequest,
-    RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView, TIMEOUT_SECS_RANGE,
-    Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
+    MAX_MODEL_CHARS, MAX_OUTPUTS_PER_TASK, MAX_PATHS_PER_TASK, MAX_RETRIES,
+    MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind, MessageRecipient, MessageSender,
+    ObjectiveDraft, ObjectiveId, ObjectiveView, PostMessageRequest, Posted, Project, ProjectId,
+    ReadMessagesRequest, RuntimeView, SkillId, SkillScope, SkillSource, SkillState, SkillsView,
+    TIMEOUT_SECS_RANGE, Task, TaskId, TaskPriority, TaskType, TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -480,6 +480,11 @@ fn new_task_schema() -> Value {
                 "maximum": MAX_RETRIES,
                 "description": "New attempts after a retryable failure. Default: the retry behavior of the project or of the assigned agent, else 1.",
             },
+            "model": {
+                "type": "string",
+                "maxLength": MAX_MODEL_CHARS,
+                "description": "The model its turns run on, e.g. sonnet, opus or haiku: it beats Automatic Decisions and the Default Model, and only an agent whose runtime can switch models (model_switching) runs it. Default: none, and then Cortex chooses (S13.1).",
+            },
         }),
         &["key", "title"],
     )
@@ -629,6 +634,7 @@ struct NewTask {
     paths: Vec<String>,
     timeout_secs: Option<u32>,
     max_retries: Option<u32>,
+    model: Option<String>,
 }
 
 impl From<NewTask> for CreateTaskRequest {
@@ -646,6 +652,7 @@ impl From<NewTask> for CreateTaskRequest {
             paths: task.paths,
             timeout_secs: task.timeout_secs,
             max_retries: task.max_retries,
+            model: task.model,
         }
     }
 }
@@ -1170,6 +1177,7 @@ fn task(view: &TaskView) -> Value {
         "outputs": task.outputs(),
         "paths": task.paths(),
         "timeout_secs": task.timeout_secs(),
+        "model": task.model(),
         "assigned_agent_id": task.assigned_agent_id().map(AgentId::as_str),
         "max_retries": task.retry_policy().max_retries,
         "attempts": view.executions.iter().map(attempt).collect::<Vec<_>>(),
@@ -1262,6 +1270,8 @@ fn attempt(attempt: &Execution) -> Value {
         "verification": attempt.verification().and_then(|record| serde_json::to_value(record).ok()).map(with_rfc3339_timestamps),
         // What it handed over to the tasks that depend on it (S10, ADR 0026); `null` until its task is approved.
         "handoff": attempt.handoff().and_then(|handoff| serde_json::to_value(handoff).ok()).map(with_rfc3339_timestamps),
+        // The model its turn ran on and who chose it (S13.1, ADR 0030); `null` on a runtime that does not switch models.
+        "model": attempt.model().and_then(|decision| serde_json::to_value(decision).ok()).map(with_rfc3339_timestamps),
         // The worktree it ran in (S11, ADR 0027); `null` when it ran in the project folder.
         "workspace": attempt.workspace().map(|workspace| json!({
             "path": workspace.path.display().to_string(),

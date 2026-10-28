@@ -39,6 +39,7 @@ fn ready_agent(fixture: &Fixture, runtime_id: &str, turns: FakeTurns) -> Agent {
 
 fn task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
     CreateTaskRequest {
+        model: None,
         key: key.to_owned(),
         title: format!("Task {key}"),
         description: format!("Do {key}."),
@@ -1162,6 +1163,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                     outputs: Vec::new(),
                     paths: Vec::new(),
                     timeout_secs: None,
+                    model: None,
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,
@@ -2542,6 +2544,7 @@ fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest {
             .tasks
             .into_iter()
             .map(|task| CreateTaskRequest {
+                model: None,
                 key: task.key,
                 title: task.title,
                 description: task.description,

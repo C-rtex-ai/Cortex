@@ -6,7 +6,7 @@
 //! Protocol, verified against Claude Code 2.1.295 (ADR 0003, ADR 0009):
 //! - one long-lived process per session:
 //!   `claude -p --input-format stream-json --output-format stream-json
-//!   --verbose --permission-prompts none [--model <model>]`, in the Project root;
+//!   --verbose --permission-prompts host [--model <model>]`, in the Project root;
 //! - readiness: an `initialize` control request, answered by a
 //!   `control_response` without calling the model (its payload holds the
 //!   user's account, which is never read);
@@ -31,6 +31,18 @@
 //!   once by a `control_response` with the same `request_id`; the running turn
 //!   then ends with an aborted `result` and the session takes the next input
 //!   (an interrupt while idle is answered and does nothing);
+//! - model (S13.1, ADR 0030): a `control_request` `{"subtype":"set_model",
+//!   "model":<name>}` between turns, answered by a `control_response` whose
+//!   `response.model` is the resolved id (verified against 2.1.310: `opus` →
+//!   `claude-opus-5-5`; an error answer has `subtype: "error"`);
+//! - permissions (S13.1, ADR 0030): under `--permission-prompts host` the CLI
+//!   writes a `control_request` `{"subtype":"can_use_tool","tool_name",
+//!   "input","tool_use_id","description","blocked_path",...}` and waits; the
+//!   Core's answer goes back as a `control_response` with `{"behavior":
+//!   "allow","updatedInput":<the input unchanged>}` or `{"behavior":"deny",
+//!   "message"}`. A `control_cancel_request` withdraws one. The shape was read
+//!   from the 2.1.310 CLI; a logged-out CLI never reaches a tool, so it was
+//!   not exercised end to end;
 //! - stop: closing stdin makes it exit with code 0;
 //! - skills (ADR 0014): the Agent's active skills are an index appended to the
 //!   system prompt, `--append-system-prompt <index>`, in both modes: one line
@@ -38,8 +50,8 @@
 //!   work matches. The CLI refuses to read outside the Project root without
 //!   approval (verified against 2.1.296: denied under `--permission-prompts
 //!   none`), so each skill's folder is also an `--add-dir`: that makes it
-//!   readable, and editing it still needs the approval the session cannot
-//!   give. No tool is allowed and no permission flag is added for a skill.
+//!   readable, and editing it still needs the approval only Cortex gives. No
+//!   tool is allowed and no permission flag is added for a skill.
 //!
 //! Terminal mode (ADR 0006), the same executable in a pseudoconsole:
 //! `claude [--model <model>]` without `-p`, in the Project root, which is the
@@ -58,6 +70,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::approval::{PermissionAnswer, ToolRequest};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
@@ -99,6 +112,8 @@ const WINGET_PACKAGE: &str = "Anthropic.ClaudeCode";
 const READY_REQUEST_ID: &str = "cortex-initialize";
 /// Interrupt requests are `cortex-interrupt-<n>`, `n` counting from 1.
 const INTERRUPT_REQUEST_PREFIX: &str = "cortex-interrupt-";
+/// Model switches are `cortex-set-model-<n>`, numbered with the interrupts.
+const SET_MODEL_REQUEST_PREFIX: &str = "cortex-set-model-";
 /// Claude Code exits within a second of its stdin closing.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The CLI answers an interrupt request at once; this is how long to wait.
@@ -266,6 +281,8 @@ impl AgentRuntime for ClaudeCodeRuntime {
             turn_completion: true,
             skills: true,
             context_handoff: true,
+            model_switching: true,
+            permission_prompts: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -337,10 +354,10 @@ fn arguments(
         "--output-format",
         "stream-json",
         "--verbose",
-        // Until Cortex has its Permission System (V2), anything that would
-        // ask for approval is denied instead of blocking the turn.
+        // Every permission prompt comes to Cortex as a `can_use_tool` control
+        // request, which the Core answers (S13.1, ADR 0030).
         "--permission-prompts",
-        "none",
+        "host",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -438,6 +455,27 @@ fn interrupt_request(request_id: &str) -> Value {
     })
 }
 
+fn set_model_request(request_id: &str, model: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {"subtype": "set_model", "model": model},
+    })
+}
+
+/// The answer to the CLI's `can_use_tool` request `request_id`: an allow
+/// gives the tool its input back unchanged; a deny carries the reason.
+fn permission_response(request_id: &str, answer: &PermissionAnswer, input: &Value) -> Value {
+    let response = match answer {
+        PermissionAnswer::Allow => json!({"behavior": "allow", "updatedInput": input}),
+        PermissionAnswer::Deny { message } => json!({"behavior": "deny", "message": message}),
+    };
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": response},
+    })
+}
+
 fn json_line(value: &Value) -> Vec<u8> {
     let mut line = value.to_string().into_bytes();
     line.push(b'\n');
@@ -451,12 +489,16 @@ enum Translated {
     Ready,
     /// The initialize request was refused, with the reason.
     Refused(String),
-    /// The answer to an interrupt request: `error` is the CLI's reason when
-    /// it refused.
-    InterruptAnswer {
+    /// The answer to an interrupt or model request: its payload, or the
+    /// CLI's reason when it refused.
+    ControlAnswer {
         request_id: String,
-        error: Option<String>,
+        answer: Result<Value, String>,
     },
+    /// A tool waits for the host's permission (`can_use_tool`).
+    PermissionAsked(ToolRequest),
+    /// The CLI no longer waits for the answer to this request.
+    PermissionCancelled(String),
     /// The CLI's version, from the session's first message.
     CliVersion(String),
     /// What the content of an `assistant` or `user` message reported, in the
@@ -510,18 +552,44 @@ fn translate(line: &str) -> Translated {
                 } else {
                     Translated::Refused(reason())
                 }
-            } else if let Some(request_id) = response["request_id"]
-                .as_str()
-                .filter(|id| id.starts_with(INTERRUPT_REQUEST_PREFIX))
-            {
-                Translated::InterruptAnswer {
+            } else if let Some(request_id) = response["request_id"].as_str().filter(|id| {
+                id.starts_with(INTERRUPT_REQUEST_PREFIX) || id.starts_with(SET_MODEL_REQUEST_PREFIX)
+            }) {
+                Translated::ControlAnswer {
                     request_id: request_id.to_owned(),
-                    error: (response["subtype"] != "success").then(reason),
+                    answer: if response["subtype"] == "success" {
+                        Ok(response["response"].clone())
+                    } else {
+                        Err(reason())
+                    },
                 }
             } else {
                 Translated::Nothing
             }
         }
+        // The CLI asks the host before a tool runs (`--permission-prompts
+        // host`; the request's shape read from the 2.1.310 CLI).
+        Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
+            let request = &message["request"];
+            match (
+                message["request_id"].as_str(),
+                request["tool_name"].as_str(),
+            ) {
+                (Some(request_id), Some(tool)) => Translated::PermissionAsked(ToolRequest {
+                    request_id: request_id.to_owned(),
+                    tool: tool.to_owned(),
+                    input: request["input"].clone(),
+                    blocked_path: request["blocked_path"].as_str().map(str::to_owned),
+                    description: request["description"].as_str().map(str::to_owned),
+                }),
+                _ => Translated::Unparsed,
+            }
+        }
+        Some("control_cancel_request") => message["request_id"]
+            .as_str()
+            .map_or(Translated::Nothing, |request_id| {
+                Translated::PermissionCancelled(request_id.to_owned())
+            }),
         Some("system") if message["subtype"] == "init" => message["claude_code_version"]
             .as_str()
             .map_or(Translated::Nothing, |version| {
@@ -659,13 +727,15 @@ struct Turns {
     interrupted: bool,
 }
 
-/// The interrupt requests of a session and the answers the CLI gave.
+/// The control requests Cortex sent (interrupts, model switches) and the
+/// answers the CLI gave.
 #[derive(Debug, Default)]
-struct Interrupts {
+struct Requests {
     /// Requests sent so far; numbers the next one.
     issued: u64,
-    /// Each request in flight (`None`) or answered (`Err` is the CLI's reason).
-    answers: BTreeMap<String, Option<Result<(), String>>>,
+    /// Each request in flight (`None`) or answered: its payload, or the CLI's
+    /// reason.
+    answers: BTreeMap<String, Option<Result<Value, String>>>,
     /// The process ended: no answer will come.
     ended: bool,
 }
@@ -677,8 +747,11 @@ struct Protocol {
     changed: Condvar,
     last_stderr: Mutex<Option<String>>,
     turns: Mutex<Turns>,
-    interrupts: Mutex<Interrupts>,
-    interrupt_changed: Condvar,
+    requests: Mutex<Requests>,
+    answered: Condvar,
+    /// The input of each `can_use_tool` request the CLI waits on: an allow
+    /// hands it back.
+    asked: Mutex<BTreeMap<String, Value>>,
     /// The runtime's, shared by its sessions.
     cli_version: Arc<Mutex<Option<String>>>,
 }
@@ -691,8 +764,9 @@ impl Protocol {
             changed: Condvar::new(),
             last_stderr: Mutex::new(None),
             turns: Mutex::new(Turns::default()),
-            interrupts: Mutex::new(Interrupts::default()),
-            interrupt_changed: Condvar::new(),
+            requests: Mutex::new(Requests::default()),
+            answered: Condvar::new(),
+            asked: Mutex::default(),
             cli_version,
         }
     }
@@ -742,61 +816,76 @@ impl Protocol {
         self.events.on_event(RuntimeEvent::TurnEnded(outcome));
     }
 
-    /// Numbers and registers an interrupt request about to be written, and
-    /// notes that it is meant for the running turn, if there is one. `None`
+    /// Numbers and registers a control request about to be written. `None`
     /// when the process ended.
-    fn interrupt_started(&self) -> Option<String> {
-        let mut interrupts = lock(&self.interrupts);
-        if interrupts.ended {
+    fn request_started(&self, prefix: &str) -> Option<String> {
+        let mut requests = lock(&self.requests);
+        if requests.ended {
             return None;
         }
-        interrupts.issued += 1;
-        let request_id = format!("{INTERRUPT_REQUEST_PREFIX}{}", interrupts.issued);
-        interrupts.answers.insert(request_id.clone(), None);
-        drop(interrupts);
+        requests.issued += 1;
+        let request_id = format!("{prefix}{}", requests.issued);
+        requests.answers.insert(request_id.clone(), None);
+        Some(request_id)
+    }
+
+    /// Registers an interrupt request about to be written, and notes that it
+    /// is meant for the running turn, if there is one.
+    fn interrupt_started(&self) -> Option<String> {
+        let request_id = self.request_started(INTERRUPT_REQUEST_PREFIX)?;
         let mut turns = lock(&self.turns);
         turns.interrupted = turns.running > 0;
         Some(request_id)
     }
 
-    fn interrupt_answer(&self, request_id: &str, error: Option<String>) {
-        let mut interrupts = lock(&self.interrupts);
-        if let Some(answer) = interrupts.answers.get_mut(request_id) {
-            *answer = Some(error.map_or(Ok(()), Err));
-            self.interrupt_changed.notify_all();
+    fn control_answer(&self, request_id: &str, answer: Result<Value, String>) {
+        let mut requests = lock(&self.requests);
+        if let Some(slot) = requests.answers.get_mut(request_id) {
+            *slot = Some(answer);
+            self.answered.notify_all();
         }
     }
 
     /// Waits for the answer to `request_id`; `Err` carries why there is none
-    /// or what the CLI refused with. A refused or lost interrupt is not the
-    /// reason of the failure of a later turn.
-    fn await_interrupt(&self, request_id: &str, timeout: Duration) -> Result<(), String> {
-        let interrupts = lock(&self.interrupts);
-        let (mut interrupts, _) = self
-            .interrupt_changed
-            .wait_timeout_while(interrupts, timeout, |interrupts| {
-                !interrupts.ended && matches!(interrupts.answers.get(request_id), Some(None))
+    /// or what the CLI refused with.
+    fn await_answer(&self, request_id: &str, timeout: Duration) -> Result<Value, String> {
+        let requests = lock(&self.requests);
+        let (mut requests, _) = self
+            .answered
+            .wait_timeout_while(requests, timeout, |requests| {
+                !requests.ended && matches!(requests.answers.get(request_id), Some(None))
             })
             .unwrap_or_else(PoisonError::into_inner);
-        let answer = interrupts.answers.remove(request_id).flatten();
-        let ended = interrupts.ended;
-        drop(interrupts);
-        let answer = answer.unwrap_or_else(|| {
+        let answer = requests.answers.remove(request_id).flatten();
+        let ended = requests.ended;
+        drop(requests);
+        answer.unwrap_or_else(|| {
             Err(if ended {
                 "the session ended".to_owned()
             } else {
                 format!("no answer within {} s", timeout.as_secs())
             })
-        });
+        })
+    }
+
+    /// A refused or lost interrupt is not the reason of the failure of a
+    /// later turn.
+    fn await_interrupt(&self, request_id: &str, timeout: Duration) -> Result<(), String> {
+        let answer = self.await_answer(request_id, timeout).map(drop);
         if answer.is_err() {
             lock(&self.turns).interrupted = false;
         }
         answer
     }
 
+    /// A control request that could not be written.
+    fn request_not_sent(&self, request_id: &str) {
+        lock(&self.requests).answers.remove(request_id);
+    }
+
     /// An interrupt request that could not be written.
     fn interrupt_not_sent(&self, request_id: &str) {
-        lock(&self.interrupts).answers.remove(request_id);
+        self.request_not_sent(request_id);
         lock(&self.turns).interrupted = false;
     }
 
@@ -839,8 +928,19 @@ impl ProcessObserver for Protocol {
         match translate(line) {
             Translated::Ready => self.settle(Readiness::Ready),
             Translated::Refused(reason) => self.settle(Readiness::Refused(reason)),
-            Translated::InterruptAnswer { request_id, error } => {
-                self.interrupt_answer(&request_id, error);
+            Translated::ControlAnswer { request_id, answer } => {
+                self.control_answer(&request_id, answer);
+            }
+            Translated::PermissionAsked(request) => {
+                lock(&self.asked).insert(request.request_id.clone(), request.input.clone());
+                self.events
+                    .on_event(RuntimeEvent::PermissionRequested(request));
+            }
+            Translated::PermissionCancelled(request_id) => {
+                if lock(&self.asked).remove(&request_id).is_some() {
+                    self.events
+                        .on_event(RuntimeEvent::PermissionWithdrawn { request_id });
+                }
             }
             Translated::CliVersion(version) => *lock(&self.cli_version) = Some(version),
             Translated::Content(blocks) => {
@@ -865,8 +965,9 @@ impl ProcessObserver for Protocol {
 
     fn on_exit(&self, exit: &ProcessExit) {
         self.settle(Readiness::Exited(*exit));
-        lock(&self.interrupts).ended = true;
-        self.interrupt_changed.notify_all();
+        lock(&self.requests).ended = true;
+        self.answered.notify_all();
+        lock(&self.asked).clear();
         self.events.on_event(RuntimeEvent::Exited(Some(*exit)));
     }
 }
@@ -948,9 +1049,71 @@ impl RuntimeSession for ClaudeCodeSession {
             .map_err(|reason| interrupt_failed(reason, correlation_id))
     }
 
+    /// Writes a `set_model` control request and waits for the CLI to accept
+    /// it; the CLI answers with the id it resolved the name to (verified
+    /// against 2.1.310: `opus` → `claude-opus-5-5`).
+    fn set_model(
+        &self,
+        model: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<String>, CortexError> {
+        let Some(request_id) = self.protocol.request_started(SET_MODEL_REQUEST_PREFIX) else {
+            return Err(set_model_failed(
+                model,
+                "the session has ended",
+                correlation_id,
+            ));
+        };
+        let line = json_line(&set_model_request(&request_id, model));
+        if let Err(error) = self.process.write_stdin(&line, correlation_id) {
+            self.protocol.request_not_sent(&request_id);
+            return Err(set_model_failed(
+                model,
+                "the request could not be written",
+                correlation_id,
+            )
+            .with_cause(error));
+        }
+        self.protocol
+            .await_answer(&request_id, self.interrupt_timeout)
+            .map(|answer| answer["model"].as_str().map(str::to_owned))
+            .map_err(|reason| set_model_failed(model, &reason, correlation_id))
+    }
+
+    /// Answers the CLI's `can_use_tool` request `request_id`, once: a request
+    /// the CLI withdrew, or one answered already, is refused.
+    fn answer_permission(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let Some(input) = lock(&self.protocol.asked).remove(request_id) else {
+            return Err(CortexError::new(
+                "runtime.permission_not_waiting",
+                ErrorCategory::User,
+                format!("Claude Code is not waiting for permission request {request_id}"),
+                correlation_id,
+            )
+            .with_remediation("The request was answered or withdrawn already."));
+        };
+        let line = json_line(&permission_response(request_id, answer, &input));
+        self.process.write_stdin(&line, correlation_id)
+    }
+
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id).map(Some)
     }
+}
+
+fn set_model_failed(model: &str, reason: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.set_model_failed",
+        ErrorCategory::Integration,
+        format!("Claude Code did not switch to model {model:?}: {reason}"),
+        correlation_id,
+    )
+    .with_remediation("Check that Claude Code is logged in and offers that model, then retry.")
 }
 
 fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError {

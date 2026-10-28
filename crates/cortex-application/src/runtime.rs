@@ -33,6 +33,7 @@ use cortex_domain::process::EnvVar;
 use cortex_domain::secret::Secret;
 
 use crate::agent::{project_not_found, runtime_not_registered};
+use crate::approvals::Approvals;
 use crate::context::CallContext;
 use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use crate::terminal::ensure_terminal_capable;
@@ -501,6 +502,7 @@ impl CortexApi {
             sessions: Arc::clone(&self.sessions),
             agents: Arc::clone(&self.agents),
             log: Arc::clone(&self.log),
+            approvals: Arc::clone(&self.approvals),
         });
         let mut started: Option<Arc<dyn RuntimeSession>> = None;
         let opened = (|| {
@@ -693,6 +695,8 @@ struct SessionEvents {
     sessions: Arc<SessionRegistry>,
     agents: Arc<AgentManager>,
     log: Arc<dyn LogPort>,
+    /// Where its tool permission requests go (S13.1, ADR 0030).
+    approvals: Arc<Approvals>,
 }
 
 impl RuntimeEventSink for SessionEvents {
@@ -715,6 +719,8 @@ impl RuntimeEventSink for SessionEvents {
                     .record_heartbeat(&self.agent_id, &self.session_id);
             }
             RuntimeEvent::TurnEnded(outcome) => {
+                self.approvals
+                    .turn_ended(&self.session_id, &self.correlation_id);
                 self.sessions.record_turn(
                     &self.agent_id,
                     &self.session_id,
@@ -722,7 +728,23 @@ impl RuntimeEventSink for SessionEvents {
                     &self.correlation_id,
                 );
             }
-            RuntimeEvent::Exited(exit) => self.on_exit(exit),
+            RuntimeEvent::PermissionRequested(request) => {
+                self.approvals.requested(
+                    &self.agent_id,
+                    &self.session_id,
+                    request,
+                    &self.correlation_id,
+                );
+            }
+            RuntimeEvent::PermissionWithdrawn { request_id } => {
+                self.approvals
+                    .withdrawn(&self.session_id, &request_id, &self.correlation_id);
+            }
+            RuntimeEvent::Exited(exit) => {
+                self.approvals
+                    .turn_ended(&self.session_id, &self.correlation_id);
+                self.on_exit(exit);
+            }
         }
     }
 }

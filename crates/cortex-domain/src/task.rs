@@ -22,6 +22,7 @@ use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
     TaskId,
 };
+use crate::model_routing;
 use crate::ports::IdPort;
 use crate::routing::RoutingDecision;
 use crate::supervision::TIMEOUT_SECS_RANGE;
@@ -404,6 +405,10 @@ pub struct Task {
     /// heartbeat is then not supervised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_secs: Option<u32>,
+    /// The model its turns run on (S13.1, ADR 0030): it beats every automatic
+    /// choice, and only an Agent whose runtime switches models may run it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     /// Who brought the result of its workspace into the project folder, once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration: Option<Integration>,
@@ -495,6 +500,10 @@ impl Task {
 
     pub fn timeout_secs(&self) -> Option<u32> {
         self.timeout_secs
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// Its attempts run in a worktree of their own (S11).
@@ -644,6 +653,8 @@ pub struct TaskDraft {
     pub paths: Vec<String>,
     /// See [`Task::timeout_secs`].
     pub timeout_secs: Option<u32>,
+    /// See [`Task::model`].
+    pub model: Option<String>,
     pub retry_policy: RetryPolicy,
 }
 
@@ -728,6 +739,7 @@ impl ObjectiveDraft {
                 outputs: Vec::new(),
                 paths: Vec::new(),
                 timeout_secs: None,
+                model: None,
                 retry_policy: RetryPolicy::default(),
             });
         }
@@ -904,6 +916,17 @@ impl Objective {
                     correlation_id,
                 ));
             }
+            if let Some(model) = &task.model
+                && !model_routing::is_model_name(model)
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} model must be 1 to {} lower-case letters, digits, '-', '.' or '_'",
+                        model_routing::MAX_MODEL_CHARS
+                    ),
+                    correlation_id,
+                ));
+            }
             let outputs = declared_paths(
                 &label,
                 "output",
@@ -939,6 +962,7 @@ impl Objective {
                 outputs,
                 paths,
                 timeout_secs: task.timeout_secs,
+                model: task.model.clone(),
                 integration: None,
                 owner: TaskOwner::User,
                 parent_task_id: None,
@@ -1473,6 +1497,7 @@ mod tests {
             outputs: Vec::new(),
             paths: Vec::new(),
             timeout_secs: None,
+            model: None,
             retry_policy: RetryPolicy::default(),
         }
     }

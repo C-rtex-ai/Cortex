@@ -63,6 +63,13 @@ export const tauriClient: CortexClient = {
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),
   cancelRuntimeInstall: () => call("cancel_runtime_install"),
   finishRuntimeSetup: () => call("finish_runtime_setup"),
+  getSettings: () => call("get_settings"),
+  updateSettings: (automaticDecisions, defaultModel) => call("update_settings", { automaticDecisions, defaultModel }),
+  listApprovals: () => call("list_approvals"),
+  decideApproval: (approvalId, allow) => call("decide_approval", { approvalId, allow }),
+  getPreferences: () => call("get_preferences"),
+  updatePreferences: (preferences) => call("update_preferences", { preferences }),
+  openLogsFolder: () => call("open_logs_folder"),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };
 

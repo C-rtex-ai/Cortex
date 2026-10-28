@@ -262,6 +262,8 @@ export interface AttemptDto {
   routing: RoutingDecisionDto | null;
   /** The verification of its turn's result (ADR 0020); `null` when its turn did not end well. */
   verification: VerificationDto | null;
+  /** The model its turn ran on and who chose it (S13.1); `null` on a runtime that does not switch models. */
+  model: ModelDecisionDto | null;
 }
 
 /** The end of one output stream of a verification, redacted and bounded. */
@@ -713,3 +715,76 @@ export interface BehavioursDto {
   conflicts: BehaviourConflictDto[];
   effective: AgentBehavioursDto | null;
 }
+
+/** Who chose the model of an attempt (S13.1, ADR 0030). */
+export type ModelSource = "task" | "router" | "default" | "fallback";
+
+/** The model an attempt's turn ran on, as the Core records it. */
+export interface ModelDecisionDto {
+  model: string;
+  source: ModelSource;
+  /** Why the router's choice was not used (`router.*`), for `fallback`. */
+  fallback?: string;
+  router_answer?: string;
+  router_latency_ms?: number;
+  /** The earlier attempt whose automatic decision a retry reuses. */
+  reused_from?: string;
+  /** The id the runtime switched to, e.g. `claude-opus-5-5`. */
+  resolved?: string;
+  /** RFC 3339 */
+  decided_at: string;
+}
+
+export type RouterState = "not_configured" | "starting" | "ready" | "unavailable";
+
+/** The settings the Core reads (S13.1): Automatic Decisions and the Default Model. */
+export interface SettingsDto {
+  automatic_decisions: boolean;
+  default_model: string;
+  /** The models the Default Model may be: those the runtimes that switch models declare. */
+  models: string[];
+  router: { name: string | null; state: RouterState; detail: string | null };
+  /** Why the saved settings could not be read; the defaults apply. */
+  problem: string | null;
+}
+
+export type ApprovalRisk = "low" | "uncertain" | "high";
+export type ApprovalState = "pending" | "allowed" | "denied";
+export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+
+/** A tool permission request of a running turn (S13.1). */
+export interface ApprovalDto {
+  approval_id: string;
+  agent_id: string;
+  session_id: string;
+  tool: string;
+  /** What the tool would do (command, path or URL), redacted. */
+  summary: string;
+  risk: ApprovalRisk;
+  /** The stable code of the rule that set the risk (`approval.*`). */
+  reason: string;
+  state: ApprovalState;
+  decided_by: ApprovalDecidedBy | null;
+  /** RFC 3339 */
+  requested_at: string;
+  /** RFC 3339 */
+  expires_at: string;
+  /** RFC 3339 */
+  decided_at: string | null;
+}
+
+/** The desktop's per-user preferences (S13.1). */
+export interface PreferencesDto {
+  notify_task_completed: boolean;
+  notify_task_failed: boolean;
+  notify_approval_required: boolean;
+  /** The workspace the app opens at start; `null`: the default one. */
+  default_workspace: string | null;
+  /** Whether Windows starts Cortex at sign-in. */
+  launch_at_sign_in: boolean;
+  /** `false` while `CORTEX_DATA_DIR` pins the workspace: the preferences then last until the app closes. */
+  remembered: boolean;
+  logs_dir: string | null;
+}
+
+export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir">;

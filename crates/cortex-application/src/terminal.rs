@@ -873,6 +873,7 @@ mod tests {
             project_id: project.project_id().clone(),
             title: "Ship it".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Task a".to_owned(),
                 description: "Do a.".to_owned(),

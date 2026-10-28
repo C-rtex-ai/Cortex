@@ -17,6 +17,7 @@ const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
 const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
 const MAX_PARALLEL_TASKS_RANGE: (u32, u32) = (1, 32);
+const ROUTER_TIMEOUT_RANGE: (u32, u32) = (100, 120_000);
 /// Lowest port the MCP server may be given besides `0` (the privileged ports
 /// are not for a per-user app).
 const MCP_MIN_PORT: u16 = 1024;
@@ -38,6 +39,10 @@ pub struct CortexConfig {
     /// Absent by default: then every Task waits for a person's approval.
     #[serde(skip_serializing_if = "VerificationConfig::is_empty")]
     pub verification: VerificationConfig,
+    /// The local model router Cortex launches (S13.1, ADR 0030). Absent by
+    /// default: Automatic Decisions then falls back to the Default Model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router: Option<RouterConfig>,
 }
 
 impl CortexConfig {
@@ -160,6 +165,42 @@ impl ProjectVerificationConfig {
             env_allow: self.env_allow.clone(),
         }
     }
+}
+
+/// KEV-4B served by `kev.serve` from a checkout of `jaredpalmer/kev` (S13.1):
+/// Cortex runs `uv run --extra serve python -m kev.serve --run <run> --port
+/// <port>` in `kev_dir` and asks it on `127.0.0.1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouterConfig {
+    /// Absolute path of the kev checkout.
+    pub kev_dir: PathBuf,
+    /// The checkpoint `kev.serve --run` loads: a Hub id or a local folder.
+    #[serde(default = "default_kev_run")]
+    pub run: String,
+    #[serde(default = "default_kev_port")]
+    pub port: u16,
+    /// How long a Task waits for the router before the Default Model.
+    #[serde(default = "default_router_timeout")]
+    pub timeout_ms: u32,
+    /// `KEV_DTYPE` for the server (`bf16` halves the memory on a CPU).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtype: Option<String>,
+    /// The `uv` executable; absent: found in `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<PathBuf>,
+}
+
+fn default_kev_run() -> String {
+    "jaredpalmer/kev-4b@v1.0".to_owned()
+}
+
+fn default_kev_port() -> u16 {
+    8008
+}
+
+fn default_router_timeout() -> u32 {
+    15_000
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +405,38 @@ fn validate(
                 Some(&field),
                 correlation_id,
             ));
+        }
+    }
+    if let Some(router) = &config.router {
+        let wrong = |field: &str, reason: &str| {
+            Err(invalid(
+                config_file,
+                reason,
+                Some(&format!("router.{field}")),
+                correlation_id,
+            ))
+        };
+        if !router.kev_dir.is_absolute() {
+            return wrong("kev_dir", "must be an absolute path");
+        }
+        if router.uv.as_deref().is_some_and(|uv| !uv.is_absolute()) {
+            return wrong("uv", "must be an absolute path");
+        }
+        if router.port < MCP_MIN_PORT {
+            return wrong("port", "must be between 1024 and 65535");
+        }
+        if !(ROUTER_TIMEOUT_RANGE.0..=ROUTER_TIMEOUT_RANGE.1).contains(&router.timeout_ms) {
+            return wrong("timeout_ms", "must be between 100 and 120000");
+        }
+        if router.run.trim().is_empty() {
+            return wrong("run", "must name a checkpoint");
+        }
+        if router
+            .dtype
+            .as_deref()
+            .is_some_and(|dtype| !["bf16", "fp16", "fp32"].contains(&dtype))
+        {
+            return wrong("dtype", "must be bf16, fp16 or fp32");
         }
     }
     for (project_id, entry) in &config.verification.projects {
@@ -897,6 +970,50 @@ mod tests {
         let on_disk: Value =
             serde_json::from_slice(&fs::read(dir.path().join("config.json")).unwrap()).unwrap();
         assert!(on_disk["mcp"].get("public_url").is_none());
+    }
+
+    #[test]
+    fn the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()).unwrap().config.router, None);
+        let kev = dir.path().join("kev");
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "router": {"kev_dir": kev}}),
+        );
+
+        let router = load(dir.path()).unwrap().config.router.unwrap();
+
+        assert_eq!(router.kev_dir, kev);
+        assert_eq!(router.run, "jaredpalmer/kev-4b@v1.0");
+        assert_eq!((router.port, router.timeout_ms), (8008, 15_000));
+        assert_eq!((router.dtype, router.uv), (None, None));
+    }
+
+    #[test]
+    fn a_bad_router_entry_names_its_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let kev = dir.path().join("kev");
+        for (router, field) in [
+            (json!({"kev_dir": "relative/kev"}), "router.kev_dir"),
+            (
+                json!({"kev_dir": kev, "timeout_ms": 50}),
+                "router.timeout_ms",
+            ),
+            (json!({"kev_dir": kev, "port": 80}), "router.port"),
+            (json!({"kev_dir": kev, "dtype": "int4"}), "router.dtype"),
+            (json!({"kev_dir": kev, "run": " "}), "router.run"),
+            (json!({"kev_dir": kev, "model": "x"}), "model"),
+        ] {
+            write_config(dir.path(), json!({"schema_version": 1, "router": router}));
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.code(), "config.invalid");
+            assert!(
+                error.message().contains(field),
+                "{field}: {}",
+                error.message()
+            );
+        }
     }
 
     #[test]

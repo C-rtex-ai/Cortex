@@ -93,6 +93,7 @@ fn agent(core: &RunningCore, project: &Project, name: &str) -> Agent {
 
 fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest {
     CreateTaskRequest {
+        model: None,
         key: key.to_owned(),
         title: format!("Task {key}"),
         description: format!("Do {key}."),

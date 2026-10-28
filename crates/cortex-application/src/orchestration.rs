@@ -32,6 +32,7 @@ use cortex_domain::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
 };
 use cortex_domain::lifecycle::AgentState;
+use cortex_domain::model_routing::ModelDecision;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{
@@ -53,7 +54,9 @@ use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
 use crate::messages::InboxNotifier;
+use crate::model_routing::ModelRouting;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
+use crate::settings::offered_models;
 use crate::verification::{Run, Verifications, snapshot};
 
 const MODULE: &str = "application.orchestration";
@@ -101,6 +104,9 @@ pub struct CreateTaskRequest {
     /// The longest an attempt may run (S12, ADR 0028); `None` declares none.
     pub timeout_secs: Option<u32>,
     pub max_retries: Option<u32>,
+    /// The model its turns run on (S13.1, ADR 0030); `None` lets Automatic
+    /// Decisions or the Default Model choose.
+    pub model: Option<String>,
 }
 
 /// An Objective as the surfaces show it: its Tasks with why each waits, and
@@ -159,9 +165,26 @@ impl CortexApi {
                 return Err(project_not_found(&request.project_id, correlation_id));
             }
             let mut tasks = Vec::with_capacity(request.tasks.len());
+            let models = offered_models(self.runtimes.as_ref());
             for task in request.tasks {
                 if let Some(agent_id) = &task.assigned_agent_id {
                     self.ensure_can_run_tasks(agent_id, &request.project_id, correlation_id)?;
+                }
+                // A model no runtime can switch to would only fail at dispatch.
+                if let Some(model) = &task.model
+                    && !models.contains(model)
+                {
+                    return Err(CortexError::new(
+                        "validation.invalid_objective",
+                        ErrorCategory::User,
+                        format!(
+                            "task \"{}\" model {model:?} is not one a runtime can switch to ({})",
+                            task.key,
+                            models.join(", ")
+                        ),
+                        correlation_id,
+                    )
+                    .with_remediation("Leave the model out, or pick one of those."));
                 }
                 // The retry behavior of the project and of the assigned Agent
                 // (TODO 11.3); the Task's own `max_retries` is more specific.
@@ -191,6 +214,7 @@ impl CortexApi {
                     outputs: task.outputs,
                     paths: task.paths,
                     timeout_secs: task.timeout_secs,
+                    model: task.model,
                     retry_policy: RetryPolicy {
                         max_retries: task.max_retries.unwrap_or(policy.max_retries),
                         ..policy
@@ -1005,6 +1029,8 @@ pub(crate) struct Orchestration {
     pub(crate) projects: Arc<dyn ProjectRepository>,
     /// The worktrees isolated Tasks run in (S11, ADR 0027).
     pub(crate) workspaces: Arc<dyn WorkspacePort>,
+    /// The model of each attempt's turn (S13.1, ADR 0030).
+    pub(crate) models: Arc<ModelRouting>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1276,21 +1302,23 @@ impl Orchestration {
             }
         }
         drop(claiming);
-        for attempt in claimed {
+        let models = self.models_of(&claimed, &correlation_id);
+        for (attempt, model) in claimed.into_iter().zip(models) {
             let (agent_id, execution_id) = (attempt.agent_id.clone(), attempt.execution_id.clone());
             // A defect while instructing one attempt never strands the
             // others claimed with it: it ends this one, and the round goes on.
-            trouble |=
-                !panic::catch_unwind(AssertUnwindSafe(|| self.instruct(attempt, &correlation_id)))
-                    .unwrap_or_else(|_| {
-                        self.fail(
-                            &agent_id,
-                            &execution_id,
-                            &panicked("instructing the attempt", &correlation_id),
-                            &correlation_id,
-                        );
-                        false
-                    });
+            trouble |= !panic::catch_unwind(AssertUnwindSafe(|| {
+                self.instruct(attempt, model, &correlation_id)
+            }))
+            .unwrap_or_else(|_| {
+                self.fail(
+                    &agent_id,
+                    &execution_id,
+                    &panicked("instructing the attempt", &correlation_id),
+                    &correlation_id,
+                );
+                false
+            });
         }
         let next = objectives
             .iter()
@@ -1514,10 +1542,62 @@ impl Orchestration {
         }
     }
 
+    /// The model of each claimed attempt (S13.1, ADR 0030), in their order. The
+    /// router is slow on a CPU: the attempts ask it at once, so the round waits
+    /// for the slowest answer, not for their sum.
+    fn models_of(
+        &self,
+        claimed: &[Claimed],
+        correlation_id: &CorrelationId,
+    ) -> Vec<Option<ModelDecision>> {
+        let model_of = |attempt: &Claimed| {
+            let runtime = attempt
+                .objective
+                .executions_of(&attempt.task_id)
+                .into_iter()
+                .find(|execution| execution.execution_id() == &attempt.execution_id)
+                .and_then(|execution| self.runtimes.runtime(execution.runtime_id()))?;
+            self.models.decide(
+                &attempt.objective,
+                &attempt.task_id,
+                &attempt.execution_id,
+                runtime.as_ref(),
+                correlation_id,
+            )
+        };
+        if claimed.len() < 2 {
+            return claimed.iter().map(model_of).collect();
+        }
+        thread::scope(|scope| {
+            let asked: Vec<_> = claimed
+                .iter()
+                .map(|attempt| {
+                    thread::Builder::new()
+                        .name("cortex-model-decision".to_owned())
+                        .spawn_scoped(scope, || model_of(attempt))
+                        .map_err(|_| attempt)
+                })
+                .collect();
+            asked
+                .into_iter()
+                // A thread the OS refused, or one that panicked, decides here.
+                .map(|asked| match asked {
+                    Ok(handle) => handle.join().ok().flatten(),
+                    Err(attempt) => model_of(attempt),
+                })
+                .collect()
+        })
+    }
+
     /// Sends the Task of a claimed attempt. A failed send ends the attempt
     /// `FAILED` and the retry policy decides. `false` when something could
     /// not be recorded.
-    fn instruct(&self, claimed: Claimed, correlation_id: &CorrelationId) -> bool {
+    fn instruct(
+        &self,
+        claimed: Claimed,
+        model: Option<ModelDecision>,
+        correlation_id: &CorrelationId,
+    ) -> bool {
         let Claimed {
             task_id,
             agent_id,
@@ -1568,6 +1648,33 @@ impl Orchestration {
             self.sessions.abandon_turn(agent_id, &turn.session_id);
             self.release(agent_id, &execution_id, "task cancelled", correlation_id);
             return true;
+        }
+        // The model goes to the session at the turn boundary, before the turn,
+        // and is recorded with what the runtime resolved it to.
+        if let Some(decision) = model {
+            let switched = panic::catch_unwind(AssertUnwindSafe(|| {
+                turn.runtime.set_model(&decision.model, correlation_id)
+            }))
+            .unwrap_or_else(|_| Err(panicked("switching the model", correlation_id)));
+            let decision = ModelDecision {
+                resolved: switched.as_ref().ok().cloned().flatten(),
+                ..decision
+            };
+            if let Err(error) =
+                self.orchestrator
+                    .record_model(&execution_id, decision, correlation_id)
+            {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.fact_not_recorded",
+                    Some(agent_id),
+                    &error,
+                );
+            }
+            if let Err(error) = switched {
+                self.sessions.abandon_turn(agent_id, &turn.session_id);
+                return self.fail(agent_id, &execution_id, &error, correlation_id);
+            }
         }
         // An adapter that panics refuses the Task like one that errs, so its
         // turn is given back and the Agent released.

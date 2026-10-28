@@ -1,5 +1,6 @@
 import type {
   AgentDto,
+  ApprovalDto,
   BehavioursDto,
   ConnectedClientDto,
   CoreStatusDto,
@@ -11,10 +12,13 @@ import type {
   ObjectiveDto,
   OutputSliceDto,
   PendingAuthorizationDto,
+  PreferencesDto,
+  PreferencesUpdate,
   ProcessDto,
   ProjectDto,
   RuntimeDto,
   RuntimeSetupDto,
+  SettingsDto,
   SkillsDto,
   TaskDto,
   TerminalInfoDto,
@@ -126,6 +130,20 @@ export interface CortexClient {
   cancelRuntimeInstall(): Promise<void>;
   /** Records that the first-run setup was done or skipped. */
   finishRuntimeSetup(): Promise<void>;
+  /** The settings the Core reads (S13.1): Automatic Decisions, the Default Model, the router. */
+  getSettings(): Promise<SettingsDto>;
+  /** Applied at once; `settings.invalid` for a Default Model the runtimes do not offer. Waiting approvals stay as they are. */
+  updateSettings(automaticDecisions: boolean, defaultModel: string): Promise<SettingsDto>;
+  /** The tool permission requests waiting for the user (oldest first), then the latest decided ones. */
+  listApprovals(): Promise<ApprovalDto[]>;
+  /** `approval.not_found` or `approval.already_decided` when it no longer waits. */
+  decideApproval(approvalId: string, allow: boolean): Promise<ApprovalDto>;
+  /** The desktop's per-user preferences, with the real state of launch at sign-in. */
+  getPreferences(): Promise<PreferencesDto>;
+  /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */
+  updatePreferences(preferences: PreferencesUpdate): Promise<PreferencesDto>;
+  /** Opens the logs folder of the workspace in Explorer. */
+  openLogsFolder(): Promise<void>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

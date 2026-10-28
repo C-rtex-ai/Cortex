@@ -1,6 +1,10 @@
 import type { CortexClient } from "../api/client";
 import type {
   AgentBehavioursDto,
+  ApprovalDto,
+  PreferencesDto,
+  PreferencesUpdate,
+  SettingsDto,
   AgentDto,
   AgentSkillsDto,
   AgentWorkDto,
@@ -151,6 +155,7 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     failure_class: null,
     routing: null,
     verification: null,
+    model: null,
     ...overrides,
   };
 }
@@ -1064,6 +1069,82 @@ export class FakeCore implements CortexClient {
     Object.assign(this.ownedTerminal(agentId, sessionId), { cols, rows });
   }
 
+  /** What `getSettings` answers; `updateSettings` validates the Default Model like the Core. */
+  settings: SettingsDto = {
+    automatic_decisions: false,
+    default_model: "sonnet",
+    models: ["sonnet", "opus", "haiku"],
+    router: { name: null, state: "not_configured", detail: "No model router is configured in config.json." },
+    problem: null,
+  };
+  /** The permission requests, oldest pending first; `askApproval` adds one and announces it. */
+  approvals: ApprovalDto[] = [];
+  preferences: PreferencesDto = {
+    notify_task_completed: true,
+    notify_task_failed: true,
+    notify_approval_required: true,
+    default_workspace: null,
+    launch_at_sign_in: false,
+    remembered: true,
+    logs_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex\\logs",
+  };
+
+  async getSettings() {
+    this.record("getSettings");
+    return structuredClone(this.settings);
+  }
+
+  async updateSettings(automaticDecisions: boolean, defaultModel: string) {
+    this.record("updateSettings", automaticDecisions, defaultModel);
+    if (this.settings.models.length > 0 && !this.settings.models.includes(defaultModel)) {
+      throw errorDto("settings.invalid", `The default model "" is not one the runtimes offer`);
+    }
+    this.settings = { ...this.settings, automatic_decisions: automaticDecisions, default_model: defaultModel };
+    this.emit("settings.changed", { automatic_decisions: automaticDecisions, default_model: defaultModel });
+    return structuredClone(this.settings);
+  }
+
+  /** A tool of a running turn asks for permission and the Core announces it. */
+  askApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto {
+    const approval = makeApproval(overrides);
+    this.approvals.push(approval);
+    this.emit("approval.requested", { approval_id: approval.approval_id, tool: approval.tool, risk: approval.risk });
+    return approval;
+  }
+
+  async listApprovals() {
+    this.record("listApprovals");
+    return this.approvals.map((approval) => ({ ...approval }));
+  }
+
+  async decideApproval(approvalId: string, allow: boolean) {
+    this.record("decideApproval", approvalId, allow);
+    const approval = this.approvals.find((candidate) => candidate.approval_id === approvalId);
+    if (!approval) throw errorDto("approval.not_found", `Approval  does not exist`);
+    if (approval.state !== "pending") throw errorDto("approval.already_decided", `Approval  was already decided`);
+    Object.assign(approval, { state: allow ? "allowed" : "denied", decided_by: "user", decided_at: tick() });
+    this.emit("approval.decided", { approval_id: approvalId, state: approval.state });
+    return { ...approval };
+  }
+
+  async getPreferences() {
+    this.record("getPreferences");
+    return { ...this.preferences };
+  }
+
+  async updatePreferences(update: PreferencesUpdate) {
+    this.record("updatePreferences", update);
+    if (update.default_workspace !== null && !/^[A-Za-z]:\\/.test(update.default_workspace)) {
+      throw errorDto("preferences.invalid_workspace", "The default workspace must be an absolute path");
+    }
+    this.preferences = { ...this.preferences, ...update };
+    return { ...this.preferences };
+  }
+
+  async openLogsFolder() {
+    this.record("openLogsFolder");
+  }
+
   async onEvent(handler: (event: CortexEventDto) => void) {
     this.listeners.add(handler);
     return () => {
@@ -1080,4 +1161,26 @@ export function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+let approvalCounter = 0;
+
+/** A pending request of a Bash command; the override changes what differs. */
+export function makeApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto {
+  approvalCounter += 1;
+  return {
+    approval_id: `approval-${approvalCounter}`,
+    agent_id: "agent-1",
+    session_id: "session-1",
+    tool: "Bash",
+    summary: "cargo test",
+    risk: "uncertain",
+    reason: "approval.shell_command",
+    state: "pending",
+    decided_by: null,
+    requested_at: tick(),
+    expires_at: tick(),
+    decided_at: null,
+    ...overrides,
+  };
 }

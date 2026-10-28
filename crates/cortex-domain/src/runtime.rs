@@ -66,6 +66,12 @@
 //!   `workspace_isolation`: every process of that turn starts there, and no
 //!   conversation started in another folder is resumed in it. Also added
 //!   without a version change: the default refuses it.
+//! - `set_model` (S13.1, ADR 0030) switches the model of the next turns, only
+//!   for a runtime that declares `model_switching`; the Core calls it between
+//!   turns. `PermissionRequested` / `PermissionWithdrawn` and
+//!   `answer_permission` come only from a runtime that declares
+//!   `permission_prompts`: a tool waits for the host's answer, which only the
+//!   Core gives. Both added without a version change; the defaults refuse.
 //! - Errors are `CortexError`s with stable codes: `runtime.not_installed`,
 //!   `runtime.invalid_config`, `runtime.start_failed`,
 //!   `runtime.capability_missing`, `runtime.unsupported_in_terminal_mode`,
@@ -106,9 +112,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent::{AgentConfig, InteractionMode};
+use crate::approval::{self, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::handoff;
 use crate::ids::{AgentId, CorrelationId, ProcessId, RuntimeId, SessionId};
+use crate::model_routing;
 use crate::process::{EnvVar, OutputStream, ProcessExit};
 use crate::setup::{CommandOutcome, RuntimeSetup};
 use crate::skill::SkillRef;
@@ -184,6 +192,13 @@ pub struct RuntimeCapabilities {
     /// Supervisor can tell a turn that thinks from one that hung (S12, ADR
     /// 0028). Without it the liveness of a turn is unknown, never a failure.
     pub heartbeat: bool,
+    /// A structured session can change model between turns
+    /// ([`RuntimeSession::set_model`], S13.1, ADR 0030).
+    pub model_switching: bool,
+    /// A structured session sends each tool permission request to the host
+    /// ([`RuntimeEvent::PermissionRequested`]) and waits for
+    /// [`RuntimeSession::answer_permission`] (S13.1, ADR 0030).
+    pub permission_prompts: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -200,6 +215,8 @@ impl RuntimeCapabilities {
             (self.context_handoff, handoff::CAPABILITY),
             (self.workspace_isolation, workspace::WORKSPACE_ISOLATION),
             (self.heartbeat, "heartbeat"),
+            (self.model_switching, model_routing::MODEL_SWITCHING),
+            (self.permission_prompts, approval::PERMISSION_PROMPTS),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -368,6 +385,36 @@ pub trait RuntimeSession: Send + Sync {
         ))
     }
 
+    /// Switches the model the next turns run on, between turns, and returns
+    /// the name the runtime resolved it to when it says. Only for a runtime
+    /// that declares `model_switching` (S13.1, ADR 0030).
+    fn set_model(
+        &self,
+        _model: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<String>, CortexError> {
+        Err(capability_missing(
+            "this runtime",
+            model_routing::MODEL_SWITCHING,
+            correlation_id,
+        ))
+    }
+
+    /// Answers the permission request `request_id` the session reported.
+    /// Only for a runtime that declares `permission_prompts`.
+    fn answer_permission(
+        &self,
+        _request_id: &str,
+        _answer: &PermissionAnswer,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        Err(capability_missing(
+            "this runtime",
+            approval::PERMISSION_PROMPTS,
+            correlation_id,
+        ))
+    }
+
     /// The terminal of a `Terminal` session; `None` for a structured one.
     fn terminal(&self) -> Option<&dyn RuntimeTerminal> {
         None
@@ -489,6 +536,13 @@ pub enum RuntimeEvent {
     /// turn runs and never after its `TurnEnded`. It carries nothing and is
     /// not published.
     Heartbeat,
+    /// A tool of the running turn waits for the host's permission; only from
+    /// a runtime that declares `permission_prompts`. The turn waits until
+    /// `answer_permission` answers it or the runtime withdraws it.
+    PermissionRequested(ToolRequest),
+    /// The runtime no longer waits for the answer to `request_id` (the turn
+    /// was interrupted, for one).
+    PermissionWithdrawn { request_id: String },
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
     /// The session ended; nothing follows. How its process ended, `None` when
@@ -540,5 +594,11 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(beating.declared(), ["heartbeat"]);
+        let host = RuntimeCapabilities {
+            model_switching: true,
+            permission_prompts: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(host.declared(), ["model_switching", "permission_prompts"]);
     }
 }

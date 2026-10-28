@@ -104,6 +104,7 @@ fn agent_in(fixture: &Fixture, project: &Project, name: &str) -> Agent {
 
 fn task(key: &str) -> CreateTaskRequest {
     CreateTaskRequest {
+        model: None,
         key: key.to_owned(),
         title: format!("Task {key}"),
         description: format!("Do {key}."),

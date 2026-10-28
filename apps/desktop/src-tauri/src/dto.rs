@@ -20,6 +20,7 @@ use cortex_application::{
     IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
+use cortex_application::{ApprovalView, DecidedBy, SettingsView};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -54,6 +55,19 @@ impl ErrorDto {
             category: ErrorCategoryDto::Internal,
             message: format!("The command did not finish: {error}"),
             remediation: None,
+            causes: Vec::new(),
+            correlation_id: String::new(),
+        }
+    }
+
+    /// An operation of the desktop itself on the OS (the sign-in entry, the
+    /// logs folder) that failed; no Core use case ran, so no correlation id.
+    pub fn system(code: &'static str, message: String, remediation: &str) -> Self {
+        Self {
+            code,
+            category: ErrorCategoryDto::Integration,
+            message,
+            remediation: Some(remediation.to_owned()),
             causes: Vec::new(),
             correlation_id: String::new(),
         }
@@ -390,6 +404,9 @@ pub struct AttemptDto {
     pub routing: Option<RoutingDecisionDto>,
     /// Its verification (ADR 0020), as the Core stores it.
     pub verification: Option<serde_json::Value>,
+    /// The model its turn ran on and who chose it (S13.1, ADR 0030); `None`
+    /// on a runtime that does not switch models.
+    pub model: Option<serde_json::Value>,
 }
 
 /// A recorded Router decision (Plan §22.5), as the Tasks screen shows it.
@@ -498,6 +515,10 @@ impl From<&Execution> for AttemptDto {
             verification: attempt
                 .verification()
                 .and_then(|record| serde_json::to_value(record).ok())
+                .map(with_rfc3339_timestamps),
+            model: attempt
+                .model()
+                .and_then(|decision| serde_json::to_value(decision).ok())
                 .map(with_rfc3339_timestamps),
         }
     }
@@ -1598,6 +1619,102 @@ impl From<&Event> for CortexEventDto {
             payload: event.payload.clone(),
         }
     }
+}
+
+/// The settings the Core reads (S13.1, ADR 0030), as the Settings screen
+/// shows them.
+#[derive(Debug, Serialize)]
+pub struct SettingsDto {
+    pub automatic_decisions: bool,
+    pub default_model: String,
+    /// The models the Default Model may be: those the runtimes that switch
+    /// models declare.
+    pub models: Vec<String>,
+    pub router: RouterStatusDto,
+    /// Why the saved settings could not be read; the defaults apply.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RouterStatusDto {
+    pub name: Option<String>,
+    /// `not_configured`, `starting`, `ready` or `unavailable`.
+    pub state: &'static str,
+    pub detail: Option<String>,
+}
+
+impl From<&SettingsView> for SettingsDto {
+    fn from(view: &SettingsView) -> Self {
+        Self {
+            automatic_decisions: view.settings.automatic_decisions,
+            default_model: view.settings.default_model.clone(),
+            models: view.models.clone(),
+            router: RouterStatusDto {
+                name: view.router.name.clone(),
+                state: view.router.state,
+                detail: view.router.detail.clone(),
+            },
+            problem: view.problem.clone(),
+        }
+    }
+}
+
+/// A tool permission request of a running turn (S13.1, ADR 0030).
+#[derive(Debug, Serialize)]
+pub struct ApprovalDto {
+    pub approval_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    pub tool: String,
+    /// What the tool would do, redacted.
+    pub summary: String,
+    /// `low`, `uncertain` or `high`.
+    pub risk: &'static str,
+    /// The stable code of the rule that set the risk (`approval.*`).
+    pub reason: &'static str,
+    /// `pending`, `allowed` or `denied`.
+    pub state: &'static str,
+    /// `automatic`, `user`, `timeout`, `turn_ended` or `withdrawn`.
+    pub decided_by: Option<&'static str>,
+    pub requested_at: String,
+    pub expires_at: String,
+    pub decided_at: Option<String>,
+}
+
+impl From<&ApprovalView> for ApprovalDto {
+    fn from(view: &ApprovalView) -> Self {
+        Self {
+            approval_id: view.approval_id.clone(),
+            agent_id: view.agent_id.as_str().to_owned(),
+            session_id: view.session_id.as_str().to_owned(),
+            tool: view.tool.clone(),
+            summary: view.summary.clone(),
+            risk: view.risk.as_str(),
+            reason: view.reason,
+            state: view.state.as_str(),
+            decided_by: view.decided_by.map(DecidedBy::as_str),
+            requested_at: view.requested_at.to_rfc3339(),
+            expires_at: view.expires_at.to_rfc3339(),
+            decided_at: view.decided_at.map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+/// The desktop's per-user preferences (S13.1, ADR 0030).
+#[derive(Debug, Serialize)]
+pub struct PreferencesDto {
+    pub notify_task_completed: bool,
+    pub notify_task_failed: bool,
+    pub notify_approval_required: bool,
+    /// The workspace the app opens at start; `None`: the default one.
+    pub default_workspace: Option<String>,
+    /// Whether Windows starts this executable at sign-in (`HKCU\...\Run`).
+    pub launch_at_sign_in: bool,
+    /// Whether the preferences are saved: not while `CORTEX_DATA_DIR` pins
+    /// the workspace, when they last only until the app closes.
+    pub remembered: bool,
+    /// The folder of Cortex's logs, for Diagnostics.
+    pub logs_dir: Option<String>,
 }
 
 #[cfg(test)]

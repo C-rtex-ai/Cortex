@@ -499,6 +499,7 @@ fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_s
             project_id: harness.project.project_id().clone(),
             title: "From the UI".to_owned(),
             tasks: vec![cortex_application::CreateTaskRequest {
+                model: None,
                 key: "x".to_owned(),
                 title: "Task x".to_owned(),
                 description: String::new(),

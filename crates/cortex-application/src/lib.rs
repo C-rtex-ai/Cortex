@@ -18,9 +18,9 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel, LogPort, LogRecord,
-    MessageRepository, ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository,
-    RuntimeRegistryPort, SecretPort, SetupRecordRepository, SkillApprovalRepository,
-    SkillSourcePort, VerificationCommandPort,
+    MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort, ProcessPort,
+    ProjectRepository, RuntimeRegistryPort, SecretPort, SettingsRepository, SetupRecordRepository,
+    SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
 };
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
@@ -29,20 +29,24 @@ use cortex_domain::verification::VerificationSpec;
 use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
 
+use crate::approvals::{Approvals, ApprovalsDeps};
 use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
 use crate::messages::InboxNotifier;
+use crate::model_routing::ModelRouting;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
+use crate::settings::SettingsBoard;
 use crate::setup::RuntimeSetupBoard;
 use crate::supervisor::Supervisor;
 use crate::threads::{Spawn, os_thread};
 use crate::verification::Verifications;
 
 mod agent;
+mod approvals;
 mod behaviors;
 mod context;
 mod credentials;
@@ -52,12 +56,14 @@ mod fixture;
 mod hooks;
 mod idle;
 mod messages;
+mod model_routing;
 mod oauth;
 mod orchestration;
 mod project;
 mod recovery;
 mod runtime;
 mod runtimes;
+mod settings;
 mod setup;
 mod skills;
 mod supervisor;
@@ -66,9 +72,11 @@ mod threads;
 mod verification;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
+pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
 pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
+pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
@@ -88,8 +96,10 @@ pub use cortex_domain::message::{
     MAX_TTL_SECONDS as MAX_MESSAGE_TTL_SECONDS, Message, MessageKind, MessageState, Posted,
     Recipient as MessageRecipient, Sender as MessageSender,
 };
+pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
+pub use cortex_domain::ports::RouterStatus;
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
 pub use cortex_domain::routing::{
@@ -97,6 +107,7 @@ pub use cortex_domain::routing::{
     RoutingMode, RoutingRule, SelectionCode,
 };
 pub use cortex_domain::secret::Secret;
+pub use cortex_domain::settings::CoreSettings;
 pub use cortex_domain::skill::{
     ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
     SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
@@ -130,6 +141,7 @@ pub use orchestration::{
 };
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
+pub use settings::SettingsView;
 pub use setup::{
     InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
 };
@@ -204,6 +216,12 @@ pub struct ApiDependencies {
     pub workspaces: Arc<dyn WorkspacePort>,
     /// Spreads the backoff of a retry (S12, ADR 0028).
     pub jitter: Arc<dyn JitterPort>,
+    /// The `settings` record: Automatic Decisions and the Default Model
+    /// (S13.1, ADR 0030).
+    pub settings: Arc<dyn SettingsRepository>,
+    /// The local model router; [`cortex_domain::ports::NoRouter`] when none is
+    /// configured.
+    pub router: Arc<dyn ModelRouterPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -275,6 +293,11 @@ pub struct CortexApi {
     /// Ends Executions past their deadline or without their heartbeat while
     /// the Core is `READY` (S12, ADR 0028).
     supervisor: Supervisor,
+    /// The settings in effect (S13.1, ADR 0030).
+    settings: Arc<SettingsBoard>,
+    router: Arc<dyn ModelRouterPort>,
+    /// The tool permission requests of the running turns.
+    pub(crate) approvals: Arc<Approvals>,
 }
 
 impl CortexApi {
@@ -312,6 +335,29 @@ impl CortexApi {
             .with_sealer(Arc::clone(&deps.sealer))
             .with_jitter(Arc::clone(&deps.jitter)),
         );
+        let settings = Arc::new(SettingsBoard::load(
+            deps.settings,
+            deps.log.as_ref(),
+            &CorrelationId::generate(deps.ids.as_ref()),
+        ));
+        let models = Arc::new(ModelRouting {
+            router: Arc::clone(&deps.router),
+            settings: Arc::clone(&settings),
+            clock: Arc::clone(&deps.clock),
+            log: Arc::clone(&deps.log),
+            api: me.clone(),
+        });
+        let approvals = Approvals::new(ApprovalsDeps {
+            settings: Arc::clone(&settings),
+            agents: Arc::clone(&deps.agents),
+            projects: Arc::clone(&deps.projects),
+            sessions: Arc::clone(&deps.sessions),
+            events: Arc::clone(&deps.events),
+            ids: Arc::clone(&deps.ids),
+            clock: Arc::clone(&deps.clock),
+            log: Arc::clone(&deps.log),
+            api: me.clone(),
+        });
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
         let notifier = Arc::new(InboxNotifier::new(
             deps.mcp.as_ref().map(|_| Arc::clone(&deps.messages)),
@@ -335,6 +381,7 @@ impl CortexApi {
             sealer: Arc::clone(&deps.sealer),
             projects: Arc::clone(&deps.projects),
             workspaces: Arc::clone(&deps.workspaces),
+            models,
         });
         let task_facts = deps
             .events
@@ -414,6 +461,9 @@ impl CortexApi {
             workspaces: deps.workspaces,
             _supervisor_wake: supervisor_wake,
             supervisor,
+            settings,
+            router: deps.router,
+            approvals,
         }
     }
 

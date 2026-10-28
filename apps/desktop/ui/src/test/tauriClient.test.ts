@@ -137,6 +137,36 @@ describe("tauriClient", () => {
     ],
     ["cancel_runtime_install", undefined, () => tauriClient.cancelRuntimeInstall()],
     ["finish_runtime_setup", undefined, () => tauriClient.finishRuntimeSetup()],
+    ["get_settings", undefined, () => tauriClient.getSettings()],
+    [
+      "update_settings",
+      { automaticDecisions: true, defaultModel: "opus" },
+      () => tauriClient.updateSettings(true, "opus"),
+    ],
+    ["list_approvals", undefined, () => tauriClient.listApprovals()],
+    ["decide_approval", { approvalId: "a1", allow: false }, () => tauriClient.decideApproval("a1", false)],
+    ["get_preferences", undefined, () => tauriClient.getPreferences()],
+    [
+      "update_preferences",
+      {
+        preferences: {
+          notify_task_completed: true,
+          notify_task_failed: false,
+          notify_approval_required: true,
+          default_workspace: null,
+          launch_at_sign_in: true,
+        },
+      },
+      () =>
+        tauriClient.updatePreferences({
+          notify_task_completed: true,
+          notify_task_failed: false,
+          notify_approval_required: true,
+          default_workspace: null,
+          launch_at_sign_in: true,
+        }),
+    ],
+    ["open_logs_folder", undefined, () => tauriClient.openLogsFolder()],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);
     await call();

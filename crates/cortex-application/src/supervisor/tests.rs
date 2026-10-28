@@ -45,6 +45,7 @@ fn cid() -> CorrelationId {
 
 fn task(key: &str, timeout_secs: Option<u32>) -> CreateTaskRequest {
     CreateTaskRequest {
+        model: None,
         key: key.to_owned(),
         title: format!("Task {key}"),
         description: format!("Do {key}."),
@@ -697,6 +698,7 @@ fn after_a_restart_the_recovery_ends_the_attempt_once_and_the_supervisor_has_not
                     outputs: Vec::new(),
                     paths: Vec::new(),
                     timeout_secs: Some(600),
+                    model: None,
                     retry_policy: RetryPolicy::default(),
                 }],
                 origin: None,

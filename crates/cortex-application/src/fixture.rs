@@ -17,8 +17,8 @@ use cortex_domain::ids::{CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    LogPort, LogRecord, PlannerPort, PreparedCommand, ProcessHandle, ProcessObserver, ProcessPort,
-    SecretPort, VerificationCommandPort,
+    LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerPort, PreparedCommand, ProcessHandle,
+    ProcessObserver, ProcessPort, SecretPort, VerificationCommandPort,
 };
 use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
@@ -27,10 +27,10 @@ use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
-    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
+    FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
     InMemoryAgentRepository, InMemoryMessageRepository, InMemoryOAuthStore,
-    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySetupRecord,
+    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySettings, InMemorySetupRecord,
     InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
@@ -366,6 +366,22 @@ pub(crate) struct Fixture {
     pub(crate) jitter: Arc<FixedJitter>,
 }
 
+/// The settings and the router of a fixture (S13.1): no router means
+/// `NoRouter`.
+pub(crate) struct Routing {
+    pub(crate) settings: Arc<InMemorySettings>,
+    pub(crate) router: Option<Arc<FakeRouter>>,
+}
+
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            settings: Arc::default(),
+            router: Some(Arc::new(FakeRouter::answering("Sonnet"))),
+        }
+    }
+}
+
 impl Fixture {
     /// A Core in `READY`, the only phase that accepts commands.
     pub(crate) fn new() -> Self {
@@ -422,6 +438,21 @@ impl Fixture {
             runtimes,
             Policies::default(),
             DEFAULT_LIMITS,
+            Routing::default(),
+        ))
+    }
+
+    /// Like `new`, over `runtimes`, with these settings and router (S13.1).
+    pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Off,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            DEFAULT_LIMITS,
+            routing,
         ))
     }
 
@@ -435,6 +466,7 @@ impl Fixture {
             standard_runtimes(),
             Policies::default(),
             limits,
+            Routing::default(),
         ))
     }
 
@@ -452,6 +484,7 @@ impl Fixture {
                 behaviors: BehaviorCatalog::parse(behaviors),
             },
             DEFAULT_LIMITS,
+            Routing::default(),
         ))
     }
 
@@ -525,9 +558,11 @@ impl Fixture {
             standard_runtimes(),
             Policies::default(),
             DEFAULT_LIMITS,
+            Routing::default(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_over(
         directories: &[PathBuf],
         limit: usize,
@@ -536,6 +571,7 @@ impl Fixture {
         runtimes: FakeRuntimeRegistry,
         policies: Policies,
         limits: ParallelLimits,
+        routing: Routing,
     ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
@@ -617,6 +653,11 @@ impl Fixture {
             sealer: sealer.clone(),
             workspaces: workspaces.clone(),
             jitter: jitter.clone(),
+            settings: routing.settings,
+            router: match routing.router {
+                Some(router) => router,
+                None => Arc::new(NoRouter) as Arc<dyn ModelRouterPort>,
+            },
         });
         Self {
             api,

@@ -18,6 +18,7 @@ use crate::event::{Event, Outbox, event_types};
 use crate::execution::Execution;
 use crate::handoff::{Handoff, HandoffOutcome, NoOutputs, OutputSealer};
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
+use crate::model_routing::ModelDecision;
 use crate::ports::{ClockPort, EventBusPort, IdPort, JitterPort, NoJitter, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
 use crate::scheduler::{self, Load, ParallelLimits};
@@ -311,6 +312,28 @@ impl Orchestrator {
         let recorded = objective
             .running_execution_mut(execution_id)
             .is_some_and(|execution| execution.set_workspace(workspace));
+        if recorded {
+            self.objectives.update(&objective, correlation_id)?;
+        }
+        Ok(())
+    }
+
+    /// Records the model the running attempt `execution_id` runs on and why
+    /// (S13.1, ADR 0030), before its turn is sent. An attempt that ended, or
+    /// recorded one already, is left as it is. Publishes nothing.
+    pub fn record_model(
+        &self,
+        execution_id: &ExecutionId,
+        decision: ModelDecision,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let _guard = lock(&self.mutation);
+        let Some((mut objective, _)) = self.running(execution_id, correlation_id)? else {
+            return Ok(());
+        };
+        let recorded = objective
+            .running_execution_mut(execution_id)
+            .is_some_and(|execution| execution.set_model(decision));
         if recorded {
             self.objectives.update(&objective, correlation_id)?;
         }
@@ -1932,6 +1955,7 @@ mod tests {
             outputs: Vec::new(),
             paths: Vec::new(),
             timeout_secs: None,
+            model: None,
             retry_policy: RetryPolicy::default(),
         }
     }

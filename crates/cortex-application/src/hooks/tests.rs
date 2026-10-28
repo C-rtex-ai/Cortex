@@ -114,6 +114,7 @@ fn objective(fixture: &Fixture, task_type: &str) -> ObjectiveView {
             project_id,
             title: "Ship it".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: format!("A {task_type} task"),
                 description: String::new(),
@@ -610,6 +611,7 @@ fn the_facts_of_a_task_event_come_from_the_attempt_it_names() {
             project_id: project.project_id().clone(),
             title: "Retry".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Flaky".to_owned(),
                 description: String::new(),

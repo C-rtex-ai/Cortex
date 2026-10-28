@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cortex_application::CortexApi;
-use cortex_bootstrap::{BootOptions, RunningCore};
+use cortex_bootstrap::{BootOptions, LaunchAtSignIn, RunningCore};
 use serde_json::Value;
 use tauri::test::MockRuntime;
 use tauri::{App, Manager, State};
@@ -50,7 +50,13 @@ impl Harness {
         );
         let app = tauri::test::mock_app();
         let history = cortex_bootstrap::workspace_history_in(root.path().join("History"));
-        app.manage(CoreState::running(Arc::clone(&core), Some(history)));
+        // Never the real `Run` key: no test may make Windows start Cortex.
+        let startup = LaunchAtSignIn::at(r"Software\Cortex-tests\never-written", "Cortex");
+        app.manage(CoreState::running_with(
+            Arc::clone(&core),
+            Some(history),
+            startup,
+        ));
         Self { app, core, root }
     }
 

@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from "react";
 import type {
   AgentDto,
   AttemptDto,
+  ModelDecisionDto,
   RouteChoiceDto,
   RouteExclusionDto,
   RoutingDecisionDto,
@@ -64,6 +65,30 @@ export function WaitingExclusions({ excluded, agents }: { excluded: RouteExclusi
   );
 }
 
+/** Who chose the model of an attempt (S13.1), short enough for the line. */
+const MODEL_SOURCES: Record<ModelDecisionDto["source"], string> = {
+  task: "named by the task",
+  router: "router",
+  default: "Default Model",
+  fallback: "Default Model, router fallback",
+};
+
+function modelDetail(model: ModelDecisionDto): string {
+  const latency = model.router_latency_ms === undefined ? "" : ` in ${(model.router_latency_ms / 1000).toFixed(1)} s`;
+  const resolved = model.resolved ? `, resolved to ${model.resolved}` : "";
+  const reused = model.reused_from ? ", reused from an earlier attempt" : "";
+  switch (model.source) {
+    case "task":
+      return `${model.model}, named by the task${resolved}`;
+    case "router":
+      return `${model.model}, chosen by the router (it answered ${model.router_answer ?? "?"}${latency})${reused}${resolved}`;
+    case "default":
+      return `${model.model}, the Default Model: Automatic Decisions is off${resolved}`;
+    case "fallback":
+      return `${model.model}, the Default Model: the router could not decide${latency}${reused}${resolved}:`;
+  }
+}
+
 /** How the Router chose the Agent of one attempt: the line says what it chose, the disclosure says why. */
 export function RoutingDecision({
   attempt,
@@ -91,6 +116,14 @@ export function RoutingDecision({
   ];
   if (selected) parts.push(<span key="runtime">{runtimeLabel(selected.runtime_id, runtimes)}</span>);
   if (rule) parts.push(<span key="rule">{`rule ${rule}`}</span>);
+  const model = attempt.model;
+  if (model) {
+    parts.push(
+      <span key="model" title="Model of the turn">
+        {`${model.model} (${MODEL_SOURCES[model.source]})`}
+      </span>,
+    );
+  }
 
   return (
     <details className={styles.details}>
@@ -110,6 +143,20 @@ export function RoutingDecision({
         </span>
       </summary>
       <dl className={styles.body}>
+        {model ? (
+          <>
+            <dt className={styles.key}>Model</dt>
+            <dd className={styles.value}>
+              {modelDetail(model)}
+              {model.fallback ? (
+                <>
+                  {" "}
+                  <span className={styles.code}>{model.fallback}</span>
+                </>
+              ) : null}
+            </dd>
+          </>
+        ) : null}
         {routing.selected_by ? (
           <>
             <dt className={styles.key}>Selected by</dt>

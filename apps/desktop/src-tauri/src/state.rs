@@ -4,11 +4,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use cortex_application::{CortexApi, CortexError, Subscription};
-use cortex_bootstrap::{RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch};
+use cortex_bootstrap::{
+    AppPreferences, LaunchAtSignIn, PreferencesStore, RunningCore, WindowStep, WorkspaceHistory,
+    WorkspaceSwitch,
+};
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
-    CoreStatusDto, ErrorDto, McpStatusDto, WorkspaceDto, WorkspaceSwitchDto, WorkspacesDto,
+    CoreStatusDto, ErrorDto, McpStatusDto, PreferencesDto, WorkspaceDto, WorkspaceSwitchDto,
+    WorkspacesDto,
 };
 use crate::events;
 
@@ -32,23 +36,50 @@ struct Shared {
     /// Where switches are remembered; `None` while `CORTEX_DATA_DIR` pins the
     /// workspace.
     history: Option<WorkspaceHistory>,
+    /// The per-user preferences, beside `history` (S13.1); without it they
+    /// live in `unsaved` until the app closes.
+    preferences: Option<PreferencesStore>,
+    unsaved: Mutex<AppPreferences>,
+    /// The entry Windows starts at sign-in; tests give one of their own.
+    startup: LaunchAtSignIn,
 }
 
 impl CoreState {
     pub fn running(core: Arc<RunningCore>, history: Option<WorkspaceHistory>) -> Self {
-        Self::new(Ok(core), history)
+        Self::new(Ok(core), history, LaunchAtSignIn::for_user())
+    }
+
+    /// `running`, with `startup` as the sign-in entry instead of the real one.
+    #[cfg(test)]
+    pub fn running_with(
+        core: Arc<RunningCore>,
+        history: Option<WorkspaceHistory>,
+        startup: LaunchAtSignIn,
+    ) -> Self {
+        Self::new(Ok(core), history, startup)
     }
 
     pub fn unavailable(startup_error: &CortexError) -> Self {
-        Self::new(Err(ErrorDto::from(startup_error)), None)
+        Self::new(
+            Err(ErrorDto::from(startup_error)),
+            None,
+            LaunchAtSignIn::for_user(),
+        )
     }
 
-    fn new(core: Result<Arc<RunningCore>, ErrorDto>, history: Option<WorkspaceHistory>) -> Self {
+    fn new(
+        core: Result<Arc<RunningCore>, ErrorDto>,
+        history: Option<WorkspaceHistory>,
+        startup: LaunchAtSignIn,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 core: RwLock::new(core),
                 events: Mutex::new(None),
                 closed: Mutex::new(false),
+                preferences: history.as_ref().map(cortex_bootstrap::preferences_beside),
+                unsaved: Mutex::new(AppPreferences::default()),
+                startup,
                 history,
             }),
         }
@@ -139,6 +170,76 @@ impl CoreState {
                 .collect(),
             remembered: self.shared.history.is_some(),
         })
+    }
+
+    /// The per-user preferences (S13.1) with the real state of the sign-in
+    /// entry, read from the registry each time.
+    pub fn preferences(&self) -> Result<PreferencesDto, ErrorDto> {
+        let saved = match &self.shared.preferences {
+            Some(store) => store.load().map_err(|error| ErrorDto::from(&error))?,
+            None => lock(&self.shared.unsaved).clone(),
+        };
+        Ok(self.preferences_dto(saved))
+    }
+
+    /// Saves the preferences, then makes the sign-in entry say what
+    /// `launch_at_sign_in` asks. A default workspace is checked, kept for the
+    /// next start, and never opened now.
+    pub fn update_preferences(
+        &self,
+        preferences: AppPreferences,
+        launch_at_sign_in: bool,
+    ) -> Result<PreferencesDto, ErrorDto> {
+        match &self.shared.preferences {
+            Some(store) => store
+                .save(&preferences)
+                .map_err(|error| ErrorDto::from(&error))?,
+            None => {
+                if let Some(workspace) = &preferences.default_workspace {
+                    cortex_bootstrap::check_default_workspace(workspace)
+                        .map_err(|error| ErrorDto::from(&error))?;
+                }
+                *lock(&self.shared.unsaved) = preferences.clone();
+            }
+        }
+        let startup = &self.shared.startup;
+        let changed = if launch_at_sign_in {
+            std::env::current_exe().and_then(|executable| startup.enable(&executable))
+        } else {
+            startup.disable()
+        };
+        changed.map_err(|error| {
+            ErrorDto::system(
+                "startup.not_changed",
+                format!("Windows' sign-in entry for Cortex could not be changed: {error}"),
+                "Check that you can edit HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run.",
+            )
+        })?;
+        Ok(self.preferences_dto(preferences))
+    }
+
+    fn preferences_dto(&self, preferences: AppPreferences) -> PreferencesDto {
+        let launch_at_sign_in = std::env::current_exe()
+            .and_then(|executable| self.shared.startup.is_enabled_for(&executable))
+            .unwrap_or(false);
+        PreferencesDto {
+            notify_task_completed: preferences.notify_task_completed,
+            notify_task_failed: preferences.notify_task_failed,
+            notify_approval_required: preferences.notify_approval_required,
+            default_workspace: preferences
+                .default_workspace
+                .map(|path| path.to_string_lossy().into_owned()),
+            launch_at_sign_in,
+            remembered: self.shared.preferences.is_some(),
+            logs_dir: self
+                .logs_dir()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// The logs folder of the workspace that runs.
+    pub fn logs_dir(&self) -> Option<PathBuf> {
+        self.current().ok().map(|core| core.data_dir().join("logs"))
     }
 
     /// Moves the Core to the workspace `target` (ADR 0017), on a blocking
@@ -288,6 +389,10 @@ fn abbreviate_home(path: &str, home: Option<&str>) -> String {
     } else {
         path.to_owned()
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

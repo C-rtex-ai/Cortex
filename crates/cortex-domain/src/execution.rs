@@ -21,6 +21,7 @@ use crate::handoff::Handoff;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, SessionId, TaskId,
 };
+use crate::model_routing::ModelDecision;
 use crate::routing::RoutingDecision;
 use crate::task::{AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, ResultText};
 use crate::time::Timestamp;
@@ -141,6 +142,11 @@ pub struct Execution {
     /// schema stays 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<Workspace>,
+    /// The model its turn ran on and who chose it (S13.1, ADR 0030): recorded
+    /// once, while it runs, before its turn is sent. Absent for a runtime
+    /// that does not switch models, and for those recorded before S13.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<ModelDecision>,
 }
 
 impl Execution {
@@ -237,6 +243,10 @@ impl Execution {
         self.workspace.as_ref()
     }
 
+    pub fn model(&self) -> Option<&ModelDecision> {
+        self.model.as_ref()
+    }
+
     pub fn is_running(&self) -> bool {
         !self.state.is_terminal()
     }
@@ -277,6 +287,7 @@ impl Execution {
             verification: None,
             handoff: None,
             workspace: None,
+            model: None,
         }
     }
 
@@ -307,6 +318,16 @@ impl Execution {
             return false;
         }
         self.workspace = Some(workspace);
+        true
+    }
+
+    /// Records the model of the running Execution; `false` when it has one
+    /// already or ended.
+    pub(crate) fn set_model(&mut self, decision: ModelDecision) -> bool {
+        if !self.is_running() || self.model.is_some() {
+            return false;
+        }
+        self.model = Some(decision);
         true
     }
 

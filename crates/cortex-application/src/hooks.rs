@@ -843,6 +843,7 @@ impl CortexApi {
                         project_id,
                         title: title.clone(),
                         tasks: vec![CreateTaskRequest {
+                            model: None,
                             key: "task".to_owned(),
                             title: title.clone(),
                             description: description.clone(),
