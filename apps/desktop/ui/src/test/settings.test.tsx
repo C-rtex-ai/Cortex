@@ -127,6 +127,8 @@ describe("Settings screen", () => {
         notify_task_failed: false,
         notify_approval_required: true,
         default_workspace: null,
+        card_width: 320,
+        card_height: 300,
         launch_at_sign_in: true,
       },
     ]);
@@ -151,6 +153,32 @@ describe("Settings screen", () => {
     expect(workspace.getByText(/Saving never switches the workspace that runs now/)).toBeInTheDocument();
     await user.click(workspace.getByRole("button", { name: "Use the default" }));
     await waitFor(() => expect(core.preferences.default_workspace).toBeNull());
+  });
+
+  it("saves the Agent card size, refuses one out of range, and goes back to the default", async () => {
+    const core = new FakeCore();
+    const { user } = await openSettings(core);
+    const cards = section("Agent card size");
+    const save = cards.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+
+    const width = cards.getByRole("spinbutton", { name: "Width" });
+    await user.clear(width);
+    await user.type(width, "100");
+    expect(save).toBeDisabled();
+
+    await user.clear(width);
+    await user.type(width, "400");
+    await user.click(save);
+
+    await waitFor(() => expect(core.preferences.card_width).toBe(400));
+    expect(core.callsTo("updatePreferences").at(-1)).toEqual([
+      expect.objectContaining({ card_width: 400, card_height: 300 }),
+    ]);
+
+    await user.click(cards.getByRole("button", { name: "Use the default" }));
+    await waitFor(() => expect(core.preferences.card_width).toBe(320));
+    expect(cards.getByRole("spinbutton", { name: "Width" })).toHaveValue(320);
   });
 
   it("shows the paths of Diagnostics, no secret, and opens the logs folder", async () => {

@@ -103,7 +103,7 @@ function measure({ fit, box }: Emulator): TerminalSize | null {
 function emptyText(agent: AgentDto, status: Status): string | null {
   if (agent.state === "STARTING") return "Starting…";
   if (status === "live" || status === "ended") return null;
-  if (agent.state === "READY") return status === "none" ? "No terminal session." : "Opening the terminal…";
+  if (agent.state === "READY" || agent.state === "BUSY") return status === "none" ? "No terminal session." : "Opening the terminal…";
   return agent.state === "STOPPING" ? "Stopping…" : "Start the agent to open its terminal.";
 }
 
@@ -128,7 +128,13 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
   const agentId = agent.agent_id;
   // While `READY` the snapshot only changes with a new session: a restart can pass
   // through the other states without the UI seeing them, and must still re-attach.
-  const session = agent.state === "READY" ? agent.updated_at : null;
+  // A `BUSY` Agent (it runs a task typed into this terminal) keeps the session of the
+  // `READY` before it, so the user can answer the CLI and the screen does not reset.
+  const ready = useRef<string | null>(null);
+  if (agent.state === "READY") ready.current = agent.updated_at;
+  else if (agent.state !== "BUSY") ready.current = null;
+  const session =
+    agent.state === "READY" ? agent.updated_at : agent.state === "BUSY" ? (ready.current ?? agent.updated_at) : null;
 
   useEffect(
     () => () => {

@@ -5,9 +5,9 @@
   padding: 16px;
 }
 
+/* The columns come from the card size in the inline style: cards keep the size they are given. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 12px;
 }
 

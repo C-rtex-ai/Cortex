@@ -1,6 +1,24 @@
 .slot {
-  height: 300px;
+  position: relative;
   perspective: 1400px;
+}
+
+/* Outside the faces, so a flip never turns it; it hangs over the corner into the gap between cards. */
+.resize {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+  background: linear-gradient(135deg, transparent 0 45%, var(--text-disabled) 45%);
+  opacity: 0.6;
+}
+
+.resize:hover {
+  opacity: 1;
 }
 
 .inner {

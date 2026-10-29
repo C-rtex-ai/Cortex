@@ -16,8 +16,11 @@ import type {
   CortexEventDto,
   AttemptDto,
   DecisionDto,
+  FlowDto,
+  PausePolicy,
   CreateAgentRequest,
   CreateObjectiveRequest,
+  ConversationDto,
   CreateProjectRequest,
   EffectiveSkillDto,
   ErrorDto,
@@ -124,6 +127,10 @@ export function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     priority: "normal",
     dependencies: [],
     requirements: [],
+    outputs: [],
+    paths: [],
+    timeout_secs: null,
+    model: null,
     assigned_agent_id: null,
     max_retries: 1,
     attempts: [],
@@ -135,6 +142,8 @@ export function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     started_at: null,
     finished_at: null,
     decisions: [],
+    reassignments: [],
+    integration: null,
     ...overrides,
   };
 }
@@ -156,6 +165,8 @@ export function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}
     routing: null,
     verification: null,
     model: null,
+    handoff: null,
+    workspace: null,
     ...overrides,
   };
 }
@@ -182,11 +193,18 @@ const CANCELLED: Partial<TaskDto> = {
   cause: { code: "task.cancelled", message: "Cancelled by the user" },
 };
 
-/** The Objective's status as the Core derives it from its Tasks. */
-export function objectiveStatus(tasks: TaskDto[]): ObjectiveStatus {
+/** The flow of an Objective nobody controlled, or the one `overrides` describe. */
+export function makeFlow(overrides: Partial<FlowDto> = {}): FlowDto {
+  return { state: "RUNNING", generation: 0, policy: null, reason: null, decided_by: null, changed_at: null, ...overrides };
+}
+
+/** The Objective's status as the Core derives it from its Tasks and its flow (a pause only shows while a Task is open). */
+export function objectiveStatus(tasks: TaskDto[], paused = false): ObjectiveStatus {
+  const open = tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING");
   const moving = tasks.some((task) => task.status === "READY" || task.status === "RUNNING");
+  if (paused && (open || tasks.some((task) => task.status === "BLOCKED"))) return "PAUSED";
   if (!moving && tasks.some((task) => task.status === "BLOCKED")) return "BLOCKED";
-  if (tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING")) {
+  if (open) {
     return "RUNNING";
   }
   if (tasks.some((task) => task.status === "FAILED")) return "FAILED";
@@ -202,8 +220,10 @@ export function makeObjective(tasks: Partial<TaskDto>[], overrides: Partial<Obje
   return {
     objective_id,
     project_id: "project-1",
+    conversation_id: "conversation-1",
     title: `Objective ${objectiveCounter}`,
     status: objectiveStatus(made),
+    flow: makeFlow(),
     created_at: tick(),
     tasks: made,
     ...overrides,
@@ -399,6 +419,10 @@ export class FakeCore implements CortexClient {
   processes: ProcessDto[] = [];
   /** The Objectives with their Tasks, oldest first; `updateTask` moves one the way the dispatcher would. */
   objectives: ObjectiveDto[] = [];
+  /** Why each Task waited before its Objective was paused, which the resume gives back (the Core decides it afresh). */
+  private waitedBeforePause = new Map<string, TaskDto["waiting"]>();
+  /** The conversations, oldest first; the last one is the current chat, where new Objectives go. */
+  conversations: ConversationDto[] = [{ conversation_id: "conversation-1", created_at: tick() }];
   /** The remote MCP authorization requests waiting for the user, and the clients already approved. */
   pending: PendingAuthorizationDto[] = [];
   /** The code each pending request shows on its browser page, by `request_id`; `BROWSER_CODE` when absent. */
@@ -433,6 +457,7 @@ export class FakeCore implements CortexClient {
   private listeners = new Set<(event: CortexEventDto) => void>();
   private nextProject = 1;
   private nextObjective = 1;
+  private nextConversation = 1;
 
   constructor(seed: { projects?: ProjectDto[]; agents?: AgentDto[] } = {}) {
     this.projects = seed.projects ?? [makeProject()];
@@ -674,6 +699,22 @@ export class FakeCore implements CortexClient {
     return structuredClone(this.objectives);
   }
 
+  async listConversations() {
+    this.record("listConversations");
+    return structuredClone(this.conversations);
+  }
+
+  /** Like the Core: the new chat is the current one from now on. */
+  async createConversation() {
+    this.record("createConversation");
+    const conversation: ConversationDto = {
+      conversation_id: `conversation-new-${this.nextConversation++}`,
+      created_at: tick(),
+    };
+    this.conversations.push(conversation);
+    return structuredClone(conversation);
+  }
+
   /** Like the Core: the Tasks come back `CREATED` and the Core announces each one. */
   async createObjective(request: CreateObjectiveRequest) {
     this.record("createObjective", request);
@@ -690,8 +731,10 @@ export class FakeCore implements CortexClient {
     const objective: ObjectiveDto = {
       objective_id,
       project_id: request.project_id,
+      conversation_id: this.conversations[this.conversations.length - 1].conversation_id,
       title: request.title,
       status: "RUNNING",
+      flow: makeFlow(),
       created_at: tick(),
       tasks,
     };
@@ -787,12 +830,119 @@ export class FakeCore implements CortexClient {
     return structuredClone(objective);
   }
 
+  private findObjective(objectiveId: string): ObjectiveDto {
+    const objective = this.objectives.find((candidate) => candidate.objective_id === objectiveId);
+    if (!objective) throw errorDto("objective.not_found", `No objective ${objectiveId}`);
+    return objective;
+  }
+
+  /** The flow after a person's decision: one more generation, who decided and when. */
+  private decided_flow(objective: ObjectiveDto, patch: Partial<FlowDto>): FlowDto {
+    return makeFlow({
+      generation: objective.flow.generation + 1,
+      decided_by: { origin: "desktop", caller: "user" },
+      changed_at: tick(),
+      ...patch,
+    });
+  }
+
+  /**
+   * Pauses the Objective like the Core: nothing starts, each Task keeps its state and says it waits for the resume,
+   * and every real decision is one more generation. `interrupt` also ends the attempts that run, without a retry.
+   */
+  async pauseObjective(objectiveId: string, policy: PausePolicy = "drain", note?: string) {
+    this.record("pauseObjective", objectiveId, policy, note);
+    const objective = this.findObjective(objectiveId);
+    const open = objective.tasks.filter((task) => !["COMPLETED", "FAILED", "CANCELLED"].includes(task.status));
+    if (open.length === 0) {
+      throw errorDto("objective.state_conflict", "Every task of the objective has ended", {
+        remediation: "Nothing to pause.",
+      });
+    }
+    const tightens = objective.flow.state === "PAUSED" && objective.flow.policy === "drain" && policy === "interrupt";
+    if (objective.flow.state === "PAUSED" && !tightens) return structuredClone(objective);
+    objective.flow = this.decided_flow(objective, { state: "PAUSED", policy, reason: note ?? null });
+    objective.status = objectiveStatus(objective.tasks, true);
+    for (const task of open) {
+      if (task.status === "RUNNING" && policy === "interrupt") {
+        const attempts = task.attempts.map((attempt, index) =>
+          index === task.attempts.length - 1
+            ? {
+                ...attempt,
+                outcome: "CANCELLED" as const,
+                finished_at: tick(),
+                cause: { code: "objective.paused", message: "The objective was paused" },
+              }
+            : attempt,
+        );
+        this.updateTask(task.task_id, { status: "READY", attempts });
+      }
+    }
+    for (const task of objective.tasks) {
+      if (task.status === "CREATED" || task.status === "READY") {
+        if (!this.waitedBeforePause.has(task.task_id)) this.waitedBeforePause.set(task.task_id, task.waiting);
+        task.waiting = { code: "waiting.objective_paused", message: "The objective is paused", excluded: [] };
+      }
+    }
+    this.emit("objective.paused", {
+      objective_id: objectiveId,
+      generation: objective.flow.generation,
+      policy,
+    });
+    return structuredClone(objective);
+  }
+
+  /** Resumes a paused Objective: its Tasks stop waiting for the resume. A repeat changes nothing. */
+  async resumeObjective(objectiveId: string, note?: string) {
+    this.record("resumeObjective", objectiveId, note);
+    const objective = this.findObjective(objectiveId);
+    if (objective.flow.state !== "PAUSED") return structuredClone(objective);
+    objective.flow = this.decided_flow(objective, { state: "RUNNING", reason: note ?? null });
+    objective.status = objectiveStatus(objective.tasks);
+    for (const task of objective.tasks) {
+      if (task.waiting?.code === "waiting.objective_paused") {
+        task.waiting = this.waitedBeforePause.get(task.task_id) ?? null;
+        this.waitedBeforePause.delete(task.task_id);
+      }
+    }
+    this.emit("objective.resumed", { objective_id: objectiveId, generation: objective.flow.generation });
+    return structuredClone(objective);
+  }
+
+  /** Moves a Task that waits to another Agent, or to none; the same move twice is not an error. */
+  async reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string) {
+    this.record("reassignTask", taskId, toAgentId, executionId, note);
+    const task = this.findTask(taskId);
+    if (task.assigned_agent_id === toAgentId) return structuredClone(task);
+    if (task.status !== "CREATED" && task.status !== "READY" && task.status !== "BLOCKED") {
+      throw errorDto("task.state_conflict", `The task is ${task.status}`, { remediation: "Only a task that waits can move." });
+    }
+    this.checkSeen(task, executionId);
+    if (toAgentId !== null && !this.agents.some((agent) => agent.agent_id === toAgentId)) {
+      throw errorDto("agent.not_found", `No agent ${toAgentId}`);
+    }
+    task.reassignments = [
+      ...task.reassignments,
+      {
+        from: task.assigned_agent_id,
+        to: toAgentId,
+        execution_id: task.attempts.at(-1)?.execution_id ?? null,
+        reason: note ?? null,
+        decided_by: { origin: "desktop", caller: "user" },
+        decided_at: tick(),
+      },
+    ];
+    task.assigned_agent_id = toAgentId;
+    this.emit("task.reassigned", { task_id: taskId, objective_id: task.objective_id, from: null, to: toAgentId });
+    return structuredClone(task);
+  }
+
   /** Moves a Task in the Core and announces it (`task.started` for RUNNING, else `task.<status>`); the Objective's status follows. */
   updateTask(taskId: string, patch: Partial<TaskDto>) {
     const task = this.findTask(taskId);
     Object.assign(task, patch);
     const objective = this.objectives.find((candidate) => candidate.objective_id === task.objective_id)!;
-    objective.status = objectiveStatus(objective.tasks);
+    objective.status = objectiveStatus(objective.tasks, objective.flow.state === "PAUSED");
     const event = task.status === "RUNNING" ? "task.started" : `task.${task.status.toLowerCase()}`;
     this.emit(event, { task_id: task.task_id, objective_id: task.objective_id });
   }
@@ -1084,6 +1234,8 @@ export class FakeCore implements CortexClient {
     notify_task_failed: true,
     notify_approval_required: true,
     default_workspace: null,
+    card_width: 320,
+    card_height: 300,
     launch_at_sign_in: false,
     remembered: true,
     logs_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex\\logs",

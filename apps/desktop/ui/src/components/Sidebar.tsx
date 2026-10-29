@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { CoreStatusDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
 import { NOT_AVAILABLE } from "../notAvailable";
@@ -21,13 +23,11 @@ const ICONS: Record<string, string> = {
   Behaviours:
     "M4 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM4 6v4M4 10a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 6c0 3-4 2-8 4",
   Approvals: "M8 2.5l5 2v3.5c0 3-2.2 5-5 6c-2.8-1-5-3-5-6V4.5zM5.8 8l1.6 1.6L10.5 6.5",
-  Settings:
-    "M8 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4",
 };
 
 const SECTIONS: { label: string; items: string[] }[] = [
   { label: "CORE", items: ["Agents", "Tasks", "Approvals", "Context"] },
-  { label: "SYSTEM", items: ["Processes", "Runtimes", "Resources", "Events", "Settings"] },
+  { label: "SYSTEM", items: ["Processes", "Runtimes", "Resources", "Events"] },
   { label: "EXTENSIONS", items: ["MCP", "Tools"] },
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
@@ -55,7 +55,6 @@ const SCREENS: Record<string, Screen> = {
   Skills: "skills",
   Hooks: "hooks",
   Behaviours: "behaviours",
-  Settings: "settings",
 };
 
 interface SidebarProps {
@@ -79,6 +78,7 @@ export function Sidebar({
   onSwitchWorkspace,
 }: SidebarProps) {
   const ready = core.phase === "READY";
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
   return (
     <nav className={styles.sidebar} aria-label="Primary">
       {/* The left end of the title bar: it drags the window. */}
@@ -89,8 +89,15 @@ export function Sidebar({
       <div className={styles.sections}>
         {SECTIONS.map((section) => (
           <div key={section.label}>
-            <div className={styles.sectionLabel}>{section.label}</div>
-            {section.items.map((name) => {
+            <button
+              type="button"
+              className={styles.sectionLabel}
+              aria-expanded={!closed[section.label]}
+              onClick={() => setClosed((prev) => ({ ...prev, [section.label]: !prev[section.label] }))}
+            >
+              {section.label}
+            </button>
+            {closed[section.label] ? null : section.items.map((name) => {
               const target = SCREENS[name];
               const available = target !== undefined;
               const current = target === screen;
@@ -150,6 +157,28 @@ export function Sidebar({
         ))}
       </div>
       <div className={styles.footer}>
+        <button
+          type="button"
+          className={styles.settings}
+          aria-label="Settings"
+          title="Settings"
+          aria-current={screen === "settings" ? "page" : undefined}
+          onClick={() => onNavigate("settings")}
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
+          </svg>
+        </button>
         <div className={styles.workspace}>
           <div className={styles.workspaceHead}>
             <span className={styles.footerLabel}>WORKSPACE</span>

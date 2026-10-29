@@ -11,7 +11,8 @@ import { StateIndicator } from "./StateIndicator";
 import styles from "./AgentConsole.module.css";
 
 /** What the console says in place of the output and the instruction field of a terminal-mode Agent. */
-export const TERMINAL_MODE_NOTE = "This agent runs in terminal mode: use the terminal in its card.";
+export const TERMINAL_MODE_NOTE =
+  "This agent runs in terminal mode: its output is the terminal in its card. Instructions sent here are typed into it.";
 
 /** Why a `BUSY` Agent takes no instruction: it hosts a Task, and only cancelling the Task frees it (ADR 0011). */
 export const TASK_RUNNING_NOTE = "This agent is running a task. Cancel the task to send instructions.";
@@ -37,7 +38,7 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
 
   const id = agent.agent_id;
   const terminalMode = agent.interaction === "terminal";
-  const canSend = agentActions(agent.state).canSend && !terminalMode;
+  const canSend = agentActions(agent.state).canSend;
   const busy = (state.pending[id] ?? []).length > 0;
   const project = state.projects.find((candidate) => candidate.project_id === agent.project_id);
   const output = state.output[id];
@@ -54,14 +55,13 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
   const submit = async () => {
     if (!canSubmit) return;
     const sent = draft;
-    if (await sendInstruction(id, sent)) {
+    if (await sendInstruction(id, sent, terminalMode)) {
       // Keep whatever was typed while the Core was answering.
       setDrafts((held) => (held[id] === sent ? { ...held, [id]: "" } : held));
     }
   };
-  const sendTitle = terminalMode
-    ? TERMINAL_MODE_NOTE
-    : agent.state === "BUSY"
+  const sendTitle =
+    agent.state === "BUSY"
       ? TASK_RUNNING_NOTE
       : !canSend
         ? "Start the agent to send instructions"
@@ -107,19 +107,18 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
         context={`${agent.display_name} (${shortId(id)})`}
         label={`Instruction for ${agent.display_name}`}
         placeholder={
-          terminalMode
-            ? "Not available in terminal mode"
-            : canSend
-              ? `Send an instruction to ${agent.display_name}`
-              : agent.state === "BUSY"
-                ? TASK_RUNNING_NOTE
-                : "Start the agent to send instructions"
+          canSend
+            ? terminalMode
+              ? `Type into ${agent.display_name}'s terminal`
+              : `Send an instruction to ${agent.display_name}`
+            : agent.state === "BUSY"
+              ? TASK_RUNNING_NOTE
+              : "Start the agent to send instructions"
         }
         value={draft}
         onChange={(value) => setDrafts((held) => ({ ...held, [id]: value }))}
         onSubmit={() => void submit()}
         inputDisabled={!canSend}
-        inputTitle={terminalMode ? TERMINAL_MODE_NOTE : undefined}
         sendDisabled={!canSubmit}
         sendTitle={sendTitle}
       />

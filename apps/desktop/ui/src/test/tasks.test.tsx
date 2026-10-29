@@ -420,6 +420,79 @@ describe("Orchestrator panel", () => {
     expect(core.callsTo("createObjective")).toHaveLength(1);
   });
 
+  it("starts a new conversation that leaves the Objectives so far in the Tasks list", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    const { user } = await renderApp(core);
+    const newConversation = () => orchestrator().getByRole("button", { name: "New conversation" });
+    // Nothing to leave yet.
+    expect(newConversation()).toBeDisabled();
+
+    await user.type(field(), "First question");
+    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective First question" });
+    expect(newConversation()).toBeEnabled();
+
+    await user.click(newConversation());
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    // Showing the Console and back keeps the new conversation.
+    await user.click(screen.getByRole("tab", { name: "Console" }));
+    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
+    expect(within(log()).queryByRole("group")).toBeNull();
+
+    await user.type(field(), "Second question");
+    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective Second question" });
+    expect(within(log()).queryByRole("group", { name: "Objective First question" })).toBeNull();
+    expect(core.callsTo("createObjective")).toHaveLength(2);
+
+    // The Core keeps the first Objective, so the Tasks list still shows it.
+    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    await screen.findByRole("heading", { name: "Tasks" });
+    // Objective and Task share the title here, so each text appears twice.
+    const table = within(screen.getByRole("table", { name: "Tasks" }));
+    expect(table.getAllByText("First question")[0]).toBeInTheDocument();
+    expect(table.getAllByText("Second question")[0]).toBeInTheDocument();
+  });
+
+  it("keeps the current conversation in the Core, so a restart of the app shows the same one", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    const first = await renderApp(core);
+    await first.user.type(field(), "Kept question");
+    await first.user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective Kept question" });
+    await first.user.click(orchestrator().getByRole("button", { name: "New conversation" }));
+    await waitFor(() => expect(core.callsTo("createConversation")).toHaveLength(1));
+    first.unmount();
+
+    await renderApp(core);
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    expect(core.conversations).toHaveLength(2);
+  });
+
+  it("opens an earlier conversation read-only from the History until the current one is picked again", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    core.objectives = [makeObjective([{ status: "COMPLETED" }], { title: "Earlier question" })];
+    const { user } = await renderApp(core);
+    await user.click(orchestrator().getByRole("button", { name: "New conversation" }));
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+
+    await user.click(orchestrator().getByRole("button", { name: "History" }));
+    const history = orchestrator().getByRole("list", { name: "Conversations" });
+    const items = within(history).getAllByRole("button");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Empty conversation");
+    expect(items[0]).toHaveTextContent("· current");
+
+    await user.click(within(history).getByRole("button", { name: /Earlier question/ }));
+    expect(within(log()).getByRole("group", { name: "Objective Earlier question" })).toBeInTheDocument();
+    expect(field()).toBeDisabled();
+    expect(orchestrator().getByRole("button", { name: "Send" })).toBeDisabled();
+
+    await user.click(orchestrator().getByRole("button", { name: "Back to current" }));
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    expect(field()).toBeEnabled();
+  });
+
   it("shows the Objectives oldest first with their status, the waiting message and the result", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     const { user } = await renderApp(core);

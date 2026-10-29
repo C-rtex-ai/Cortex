@@ -1,8 +1,9 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
-import type { CoreStatusDto, ErrorDto, PreferencesDto, PreferencesUpdate } from "../api/types";
-import { useSettings } from "../state/SettingsProvider";
+import type { CoreStatusDto, ErrorDto } from "../api/types";
+import { CARD_HEIGHT, CARD_WIDTH, DEFAULT_CARD_SIZE, cardSizeOf, readCardSize, type CardSize } from "../cardSize";
+import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./SettingsView.module.css";
@@ -14,15 +15,8 @@ const ROUTER_STATES: Record<string, string> = {
   unavailable: "unavailable",
 };
 
-function update(preferences: PreferencesDto, patch: Partial<PreferencesUpdate>): PreferencesUpdate {
-  return {
-    notify_task_completed: preferences.notify_task_completed,
-    notify_task_failed: preferences.notify_task_failed,
-    notify_approval_required: preferences.notify_approval_required,
-    default_workspace: preferences.default_workspace,
-    launch_at_sign_in: preferences.launch_at_sign_in,
-    ...patch,
-  };
+function sameSize(a: CardSize, b: CardSize): boolean {
+  return a.width === b.width && a.height === b.height;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -49,10 +43,21 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
   const [busy, setBusy] = useState(false);
   const workspaceId = useId();
   const modelId = useId();
+  const cardWidthId = useId();
+  const cardHeightId = useId();
+  const [cardWidth, setCardWidth] = useState("");
+  const [cardHeight, setCardHeight] = useState("");
+  const savedCard = cardSizeOf(preferences);
+  const typedCard = readCardSize(cardWidth, cardHeight);
 
   useEffect(() => {
     setWorkspace(preferences?.default_workspace ?? "");
   }, [preferences?.default_workspace]);
+
+  useEffect(() => {
+    setCardWidth(String(savedCard.width));
+    setCardHeight(String(savedCard.height));
+  }, [savedCard.width, savedCard.height]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -68,7 +73,14 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
 
   const saveWorkspace = (value: string | null) => {
     if (!preferences) return;
-    void run(() => savePreferences(update(preferences, { default_workspace: value })));
+    void run(() => savePreferences(preferencesUpdate(preferences, { default_workspace: value })));
+  };
+
+  const saveCardSize = (size: CardSize) => {
+    if (!preferences) return;
+    void run(() =>
+      savePreferences(preferencesUpdate(preferences, { card_width: size.width, card_height: size.height })),
+    );
   };
 
   return (
@@ -176,6 +188,60 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
         <p className={styles.hint}>Cortex has one theme. There is no light theme to switch to.</p>
       </Section>
 
+      <Section title="Agent card size">
+        {preferences ? (
+          <>
+            <div className={styles.pair}>
+              <label className={styles.field} htmlFor={cardWidthId}>
+                <span className={styles.label}>Width</span>
+                <input
+                  id={cardWidthId}
+                  type="number"
+                  className={`${styles.input} ${styles.mono}`}
+                  min={CARD_WIDTH.min}
+                  max={CARD_WIDTH.max}
+                  value={cardWidth}
+                  onChange={(event) => setCardWidth(event.target.value)}
+                />
+              </label>
+              <label className={styles.field} htmlFor={cardHeightId}>
+                <span className={styles.label}>Height</span>
+                <input
+                  id={cardHeightId}
+                  type="number"
+                  className={`${styles.input} ${styles.mono}`}
+                  min={CARD_HEIGHT.min}
+                  max={CARD_HEIGHT.max}
+                  value={cardHeight}
+                  onChange={(event) => setCardHeight(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className={styles.actions}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || typedCard === null || sameSize(typedCard, savedCard)}
+                onClick={() => typedCard && saveCardSize(typedCard)}
+              >
+                Save
+              </Button>
+              {sameSize(savedCard, DEFAULT_CARD_SIZE) ? null : (
+                <Button size="sm" disabled={busy} onClick={() => saveCardSize(DEFAULT_CARD_SIZE)}>
+                  Use the default
+                </Button>
+              )}
+            </div>
+            <p className={styles.hint}>
+              Every Agent card has this size, and dragging the corner of a card changes it too. Widths from{" "}
+              {CARD_WIDTH.min} to {CARD_WIDTH.max} pixels, heights from {CARD_HEIGHT.min} to {CARD_HEIGHT.max}.
+            </p>
+          </>
+        ) : (
+          <p className={styles.hint}>Loading…</p>
+        )}
+      </Section>
+
       <Section title="Notifications">
         {preferences ? (
           <>
@@ -192,7 +258,7 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
                   checked={preferences[key]}
                   disabled={busy}
                   onChange={(event) =>
-                    void run(() => savePreferences(update(preferences, { [key]: event.target.checked })))
+                    void run(() => savePreferences(preferencesUpdate(preferences, { [key]: event.target.checked })))
                   }
                 />
                 <span>{label}</span>
@@ -213,7 +279,9 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
               checked={preferences.launch_at_sign_in}
               disabled={busy}
               onChange={(event) =>
-                void run(() => savePreferences(update(preferences, { launch_at_sign_in: event.target.checked })))
+                void run(() =>
+                  savePreferences(preferencesUpdate(preferences, { launch_at_sign_in: event.target.checked })),
+                )
               }
             />
             <span>Launch Cortex when I sign in to Windows</span>

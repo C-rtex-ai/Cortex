@@ -33,8 +33,8 @@ interface AgentsApi {
   removeAgent(agentId: string): Promise<void>;
   /** The model names a runtime offers in the New agent dialog. Rejects with an `ErrorDto`. */
   listRuntimeModels(runtimeId: string): Promise<string[]>;
-  /** Resolves `true` once the Core accepted the instruction. */
-  sendInstruction(agentId: string, input: string): Promise<boolean>;
+  /** Resolves `true` once the Core accepted the instruction; `typed` types it into the Agent's terminal and submits it. */
+  sendInstruction(agentId: string, input: string, typed?: boolean): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
@@ -50,6 +50,17 @@ interface AgentsApi {
 }
 
 const AgentsContext = createContext<AgentsApi | null>(null);
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+/** Types an instruction into the live terminal of a terminal-mode Agent and presses Enter; a multi-line one goes in as a bracketed paste, so its newlines do not submit it. */
+async function typeInTerminal(client: CortexClient, agentId: string, input: string): Promise<void> {
+  const info = await client.agentTerminal(agentId);
+  if (!info) throw { code: "terminal.no_session", message: "The agent has no terminal session to type into." };
+  const text = input.includes("\n") ? `${PASTE_START}${input}${PASTE_END}` : input;
+  await client.writeTerminal(agentId, info.session_id, `${text}\r`);
+}
 
 export function useAgents(): AgentsApi {
   const api = useContext(AgentsContext);
@@ -194,8 +205,13 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           throw toErrorDto(reason);
         }
       },
-      sendInstruction: (agentId, input) =>
-        runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),
+      sendInstruction: (agentId, input, typed = false) =>
+        runCommand(
+          agentId,
+          "send",
+          () => (typed ? typeInTerminal(client, agentId, input) : client.sendToAgent(agentId, input)),
+          () => undefined,
+        ),
       createProject: async (request) => {
         try {
           const project = await client.createProject(request);

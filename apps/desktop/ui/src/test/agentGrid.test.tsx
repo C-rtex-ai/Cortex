@@ -1,11 +1,16 @@
-import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AgentState } from "../api/types";
 import { FakeCore, deferred, makeAgent, makeProject } from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
 const STATES: AgentState[] = ["CREATED", "STARTING", "READY", "STOPPING", "STOPPED", "FAILED", "CRASHED"];
+
+/** The grid cell of a card: the box its faces and its resize corner share. */
+function slotOf(name: string): HTMLElement {
+  return card(name).parentElement?.parentElement as HTMLElement;
+}
 
 describe("Agents grid", () => {
   it("says there are no agents and offers to add one", async () => {
@@ -173,6 +178,32 @@ describe("Agents grid", () => {
     await user.click(within(back).getByRole("button", { name: "Terminal" }));
     expect(card("alpha")).toBeInTheDocument();
     expect(card("alpha")).not.toHaveAttribute("aria-current");
+  });
+
+  it("sizes the cards from the saved card size", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
+    core.preferences = { ...core.preferences, card_width: 400, card_height: 260 };
+    await renderApp(core);
+
+    expect(slotOf("alpha")).toHaveStyle({ height: "260px" });
+    expect(slotOf("alpha").parentElement).toHaveStyle({ gridTemplateColumns: "repeat(auto-fill, min(400px, 100%))" });
+  });
+
+  it("resizes every card from the corner, and saves the size when the pointer is released", async () => {
+    // jsdom has no pointer capture; the drag does not need it.
+    Element.prototype.setPointerCapture = vi.fn();
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" }), makeAgent({ display_name: "beta" })] });
+    await renderApp(core);
+    const corner = slotOf("alpha").lastElementChild as HTMLElement;
+
+    fireEvent.pointerDown(corner, { pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(corner, { pointerId: 1, clientX: 160, clientY: 150 });
+    expect(slotOf("beta")).toHaveStyle({ height: "350px" });
+    expect(core.callsTo("updatePreferences")).toEqual([]);
+
+    fireEvent.pointerUp(corner, { pointerId: 1, clientX: 160, clientY: 150 });
+    await waitFor(() => expect(core.preferences).toMatchObject({ card_width: 380, card_height: 350 }));
+    expect(slotOf("beta")).toHaveStyle({ height: "350px" });
   });
 
   it("shows a dash for the model when the Agent has none", async () => {

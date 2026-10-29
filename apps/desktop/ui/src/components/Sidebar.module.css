@@ -38,12 +38,21 @@
   gap: 14px;
 }
 
+/* A button, so the category opens and closes its items. */
 .sectionLabel {
+  display: block;
+  width: 100%;
+  margin: 0;
   padding: 0 14px 4px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.1em;
+  text-align: left;
   color: var(--text-disabled);
+  cursor: pointer;
 }
 
 .item {
@@ -126,6 +135,32 @@
 }
 
 /* Spans the padding of `.workspace`, so the path stays aligned with the label above it. */
+/* An icon-only button: the whole row is the click area, the gear sits centred in it. */
+.settings {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.settings:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings[aria-current="page"] {
+  background: var(--elevated);
+  color: var(--text);
+}
+
 .workspaceSwitch {
   display: flex;
   align-items: center;

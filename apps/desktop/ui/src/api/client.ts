@@ -3,6 +3,7 @@ import type {
   ApprovalDto,
   BehavioursDto,
   ConnectedClientDto,
+  ConversationDto,
   CoreStatusDto,
   CortexEventDto,
   CreateAgentRequest,
@@ -11,6 +12,7 @@ import type {
   HooksDto,
   ObjectiveDto,
   OutputSliceDto,
+  PausePolicy,
   PendingAuthorizationDto,
   PreferencesDto,
   PreferencesUpdate,
@@ -66,6 +68,10 @@ export interface CortexClient {
   listProcesses(): Promise<ProcessDto[]>;
   /** Every Objective with its Tasks, oldest first. */
   listObjectives(): Promise<ObjectiveDto[]>;
+  /** Every conversation with the orchestrator, oldest first; the last one is the current chat. */
+  listConversations(): Promise<ConversationDto[]>;
+  /** Starts a new conversation: the Objectives given from now on go to it; the earlier ones stay listed. */
+  createConversation(): Promise<ConversationDto>;
   /** The Tasks come back `CREATED` or `READY`: the Core's dispatcher hands them to Agents afterwards. */
   createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
   /** Also cancels the Tasks that depend on it. Rejects with `task.state_conflict` for a Task that completed or failed. */
@@ -80,6 +86,15 @@ export interface CortexClient {
   retryTask(taskId: string, executionId?: string | null, note?: string): Promise<TaskDto>;
   /** Cancels every Task of the Objective that has not ended. */
   cancelObjective(objectiveId: string): Promise<ObjectiveDto>;
+  /** Nothing of the Objective starts until it is resumed; `policy` defaults to `drain`. Idempotent. */
+  pauseObjective(objectiveId: string, policy?: PausePolicy, note?: string): Promise<ObjectiveDto>;
+  /** Idempotent: resuming an Objective that runs changes nothing. */
+  resumeObjective(objectiveId: string, note?: string): Promise<ObjectiveDto>;
+  /**
+   * Moves a Task that waits to another Agent of its project, or to none (`toAgentId` `null`: any eligible
+   * Agent). `executionId` is the attempt they looked at, as for `approveTask`.
+   */
+  reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string): Promise<TaskDto>;
   sendToAgent(agentId: string, input: string): Promise<void>;
   agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>;
   /** The Agent's `ACTIVE` terminal session, or `null` (structured Agent, or no live session). */

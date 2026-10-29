@@ -58,6 +58,20 @@ export function useSettings(): SettingsApi {
   return api;
 }
 
+/** The preferences as the Core takes them back: every field as it is now, with the patch applied. */
+export function preferencesUpdate(preferences: PreferencesDto, patch: Partial<PreferencesUpdate>): PreferencesUpdate {
+  return {
+    notify_task_completed: preferences.notify_task_completed,
+    notify_task_failed: preferences.notify_task_failed,
+    notify_approval_required: preferences.notify_approval_required,
+    default_workspace: preferences.default_workspace,
+    card_width: preferences.card_width,
+    card_height: preferences.card_height,
+    launch_at_sign_in: preferences.launch_at_sign_in,
+    ...patch,
+  };
+}
+
 /** Which preference lets a notice through. */
 function allowed(kind: NoticeKind, preferences: PreferencesDto | null): boolean {
   // Until the preferences are read, the defaults (every notice) apply.

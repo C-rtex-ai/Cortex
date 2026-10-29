@@ -1,6 +1,7 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
 import type { AgentDto, ProjectDto } from "../api/types";
+import { clampCardSize, type CardSize } from "../cardSize";
 import { NOT_AVAILABLE } from "../notAvailable";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
@@ -48,9 +49,13 @@ interface AgentCardProps {
   project: ProjectDto | undefined;
   selected: boolean;
   onSelect: () => void;
+  /** The size every card has; the grid owns it, so a drag here resizes them all. */
+  size: CardSize;
+  onResize: (size: CardSize) => void;
+  onResizeEnd: (size: CardSize) => void;
 }
 
-export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps) {
+export function AgentCard({ agent, project, selected, onSelect, size, onResize, onResizeEnd }: AgentCardProps) {
   const [flipped, setFlipped] = useState(false);
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -86,7 +91,7 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
   const faceClass = (extra: string) => `${styles.face} ${extra} ${selected ? styles.selected : ""}`;
 
   return (
-    <div className={styles.slot}>
+    <div className={styles.slot} style={{ height: size.height }}>
       <div className={`${styles.inner} ${flipped ? styles.flipped : ""}`}>
         <div
           className={faceClass(styles.front)}
@@ -229,6 +234,53 @@ export function AgentCard({ agent, project, selected, onSelect }: AgentCardProps
           </div>
         </div>
       </div>
+      <ResizeCorner size={size} onResize={onResize} onResizeEnd={onResizeEnd} />
     </div>
+  );
+}
+
+interface ResizeCornerProps {
+  size: CardSize;
+  onResize: (size: CardSize) => void;
+  onResizeEnd: (size: CardSize) => void;
+}
+
+/**
+ * The corner that resizes the cards. The size follows the pointer from where the drag began and is saved when the
+ * pointer is released. It sits outside the faces, so a flip never turns it. Keyboard users set the size in Settings.
+ */
+function ResizeCorner({ size, onResize, onResizeEnd }: ResizeCornerProps) {
+  const drag = useRef<{ x: number; y: number; start: CardSize } | null>(null);
+  const sizeAt = (event: PointerEvent<HTMLDivElement>) => {
+    const origin = drag.current;
+    if (!origin) return null;
+    return clampCardSize({
+      width: origin.start.width + event.clientX - origin.x,
+      height: origin.start.height + event.clientY - origin.y,
+    });
+  };
+  const begin = (event: PointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { x: event.clientX, y: event.clientY, start: size };
+  };
+  const move = (event: PointerEvent<HTMLDivElement>) => {
+    const next = sizeAt(event);
+    if (next) onResize(next);
+  };
+  const end = (event: PointerEvent<HTMLDivElement>) => {
+    const next = sizeAt(event);
+    drag.current = null;
+    if (next) onResizeEnd(next);
+  };
+
+  return (
+    <div
+      className={styles.resize}
+      aria-hidden="true"
+      onPointerDown={begin}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+    />
   );
 }

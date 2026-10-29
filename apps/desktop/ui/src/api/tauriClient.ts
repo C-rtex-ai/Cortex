@@ -34,6 +34,8 @@ export const tauriClient: CortexClient = {
   listRuntimeModels: (runtimeId) => call("list_runtime_models", { runtimeId }),
   listProcesses: () => call("list_processes"),
   listObjectives: () => call("list_objectives"),
+  listConversations: () => call("list_conversations"),
+  createConversation: () => call("create_conversation"),
   createObjective: (request) => call("create_objective", { request }),
   cancelTask: (taskId) => call("cancel_task", { taskId }),
   approveTask: (taskId, executionId, note) =>
@@ -41,6 +43,11 @@ export const tauriClient: CortexClient = {
   retryTask: (taskId, executionId, note) =>
     call("retry_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
   cancelObjective: (objectiveId) => call("cancel_objective", { objectiveId }),
+  pauseObjective: (objectiveId, policy, note) =>
+    call("pause_objective", { objectiveId, policy: policy ?? null, note: note ?? null }),
+  resumeObjective: (objectiveId, note) => call("resume_objective", { objectiveId, note: note ?? null }),
+  reassignTask: (taskId, toAgentId, executionId, note) =>
+    call("reassign_task", { taskId, toAgentId, executionId: executionId ?? null, note: note ?? null }),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
   agentTerminal: (agentId) => call("agent_terminal", { agentId }),

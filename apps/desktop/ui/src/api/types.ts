@@ -198,7 +198,7 @@ export interface ProcessDto {
 
 export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
-export type ObjectiveStatus = "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type ObjectiveStatus = "RUNNING" | "PAUSED" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 
@@ -264,6 +264,37 @@ export interface AttemptDto {
   verification: VerificationDto | null;
   /** The model its turn ran on and who chose it (S13.1); `null` on a runtime that does not switch models. */
   model: ModelDecisionDto | null;
+  /** What it handed over to the Tasks that depend on it (S10); `null` until its Task is approved. */
+  handoff: HandoffDto | null;
+  /** The worktree it ran in (S11); `null` when it ran in the project folder. */
+  workspace: AttemptWorkspaceDto | null;
+}
+
+/** The worktree of an attempt: where it is, the branch the Core made for it and the commit it forked from. */
+export interface AttemptWorkspaceDto {
+  path: string;
+  branch: string | null;
+  base: string | null;
+}
+
+/** What an attempt published for the Tasks that depend on it (ADR 0026), as the Core stores it. */
+export interface HandoffDto {
+  version: number;
+  source: { execution_id: string; task_id: string; objective_id: string; project_id: string; attempt_number: number };
+  outcome:
+    | {
+        status: "completed";
+        /** The first line of the result. */
+        summary: string;
+        truncated: boolean;
+        /** The declared outputs that were sealed; absent when there are none. */
+        artifacts?: { path: string; bytes: number; sha256: string }[];
+        /** The declared outputs that were not handed over, and why; absent when there are none. */
+        refused?: { path: string; reason: string }[];
+        evidence: EvidenceDto;
+      }
+    | { status: "failed" | "crashed" | "cancelled"; cause: CauseDto | null };
+  [field: string]: unknown;
 }
 
 /** The end of one output stream of a verification, redacted and bounded. */
@@ -364,14 +395,61 @@ export interface TaskDto {
   started_at: string | null;
   finished_at: string | null;
   decisions: DecisionDto[];
+  /** The files it declared it produces and writes (project-relative), and the longest one attempt may run. */
+  outputs: string[];
+  paths: string[];
+  timeout_secs: number | null;
+  model: string | null;
+  /** Its moves to another Agent, oldest first (S15). */
+  reassignments: ReassignmentDto[];
+  /** Who brought its worktree into the project folder (S11); `null` until someone does. */
+  integration: { execution_id: string; commit: string; files: number; integrated_at: string; note: string | null } | null;
+}
+
+/** A person's move of a Task to another Agent; `null` is "any eligible Agent". */
+export interface ReassignmentDto {
+  from: string | null;
+  to: string | null;
+  /** The attempt that came before; `null` if the Task never ran. */
+  execution_id: string | null;
+  reason: string | null;
+  decided_by: { origin: string; caller: string };
+  /** RFC 3339 */
+  decided_at: string;
+}
+
+/** `drain`: the attempts that run end by themselves; `interrupt`: their turns are interrupted. */
+export type PausePolicy = "drain" | "interrupt";
+
+/** The flow of an Objective (S15): paused or running, and the generation of the last decision. */
+export interface FlowDto {
+  state: "RUNNING" | "PAUSED";
+  /** Counts the pauses, resumes and cancellations; only grows. */
+  generation: number;
+  /** While paused: what became of the attempts that ran. */
+  policy: PausePolicy | null;
+  reason: string | null;
+  decided_by: { origin: string; caller: string } | null;
+  /** RFC 3339 */
+  changed_at: string | null;
+}
+
+/** A conversation with the orchestrator, one chat of its history; the last one listed is the current chat. */
+export interface ConversationDto {
+  conversation_id: string;
+  /** RFC 3339 */
+  created_at: string;
 }
 
 /** An Objective with its Tasks (oldest first in a listing); `status` is derived from the Tasks. */
 export interface ObjectiveDto {
   objective_id: string;
   project_id: string;
+  /** The conversation it was given in; `null` only before the boot gives one. */
+  conversation_id: string | null;
   title: string;
   status: ObjectiveStatus;
+  flow: FlowDto;
   /** RFC 3339 */
   created_at: string;
   tasks: TaskDto[];
@@ -780,6 +858,9 @@ export interface PreferencesDto {
   notify_approval_required: boolean;
   /** The workspace the app opens at start; `null`: the default one. */
   default_workspace: string | null;
+  /** The size of every Agent card, in CSS pixels. */
+  card_width: number;
+  card_height: number;
   /** Whether Windows starts Cortex at sign-in. */
   launch_at_sign_in: boolean;
   /** `false` while `CORTEX_DATA_DIR` pins the workspace: the preferences then last until the app closes. */
