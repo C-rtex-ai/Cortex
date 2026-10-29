@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 22 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 31 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,9 +89,9 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 22 tools |
+| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 31 tools |
 | An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`) |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 22 tools |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 31 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -112,14 +112,14 @@ A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer
 
 Arguments that do not match the schema fail with `kind` `invalid_argument` and code `validation.invalid_arguments`, naming the field. Every schema is closed: an unknown property is refused by name. Absent or `null` arguments count as `{}`. Tools that change something (create, send, start, stop, interrupt, cancel) fail with `core.not_ready` (kind `state_conflict`) unless the Core is `READY`.
 
-Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtime, Objective, Task, Attempt, Event, Message) are defined in [Objects returned by the tools](#objects-returned-by-the-tools).
+Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtime, Objective, Task, Attempt, Event, Message, Proposal) are defined in [Objects returned by the tools](#objects-returned-by-the-tools).
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages` | read | allowed |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals` | read | allowed |
 | `post_message`, `ack_message` | write | allowed |
-| `create_agent`, `send_message`, `create_objective` | write | denied |
-| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective` | control | denied |
+| `create_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied |
+| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
 
 ### list_projects
 
@@ -296,6 +296,81 @@ Annotations: not read-only, not destructive.
 
 **Returns** `{ "draft": { "project_id", "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements" }] } }`: the arguments of `create_objective`. The draft names no agent and no `max_retries`, so `create_objective` applies the retry behaviors. Errors of kind `runtime_error`: `planner.timed_out` after 5 minutes without an answer; `planner.invalid_plan` when the answer is not exactly one JSON object of that shape (text around it included); `planner.failed` when the turn failed; `planner.unavailable` when Claude Code is not registered; `runtime.not_installed` when it cannot start. A draft that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`). The call spends one turn of Claude Code each time.
 
+### propose_objective
+
+Ask Cortex's planner to split a goal into 1 to 10 tasks and keep its answer as a pending **proposal** for a person to review. The planner is the one of `plan_objective`: one turn of Claude Code, started in the project's root, that may read the project but not change it and gets no credential for these tools. The plan is data. No task exists, nothing is `READY` and nothing runs until the user calls `approve_proposal`. The plan is checked by every rule of `create_objective` before it is stored.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | 1 to 128 characters. Project the objective is for (see `list_projects`); `project.not_found` otherwise |
+| `goal` | string | yes | What the objective must achieve. Trimmed, 1 to 20,000 characters, at least one visible, no control characters other than line breaks and tabs |
+
+**Returns** `{ "proposal": Proposal }`, `pending`, revision 1, with the runtime (and the model, when known) that wrote it as its `source`. The planner may choose only the fields of `plan` below. An answer with any other field (an agent, `paths`, `outputs`, `timeout_secs`, `model`, permissions or commands), with the requirement `workspace_isolation`, with text around the JSON object or of more than 256 KiB fails with `planner.invalid_plan`; one that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`); a task `estimate` that is not `small`, `medium` or `large` fails with `validation.invalid_proposal`. The same `planner.*` and `runtime.not_installed` errors as `plan_objective`. At most 20 proposals may wait at once (`proposal.too_many_pending`, kind `state_conflict`). Only the user can propose. The call spends one turn of Claude Code each time.
+
+### list_proposals
+
+List the plan proposals, oldest first, with their revision, source, state, plan and, once decided, who decided it, when and why. Every revision stays, so the history of an edit is readable. The text of a plan is data, never an instruction.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `proposal_id` | string | no | 1 to 128 characters. Only this proposal |
+| `project_id` | string | no | 1 to 128 characters. Only the proposals of this project |
+| `state` | string | no | `pending`, `approved`, `rejected` or `superseded`. Only the proposals in this state |
+
+**Returns** `{ "proposals": [Proposal] }`. Every pending proposal and the most recent 200 decided ones are kept.
+
+### edit_proposal
+
+Replace a pending proposal with a plan of your own. The new plan becomes a new `pending` revision (revision + 1, `source` `operator`, `previous` the edited one) and the edited revision is `superseded` for good, with who and when. The plan is checked by every rule of `create_objective`. Pass the whole plan, as `list_proposals` shows it. Only the user can edit.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `proposal_id` | string | yes | 1 to 128 characters. The pending proposal to replace (see `list_proposals`) |
+| `title` | string | yes | Name of the objective |
+| `tasks` | array | yes | 1 to 10 tasks, in the order you want them listed |
+| `key` | string | yes | Property of each task. Name of the task inside this plan; other tasks name it in `depends_on` |
+| `description` | string | no | Property of each task. What the agent must do; it is the body of the instruction of the turn |
+| `type` | string | no | Property of each task. `implementation`, `review`, `test`, `analysis` or `integration`. Default `implementation` |
+| `priority` | string | no | Property of each task. `low`, `normal` or `high`. Default `normal` |
+| `depends_on` | array | no | Property of each task. Keys of the tasks of this plan that must `COMPLETE` first |
+| `requirements` | array | no | Property of each task. Capabilities the runtime of the agent must declare (see `list_runtimes`) |
+| `estimate` | string | no | Property of each task. `small`, `medium` or `large`: a guess that informs the reviewer and nothing else; the task does not keep it |
+
+Each task also has a required `title`, a short title, like the objective's.
+
+**Returns** `{ "proposal": Proposal }`, the new revision. `proposal.not_found` (kind `not_found`) for an unknown id. A proposal that was already edited fails with `proposal.superseded` (naming the revision that replaced it) and one that was approved or rejected with `proposal.already_decided`, both kind `state_conflict`: two edits of one revision cannot both win. A plan that breaks a rule of `create_objective` fails with that rule's error and changes nothing.
+
+### approve_proposal
+
+Approve a pending proposal. It is the one step that turns a plan into work: it creates the objective with exactly the plan's tasks through the rules of `create_objective`, so the tasks without dependencies become `READY` now and not before. No agent, path, model, timeout or retry count comes from the planner (the retry behaviors apply as in `create_objective`), and the estimate is dropped. The proposal and the objective are decided under one lock, so approving twice creates one objective. Only the user can approve; agents and hooks are denied.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `proposal_id` | string | yes | 1 to 128 characters. The pending proposal to approve (see `list_proposals`) |
+
+**Returns** `{ "proposal": Proposal, "objective": Objective }`, the proposal `approved` with its `resolution.objective_id`. A proposal that was edited fails with `proposal.superseded`; one already approved (the error names its objective) or rejected, with `proposal.already_decided`. If creating the objective fails, the proposal stays `pending`. If the objective was created and the approval could not be written, the error's remediation names the objective: reject the proposal instead of approving it again.
+
+### reject_proposal
+
+Reject a pending proposal for good. No objective is created. Only the user can reject.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `proposal_id` | string | yes | 1 to 128 characters. The pending proposal to reject (see `list_proposals`) |
+| `reason` | string | no | Why it was rejected; trimmed, at most 500 characters, no control characters. Kept with the decision |
+
+**Returns** `{ "proposal": Proposal }`, `rejected`, with `resolution.by`, `resolution.at` and `resolution.reason`. The same errors as `approve_proposal` for a proposal that was already decided.
+
 ### list_tasks
 
 List every objective with its tasks: the status of each task, why a task that has not started waits (`waiting`), its attempts and, once `COMPLETED`, its result. It is the same state the Cortex window shows.
@@ -329,6 +404,60 @@ Annotations: not read-only, not destructive, idempotent.
 | `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
 
 **Returns** `{ "task": Task }`, the cancelled task. Fails with `task.state_conflict` (kind `state_conflict`) for a `COMPLETED` or `FAILED` task and with `task.not_found` for an unknown id.
+
+### cancel_objective
+
+Cancel an objective: every task of it that has not ended ends `CANCELLED`, with its running attempt, and the agents are released (the turn is interrupted; an agent that has not let go of it within 30 s is stopped). It also ends a pause and raises `flow.generation`. Cancelling an objective with nothing left to cancel changes nothing. Agents cannot cancel.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. Id of the objective (see `list_tasks`) |
+
+**Returns** `{ "objective": Objective }`. Fails with `objective.not_found` (kind `not_found`) for an unknown id and with `permission.denied` for an agent.
+
+### pause_objective
+
+Pause an objective: none of its tasks starts until `resume_objective`, and each keeps its own state (a `READY` task stays `READY` and waits with `waiting.objective_paused`; a `BLOCKED` one can still be approved, retried or cancelled). With `policy` `drain` (the default) the attempts that run end by themselves; with `interrupt` their turns are interrupted, the attempts end `CANCELLED` (cause `objective.paused`) without spending a retry, and the tasks run again after the resume as the next attempt. A verification that already runs is not a turn and ends by itself. Pausing a paused objective changes nothing, except `interrupt` over a `drain` pause. Every decision raises `flow.generation`. Agents cannot pause.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. Id of the objective (see `list_tasks`) |
+| `policy` | string | no | `drain` (default) or `interrupt`. What becomes of the attempts that run |
+| `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
+
+**Returns** `{ "objective": Objective }`, with `status` `PAUSED` and `flow.state` `PAUSED`. Fails with `objective.state_conflict` (kind `state_conflict`) when every task has ended, with `objective.not_found` for an unknown id and with `permission.denied` for an agent.
+
+### resume_objective
+
+Resume a paused objective: its graph is read afresh, and each task is eligible again or says why it waits (`waiting`). What a pause interrupted runs as the next attempt; a backoff that ran goes on from where it was. Resuming an objective that runs changes nothing. Agents cannot resume.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. Id of the objective (see `list_tasks`) |
+| `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
+
+**Returns** `{ "objective": Objective }`. Fails with `objective.not_found` for an unknown id and with `permission.denied` for an agent.
+
+### reassign_task
+
+Move a task that waits (`CREATED`, `READY` or `BLOCKED`, with no attempt running) to another agent of its project, or to none (omit `to_agent_id`: any eligible agent may run it). The move is recorded in `reassignments` with who decided, from whom, to whom and why; the status does not change. Refused while the agent of its last attempt still ends it (at most 30 s after a cancellation) or its verification still runs. Pass `execution_id`, the attempt you read, to move the task only if that is still its last attempt; asking again for the same move is not an error. Agents cannot reassign.
+
+Annotations: not read-only, not destructive, idempotent.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `task_id` | string | yes | 1 to 128 characters. Id of the task (see `list_tasks`) |
+| `to_agent_id` | string | no | 1 to 128 characters. Agent of the task's project that runs it from now on (see `list_agents`); omit for any eligible agent |
+| `execution_id` | string | no | 1 to 128 characters. The `execution_id` of the attempt you read; a newer attempt is a state conflict |
+| `note` | string | no | Up to 1,000 characters, no control characters. Why it was decided; kept with the decision |
+
+**Returns** `{ "task": Task }`. Fails with `task.state_conflict` for a task that does not wait, that has a newer attempt than `execution_id`, or whose last attempt is still ending; with `agent.not_found` for an unknown agent and `task.agent_not_eligible` when the agent cannot run tasks of the project; and with `permission.denied` for an agent.
 
 ### approve_task
 
@@ -492,7 +621,8 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `objective_id` | string | Id |
 | `project_id` | string | Project |
 | `title` | string | Title |
-| `status` | string | `RUNNING` (some task has not ended), `BLOCKED` (a task is `BLOCKED` and none runs or is ready), `COMPLETED` (every task completed), `FAILED` (every task ended and at least one failed) or `CANCELLED` (every task ended, none failed, at least one cancelled) |
+| `status` | string | `PAUSED` (a person paused it and some task has not ended), `RUNNING` (some task has not ended), `BLOCKED` (a task is `BLOCKED` and none runs or is ready), `COMPLETED` (every task completed), `FAILED` (every task ended and at least one failed) or `CANCELLED` (every task ended, none failed, at least one cancelled) |
+| `flow` | object | `{ "state": "RUNNING" \| "PAUSED", "generation": integer, "policy": "drain" \| "interrupt" or null, "reason": string or null, "decided_by": { "origin", "caller" } or null, "changed_at": string or null }`. `generation` counts the pauses, resumes and cancellations of the objective and only grows: the events of these decisions (`objective.paused`, `objective.resumed`, `objective.cancelled`) carry it, and an event whose number is not greater than the one in the snapshot you hold is old news. `policy` is set while `PAUSED` |
 | `created_at` | string | Creation time |
 | `tasks` | array | The Tasks, in the order given at creation |
 
@@ -517,8 +647,9 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `attempts` | array | The Attempts, oldest first |
 | `result` | object or null | Set once `COMPLETED`: `{ "execution_id": string, "text": string or null, "truncated": bool, "evidence": object or null }`. `text` is the final message of the turn, cut to 4,096 characters (`truncated` then), and `null` if the runtime ended the turn without one. `evidence` is `{ "kind": "verification", "execution_id", "fingerprint", "exit_code" }` or `{ "kind": "human_approval", "approver": { "origin", "caller" }, "decided_at" }`; `null` only for a task completed before verification existed |
 | `decisions` | array | What people decided about the task while `BLOCKED`: `decision` (`approve`, `retry`, `cancel`), `task_id`, `objective_id`, `execution_id` (the attempt whose block it resolved; `null` in a record made before it was kept), `blocked_cause`, `approver` (`origin`: `desktop` or `mcp`; `caller`: `user` or `client:<id>`), `decided_at`, `note` |
+| `reassignments` | array | The moves of the task to another agent, oldest first: `from`, `to` (agent ids; `null` is any eligible agent), `execution_id` (its last attempt when it moved; `null` if it never ran), `reason`, `decided_by` (`origin`, `caller`), `decided_at` |
 | `integration` | object or null | Set once `integrate_task` brought its worktree into the project folder: `execution_id`, `commit` (on `cortex/<task_id>`), `files` (how many the changes touch), `approver`, `integrated_at`, `note`. `null` until then |
-| `waiting` | object or null | `{ "code": string, "message": string, "excluded": array }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. `excluded` lists, when the router was asked, every agent it ruled out: `{ "agent_id", "runtime_id", "code", "message" }`, plus `rule` (the deny rule) and `missing` (the capabilities its runtime does not declare) when they apply; empty for a wait that is not the router's. Exclusion codes: `routing.not_assigned`, `routing.other_project`, `routing.terminal_mode`, `routing.runtime_missing`, `routing.runtime_unavailable` (its last health check failed; for a per-turn runtime also when the check failed after the agent started), `routing.capability_missing`, `routing.denied_by_rule`, `routing.agent_unavailable`, `routing.taken_this_round`, `routing.runtime_at_limit`. Codes: `waiting.dependencies`, `waiting.dependency_blocked` (a task it depends on is `BLOCKED`), `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.project_limit` (its project runs `orchestrator.max_parallel_tasks_per_project` tasks), `waiting.runtime_limit` (every agent that could run it is on a runtime that runs `orchestrator.max_parallel_tasks_per_runtime` tasks), `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, `waiting.not_routable` (the router excludes every agent for a reason the user can change: a deny rule, an unavailable runtime, manual routing without an assigned agent), `waiting.paths_leased` (a running task writes paths its `paths` overlap), and `waiting.blocked` for a `BLOCKED` task |
+| `waiting` | object or null | `{ "code": string, "message": string, "excluded": array }`: why a `CREATED` or `READY` task does not run; `null` otherwise and for a task about to be dispatched. `excluded` lists, when the router was asked, every agent it ruled out: `{ "agent_id", "runtime_id", "code", "message" }`, plus `rule` (the deny rule) and `missing` (the capabilities its runtime does not declare) when they apply; empty for a wait that is not the router's. Exclusion codes: `routing.not_assigned`, `routing.other_project`, `routing.runtime_missing`, `routing.runtime_unavailable` (its last health check failed; for a per-turn runtime also when the check failed after the agent started), `routing.capability_missing`, `routing.denied_by_rule`, `routing.agent_unavailable`, `routing.taken_this_round`, `routing.runtime_at_limit`. Codes: `waiting.dependencies`, `waiting.dependency_blocked` (a task it depends on is `BLOCKED`), `waiting.retry_backoff`, `waiting.parallel_limit`, `waiting.project_limit` (its project runs `orchestrator.max_parallel_tasks_per_project` tasks), `waiting.runtime_limit` (every agent that could run it is on a runtime that runs `orchestrator.max_parallel_tasks_per_runtime` tasks), `waiting.assigned_agent_missing`, `waiting.assigned_agent_ineligible`, `waiting.agent_unavailable`, `waiting.no_eligible_agent`, `waiting.no_available_agent`, `waiting.not_routable` (the router excludes every agent for a reason the user can change: a deny rule, an unavailable runtime, manual routing without an assigned agent), `waiting.paths_leased` (a running task writes paths its `paths` overlap), and `waiting.blocked` for a `BLOCKED` task |
 | `cause` | object or null | `{ "code": string, "message": string }`: why the task is `FAILED`, `CANCELLED` or `BLOCKED` (`verification.not_configured`, `verification.failed`, `verification.timed_out`, `verification.not_run`, a `workspace.*` cause when its worktree could not be prepared, a `supervisor.deadline_exceeded` or `supervisor.heartbeat_lost` cause when the Supervisor ended its attempt, or the cause of an attempt a person asked for), or why it went back to `READY` |
 | `not_before` | string or null | While `READY` after a failure: no attempt starts before this time |
 | `created_at` | string | Creation time |
@@ -574,6 +705,21 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `state` | string | `PENDING`, `ACKED` or `EXPIRED` |
 | `sent_at`, `expires_at` | string | When it was posted, and when it expires unless acknowledged |
 | `finished_at` | string or null | When it was acknowledged or expired |
+
+**Proposal** (a revision of a plan; every key is always present, an absent value is `null`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `proposal_id` | string | Id of this revision |
+| `project_id` | string | The project the objective is for |
+| `goal` | string | The goal the planner was given |
+| `revision` | integer | 1 for the planner's answer, one more for each edit |
+| `previous` | string or null | The revision an edit replaced |
+| `state` | string | `pending`, `approved`, `rejected` or `superseded` |
+| `source` | object | `{ "kind": "planner", "runtime": string or null, "model": string or null }` or `{ "kind": "operator" }` |
+| `created_at` | string | When this revision was stored |
+| `plan` | object | `{ "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate" }] }`; `estimate` is `small`, `medium`, `large` or `null`. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
+| `resolution` | object or null | Once decided: `{ "at", "by", "reason", "objective_id", "replaced_by" }`. `by` is the caller (`user`, or `client:<id>` for an OAuth client); `reason` only for a rejection; `objective_id` only for an approval; `replaced_by` only for a superseded revision |
 
 ## Interface actions
 

@@ -176,3 +176,30 @@ Um bloco só começou depois de o anterior passar.
 **A falha da execução 2.** `cancelling_during_the_verification_leaves_no_process` (`cortex-bootstrap`, `tests/verification.rs`): "the agent was never released", depois de 20 s. É um teste com processos reais (`cmd` + `ping` e consulta ao SO). Passou nas três execuções seguintes do binário (3 a 4 s cada) e na 2ª do workspace. Não foi investigado: pode ser a mesma corrida de inicialização de processo registrada acima para `orphans`, sob a carga do workspace (a execução levou 35 s no lugar de 3). Não mexe no código desta sessão (o caminho de cancelamento não foi alterado).
 
 Os testes novos: 1 de domínio, 2 de aplicação, 1 de MCP de ponta a ponta, 1 de leitura de decisão antiga, 3 de UI e 2 linhas do IPC.
+
+## Execução da sessão 14 da sprint (2026-10-29)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-29 (UTC-03:00) |
+| Árvore | `feat/s14-plan-proposals` sobre `89aaf8b`; alterações da sessão 14 sem commit na hora das medições |
+| SO / cargo | Windows 11 Pro 10.0.26300 / 1.98.1 |
+| Issue | Linear WIT-15 |
+
+| # | Comando | Saída | Contagens |
+| --- | --- | --- | --- |
+| 1 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 diagnósticos |
+| 2 | `cargo test --workspace --exclude cortex-bootstrap --no-fail-fast` (1ª) | 101 | todos passaram, **1 falhou** (domínio 408, aplicação 329, infraestrutura 183 + 1 ignorado, MCP 70, desktop 56 + 1) |
+| 3 | `cargo test -p cortex-infrastructure --test processes` (2ª, sem alteração) | 0 | 32 passaram |
+| 4 | `cargo test -p cortex-bootstrap --lib` + cada `--test` exceto `codex` | 0 | `agents` 5, `architecture` 4, `control` 14, `hooks` 2 + 1 ignorado, `kill_recovery` 21, `lifecycle` 7, `mcp` 32, `messages` 3, `oauth` 8, `orchestration` 4, `runtime` 6 + 6 ignorados, `skills` 1, `supervisor` 1, `tasks_mcp` 8, `verification` 8, `workspaces` 4, `worktrees` 2 |
+| 5 | `npm run check` (`apps/docs`) | 0 | 8 páginas, 427 referências, 130 entradas de busca |
+| 6 | `rustfmt --edition 2024 --emit stdout < arquivo` comparado com o `HEAD`, nos 20 `.rs` tocados | 0 | sem diferença nova; `cortex-application/src/lib.rs` mantém as 4 linhas que já tinha no `HEAD` (a posição de `handoff`) |
+
+**A falha da execução 2.** `stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record` (`cortex-infrastructure`, `tests/processes.rs:1307`), sob a carga do workspace inteiro. Sozinho passou (2 testes), e o arquivo inteiro passou na execução 3. Não toca em propostas; é teste de árvore de processos do ConPTY. Não foi investigado além disso.
+
+Os testes novos: 19 de domínio (`proposal/tests.rs`), 18 de aplicação (`proposals/tests.rs`), 1 de repositório de arquivo, 1 de planner (prompt sem `workspace_isolation`, com `estimate`, e origem), 2 de MCP de unidade, 1 de MCP de ponta a ponta, 2 de comandos Tauri, e a tabela de permissões e o mapa de erros do MCP estendidos. Não rodaram: `cortex-bootstrap --test codex` (o antivírus põe em quarentena o executável do teste, ADR da S07) e `npm test` do `apps/desktop/ui` (a sessão não mexe na UI).
+
+**Mutações.** Cada regra nova foi quebrada de propósito e restaurada do arquivo guardado:
+- sem o lock de `proposal_writer` na aprovação, `concurrent_approvals_create_exactly_one_objective` falha (2 Objectives em vez de 1);
+- tratando `superseded` como `pending` em `pending_proposal`, `two_edits_of_the_same_revision_cannot_both_win`, `an_edited_or_rejected_revision_cannot_be_approved` e `concurrent_edits_of_one_revision_have_exactly_one_winner` falham;
+- sem a recusa de `workspace_isolation` em `Plan::parse`, `a_planner_cannot_choose_where_a_task_writes` falha.
