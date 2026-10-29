@@ -72,8 +72,9 @@ No fio, o KEV recebe `POST /v1/systemone` com `{"state": "", "model": "kev-lates
 
 ### 5. Permissões por pedido e fila de aprovação
 
-- **Transporte:** o Claude Code passa a `--permission-prompts host`.
-  - Cada `control_request` `can_use_tool` (formato lido do binário 2.1.310: `tool_name`, `input`, `tool_use_id`, `description`, `blocked_path`…) vira `RuntimeEvent::PermissionRequested(ToolRequest)`.
+- **Transporte:** o Claude Code passa a `--permission-prompts host --permission-prompt-tool stdio`.
+  - Só `--permission-prompts host` não basta: o CLI não envia pedido nenhum e nega a ferramenta ali mesmo ("This command requires approval"), e o agente pede permissão no texto. Achado no primeiro uso real (2026-10-29) e verificado no 2.1.312: com `--permission-prompt-tool stdio` chega o `can_use_tool`, e tanto o allow quanto o deny são respeitados.
+  - Cada `control_request` `can_use_tool` (`tool_name`, `input`, `tool_use_id`, `description`, `blocked_path`…) vira `RuntimeEvent::PermissionRequested(ToolRequest)`.
   - `control_cancel_request` vira `PermissionWithdrawn`.
   - A resposta sai por `RuntimeSession::answer_permission`: `{"behavior":"allow","updatedInput":<a entrada inalterada>}` ou `{"behavior":"deny","message"}`.
   - O adapter guarda a entrada de cada pedido aberto e responde uma vez só (`runtime.permission_not_waiting` depois).
@@ -179,7 +180,7 @@ No fio, o KEV recebe `POST /v1/systemone` com `{"state": "", "model": "kev-lates
 ### Testes ajustados
 
 - Os literais de `TaskDraft` e `CreateTaskRequest` ganharam `model: None`.
-- O adapter espera `--permission-prompts host` e as capabilities novas.
+- O adapter espera `--permission-prompts host --permission-prompt-tool stdio` e as capabilities novas.
 - `agentsStore.test.tsx` conta 6 assinaturas de eventos.
 - `sidebar.test.tsx` espera Settings em SYSTEM.
 - `docs/reference.md` documenta `model` em `create_objective`, na Task e na tentativa.

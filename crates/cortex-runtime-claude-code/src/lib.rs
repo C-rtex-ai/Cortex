@@ -6,7 +6,8 @@
 //! Protocol, verified against Claude Code 2.1.295 (ADR 0003, ADR 0009):
 //! - one long-lived process per session:
 //!   `claude -p --input-format stream-json --output-format stream-json
-//!   --verbose --permission-prompts host [--model <model>]`, in the Project root;
+//!   --verbose --permission-prompts host --permission-prompt-tool stdio
+//!   [--model <model>]`, in the Project root;
 //! - readiness: an `initialize` control request, answered by a
 //!   `control_response` without calling the model (its payload holds the
 //!   user's account, which is never read);
@@ -35,14 +36,15 @@
 //!   "model":<name>}` between turns, answered by a `control_response` whose
 //!   `response.model` is the resolved id (verified against 2.1.310: `opus` →
 //!   `claude-opus-5-5`; an error answer has `subtype: "error"`);
-//! - permissions (S13.1, ADR 0030): under `--permission-prompts host` the CLI
+//! - permissions (S13.1, ADR 0030): under `--permission-prompts host
+//!   --permission-prompt-tool stdio` the CLI
 //!   writes a `control_request` `{"subtype":"can_use_tool","tool_name",
 //!   "input","tool_use_id","description","blocked_path",...}` and waits; the
 //!   Core's answer goes back as a `control_response` with `{"behavior":
 //!   "allow","updatedInput":<the input unchanged>}` or `{"behavior":"deny",
-//!   "message"}`. A `control_cancel_request` withdraws one. The shape was read
-//!   from the 2.1.310 CLI; a logged-out CLI never reaches a tool, so it was
-//!   not exercised end to end;
+//!   "message"}`. A `control_cancel_request` withdraws one. Verified against
+//!   2.1.312: both answers are honoured; without `--permission-prompt-tool
+//!   stdio` the CLI sends no request and denies the tool itself;
 //! - stop: closing stdin makes it exit with code 0;
 //! - skills (ADR 0014): the Agent's active skills are an index appended to the
 //!   system prompt, `--append-system-prompt <index>`, in both modes: one line
@@ -355,9 +357,12 @@ fn arguments(
         "stream-json",
         "--verbose",
         // Every permission prompt comes to Cortex as a `can_use_tool` control
-        // request, which the Core answers (S13.1, ADR 0030).
+        // request, which the Core answers (S13.1, ADR 0030). `host` alone
+        // denies them in place ("requires approval"): stdio is the host here.
         "--permission-prompts",
         "host",
+        "--permission-prompt-tool",
+        "stdio",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -568,7 +573,7 @@ fn translate(line: &str) -> Translated {
             }
         }
         // The CLI asks the host before a tool runs (`--permission-prompts
-        // host`; the request's shape read from the 2.1.310 CLI).
+        // host --permission-prompt-tool stdio`, verified against 2.1.312).
         Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
             let request = &message["request"];
             match (

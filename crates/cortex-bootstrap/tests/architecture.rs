@@ -130,6 +130,7 @@ const CLI_STRINGS: &[&str] = &[
     "--output-format",
     "stream-json",
     "--permission-prompts",
+    "--permission-prompt-tool",
     "--verbose",
     "--skip-git-repo-check",
     "--sandbox",

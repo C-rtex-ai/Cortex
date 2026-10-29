@@ -293,6 +293,8 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
             "--verbose",
             "--permission-prompts",
             "host",
+            "--permission-prompt-tool",
+            "stdio",
             "--model",
             "haiku",
         ]
@@ -1089,7 +1091,7 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
     let launched = fixture.processes.launched();
     let structured = &launched[0].spec.args;
     assert_eq!(
-        structured[..10],
+        structured[..12],
         [
             "-p",
             "--input-format",
@@ -1099,16 +1101,18 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
             "--verbose",
             "--permission-prompts",
             "host",
+            "--permission-prompt-tool",
+            "stdio",
             "--model",
             "haiku",
         ],
         "the permission flags stay as they are"
     );
     assert_eq!(
-        structured[10..12],
+        structured[12..14],
         ["--append-system-prompt", index.as_str()]
     );
-    assert_eq!(structured[12..], readable, "each folder once, nothing else");
+    assert_eq!(structured[14..], readable, "each folder once, nothing else");
     assert!(index.contains("SKILL.md"), "a reference, not the content");
     assert_eq!(
         launched[1].spec.args[..4],
