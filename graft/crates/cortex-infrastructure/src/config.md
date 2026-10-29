@@ -6,47 +6,55 @@
 - MAX_FILES_RANGE · constant · L17-L17 — const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 - MAX_ACTIVE_PROCESSES_RANGE · constant · L18-L18 — const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
 - MAX_PARALLEL_TASKS_RANGE · constant · L19-L19 — const MAX_PARALLEL_TASKS_RANGE: (u32, u32) = (1, 32);
-- MCP_MIN_PORT · constant · L22-L22 — const MCP_MIN_PORT: u16 = 1024;
-- CortexConfig · struct · L28-L41 — pub struct CortexConfig
-- runtime_executable · function · L45-L47 — pub fn runtime_executable(&self, runtime_id: &str) -> Option<&Path>
-- ResourcesConfig · struct · L52-L56 — pub struct ResourcesConfig
-- default · function · L59-L63 — fn default() -> Self
-- OrchestratorConfig · struct · L69-L73 — pub struct OrchestratorConfig
-- default · function · L76-L80 — fn default() -> Self
-- McpConfig · struct · L86-L99 — pub struct McpConfig
-- default · function · L102-L108 — fn default() -> Self
-- VerificationConfig · struct · L114-L117 — pub struct VerificationConfig
-- is_empty · function · L120-L122 — pub fn is_empty(&self) -> bool
-- ProjectVerificationConfig · struct · L128-L138 — pub struct ProjectVerificationConfig
-- default_verification_timeout · function · L140-L142 — fn default_verification_timeout() -> u32
-- spec · function · L145-L152 — pub fn spec(&self) -> VerificationSpec
-- RuntimeConfig · struct · L157-L161 — pub struct RuntimeConfig
-- LoggingConfig · struct · L165-L172 — pub struct LoggingConfig
-- default · function · L175-L181 — fn default() -> Self
-- ConfigSource · enum · L185-L188 — pub enum ConfigSource
-- as_str · function · L191-L196 — pub fn as_str(self) -> &'static str
-- LoadedConfig · struct · L200-L203 — pub struct LoadedConfig
-- load_or_create · function · L208-L257 — pub fn load_or_create(
-- validate · function · L259-L365 — fn validate(
-- parse_public_url · function · L370-L412 — fn parse_public_url(value: &str) -> Result<String, String>
-- check_range · function · L414-L426 — fn check_range<T: PartialOrd + std::fmt::Display>(
-- invalid · function · L428-L454 — fn invalid(
-- tests · module · L457-L898 — mod tests
-- FixedId · struct · L469-L469 — struct FixedId;
-- new_id · function · L472-L474 — fn new_id(&self) -> String
-- load · function · L477-L481 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
-- write_config · function · L483-L485 — fn write_config(dir: &Path, contents: Value)
-- missing_config_uses_and_persists_the_defaults · function · L488-L508 — fn missing_config_uses_and_persists_the_defaults()
-- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L511-L555 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
-- valid_config_is_loaded_and_missing_fields_take_defaults · function · L558-L570 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
-- invalid_value_names_the_field_and_the_fix · function · L573-L592 — fn invalid_value_names_the_field_and_the_fix()
-- out_of_range_value_names_the_field_and_the_limits · function · L595-L607 — fn out_of_range_value_names_the_field_and_the_limits()
-- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L610-L648 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
-- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L651-L677 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
-- the_mcp_port_is_0_or_between_1024_and_65535 · function · L680-L719 — fn the_mcp_port_is_0_or_between_1024_and_65535()
-- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L722-L761 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
-- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L764-L816 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
-- a_public_url_is_not_written_into_the_default_config · function · L819-L827 — fn a_public_url_is_not_written_into_the_default_config()
-- unknown_field_is_reported_instead_of_ignored · function · L830-L841 — fn unknown_field_is_reported_instead_of_ignored()
-- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L844-L881 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
-- malformed_file_is_a_config_error_with_the_storage_cause · function · L884-L897 — fn malformed_file_is_a_config_error_with_the_storage_cause()
+- ROUTER_TIMEOUT_RANGE · constant · L20-L20 — const ROUTER_TIMEOUT_RANGE: (u32, u32) = (100, 120_000);
+- MCP_MIN_PORT · constant · L23-L23 — const MCP_MIN_PORT: u16 = 1024;
+- CortexConfig · struct · L29-L46 — pub struct CortexConfig
+- runtime_executable · function · L50-L52 — pub fn runtime_executable(&self, runtime_id: &str) -> Option<&Path>
+- ResourcesConfig · struct · L57-L61 — pub struct ResourcesConfig
+- default · function · L64-L68 — fn default() -> Self
+- OrchestratorConfig · struct · L74-L86 — pub struct OrchestratorConfig
+- default · function · L89-L95 — fn default() -> Self
+- McpConfig · struct · L101-L114 — pub struct McpConfig
+- default · function · L117-L123 — fn default() -> Self
+- VerificationConfig · struct · L129-L132 — pub struct VerificationConfig
+- is_empty · function · L135-L137 — pub fn is_empty(&self) -> bool
+- ProjectVerificationConfig · struct · L143-L153 — pub struct ProjectVerificationConfig
+- default_verification_timeout · function · L155-L157 — fn default_verification_timeout() -> u32
+- spec · function · L160-L167 — pub fn spec(&self) -> VerificationSpec
+- RouterConfig · struct · L175-L192 — pub struct RouterConfig
+- default_kev_run · function · L194-L196 — fn default_kev_run() -> String
+- default_kev_port · function · L198-L200 — fn default_kev_port() -> u16
+- default_router_timeout · function · L202-L204 — fn default_router_timeout() -> u32
+- RuntimeConfig · struct · L208-L212 — pub struct RuntimeConfig
+- LoggingConfig · struct · L216-L223 — pub struct LoggingConfig
+- default · function · L226-L232 — fn default() -> Self
+- ConfigSource · enum · L236-L239 — pub enum ConfigSource
+- as_str · function · L242-L247 — pub fn as_str(self) -> &'static str
+- LoadedConfig · struct · L251-L254 — pub struct LoadedConfig
+- load_or_create · function · L259-L308 — pub fn load_or_create(
+- validate · function · L310-L468 — fn validate(
+- parse_public_url · function · L473-L515 — fn parse_public_url(value: &str) -> Result<String, String>
+- check_range · function · L517-L529 — fn check_range<T: PartialOrd + std::fmt::Display>(
+- invalid · function · L531-L557 — fn invalid(
+- tests · module · L560-L1088 — mod tests
+- FixedId · struct · L572-L572 — struct FixedId;
+- new_id · function · L575-L577 — fn new_id(&self) -> String
+- load · function · L580-L584 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
+- write_config · function · L586-L588 — fn write_config(dir: &Path, contents: Value)
+- missing_config_uses_and_persists_the_defaults · function · L591-L611 — fn missing_config_uses_and_persists_the_defaults()
+- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L614-L658 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
+- valid_config_is_loaded_and_missing_fields_take_defaults · function · L661-L673 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
+- invalid_value_names_the_field_and_the_fix · function · L676-L695 — fn invalid_value_names_the_field_and_the_fix()
+- out_of_range_value_names_the_field_and_the_limits · function · L698-L710 — fn out_of_range_value_names_the_field_and_the_limits()
+- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L713-L751 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
+- the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32 · function · L754-L794 — fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32()
+- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L797-L823 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
+- the_mcp_port_is_0_or_between_1024_and_65535 · function · L826-L865 — fn the_mcp_port_is_0_or_between_1024_and_65535()
+- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L868-L907 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
+- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L910-L962 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
+- a_public_url_is_not_written_into_the_default_config · function · L965-L973 — fn a_public_url_is_not_written_into_the_default_config()
+- the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults · function · L976-L991 — fn the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults()
+- a_bad_router_entry_names_its_field · function · L994-L1017 — fn a_bad_router_entry_names_its_field()
+- unknown_field_is_reported_instead_of_ignored · function · L1020-L1031 — fn unknown_field_is_reported_instead_of_ignored()
+- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L1034-L1071 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
+- malformed_file_is_a_config_error_with_the_storage_cause · function · L1074-L1087 — fn malformed_file_is_a_config_error_with_the_storage_cause()

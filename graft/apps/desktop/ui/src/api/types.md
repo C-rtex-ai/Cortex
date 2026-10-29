@@ -22,59 +22,70 @@
 - ProcessOwnerDto · interface · L178-L181 — interface ProcessOwnerDto
 - ProcessDto · interface · L184-L197 — interface ProcessDto
 - TaskStatus · type · L199-L199 — type TaskStatus = "CREATED" | "READY" | "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
-- ObjectiveStatus · type · L201-L201 — type ObjectiveStatus = "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
+- ObjectiveStatus · type · L201-L201 — type ObjectiveStatus = "RUNNING" | "PAUSED" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 - AttemptOutcome · type · L203-L203 — type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 - CauseDto · interface · L206-L209 — interface CauseDto
 - RoutingMode · type · L211-L211 — type RoutingMode = "manual" | "policy" | "auto";
 - RouteChoiceDto · interface · L214-L217 — interface RouteChoiceDto
-- RouteExclusionDto · interface · L220-L226 — interface RouteExclusionDto
-- RoutingDecisionDto · interface · L229-L240 — interface RoutingDecisionDto
-- AttemptDto · interface · L243-L261 — interface AttemptDto
-- OutputTailDto · interface · L264-L268 — interface OutputTailDto
-- VerificationSpecDto · interface · L271-L277 — interface VerificationSpecDto
-- VerificationDto · interface · L279-L301 — interface VerificationDto
-- EvidenceDto · type · L304-L306 — type EvidenceDto = | { kind: "verification"; execution_id: string; fingerprint: string; exit_code: number } | { kind: "human_approval"; approver: { origin: string; caller: string }; decided_at: string };
-- TaskResultDto · interface · L309-L315 — interface TaskResultDto
-- DecisionDto · interface · L318-L327 — interface DecisionDto
-- WaitingDto · interface · L330-L333 — interface WaitingDto
-- TaskDto · interface · L335-L359 — interface TaskDto
-- ObjectiveDto · interface · L362-L370 — interface ObjectiveDto
-- OutputLineDto · interface · L372-L376 — interface OutputLineDto
-- OutputSliceDto · interface · L378-L381 — interface OutputSliceDto
-- TerminalInfoDto · interface · L384-L388 — interface TerminalInfoDto
-- TerminalSliceDto · interface · L391-L398 — interface TerminalSliceDto
-- CortexEventDto · interface · L400-L405 — interface CortexEventDto
-- CreateProjectRequest · interface · L407-L410 — interface CreateProjectRequest
-- CreateAgentRequest · interface · L412-L418 — interface CreateAgentRequest
-- UpdateAgentRequest · interface · L421-L423 — interface UpdateAgentRequest
-- CreateTaskRequest · interface · L426-L436 — interface CreateTaskRequest
-- CreateObjectiveRequest · interface · L438-L442 — interface CreateObjectiveRequest
-- SkillScopeDto · interface · L445-L448 — interface SkillScopeDto
-- SkillOriginDto · interface · L451-L454 — interface SkillOriginDto
-- SkillState · type · L457-L457 — type SkillState = "disabled" | "enabled" | "changed";
-- SkillDto · interface · L459-L474 — interface SkillDto
-- InvalidSkillDto · interface · L477-L482 — interface InvalidSkillDto
-- SkillConflictDto · interface · L485-L490 — interface SkillConflictDto
-- EffectiveSkillStatus · type · L492-L500 — type EffectiveSkillStatus = | "delivered" | "disabled" | "changed" | "incompatible_runtime" | "overridden" | "ambiguous" | "over_limit" | "runtime_unsupported";
-- EffectiveSkillDto · interface · L502-L510 — interface EffectiveSkillDto
-- AgentSkillsDto · interface · L513-L517 — interface AgentSkillsDto
-- SkillsDto · interface · L520-L525 — interface SkillsDto
-- RuntimeSetupStatus · type · L532-L539 — type RuntimeSetupStatus = | "checking" | "not_installed" | "installed" | "sign_in_required" | "limited" | "ready" | "unavailable";
-- RuntimeInstallDto · interface · L542-L548 — interface RuntimeInstallDto
-- RuntimeInstallTaskState · type · L550-L558 — type RuntimeInstallTaskState = | "queued" | "checking" | "installing" | "verifying" | "installed" | "already_installed" | "failed" | "cancelled";
-- RuntimeInstallTaskDto · interface · L561-L569 — interface RuntimeInstallTaskDto
-- RuntimeSetupItemDto · interface · L571-L591 — interface RuntimeSetupItemDto
-- RuntimeSetupDto · interface · L594-L600 — interface RuntimeSetupDto
-- PolicyScopeDto · interface · L603-L606 — interface PolicyScopeDto
-- SettingDto · interface · L609-L612 — interface SettingDto
-- InvalidEntryDto · interface · L615-L619 — interface InvalidEntryDto
-- HookActionDto · interface · L622-L628 — interface HookActionDto
-- HookDto · interface · L631-L640 — interface HookDto
-- HookRunDto · interface · L643-L655 — interface HookRunDto
-- HooksDto · interface · L658-L662 — interface HooksDto
-- BehaviourDto · interface · L665-L670 — interface BehaviourDto
-- IgnoredPermissionsDto · interface · L673-L678 — interface IgnoredPermissionsDto
-- BehaviourConflictDto · interface · L681-L685 — interface BehaviourConflictDto
-- EffectiveSettingDto · interface · L688-L693 — interface EffectiveSettingDto
-- AgentBehavioursDto · interface · L696-L700 — interface AgentBehavioursDto
-- BehavioursDto · interface · L703-L709 — interface BehavioursDto
+- RouteExclusionDto · interface · L220-L228 — interface RouteExclusionDto
+- RoutingDecisionDto · interface · L231-L244 — interface RoutingDecisionDto
+- AttemptDto · interface · L247-L267 — interface AttemptDto
+- OutputTailDto · interface · L270-L274 — interface OutputTailDto
+- VerificationSpecDto · interface · L277-L283 — interface VerificationSpecDto
+- VerificationDto · interface · L285-L307 — interface VerificationDto
+- EvidenceDto · type · L310-L312 — type EvidenceDto = | { kind: "verification"; execution_id: string; fingerprint: string; exit_code: number } | { kind: "human_approval"; approver: { origin: string; caller: string }; decided_at: string };
+- TaskResultDto · interface · L315-L321 — interface TaskResultDto
+- DecisionDto · interface · L324-L333 — interface DecisionDto
+- WaitingDto · interface · L336-L341 — interface WaitingDto
+- TaskDto · interface · L343-L367 — interface TaskDto
+- ConversationDto · interface · L370-L374 — interface ConversationDto
+- ObjectiveDto · interface · L377-L387 — interface ObjectiveDto
+- OutputLineDto · interface · L389-L393 — interface OutputLineDto
+- OutputSliceDto · interface · L395-L398 — interface OutputSliceDto
+- TerminalInfoDto · interface · L401-L405 — interface TerminalInfoDto
+- TerminalSliceDto · interface · L408-L415 — interface TerminalSliceDto
+- CortexEventDto · interface · L417-L422 — interface CortexEventDto
+- CreateProjectRequest · interface · L424-L427 — interface CreateProjectRequest
+- CreateAgentRequest · interface · L429-L435 — interface CreateAgentRequest
+- UpdateAgentRequest · interface · L438-L440 — interface UpdateAgentRequest
+- CreateTaskRequest · interface · L443-L453 — interface CreateTaskRequest
+- CreateObjectiveRequest · interface · L455-L459 — interface CreateObjectiveRequest
+- SkillScopeDto · interface · L462-L465 — interface SkillScopeDto
+- SkillOriginDto · interface · L468-L471 — interface SkillOriginDto
+- SkillState · type · L474-L474 — type SkillState = "disabled" | "enabled" | "changed";
+- SkillDto · interface · L476-L491 — interface SkillDto
+- InvalidSkillDto · interface · L494-L499 — interface InvalidSkillDto
+- SkillConflictDto · interface · L502-L507 — interface SkillConflictDto
+- EffectiveSkillStatus · type · L509-L517 — type EffectiveSkillStatus = | "delivered" | "disabled" | "changed" | "incompatible_runtime" | "overridden" | "ambiguous" | "over_limit" | "runtime_unsupported";
+- EffectiveSkillDto · interface · L519-L527 — interface EffectiveSkillDto
+- AgentSkillsDto · interface · L530-L534 — interface AgentSkillsDto
+- SkillsDto · interface · L537-L542 — interface SkillsDto
+- RuntimeSetupStatus · type · L549-L556 — type RuntimeSetupStatus = | "checking" | "not_installed" | "installed" | "sign_in_required" | "limited" | "ready" | "unavailable";
+- RuntimeInstallDto · interface · L559-L565 — interface RuntimeInstallDto
+- RuntimeInstallTaskState · type · L567-L575 — type RuntimeInstallTaskState = | "queued" | "checking" | "installing" | "verifying" | "installed" | "already_installed" | "failed" | "cancelled";
+- RuntimeInstallTaskDto · interface · L578-L586 — interface RuntimeInstallTaskDto
+- RuntimeSetupItemDto · interface · L588-L608 — interface RuntimeSetupItemDto
+- RuntimeSetupDto · interface · L611-L617 — interface RuntimeSetupDto
+- PolicyScopeDto · interface · L620-L623 — interface PolicyScopeDto
+- SettingDto · interface · L626-L629 — interface SettingDto
+- InvalidEntryDto · interface · L632-L636 — interface InvalidEntryDto
+- HookActionDto · interface · L639-L645 — interface HookActionDto
+- HookDto · interface · L648-L657 — interface HookDto
+- HookRunDto · interface · L660-L672 — interface HookRunDto
+- HooksDto · interface · L675-L679 — interface HooksDto
+- BehaviourDto · interface · L682-L687 — interface BehaviourDto
+- IgnoredPermissionsDto · interface · L690-L695 — interface IgnoredPermissionsDto
+- BehaviourConflictDto · interface · L698-L702 — interface BehaviourConflictDto
+- EffectiveSettingDto · interface · L705-L710 — interface EffectiveSettingDto
+- AgentBehavioursDto · interface · L713-L717 — interface AgentBehavioursDto
+- BehavioursDto · interface · L720-L726 — interface BehavioursDto
+- ModelSource · type · L729-L729 — type ModelSource = "task" | "router" | "default" | "fallback";
+- ModelDecisionDto · interface · L732-L745 — interface ModelDecisionDto
+- RouterState · type · L747-L747 — type RouterState = "not_configured" | "starting" | "ready" | "unavailable";
+- SettingsDto · interface · L750-L758 — interface SettingsDto
+- ApprovalRisk · type · L760-L760 — type ApprovalRisk = "low" | "uncertain" | "high";
+- ApprovalState · type · L761-L761 — type ApprovalState = "pending" | "allowed" | "denied";
+- ApprovalDecidedBy · type · L762-L762 — type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+- ApprovalDto · interface · L765-L783 — interface ApprovalDto
+- PreferencesDto · interface · L786-L800 — interface PreferencesDto
+- PreferencesUpdate · type · L802-L802 — type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir">;

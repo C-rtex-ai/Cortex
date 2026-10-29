@@ -72,46 +72,53 @@
 - set_turns · function · L969-L971 — fn set_turns(&self, script: TurnScript)
 - without_executable · function · L973-L978 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
 - the_adapter_satisfies_the_runtime_contract · function · L983-L985 — fn the_adapter_satisfies_the_runtime_contract()
-- the_adapter_declares_what_the_integration_provides_and_the_contract_version · function · L988-L1014 — fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
-- the_cli_version_is_unknown_until_a_session_says_it · function · L1017-L1041 — fn the_cli_version_is_unknown_until_a_session_says_it()
-- active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_in_both_modes · function · L1044-L1111 — fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_in_both_modes()
-- a_terminal_session_runs_the_cli_without_print_mode_in_a_console_and_sends_no_handshake · function · L1114-L1132 — fn a_terminal_session_runs_the_cli_without_print_mode_in_a_console_and_sends_no_handshake()
-- the_size_of_the_console_is_the_one_the_core_asked_for · function · L1135-L1150 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
-- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L1153-L1176 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
-- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L1179-L1202 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
-- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L1205-L1224 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
-- a_structured_session_has_no_terminal · function · L1227-L1233 — fn a_structured_session_has_no_terminal()
-- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L1236-L1246 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
-- a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it · function · L1251-L1297 — fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it()
-- the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic · function · L1300-L1326 — fn the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic()
-- the_cli_version_is_read_only_from_the_init_message · function · L1329-L1340 — fn the_cli_version_is_read_only_from_the_init_message()
-- a_turn_ends_after_its_output_completed_with_the_final_text · function · L1343-L1365 — fn a_turn_ends_after_its_output_completed_with_the_final_text()
-- a_failed_turn_says_why_in_the_output_and_in_its_end · function · L1368-L1391 — fn a_failed_turn_says_why_in_the_output_and_in_its_end()
-- a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask · function · L1394-L1414 — fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask()
-- tool_started · function · L1416-L1421 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity
-- tool_finished · function · L1423-L1428 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity
-- execute · function · L1430-L1434 — fn execute(command: Option<&str>) -> ToolKind
-- activities · function · L1437-L1448 — fn activities(line: &str) -> Vec<RuntimeActivity>
-- tool_use_line · function · L1451-L1455 — fn tool_use_line(name: &str, input: &str) -> String
-- a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output · function · L1458-L1489 — fn a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output()
-- every_tool_is_reported_as_the_kind_of_work_it_does · function · L1492-L1525 — fn every_tool_is_reported_as_the_kind_of_work_it_does()
-- a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text · function · L1528-L1542 — fn a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text()
-- todo_write_is_the_plan_not_a_tool_call · function · L1545-L1586 — fn todo_write_is_the_plan_not_a_tool_call()
-- a_malformed_block_reports_nothing_and_never_costs_the_text_around_it · function · L1589-L1613 — fn a_malformed_block_reports_nothing_and_never_costs_the_text_around_it()
-- a_tool_result_ends_its_call_and_only_is_error_says_it_failed · function · L1616-L1635 — fn a_tool_result_ends_its_call_and_only_is_error_says_it_failed()
-- a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_text · function · L1638-L1678 — fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_text()
-- activities_of · function · L1681-L1686 — fn activities_of(line: &str) -> Vec<RuntimeActivity>
-- Cli · type · L1689-L1689 — type Cli = (Arc<dyn ProcessObserver>, Arc<FakeProcess>);
-- cli_answers_interrupt · function · L1693-L1720 — fn cli_answers_interrupt(
-- accepts · function · L1722-L1724 — fn accepts(observer: &dyn ProcessObserver, request_id: &str)
-- refuses · function · L1726-L1733 — fn refuses(reason: &'static str) -> impl FnOnce(&dyn ProcessObserver, &str) + Send
-- FAILED_WITHOUT_REASON · constant · L1736-L1737 — const FAILED_WITHOUT_REASON: &str =
-- an_interrupt_is_one_control_request_that_returns_once_the_cli_accepts_it · function · L1740-L1764 — fn an_interrupt_is_one_control_request_that_returns_once_the_cli_accepts_it()
-- an_interrupt_the_cli_refuses_fails_with_its_reason_and_the_session_goes_on · function · L1767-L1781 — fn an_interrupt_the_cli_refuses_fails_with_its_reason_and_the_session_goes_on()
-- an_interrupt_nobody_answers_times_out_and_a_late_answer_changes_nothing · function · L1784-L1807 — fn an_interrupt_nobody_answers_times_out_and_a_late_answer_changes_nothing()
-- an_interrupt_fails_when_the_process_ends_while_it_waits_and_after_it_ended · function · L1810-L1838 — fn an_interrupt_fails_when_the_process_ends_while_it_waits_and_after_it_ended()
-- an_interrupt_that_cannot_be_written_fails_at_once · function · L1841-L1854 — fn an_interrupt_that_cannot_be_written_fails_at_once()
-- a_terminal_session_is_interrupted_from_its_terminal_not_by_the_runtime · function · L1857-L1870 — fn a_terminal_session_is_interrupted_from_its_terminal_not_by_the_runtime()
-- a_turn_failing_after_an_accepted_interrupt_is_interrupted · function · L1873-L1894 — fn a_turn_failing_after_an_accepted_interrupt_is_interrupted()
-- an_interrupt_that_did_not_stop_a_turn_does_not_taint_the_next_failure · function · L1897-L1936 — fn an_interrupt_that_did_not_stop_a_turn_does_not_taint_the_next_failure()
-- an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim · function · L1939-L1962 — fn an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim()
+- the_adapter_declares_what_the_integration_provides_and_the_contract_version · function · L988-L1026 — fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
+- the_cli_version_is_unknown_until_a_session_says_it · function · L1029-L1053 — fn the_cli_version_is_unknown_until_a_session_says_it()
+- active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_in_both_modes · function · L1056-L1123 — fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_in_both_modes()
+- a_terminal_session_runs_the_cli_without_print_mode_in_a_console_and_sends_no_handshake · function · L1126-L1144 — fn a_terminal_session_runs_the_cli_without_print_mode_in_a_console_and_sends_no_handshake()
+- the_size_of_the_console_is_the_one_the_core_asked_for · function · L1147-L1162 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
+- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L1165-L1188 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
+- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L1191-L1214 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
+- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L1217-L1236 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+- a_structured_session_has_no_terminal · function · L1239-L1245 — fn a_structured_session_has_no_terminal()
+- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L1248-L1258 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
+- a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it · function · L1263-L1309 — fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it()
+- the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic · function · L1312-L1338 — fn the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic()
+- the_cli_version_is_read_only_from_the_init_message · function · L1341-L1352 — fn the_cli_version_is_read_only_from_the_init_message()
+- a_turn_ends_after_its_output_completed_with_the_final_text · function · L1355-L1377 — fn a_turn_ends_after_its_output_completed_with_the_final_text()
+- a_failed_turn_says_why_in_the_output_and_in_its_end · function · L1380-L1403 — fn a_failed_turn_says_why_in_the_output_and_in_its_end()
+- a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask · function · L1406-L1426 — fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask()
+- tool_started · function · L1428-L1433 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity
+- tool_finished · function · L1435-L1440 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity
+- execute · function · L1442-L1446 — fn execute(command: Option<&str>) -> ToolKind
+- activities · function · L1449-L1460 — fn activities(line: &str) -> Vec<RuntimeActivity>
+- tool_use_line · function · L1463-L1467 — fn tool_use_line(name: &str, input: &str) -> String
+- a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output · function · L1470-L1501 — fn a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output()
+- every_tool_is_reported_as_the_kind_of_work_it_does · function · L1504-L1537 — fn every_tool_is_reported_as_the_kind_of_work_it_does()
+- a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text · function · L1540-L1554 — fn a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text()
+- todo_write_is_the_plan_not_a_tool_call · function · L1557-L1598 — fn todo_write_is_the_plan_not_a_tool_call()
+- a_malformed_block_reports_nothing_and_never_costs_the_text_around_it · function · L1601-L1625 — fn a_malformed_block_reports_nothing_and_never_costs_the_text_around_it()
+- a_tool_result_ends_its_call_and_only_is_error_says_it_failed · function · L1628-L1647 — fn a_tool_result_ends_its_call_and_only_is_error_says_it_failed()
+- a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_text · function · L1650-L1690 — fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_text()
+- activities_of · function · L1693-L1698 — fn activities_of(line: &str) -> Vec<RuntimeActivity>
+- Cli · type · L1701-L1701 — type Cli = (Arc<dyn ProcessObserver>, Arc<FakeProcess>);
+- cli_answers_interrupt · function · L1705-L1711 — fn cli_answers_interrupt(
+- cli_answers · function · L1714-L1742 — fn cli_answers(
+- accepts · function · L1744-L1746 — fn accepts(observer: &dyn ProcessObserver, request_id: &str)
+- refuses · function · L1748-L1755 — fn refuses(reason: &'static str) -> impl FnOnce(&dyn ProcessObserver, &str) + Send
+- FAILED_WITHOUT_REASON · constant · L1758-L1759 — const FAILED_WITHOUT_REASON: &str =
+- an_interrupt_is_one_control_request_that_returns_once_the_cli_accepts_it · function · L1762-L1786 — fn an_interrupt_is_one_control_request_that_returns_once_the_cli_accepts_it()
+- an_interrupt_the_cli_refuses_fails_with_its_reason_and_the_session_goes_on · function · L1789-L1803 — fn an_interrupt_the_cli_refuses_fails_with_its_reason_and_the_session_goes_on()
+- an_interrupt_nobody_answers_times_out_and_a_late_answer_changes_nothing · function · L1806-L1829 — fn an_interrupt_nobody_answers_times_out_and_a_late_answer_changes_nothing()
+- an_interrupt_fails_when_the_process_ends_while_it_waits_and_after_it_ended · function · L1832-L1860 — fn an_interrupt_fails_when_the_process_ends_while_it_waits_and_after_it_ended()
+- an_interrupt_that_cannot_be_written_fails_at_once · function · L1863-L1876 — fn an_interrupt_that_cannot_be_written_fails_at_once()
+- a_terminal_session_is_interrupted_from_its_terminal_not_by_the_runtime · function · L1879-L1892 — fn a_terminal_session_is_interrupted_from_its_terminal_not_by_the_runtime()
+- a_turn_failing_after_an_accepted_interrupt_is_interrupted · function · L1895-L1916 — fn a_turn_failing_after_an_accepted_interrupt_is_interrupted()
+- an_interrupt_that_did_not_stop_a_turn_does_not_taint_the_next_failure · function · L1919-L1958 — fn an_interrupt_that_did_not_stop_a_turn_does_not_taint_the_next_failure()
+- an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim · function · L1961-L1984 — fn an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim()
+- can_use_tool · function · L1987-L2002 — fn can_use_tool(request_id: &str, tool: &str, input: Value) -> String
+- a_model_switch_is_one_control_request_answered_with_the_resolved_id · function · L2005-L2030 — fn a_model_switch_is_one_control_request_answered_with_the_resolved_id()
+- a_model_the_cli_refuses_fails_with_its_reason · function · L2033-L2053 — fn a_model_the_cli_refuses_fails_with_its_reason()
+- a_permission_prompt_reaches_the_core_and_its_answer_goes_back_once · function · L2056-L2109 — fn a_permission_prompt_reaches_the_core_and_its_answer_goes_back_once()
+- a_withdrawn_prompt_is_reported_and_can_no_longer_be_answered · function · L2112-L2146 — fn a_withdrawn_prompt_is_reported_and_can_no_longer_be_answered()
+- a_permission_request_without_its_id_or_tool_is_kept_as_text · function · L2149-L2162 — fn a_permission_request_without_its_id_or_tool_is_kept_as_text()

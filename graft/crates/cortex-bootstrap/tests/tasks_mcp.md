@@ -24,9 +24,12 @@
 - summary_of_api · function · L221-L244 — fn summary_of_api(core: &RunningCore) -> Summary
 - summary_of_tool · function · L246-L271 — fn summary_of_tool(listed: &Value) -> Summary
 - task · function · L273-L280 — fn task(key: &str, depends_on: &[&str]) -> Value
-- an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state · function · L285-L453 — fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state()
-- a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error · function · L458-L514 — fn a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error()
-- cancelling_a_running_task_releases_its_busy_agent · function · L519-L579 — fn cancelling_a_running_task_releases_its_busy_agent()
-- the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L583-L690 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
-- a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L697-L782 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
-- a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L785-L836 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()
+- a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools · function · L287-L373 — fn a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools()
+- HELLO_SHA256 · constant · L288-L288 — const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+- an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state · function · L378-L560 — fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state()
+- a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error · function · L565-L621 — fn a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error()
+- cancelling_a_running_task_releases_its_busy_agent · function · L626-L686 — fn cancelling_a_running_task_releases_its_busy_agent()
+- the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L690-L797 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
+- a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L804-L889 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
+- a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L892-L943 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()
+- a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot · function · L946-L1057 — fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot()

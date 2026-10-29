@@ -13,120 +13,125 @@
 - WorkState · struct · L147-L154 — struct WorkState
 - TurnRef · struct · L158-L164 — struct TurnRef
 - TerminalStream · struct · L166-L169 — struct TerminalStream
-- Entry · struct · L171-L207 — struct Entry
-- move_to · function · L211-L216 — fn move_to(&mut self, next: SessionState)
-- new · function · L220-L242 — pub fn new(
-- open · function · L251-L318 — pub fn open(
-- discard · function · L322-L329 — pub fn discard(&self, agent_id: &AgentId, session_id: &SessionId)
-- attach · function · L334-L345 — pub fn attach(
-- activate · function · L352-L396 — pub fn activate(
-- begin_close · function · L401-L435 — pub fn begin_close(&self, agent_id: &AgentId) -> CloseTicket
-- mark_lost · function · L442-L471 — pub fn mark_lost(
-- claim_ended · function · L479-L489 — pub fn claim_ended(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
-- finish · function · L493-L521 — pub fn finish(
-- is_current · function · L527-L529 — pub fn is_current(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
-- is_live · function · L537-L541 — pub fn is_live(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
-- wait_until_finished · function · L544-L552 — pub fn wait_until_finished(&self, agent_id: &AgentId, session_id: &SessionId)
-- active_runtime · function · L555-L561 — pub fn active_runtime(&self, agent_id: &AgentId) -> Option<Arc<dyn RuntimeSession>>
-- begin_turn · function · L569-L578 — pub fn begin_turn(
-- count_turn · function · L580-L624 — fn count_turn(
-- abandon_turn · function · L627-L657 — pub fn abandon_turn(&self, agent_id: &AgentId, session_id: &SessionId)
-- bind_execution · function · L664-L695 — pub fn bind_execution(
-- unbind_if_idle · function · L702-L709 — pub fn unbind_if_idle(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
-- turns_done · function · L714-L716 — pub fn turns_done(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
-- unbind · function · L721-L730 — pub fn unbind(&self, agent_id: &AgentId, execution_id: &ExecutionId)
-- unbound_runtime · function · L734-L740 — pub fn unbound_runtime(&self, agent_id: &AgentId) -> Option<Arc<dyn RuntimeSession>>
-- bound_runtime · function · L745-L755 — pub fn bound_runtime(
-- is_idle · function · L759-L766 — pub fn is_idle(&self, agent_id: &AgentId) -> bool
-- idle_since · function · L772-L776 — pub fn idle_since(&self, agent_id: &AgentId) -> Option<Timestamp>
-- claim_idle_release · function · L785-L796 — pub fn claim_idle_release(&self, agent_id: &AgentId, idle_for_ms: u64, now: Timestamp) -> bool
-- cancel_idle_release · function · L800-L804 — pub fn cancel_idle_release(&self, agent_id: &AgentId)
-- record_output · function · L808-L824 — pub fn record_output(
-- record_activity · function · L830-L854 — pub fn record_activity(
-- record_turn · function · L862-L929 — pub fn record_turn(
-- work · function · L934-L946 — pub fn work(&self, agent_id: &AgentId) -> AgentWork
-- output · function · L949-L955 — pub fn output(&self, agent_id: &AgentId, after: Option<u64>) -> OutputSlice
-- forget_output · function · L958-L963 — pub fn forget_output(&self, agent_id: &AgentId)
-- active_terminal · function · L966-L982 — pub fn active_terminal(&self, agent_id: &AgentId) -> Option<ActiveTerminal>
-- record_terminal · function · L986-L1001 — pub fn record_terminal(&self, agent_id: &AgentId, session_id: &SessionId, bytes: &[u8])
-- record_terminal_input · function · L1008-L1017 — pub fn record_terminal_input(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
-- set_terminal_size · function · L1020-L1029 — pub fn set_terminal_size(
-- read_terminal · function · L1041-L1070 — pub fn read_terminal(
-- stop_accepting · function · L1075-L1084 — pub fn stop_accepting(&self) -> Vec<AgentId>
-- open_sessions · function · L1087-L1089 — pub fn open_sessions(&self) -> Vec<AgentId>
-- wait_until_empty · function · L1092-L1099 — pub fn wait_until_empty(&self, timeout: Duration) -> bool
-- lock · function · L1101-L1103 — fn lock(&self) -> MutexGuard<'_, Registry>
-- enqueue · function · L1105-L1114 — fn enqueue(&self, event_type: &'static str, correlation_id: &CorrelationId, payload: Value)
-- flush · function · L1116-L1118 — fn flush(&self)
-- end_work · function · L1122-L1141 — fn end_work(
-- enqueue_work · function · L1145-L1149 — fn enqueue_work(&self, agent_id: &AgentId, state: &WorkState, change: &WorkChange)
-- enqueue_work_for · function · L1153-L1190 — fn enqueue_work_for(&self, agent_id: &AgentId, turn: &TurnRef, change: &WorkChange)
-- of · function · L1194-L1202 — fn of(entry: &Entry, correlation_id: &CorrelationId) -> Self
-- without_turn · function · L1205-L1211 — fn without_turn(self) -> Self
-- phase_value · function · L1214-L1216 — fn phase_value(phase: Option<crate::work::WorkPhase>) -> Value
-- progress_value · function · L1218-L1223 — fn progress_value(progress: Option<crate::work::StepProgress>) -> Value
-- turns_done · function · L1227-L1240 — fn turns_done(registry: &Registry, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
-- unbind · function · L1242-L1249 — fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionId)
-- TurnTicket · struct · L1252-L1255 — pub struct TurnTicket
-- no_active_session · function · L1257-L1265 — fn no_active_session(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
-- is_unused · function · L1268-L1273 — fn is_unused(entry: &Entry) -> bool
-- being_released · function · L1275-L1283 — fn being_released(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
-- current · function · L1286-L1295 — fn current<'a>(
-- current_mut · function · L1297-L1306 — fn current_mut<'a>(
-- stream · function · L1309-L1318 — fn stream<'a>(
-- opening · function · L1322-L1338 — fn opening<'a>(
-- session_payload · function · L1340-L1359 — fn session_payload(
-- bounded · function · L1362-L1367 — fn bounded(text: &str) -> (String, bool)
-- tests · module · L1370-L2708 — mod tests
-- ALL · constant · L1374-L1380 — const ALL: [SessionState; 5] = [
-- VALID · constant · L1382-L1389 — const VALID: [(SessionState, SessionState); 6] = [
-- accepts_exactly_the_documented_transitions · function · L1392-L1403 — fn accepts_exactly_the_documented_transitions()
-- cid · function · L1405-L1407 — fn cid() -> CorrelationId
-- task · function · L1409-L1411 — fn task() -> TaskId
-- runtime_id · function · L1413-L1415 — fn runtime_id() -> RuntimeId
-- registry · function · L1417-L1420 — fn registry() -> (SessionRegistry, Arc<RecordingEventBus>)
-- registry_with_limit · function · L1422-L1434 — fn registry_with_limit(
-- types · function · L1436-L1441 — fn types(bus: &RecordingEventBus) -> Vec<&'static str>
-- a_session_without_its_process_never_becomes_active · function · L1444-L1456 — fn a_session_without_its_process_never_becomes_active()
-- one_session_per_agent_until_the_previous_one_is_finished · function · L1459-L1476 — fn one_session_per_agent_until_the_previous_one_is_finished()
-- opened_lost_and_closed_sessions_publish_their_facts · function · L1479-L1526 — fn opened_lost_and_closed_sessions_publish_their_facts()
-- a_turn_is_published_only_for_the_current_active_session · function · L1529-L1585 — fn a_turn_is_published_only_for_the_current_active_session()
-- a_session_is_live_only_while_it_is_opening_or_active · function · L1588-L1635 — fn a_session_is_live_only_while_it_is_opening_or_active()
-- a_stop_during_the_opening_cancels_it_and_waits_for_its_owner · function · L1638-L1668 — fn a_stop_during_the_opening_cancels_it_and_waits_for_its_owner()
-- a_session_holds_its_slot_until_it_is_discarded_closed_or_lost · function · L1673-L1708 — fn a_session_holds_its_slot_until_it_is_discarded_closed_or_lost()
-- a_session_over_the_limit_is_refused_and_opens_nothing · function · L1711-L1738 — fn a_session_over_the_limit_is_refused_and_opens_nothing()
-- an_exit_during_the_opening_keeps_the_session_from_becoming_active · function · L1741-L1768 — fn an_exit_during_the_opening_keeps_the_session_from_becoming_active()
-- output_of_a_stale_session_is_ignored_and_survives_the_session · function · L1771-L1797 — fn output_of_a_stale_session_is_ignored_and_survives_the_session()
-- a_stop_after_the_shutdown_cancelled_the_opening_still_reaches_its_runtime · function · L1802-L1826 — fn a_stop_after_the_shutdown_cancelled_the_opening_still_reaches_its_runtime()
-- the_shutdown_opens_no_session_and_cancels_the_ones_still_opening · function · L1829-L1862 — fn the_shutdown_opens_no_session_and_cancels_the_ones_still_opening()
-- active_terminal_session · function · L1865-L1879 — fn active_terminal_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId
-- NO_WAIT · constant · L1881-L1881 — const NO_WAIT: Duration = Duration::ZERO;
-- terminal_bytes_are_read_by_offset_and_only_the_current_session_feeds_them · function · L1884-L1913 — fn terminal_bytes_are_read_by_offset_and_only_the_current_session_feeds_them()
-- one_agents_terminal_never_shows_another_agents_bytes · function · L1916-L1932 — fn one_agents_terminal_never_shows_another_agents_bytes()
-- the_bytes_outlive_their_session_until_a_session_of_another_mode_or_the_removal · function · L1935-L1977 — fn the_bytes_outlive_their_session_until_a_session_of_another_mode_or_the_removal()
-- a_reader_waits_for_bytes_and_a_write_wakes_it · function · L1980-L1997 — fn a_reader_waits_for_bytes_and_a_write_wakes_it()
-- WAITED · constant · L2000-L2000 — const WAITED: Duration = Duration::from_secs(20);
-- a_reader_waiting_is_bounded_and_the_end_of_the_session_wakes_it · function · L2003-L2031 — fn a_reader_waiting_is_bounded_and_the_end_of_the_session_wakes_it()
-- a_session_ended_from_its_terminal_is_closed_not_lost_and_only_one_caller_claims_it · function · L2034-L2061 — fn a_session_ended_from_its_terminal_is_closed_not_lost_and_only_one_caller_claims_it()
-- only_an_active_terminal_session_is_operable_and_its_size_is_remembered · function · L2064-L2102 — fn only_an_active_terminal_session_is_operable_and_its_size_is_remembered()
-- active_session · function · L2104-L2112 — fn active_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId
-- completed · function · L2114-L2118 — fn completed() -> TurnOutcome
-- an_execution_binds_only_to_an_idle_session_and_owns_its_turns · function · L2121-L2168 — fn an_execution_binds_only_to_an_idle_session_and_owns_its_turns()
-- an_execution_never_binds_to_a_terminal_session · function · L2171-L2191 — fn an_execution_never_binds_to_a_terminal_session()
-- an_abandoned_turn_is_counted_out_and_a_session_that_ends_keeps_the_agent_bound · function · L2194-L2225 — fn an_abandoned_turn_is_counted_out_and_a_session_that_ends_keeps_the_agent_bound()
-- clocked_registry · function · L2227-L2237 — fn clocked_registry() -> (SessionRegistry, Arc<FakeClock>, Arc<ProcessSlots>)
-- every_sign_of_use_moves_the_last_activity_and_a_session_in_use_is_never_idle · function · L2240-L2287 — fn every_sign_of_use_moves_the_last_activity_and_a_session_in_use_is_never_idle()
-- terminal_bytes_and_typed_input_are_activity · function · L2290-L2312 — fn terminal_bytes_and_typed_input_are_activity()
-- a_release_is_claimed_only_after_the_idle_time_and_then_fences_every_new_use · function · L2315-L2356 — fn a_release_is_claimed_only_after_the_idle_time_and_then_fences_every_new_use()
-- a_claimed_terminal_session_shows_no_terminal · function · L2359-L2369 — fn a_claimed_terminal_session_shows_no_terminal()
-- work · module · L2371-L2707 — mod work
-- edit · function · L2377-L2382 — fn edit(call_id: &str) -> RuntimeActivity
-- work_events · function · L2384-L2392 — fn work_events(bus: &RecordingEventBus) -> Vec<Event>
-- a_turn_publishes_its_phases_and_progress_with_the_turn_ids · function · L2395-L2506 — fn a_turn_publishes_its_phases_and_progress_with_the_turn_ids()
-- a_repeated_phase_publishes_nothing_and_a_stale_fact_is_ignored · function · L2509-L2542 — fn a_repeated_phase_publishes_nothing_and_a_stale_fact_is_ignored()
-- a_task_turn_that_is_never_sent_gives_back_the_ids_of_the_turn_before · function · L2545-L2572 — fn a_task_turn_that_is_never_sent_gives_back_the_ids_of_the_turn_before()
-- the_ids_of_an_abandoned_first_turn_never_outlive_the_session · function · L2575-L2598 — fn the_ids_of_an_abandoned_first_turn_never_outlive_the_session()
-- a_turn_that_could_not_be_sent_gives_back_the_previous_state · function · L2601-L2617 — fn a_turn_that_could_not_be_sent_gives_back_the_previous_state()
-- the_end_of_the_session_clears_the_phase_and_progress · function · L2620-L2671 — fn the_end_of_the_session_clears_the_phase_and_progress()
-- a_queued_input_starts_a_fresh_turn_when_the_running_one_ends · function · L2674-L2696 — fn a_queued_input_starts_a_fresh_turn_when_the_running_one_ends()
-- a_removed_agent_has_no_work_state · function · L2699-L2706 — fn a_removed_agent_has_no_work_state()
+- Entry · struct · L171-L215 — struct Entry
+- move_to · function · L219-L224 — fn move_to(&mut self, next: SessionState)
+- new · function · L228-L250 — pub fn new(
+- open · function · L259-L328 — pub fn open(
+- discard · function · L332-L339 — pub fn discard(&self, agent_id: &AgentId, session_id: &SessionId)
+- attach · function · L344-L355 — pub fn attach(
+- activate · function · L362-L406 — pub fn activate(
+- begin_close · function · L411-L445 — pub fn begin_close(&self, agent_id: &AgentId) -> CloseTicket
+- mark_lost · function · L452-L481 — pub fn mark_lost(
+- claim_ended · function · L489-L499 — pub fn claim_ended(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
+- finish · function · L503-L531 — pub fn finish(
+- is_current · function · L537-L539 — pub fn is_current(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
+- is_live · function · L547-L551 — pub fn is_live(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
+- wait_until_finished · function · L554-L562 — pub fn wait_until_finished(&self, agent_id: &AgentId, session_id: &SessionId)
+- active_runtime · function · L565-L571 — pub fn active_runtime(&self, agent_id: &AgentId) -> Option<Arc<dyn RuntimeSession>>
+- begin_turn · function · L579-L588 — pub fn begin_turn(
+- count_turn · function · L590-L635 — fn count_turn(
+- abandon_turn · function · L638-L669 — pub fn abandon_turn(&self, agent_id: &AgentId, session_id: &SessionId)
+- bind_execution · function · L676-L707 — pub fn bind_execution(
+- unbind_if_idle · function · L714-L721 — pub fn unbind_if_idle(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
+- turns_done · function · L726-L728 — pub fn turns_done(&self, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
+- unbind · function · L733-L742 — pub fn unbind(&self, agent_id: &AgentId, execution_id: &ExecutionId)
+- unbound_runtime · function · L746-L752 — pub fn unbound_runtime(&self, agent_id: &AgentId) -> Option<Arc<dyn RuntimeSession>>
+- bound_runtime · function · L757-L767 — pub fn bound_runtime(
+- is_idle · function · L771-L778 — pub fn is_idle(&self, agent_id: &AgentId) -> bool
+- idle_since · function · L784-L788 — pub fn idle_since(&self, agent_id: &AgentId) -> Option<Timestamp>
+- claim_idle_release · function · L797-L808 — pub fn claim_idle_release(&self, agent_id: &AgentId, idle_for_ms: u64, now: Timestamp) -> bool
+- cancel_idle_release · function · L812-L816 — pub fn cancel_idle_release(&self, agent_id: &AgentId)
+- record_output · function · L820-L836 — pub fn record_output(
+- record_heartbeat · function · L842-L851 — pub fn record_heartbeat(&self, agent_id: &AgentId, session_id: &SessionId)
+- heartbeat_of · function · L856-L866 — pub fn heartbeat_of(
+- terminal_turn_of · function · L873-L893 — pub fn terminal_turn_of(
+- record_activity · function · L899-L923 — pub fn record_activity(
+- record_turn · function · L931-L999 — pub fn record_turn(
+- work · function · L1004-L1016 — pub fn work(&self, agent_id: &AgentId) -> AgentWork
+- output · function · L1019-L1025 — pub fn output(&self, agent_id: &AgentId, after: Option<u64>) -> OutputSlice
+- forget_output · function · L1028-L1033 — pub fn forget_output(&self, agent_id: &AgentId)
+- active_terminal · function · L1036-L1052 — pub fn active_terminal(&self, agent_id: &AgentId) -> Option<ActiveTerminal>
+- record_terminal · function · L1056-L1071 — pub fn record_terminal(&self, agent_id: &AgentId, session_id: &SessionId, bytes: &[u8])
+- record_terminal_input · function · L1078-L1087 — pub fn record_terminal_input(&self, agent_id: &AgentId, session_id: &SessionId) -> bool
+- set_terminal_size · function · L1090-L1099 — pub fn set_terminal_size(
+- read_terminal · function · L1111-L1140 — pub fn read_terminal(
+- stop_accepting · function · L1145-L1154 — pub fn stop_accepting(&self) -> Vec<AgentId>
+- open_sessions · function · L1157-L1159 — pub fn open_sessions(&self) -> Vec<AgentId>
+- wait_until_empty · function · L1162-L1169 — pub fn wait_until_empty(&self, timeout: Duration) -> bool
+- lock · function · L1171-L1173 — fn lock(&self) -> MutexGuard<'_, Registry>
+- enqueue · function · L1175-L1184 — fn enqueue(&self, event_type: &'static str, correlation_id: &CorrelationId, payload: Value)
+- flush · function · L1186-L1188 — fn flush(&self)
+- end_work · function · L1192-L1211 — fn end_work(
+- enqueue_work · function · L1215-L1219 — fn enqueue_work(&self, agent_id: &AgentId, state: &WorkState, change: &WorkChange)
+- enqueue_work_for · function · L1223-L1260 — fn enqueue_work_for(&self, agent_id: &AgentId, turn: &TurnRef, change: &WorkChange)
+- of · function · L1264-L1272 — fn of(entry: &Entry, correlation_id: &CorrelationId) -> Self
+- without_turn · function · L1275-L1281 — fn without_turn(self) -> Self
+- phase_value · function · L1284-L1286 — fn phase_value(phase: Option<crate::work::WorkPhase>) -> Value
+- progress_value · function · L1288-L1293 — fn progress_value(progress: Option<crate::work::StepProgress>) -> Value
+- turns_done · function · L1297-L1310 — fn turns_done(registry: &Registry, agent_id: &AgentId, execution_id: &ExecutionId) -> bool
+- unbind · function · L1312-L1320 — fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionId)
+- TerminalTurn · struct · L1323-L1327 — pub struct TerminalTurn
+- TurnTicket · struct · L1330-L1333 — pub struct TurnTicket
+- no_active_session · function · L1335-L1343 — fn no_active_session(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
+- is_unused · function · L1346-L1351 — fn is_unused(entry: &Entry) -> bool
+- being_released · function · L1353-L1361 — fn being_released(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
+- current · function · L1364-L1373 — fn current<'a>(
+- current_mut · function · L1375-L1384 — fn current_mut<'a>(
+- stream · function · L1387-L1396 — fn stream<'a>(
+- opening · function · L1400-L1416 — fn opening<'a>(
+- session_payload · function · L1418-L1437 — fn session_payload(
+- bounded · function · L1440-L1445 — fn bounded(text: &str) -> (String, bool)
+- tests · module · L1448-L2856 — mod tests
+- ALL · constant · L1452-L1458 — const ALL: [SessionState; 5] = [
+- VALID · constant · L1460-L1467 — const VALID: [(SessionState, SessionState); 6] = [
+- accepts_exactly_the_documented_transitions · function · L1470-L1481 — fn accepts_exactly_the_documented_transitions()
+- cid · function · L1483-L1485 — fn cid() -> CorrelationId
+- task · function · L1487-L1489 — fn task() -> TaskId
+- runtime_id · function · L1491-L1493 — fn runtime_id() -> RuntimeId
+- registry · function · L1495-L1498 — fn registry() -> (SessionRegistry, Arc<RecordingEventBus>)
+- registry_with_limit · function · L1500-L1512 — fn registry_with_limit(
+- types · function · L1514-L1519 — fn types(bus: &RecordingEventBus) -> Vec<&'static str>
+- a_session_without_its_process_never_becomes_active · function · L1522-L1534 — fn a_session_without_its_process_never_becomes_active()
+- one_session_per_agent_until_the_previous_one_is_finished · function · L1537-L1554 — fn one_session_per_agent_until_the_previous_one_is_finished()
+- opened_lost_and_closed_sessions_publish_their_facts · function · L1557-L1604 — fn opened_lost_and_closed_sessions_publish_their_facts()
+- a_turn_is_published_only_for_the_current_active_session · function · L1607-L1663 — fn a_turn_is_published_only_for_the_current_active_session()
+- a_session_is_live_only_while_it_is_opening_or_active · function · L1666-L1713 — fn a_session_is_live_only_while_it_is_opening_or_active()
+- a_stop_during_the_opening_cancels_it_and_waits_for_its_owner · function · L1716-L1746 — fn a_stop_during_the_opening_cancels_it_and_waits_for_its_owner()
+- a_session_holds_its_slot_until_it_is_discarded_closed_or_lost · function · L1751-L1786 — fn a_session_holds_its_slot_until_it_is_discarded_closed_or_lost()
+- a_session_over_the_limit_is_refused_and_opens_nothing · function · L1789-L1816 — fn a_session_over_the_limit_is_refused_and_opens_nothing()
+- an_exit_during_the_opening_keeps_the_session_from_becoming_active · function · L1819-L1846 — fn an_exit_during_the_opening_keeps_the_session_from_becoming_active()
+- output_of_a_stale_session_is_ignored_and_survives_the_session · function · L1849-L1875 — fn output_of_a_stale_session_is_ignored_and_survives_the_session()
+- a_stop_after_the_shutdown_cancelled_the_opening_still_reaches_its_runtime · function · L1880-L1904 — fn a_stop_after_the_shutdown_cancelled_the_opening_still_reaches_its_runtime()
+- the_shutdown_opens_no_session_and_cancels_the_ones_still_opening · function · L1907-L1940 — fn the_shutdown_opens_no_session_and_cancels_the_ones_still_opening()
+- active_terminal_session · function · L1943-L1957 — fn active_terminal_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId
+- NO_WAIT · constant · L1959-L1959 — const NO_WAIT: Duration = Duration::ZERO;
+- terminal_bytes_are_read_by_offset_and_only_the_current_session_feeds_them · function · L1962-L1991 — fn terminal_bytes_are_read_by_offset_and_only_the_current_session_feeds_them()
+- one_agents_terminal_never_shows_another_agents_bytes · function · L1994-L2010 — fn one_agents_terminal_never_shows_another_agents_bytes()
+- the_bytes_outlive_their_session_until_a_session_of_another_mode_or_the_removal · function · L2013-L2055 — fn the_bytes_outlive_their_session_until_a_session_of_another_mode_or_the_removal()
+- a_reader_waits_for_bytes_and_a_write_wakes_it · function · L2058-L2075 — fn a_reader_waits_for_bytes_and_a_write_wakes_it()
+- WAITED · constant · L2078-L2078 — const WAITED: Duration = Duration::from_secs(20);
+- a_reader_waiting_is_bounded_and_the_end_of_the_session_wakes_it · function · L2081-L2109 — fn a_reader_waiting_is_bounded_and_the_end_of_the_session_wakes_it()
+- a_session_ended_from_its_terminal_is_closed_not_lost_and_only_one_caller_claims_it · function · L2112-L2139 — fn a_session_ended_from_its_terminal_is_closed_not_lost_and_only_one_caller_claims_it()
+- only_an_active_terminal_session_is_operable_and_its_size_is_remembered · function · L2142-L2180 — fn only_an_active_terminal_session_is_operable_and_its_size_is_remembered()
+- active_session · function · L2182-L2190 — fn active_session(registry: &SessionRegistry, agent: &AgentId) -> SessionId
+- completed · function · L2192-L2196 — fn completed() -> TurnOutcome
+- an_execution_binds_only_to_an_idle_session_and_owns_its_turns · function · L2199-L2246 — fn an_execution_binds_only_to_an_idle_session_and_owns_its_turns()
+- a_heartbeat_counts_only_for_the_attempt_bound_to_the_session_it_came_from · function · L2249-L2296 — fn a_heartbeat_counts_only_for_the_attempt_bound_to_the_session_it_came_from()
+- a_task_typed_into_a_terminal_is_quiet_once_nothing_is_printed_or_typed · function · L2299-L2339 — fn a_task_typed_into_a_terminal_is_quiet_once_nothing_is_printed_or_typed()
+- an_abandoned_turn_is_counted_out_and_a_session_that_ends_keeps_the_agent_bound · function · L2342-L2373 — fn an_abandoned_turn_is_counted_out_and_a_session_that_ends_keeps_the_agent_bound()
+- clocked_registry · function · L2375-L2385 — fn clocked_registry() -> (SessionRegistry, Arc<FakeClock>, Arc<ProcessSlots>)
+- every_sign_of_use_moves_the_last_activity_and_a_session_in_use_is_never_idle · function · L2388-L2435 — fn every_sign_of_use_moves_the_last_activity_and_a_session_in_use_is_never_idle()
+- terminal_bytes_and_typed_input_are_activity · function · L2438-L2460 — fn terminal_bytes_and_typed_input_are_activity()
+- a_release_is_claimed_only_after_the_idle_time_and_then_fences_every_new_use · function · L2463-L2504 — fn a_release_is_claimed_only_after_the_idle_time_and_then_fences_every_new_use()
+- a_claimed_terminal_session_shows_no_terminal · function · L2507-L2517 — fn a_claimed_terminal_session_shows_no_terminal()
+- work · module · L2519-L2855 — mod work
+- edit · function · L2525-L2530 — fn edit(call_id: &str) -> RuntimeActivity
+- work_events · function · L2532-L2540 — fn work_events(bus: &RecordingEventBus) -> Vec<Event>
+- a_turn_publishes_its_phases_and_progress_with_the_turn_ids · function · L2543-L2654 — fn a_turn_publishes_its_phases_and_progress_with_the_turn_ids()
+- a_repeated_phase_publishes_nothing_and_a_stale_fact_is_ignored · function · L2657-L2690 — fn a_repeated_phase_publishes_nothing_and_a_stale_fact_is_ignored()
+- a_task_turn_that_is_never_sent_gives_back_the_ids_of_the_turn_before · function · L2693-L2720 — fn a_task_turn_that_is_never_sent_gives_back_the_ids_of_the_turn_before()
+- the_ids_of_an_abandoned_first_turn_never_outlive_the_session · function · L2723-L2746 — fn the_ids_of_an_abandoned_first_turn_never_outlive_the_session()
+- a_turn_that_could_not_be_sent_gives_back_the_previous_state · function · L2749-L2765 — fn a_turn_that_could_not_be_sent_gives_back_the_previous_state()
+- the_end_of_the_session_clears_the_phase_and_progress · function · L2768-L2819 — fn the_end_of_the_session_clears_the_phase_and_progress()
+- a_queued_input_starts_a_fresh_turn_when_the_running_one_ends · function · L2822-L2844 — fn a_queued_input_starts_a_fresh_turn_when_the_running_one_ends()
+- a_removed_agent_has_no_work_state · function · L2847-L2854 — fn a_removed_agent_has_no_work_state()

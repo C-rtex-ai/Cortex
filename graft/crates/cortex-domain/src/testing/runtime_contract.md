@@ -1,114 +1,117 @@
 # crates/cortex-domain/src/testing/runtime_contract.rs
 
-- READY_TIMEOUT · constant · L25-L25 — const READY_TIMEOUT: Duration = Duration::from_secs(5);
-- EVENT_TIMEOUT · constant · L27-L27 — const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
-- TurnScript · enum · L31-L39 — pub enum TurnScript
-- RuntimeContractHarness · interface · L43-L100 — pub trait RuntimeContractHarness
-- runtime · function · L44-L44 — fn runtime(&self) -> &dyn AgentRuntime;
-- start_request · function · L48-L52 — fn start_request(
-- live_processes · function · L55-L55 — fn live_processes(&self) -> usize;
-- fail_next_start · function · L59-L59 — fn fail_next_start(&self);
-- crash_latest_session · function · L65-L65 — fn crash_latest_session(&self);
-- launched_environment · function · L70-L72 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- launched_owners · function · L76-L78 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
-- console_size · function · L84-L86 — fn console_size(&self) -> TerminalSize
-- set_turns · function · L91-L93 — fn set_turns(&self, _script: TurnScript)
-- without_executable · function · L97-L99 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
-- run · function · L103-L138 — pub fn run<H: RuntimeContractHarness>(new_harness: impl Fn() -> H)
-- declares_the_contract_version · function · L140-L146 — pub fn declares_the_contract_version(harness: &dyn RuntimeContractHarness)
-- declares_its_identity · function · L148-L157 — pub fn declares_its_identity(harness: &dyn RuntimeContractHarness)
-- health_answers_in_bounded_time · function · L161-L170 — pub fn health_answers_in_bounded_time(harness: &dyn RuntimeContractHarness)
-- a_missing_executable_is_unavailable_with_a_remediation · function · L174-L196 — pub fn a_missing_executable_is_unavailable_with_a_remediation(
-- serves_a_session_from_start_to_stop · function · L200-L235 — pub fn serves_a_session_from_start_to_stop(harness: &dyn RuntimeContractHarness)
-- serves_a_terminal_session_from_start_to_stop · function · L241-L302 — pub fn serves_a_terminal_session_from_start_to_stop(harness: &dyn RuntimeContractHarness)
-- a_terminal_session_that_crashes_reports_its_exit_once_and_last · function · L305-L324 — pub fn a_terminal_session_that_crashes_reports_its_exit_once_and_last(
-- forwards_the_start_environment · function · L329-L365 — pub fn forwards_the_start_environment(harness: &dyn RuntimeContractHarness)
-- NAME · constant · L330-L330 — const NAME: &str = "CORTEX_CONTRACT_PROBE";
-- VALUE · constant · L331-L331 — const VALUE: &str = "probe value=1";
-- stop_is_idempotent · function · L368-L377 — pub fn stop_is_idempotent(harness: &dyn RuntimeContractHarness)
-- send_after_stop_is_a_structured_error · function · L379-L389 — pub fn send_after_stop_is_a_structured_error(harness: &dyn RuntimeContractHarness)
-- a_failing_start_leaves_no_process · function · L393-L414 — pub fn a_failing_start_leaves_no_process(harness: &dyn RuntimeContractHarness)
-- an_unrequested_exit_is_reported_once_and_last · function · L418-L438 — pub fn an_unrequested_exit_is_reported_once_and_last(harness: &dyn RuntimeContractHarness)
-- a_turn_ends_completed · function · L442-L454 — pub fn a_turn_ends_completed(harness: &dyn RuntimeContractHarness)
-- a_failed_turn_keeps_the_session · function · L458-L481 — pub fn a_failed_turn_keeps_the_session(harness: &dyn RuntimeContractHarness)
-- an_input_during_a_turn_follows_interactive_input · function · L485-L504 — pub fn an_input_during_a_turn_follows_interactive_input(harness: &dyn RuntimeContractHarness)
-- interrupt_ends_the_turn_and_keeps_the_session · function · L508-L535 — pub fn interrupt_ends_the_turn_and_keeps_the_session(harness: &dyn RuntimeContractHarness)
-- interrupt_is_refused_without_the_capability · function · L538-L548 — pub fn interrupt_is_refused_without_the_capability(harness: &dyn RuntimeContractHarness)
-- per_turn_leaves_no_process_between_turns · function · L552-L594 — pub fn per_turn_leaves_no_process_between_turns(harness: &dyn RuntimeContractHarness)
-- per_turn_a_crashing_turn_fails_only_the_turn · function · L598-L618 — pub fn per_turn_a_crashing_turn_fails_only_the_turn(harness: &dyn RuntimeContractHarness)
-- per_turn_stop_during_a_turn_ends_its_process · function · L622-L632 — pub fn per_turn_stop_during_a_turn_ends_its_process(harness: &dyn RuntimeContractHarness)
-- exited_last_once · function · L635-L649 — fn exited_last_once(events: &[RuntimeEvent]) -> Option<ProcessExit>
-- assert_no_exit · function · L651-L659 — fn assert_no_exit(sink: &RecordingSink)
-- bounded · function · L662-L670 — fn bounded<T>(call: impl FnOnce() -> T, what: &str) -> T
-- ready_session · function · L672-L684 — fn ready_session(
-- ready_terminal_session · function · L686-L705 — fn ready_terminal_session(
-- request · function · L707-L712 — fn request(harness: &dyn RuntimeContractHarness) -> RuntimeStartRequest
-- cid · function · L714-L716 — fn cid() -> CorrelationId
-- RecordingSink · struct · L720-L725 — struct RecordingSink
-- events · function · L728-L730 — fn events(&self) -> Vec<RuntimeEvent>
-- wait_for_turn · function · L733-L757 — fn wait_for_turn(&self) -> TurnOutcome
-- on_event · function · L761-L764 — fn on_event(&self, event: RuntimeEvent)
-- lock · function · L767-L769 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L772-L1128 — mod tests
-- FakeHarness · struct · L782-L785 — struct FakeHarness
-- new · function · L788-L790 — fn new(version: u32) -> Self
-- terminal_capable · function · L792-L797 — fn terminal_capable() -> Self
-- with_turns · function · L799-L801 — fn with_turns() -> Self
-- per_turn · function · L803-L805 — fn per_turn() -> Self
-- around · function · L807-L812 — fn around(runtime: FakeRuntime, version: u32) -> Self
-- runtime_id · function · L816-L818 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L820-L822 — fn contract_version(&self) -> u32
-- identity · function · L824-L826 — fn identity(&self) -> RuntimeIdentity
-- capabilities · function · L828-L830 — fn capabilities(&self) -> RuntimeCapabilities
-- models · function · L832-L834 — fn models(&self) -> ModelSupport
-- health · function · L836-L838 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- start · function · L840-L847 — fn start(
-- runtime · function · L851-L853 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L855-L870 — fn start_request(
-- launched_environment · function · L872-L874 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- console_size · function · L876-L883 — fn console_size(&self) -> TerminalSize
-- live_processes · function · L885-L887 — fn live_processes(&self) -> usize
-- fail_next_start · function · L889-L891 — fn fail_next_start(&self)
-- crash_latest_session · function · L893-L899 — fn crash_latest_session(&self)
-- set_turns · function · L901-L912 — fn set_turns(&self, script: TurnScript)
-- the_fake_runtime_satisfies_the_contract · function · L916-L918 — fn the_fake_runtime_satisfies_the_contract()
-- the_terminal_capable_fake_satisfies_the_terminal_checks_too · function · L921-L923 — fn the_terminal_capable_fake_satisfies_the_terminal_checks_too()
-- the_fake_with_turns_satisfies_the_turn_and_interrupt_checks · function · L926-L928 — fn the_fake_with_turns_satisfies_the_turn_and_interrupt_checks()
-- the_per_turn_fake_satisfies_the_per_turn_checks · function · L931-L933 — fn the_per_turn_fake_satisfies_the_per_turn_checks()
-- an_adapter_that_ignores_a_resize_fails_the_suite · function · L939-L973 — fn an_adapter_that_ignores_a_resize_fails_the_suite()
-- Stubborn · struct · L940-L940 — struct Stubborn(FakeHarness);
-- runtime · function · L943-L945 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L947-L953 — fn start_request(
-- live_processes · function · L955-L957 — fn live_processes(&self) -> usize
-- fail_next_start · function · L959-L961 — fn fail_next_start(&self)
-- crash_latest_session · function · L963-L965 — fn crash_latest_session(&self)
-- console_size · function · L967-L969 — fn console_size(&self) -> TerminalSize
-- an_adapter_that_drops_the_environment_fails_the_suite · function · L979-L1013 — fn an_adapter_that_drops_the_environment_fails_the_suite()
-- Dropping · struct · L980-L980 — struct Dropping(FakeHarness);
-- runtime · function · L983-L985 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L987-L993 — fn start_request(
-- live_processes · function · L995-L997 — fn live_processes(&self) -> usize
-- fail_next_start · function · L999-L1001 — fn fail_next_start(&self)
-- crash_latest_session · function · L1003-L1005 — fn crash_latest_session(&self)
-- launched_environment · function · L1007-L1009 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- an_adapter_whose_interrupt_does_nothing_fails_the_suite · function · L1019-L1120 — fn an_adapter_whose_interrupt_does_nothing_fails_the_suite()
-- Deaf · struct · L1020-L1020 — struct Deaf(FakeHarness);
-- runtime · function · L1023-L1025 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L1027-L1033 — fn start_request(
-- live_processes · function · L1035-L1037 — fn live_processes(&self) -> usize
-- fail_next_start · function · L1039-L1041 — fn fail_next_start(&self)
-- crash_latest_session · function · L1043-L1045 — fn crash_latest_session(&self)
-- set_turns · function · L1047-L1049 — fn set_turns(&self, script: TurnScript)
-- runtime_id · function · L1053-L1055 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L1057-L1059 — fn contract_version(&self) -> u32
-- identity · function · L1061-L1063 — fn identity(&self) -> RuntimeIdentity
-- capabilities · function · L1065-L1067 — fn capabilities(&self) -> RuntimeCapabilities
-- health · function · L1069-L1071 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- start · function · L1073-L1116 — fn start(
-- Ignoring · struct · L1079-L1079 — struct Ignoring(Box<dyn RuntimeSession>);
-- process_id · function · L1081-L1083 — fn process_id(&self) -> Option<crate::ids::ProcessId>
-- wait_ready · function · L1084-L1090 — fn wait_ready(
-- send · function · L1091-L1097 — fn send(
-- interrupt · function · L1098-L1103 — fn interrupt(
-- stop · function · L1104-L1109 — fn stop(
-- an_adapter_of_another_version_fails_the_suite · function · L1125-L1127 — fn an_adapter_of_another_version_fails_the_suite()
+- READY_TIMEOUT · constant · L27-L27 — const READY_TIMEOUT: Duration = Duration::from_secs(5);
+- EVENT_TIMEOUT · constant · L29-L29 — const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+- TurnScript · enum · L33-L41 — pub enum TurnScript
+- RuntimeContractHarness · interface · L45-L108 — pub trait RuntimeContractHarness
+- runtime · function · L46-L46 — fn runtime(&self) -> &dyn AgentRuntime;
+- start_request · function · L50-L54 — fn start_request(
+- live_processes · function · L57-L57 — fn live_processes(&self) -> usize;
+- fail_next_start · function · L61-L61 — fn fail_next_start(&self);
+- crash_latest_session · function · L67-L67 — fn crash_latest_session(&self);
+- launched_environment · function · L72-L74 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- launched_owners · function · L78-L80 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
+- console_size · function · L86-L88 — fn console_size(&self) -> TerminalSize
+- set_turns · function · L93-L95 — fn set_turns(&self, _script: TurnScript)
+- without_executable · function · L99-L101 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
+- launched_working_dir · function · L105-L107 — fn launched_working_dir(&self) -> Option<PathBuf>
+- run · function · L111-L151 — pub fn run<H: RuntimeContractHarness>(new_harness: impl Fn() -> H)
+- declares_the_contract_version · function · L153-L159 — pub fn declares_the_contract_version(harness: &dyn RuntimeContractHarness)
+- declares_its_identity · function · L161-L170 — pub fn declares_its_identity(harness: &dyn RuntimeContractHarness)
+- health_answers_in_bounded_time · function · L174-L183 — pub fn health_answers_in_bounded_time(harness: &dyn RuntimeContractHarness)
+- a_missing_executable_is_unavailable_with_a_remediation · function · L187-L209 — pub fn a_missing_executable_is_unavailable_with_a_remediation(
+- serves_a_session_from_start_to_stop · function · L213-L248 — pub fn serves_a_session_from_start_to_stop(harness: &dyn RuntimeContractHarness)
+- serves_a_terminal_session_from_start_to_stop · function · L254-L315 — pub fn serves_a_terminal_session_from_start_to_stop(harness: &dyn RuntimeContractHarness)
+- a_terminal_session_that_crashes_reports_its_exit_once_and_last · function · L318-L337 — pub fn a_terminal_session_that_crashes_reports_its_exit_once_and_last(
+- forwards_the_start_environment · function · L342-L378 — pub fn forwards_the_start_environment(harness: &dyn RuntimeContractHarness)
+- NAME · constant · L343-L343 — const NAME: &str = "CORTEX_CONTRACT_PROBE";
+- VALUE · constant · L344-L344 — const VALUE: &str = "probe value=1";
+- stop_is_idempotent · function · L381-L390 — pub fn stop_is_idempotent(harness: &dyn RuntimeContractHarness)
+- send_after_stop_is_a_structured_error · function · L392-L402 — pub fn send_after_stop_is_a_structured_error(harness: &dyn RuntimeContractHarness)
+- a_failing_start_leaves_no_process · function · L406-L427 — pub fn a_failing_start_leaves_no_process(harness: &dyn RuntimeContractHarness)
+- an_unrequested_exit_is_reported_once_and_last · function · L431-L451 — pub fn an_unrequested_exit_is_reported_once_and_last(harness: &dyn RuntimeContractHarness)
+- a_turn_ends_completed · function · L455-L467 — pub fn a_turn_ends_completed(harness: &dyn RuntimeContractHarness)
+- a_failed_turn_keeps_the_session · function · L471-L494 — pub fn a_failed_turn_keeps_the_session(harness: &dyn RuntimeContractHarness)
+- an_input_during_a_turn_follows_interactive_input · function · L498-L517 — pub fn an_input_during_a_turn_follows_interactive_input(harness: &dyn RuntimeContractHarness)
+- interrupt_ends_the_turn_and_keeps_the_session · function · L521-L548 — pub fn interrupt_ends_the_turn_and_keeps_the_session(harness: &dyn RuntimeContractHarness)
+- interrupt_is_refused_without_the_capability · function · L551-L561 — pub fn interrupt_is_refused_without_the_capability(harness: &dyn RuntimeContractHarness)
+- a_turn_runs_in_the_folder_it_is_sent_in · function · L566-L599 — pub fn a_turn_runs_in_the_folder_it_is_sent_in(harness: &dyn RuntimeContractHarness)
+- send_in_is_refused_without_the_capability · function · L603-L613 — pub fn send_in_is_refused_without_the_capability(harness: &dyn RuntimeContractHarness)
+- per_turn_leaves_no_process_between_turns · function · L617-L659 — pub fn per_turn_leaves_no_process_between_turns(harness: &dyn RuntimeContractHarness)
+- per_turn_a_crashing_turn_fails_only_the_turn · function · L663-L683 — pub fn per_turn_a_crashing_turn_fails_only_the_turn(harness: &dyn RuntimeContractHarness)
+- per_turn_stop_during_a_turn_ends_its_process · function · L687-L697 — pub fn per_turn_stop_during_a_turn_ends_its_process(harness: &dyn RuntimeContractHarness)
+- exited_last_once · function · L700-L714 — fn exited_last_once(events: &[RuntimeEvent]) -> Option<ProcessExit>
+- assert_no_exit · function · L716-L724 — fn assert_no_exit(sink: &RecordingSink)
+- bounded · function · L727-L735 — fn bounded<T>(call: impl FnOnce() -> T, what: &str) -> T
+- ready_session · function · L737-L749 — fn ready_session(
+- ready_terminal_session · function · L751-L770 — fn ready_terminal_session(
+- request · function · L772-L777 — fn request(harness: &dyn RuntimeContractHarness) -> RuntimeStartRequest
+- cid · function · L779-L781 — fn cid() -> CorrelationId
+- RecordingSink · struct · L785-L790 — struct RecordingSink
+- events · function · L793-L795 — fn events(&self) -> Vec<RuntimeEvent>
+- wait_for_turn · function · L798-L822 — fn wait_for_turn(&self) -> TurnOutcome
+- on_event · function · L826-L829 — fn on_event(&self, event: RuntimeEvent)
+- lock · function · L832-L834 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L837-L1193 — mod tests
+- FakeHarness · struct · L847-L850 — struct FakeHarness
+- new · function · L853-L855 — fn new(version: u32) -> Self
+- terminal_capable · function · L857-L862 — fn terminal_capable() -> Self
+- with_turns · function · L864-L866 — fn with_turns() -> Self
+- per_turn · function · L868-L870 — fn per_turn() -> Self
+- around · function · L872-L877 — fn around(runtime: FakeRuntime, version: u32) -> Self
+- runtime_id · function · L881-L883 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L885-L887 — fn contract_version(&self) -> u32
+- identity · function · L889-L891 — fn identity(&self) -> RuntimeIdentity
+- capabilities · function · L893-L895 — fn capabilities(&self) -> RuntimeCapabilities
+- models · function · L897-L899 — fn models(&self) -> ModelSupport
+- health · function · L901-L903 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- start · function · L905-L912 — fn start(
+- runtime · function · L916-L918 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L920-L935 — fn start_request(
+- launched_environment · function · L937-L939 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- console_size · function · L941-L948 — fn console_size(&self) -> TerminalSize
+- live_processes · function · L950-L952 — fn live_processes(&self) -> usize
+- fail_next_start · function · L954-L956 — fn fail_next_start(&self)
+- crash_latest_session · function · L958-L964 — fn crash_latest_session(&self)
+- set_turns · function · L966-L977 — fn set_turns(&self, script: TurnScript)
+- the_fake_runtime_satisfies_the_contract · function · L981-L983 — fn the_fake_runtime_satisfies_the_contract()
+- the_terminal_capable_fake_satisfies_the_terminal_checks_too · function · L986-L988 — fn the_terminal_capable_fake_satisfies_the_terminal_checks_too()
+- the_fake_with_turns_satisfies_the_turn_and_interrupt_checks · function · L991-L993 — fn the_fake_with_turns_satisfies_the_turn_and_interrupt_checks()
+- the_per_turn_fake_satisfies_the_per_turn_checks · function · L996-L998 — fn the_per_turn_fake_satisfies_the_per_turn_checks()
+- an_adapter_that_ignores_a_resize_fails_the_suite · function · L1004-L1038 — fn an_adapter_that_ignores_a_resize_fails_the_suite()
+- Stubborn · struct · L1005-L1005 — struct Stubborn(FakeHarness);
+- runtime · function · L1008-L1010 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L1012-L1018 — fn start_request(
+- live_processes · function · L1020-L1022 — fn live_processes(&self) -> usize
+- fail_next_start · function · L1024-L1026 — fn fail_next_start(&self)
+- crash_latest_session · function · L1028-L1030 — fn crash_latest_session(&self)
+- console_size · function · L1032-L1034 — fn console_size(&self) -> TerminalSize
+- an_adapter_that_drops_the_environment_fails_the_suite · function · L1044-L1078 — fn an_adapter_that_drops_the_environment_fails_the_suite()
+- Dropping · struct · L1045-L1045 — struct Dropping(FakeHarness);
+- runtime · function · L1048-L1050 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L1052-L1058 — fn start_request(
+- live_processes · function · L1060-L1062 — fn live_processes(&self) -> usize
+- fail_next_start · function · L1064-L1066 — fn fail_next_start(&self)
+- crash_latest_session · function · L1068-L1070 — fn crash_latest_session(&self)
+- launched_environment · function · L1072-L1074 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- an_adapter_whose_interrupt_does_nothing_fails_the_suite · function · L1084-L1185 — fn an_adapter_whose_interrupt_does_nothing_fails_the_suite()
+- Deaf · struct · L1085-L1085 — struct Deaf(FakeHarness);
+- runtime · function · L1088-L1090 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L1092-L1098 — fn start_request(
+- live_processes · function · L1100-L1102 — fn live_processes(&self) -> usize
+- fail_next_start · function · L1104-L1106 — fn fail_next_start(&self)
+- crash_latest_session · function · L1108-L1110 — fn crash_latest_session(&self)
+- set_turns · function · L1112-L1114 — fn set_turns(&self, script: TurnScript)
+- runtime_id · function · L1118-L1120 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L1122-L1124 — fn contract_version(&self) -> u32
+- identity · function · L1126-L1128 — fn identity(&self) -> RuntimeIdentity
+- capabilities · function · L1130-L1132 — fn capabilities(&self) -> RuntimeCapabilities
+- health · function · L1134-L1136 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- start · function · L1138-L1181 — fn start(
+- Ignoring · struct · L1144-L1144 — struct Ignoring(Box<dyn RuntimeSession>);
+- process_id · function · L1146-L1148 — fn process_id(&self) -> Option<crate::ids::ProcessId>
+- wait_ready · function · L1149-L1155 — fn wait_ready(
+- send · function · L1156-L1162 — fn send(
+- interrupt · function · L1163-L1168 — fn interrupt(
+- stop · function · L1169-L1174 — fn stop(
+- an_adapter_of_another_version_fails_the_suite · function · L1190-L1192 — fn an_adapter_of_another_version_fails_the_suite()

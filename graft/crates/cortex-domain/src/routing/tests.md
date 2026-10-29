@@ -2,29 +2,37 @@
 
 - cid · function · L13-L15 — fn cid() -> CorrelationId
 - runtime · function · L17-L19 — fn runtime(id: &str) -> RuntimeId
-- candidate · function · L21-L33 — fn candidate(agent: &str, runtime_id: &str) -> Candidate
-- sample_decision · function · L36-L53 — pub(crate) fn sample_decision() -> RoutingDecision
-- Tasks · struct · L56-L59 — struct Tasks
-- new · function · L62-L72 — fn new() -> Self
-- task · function · L74-L101 — fn task(&self, task_type: TaskType, assigned: Option<&str>) -> Task
-- failed_on · function · L105-L135 — fn failed_on(&self, task: &Task, agent: &str, runtime_id: &str) -> Objective
-- route · function · L139-L147 — fn route(task: &Task, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
-- route_after · function · L150-L159 — fn route_after(objective: &Objective, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
-- selected · function · L161-L166 — fn selected(route: &Route) -> Option<&str>
-- order · function · L168-L173 — fn order(choices: &[RouteChoice]) -> Vec<&str>
-- code_of · function · L175-L181 — fn code_of(route: &Route, agent: &str) -> Option<ExclusionCode>
-- rule · function · L183-L192 — fn rule(id: &str, effect: RuleEffect, priority: u32) -> RoutingRule
-- policy · function · L194-L201 — fn policy(mode: RoutingMode, mut rules: Vec<RoutingRule>) -> RoutingPolicy
-- the_router_depends_on_nothing_that_starts_reserves_or_schedules · function · L204-L222 — fn the_router_depends_on_nothing_that_starts_reserves_or_schedules()
-- every_hard_filter_excludes_with_its_reason · function · L225-L280 — fn every_hard_filter_excludes_with_its_reason()
-- the_same_inputs_always_give_the_same_decision · function · L283-L302 — fn the_same_inputs_always_give_the_same_decision()
-- manual_respects_the_assigned_agent_and_explains_when_it_cannot · function · L305-L339 — fn manual_respects_the_assigned_agent_and_explains_when_it_cannot()
-- manual_mode_routes_no_unassigned_task · function · L342-L350 — fn manual_mode_routes_no_unassigned_task()
-- policy_prefers_by_the_first_matching_rule_and_records_it · function · L353-L393 — fn policy_prefers_by_the_first_matching_rule_and_records_it()
-- route_with · function · L395-L402 — fn route_with(
-- conflicting_rules_resolve_by_priority_then_id_whatever_the_file_order · function · L405-L453 — fn conflicting_rules_resolve_by_priority_then_id_whatever_the_file_order()
-- auto_prefers_the_behavior_runtime_then_the_least_loaded_runtime · function · L456-L489 — fn auto_prefers_the_behavior_runtime_then_the_least_loaded_runtime()
-- an_agent_another_task_took_in_the_round_is_excluded · function · L492-L507 — fn an_agent_another_task_took_in_the_round_is_excluded()
-- a_fallback_chain_with_a_cycle_or_a_self_loop_is_refused · function · L510-L552 — fn a_fallback_chain_with_a_cycle_or_a_self_loop_is_refused()
-- after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first · function · L555-L614 — fn after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first()
-- a_recorded_decision_round_trips_through_json · function · L617-L625 — fn a_recorded_decision_round_trips_through_json()
+- candidate · function · L21-L32 — fn candidate(agent: &str, runtime_id: &str) -> Candidate
+- sample_decision · function · L35-L54 — pub(crate) fn sample_decision() -> RoutingDecision
+- Tasks · struct · L57-L60 — struct Tasks
+- new · function · L63-L73 — fn new() -> Self
+- task · function · L75-L107 — fn task(&self, task_type: TaskType, assigned: Option<&str>) -> Task
+- failed_on · function · L111-L141 — fn failed_on(&self, task: &Task, agent: &str, runtime_id: &str) -> Objective
+- route · function · L145-L155 — fn route(task: &Task, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
+- route_after · function · L158-L169 — fn route_after(objective: &Objective, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
+- selected · function · L171-L176 — fn selected(route: &Route) -> Option<&str>
+- order · function · L178-L183 — fn order(choices: &[RouteChoice]) -> Vec<&str>
+- code_of · function · L185-L191 — fn code_of(route: &Route, agent: &str) -> Option<ExclusionCode>
+- rule · function · L193-L202 — fn rule(id: &str, effect: RuleEffect, priority: u32) -> RoutingRule
+- policy · function · L204-L211 — fn policy(mode: RoutingMode, mut rules: Vec<RoutingRule>) -> RoutingPolicy
+- the_router_depends_on_nothing_that_starts_reserves_or_schedules · function · L214-L232 — fn the_router_depends_on_nothing_that_starts_reserves_or_schedules()
+- every_hard_filter_excludes_with_its_reason · function · L235-L284 — fn every_hard_filter_excludes_with_its_reason()
+- the_same_inputs_always_give_the_same_decision · function · L287-L306 — fn the_same_inputs_always_give_the_same_decision()
+- manual_respects_the_assigned_agent_and_explains_when_it_cannot · function · L309-L343 — fn manual_respects_the_assigned_agent_and_explains_when_it_cannot()
+- manual_mode_routes_no_unassigned_task · function · L346-L354 — fn manual_mode_routes_no_unassigned_task()
+- policy_prefers_by_the_first_matching_rule_and_records_it · function · L357-L397 — fn policy_prefers_by_the_first_matching_rule_and_records_it()
+- route_with · function · L399-L406 — fn route_with(
+- conflicting_rules_resolve_by_priority_then_id_whatever_the_file_order · function · L409-L457 — fn conflicting_rules_resolve_by_priority_then_id_whatever_the_file_order()
+- auto_prefers_the_behavior_runtime_then_the_least_loaded_runtime · function · L460-L493 — fn auto_prefers_the_behavior_runtime_then_the_least_loaded_runtime()
+- an_agent_another_task_took_in_the_round_is_excluded · function · L496-L513 — fn an_agent_another_task_took_in_the_round_is_excluded()
+- a_fallback_chain_with_a_cycle_or_a_self_loop_is_refused · function · L516-L558 — fn a_fallback_chain_with_a_cycle_or_a_self_loop_is_refused()
+- after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first · function · L561-L620 — fn after_a_failure_the_first_eligible_fallback_of_the_failed_runtime_goes_first()
+- a_recorded_decision_round_trips_through_json · function · L623-L631 — fn a_recorded_decision_round_trips_through_json()
+- route_in_round · function · L634-L650 — fn route_in_round(
+- requiring · function · L652-L681 — fn requiring(requirements: &[&str]) -> Task
+- an_undeclared_capability_is_missing_by_name_and_never_assumed · function · L684-L727 — fn an_undeclared_capability_is_missing_by_name_and_never_assumed()
+- a_tie_goes_to_the_agent_used_least_recently_then_to_the_one_created_first · function · L730-L783 — fn a_tie_goes_to_the_agent_used_least_recently_then_to_the_one_created_first()
+- the_load_counts_agents_in_a_turn_and_those_taken_in_the_round · function · L786-L823 — fn the_load_counts_agents_in_a_turn_and_those_taken_in_the_round()
+- the_selection_code_names_the_criterion_that_decided · function · L826-L880 — fn the_selection_code_names_the_criterion_that_decided()
+- a_recheck_refuses_a_candidate_that_left_eligibility_and_ignores_the_round · function · L883-L918 — fn a_recheck_refuses_a_candidate_that_left_eligibility_and_ignores_the_round()
+- a_decision_recorded_before_selection_codes_still_reads · function · L921-L927 — fn a_decision_recorded_before_selection_codes_still_reads()

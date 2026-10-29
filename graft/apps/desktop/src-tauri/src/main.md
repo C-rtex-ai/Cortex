@@ -8,21 +8,21 @@
 - MAIN_WINDOW · constant · L28-L28 — const MAIN_WINDOW: &str = "main";
 - WINDOW_OPEN_TIMEOUT · constant · L33-L33 — const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 - WINDOW_CLOSE_TIMEOUT · constant · L39-L39 — const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
-- main · function · L47-L228 — fn main() -> ExitCode
-- window_is_open · function · L233-L237 — fn window_is_open<R: Runtime, M: Manager<R>>(manager: &M) -> bool
-- guard_window_opening · function · L243-L248 — fn guard_window_opening(
-- guard_window_closing · function · L255-L260 — fn guard_window_closing(
-- guard_deadline · function · L262-L277 — fn guard_deadline(
-- shutdown · function · L279-L287 — fn shutdown(state: &CoreState) -> bool
-- report · function · L289-L300 — fn report(context: &str, error: &CortexError)
-- tests · module · L303-L397 — mod tests
-- a_window_that_was_never_created_is_not_open · function · L312-L315 — fn a_window_that_was_never_created_is_not_open()
-- a_window_the_runtime_created_is_open · function · L318-L324 — fn a_window_the_runtime_created_is_open()
-- armed · function · L329-L341 — fn armed(
-- guard · function · L343-L345 — fn guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>)
-- close_guard · function · L347-L349 — fn close_guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>)
-- the_guard_fires_when_the_window_never_opens · function · L352-L356 — fn the_guard_fires_when_the_window_never_opens()
-- the_guard_stays_quiet_once_the_window_opened · function · L359-L366 — fn the_guard_stays_quiet_once_the_window_opened()
-- the_guard_stays_quiet_when_the_hook_ends_without_a_word · function · L369-L378 — fn the_guard_stays_quiet_when_the_hook_ends_without_a_word()
-- the_close_guard_fires_when_the_app_does_not_exit_after_the_close · function · L381-L385 — fn the_close_guard_fires_when_the_app_does_not_exit_after_the_close()
-- the_close_guard_stays_quiet_once_the_app_exits · function · L388-L396 — fn the_close_guard_stays_quiet_once_the_app_exits()
+- main · function · L47-L262 — fn main() -> ExitCode
+- window_is_open · function · L267-L271 — fn window_is_open<R: Runtime, M: Manager<R>>(manager: &M) -> bool
+- guard_window_opening · function · L277-L282 — fn guard_window_opening(
+- guard_window_closing · function · L289-L294 — fn guard_window_closing(
+- guard_deadline · function · L296-L311 — fn guard_deadline(
+- shutdown · function · L313-L321 — fn shutdown(state: &CoreState) -> bool
+- report · function · L323-L334 — fn report(context: &str, error: &CortexError)
+- tests · module · L337-L431 — mod tests
+- a_window_that_was_never_created_is_not_open · function · L346-L349 — fn a_window_that_was_never_created_is_not_open()
+- a_window_the_runtime_created_is_open · function · L352-L358 — fn a_window_the_runtime_created_is_open()
+- armed · function · L363-L375 — fn armed(
+- guard · function · L377-L379 — fn guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>)
+- close_guard · function · L381-L383 — fn close_guard(timeout: Duration) -> (mpsc::Sender<()>, mpsc::Receiver<()>)
+- the_guard_fires_when_the_window_never_opens · function · L386-L390 — fn the_guard_fires_when_the_window_never_opens()
+- the_guard_stays_quiet_once_the_window_opened · function · L393-L400 — fn the_guard_stays_quiet_once_the_window_opened()
+- the_guard_stays_quiet_when_the_hook_ends_without_a_word · function · L403-L412 — fn the_guard_stays_quiet_when_the_hook_ends_without_a_word()
+- the_close_guard_fires_when_the_app_does_not_exit_after_the_close · function · L415-L419 — fn the_close_guard_fires_when_the_app_does_not_exit_after_the_close()
+- the_close_guard_stays_quiet_once_the_app_exits · function · L422-L430 — fn the_close_guard_stays_quiet_once_the_app_exits()

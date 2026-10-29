@@ -1,36 +1,36 @@
 # crates/cortex-application/src/runtime.rs
 
-- MODULE · constant · L42-L42 — const MODULE: &str = "application.runtime";
-- READY_TIMEOUT · constant · L44-L44 — const READY_TIMEOUT: Duration = Duration::from_secs(60);
-- SESSIONS_END_TIMEOUT · constant · L47-L47 — const SESSIONS_END_TIMEOUT: Duration = Duration::from_secs(30);
-- MAX_INPUT_CHARS · constant · L48-L48 — const MAX_INPUT_CHARS: usize = 100_000;
-- start_agent · function · L60-L62 — pub fn start_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- start_agent_as · function · L65-L73 — pub fn start_agent_as(
-- stop_agent · function · L80-L82 — pub fn stop_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- stop_agent_as · function · L85-L99 — pub fn stop_agent_as(
-- restart_agent · function · L108-L124 — pub fn restart_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- list_processes · function · L128-L132 — pub fn list_processes(&self) -> Result<Vec<ProcessSnapshot>, CortexError>
-- send_to_agent · function · L138-L140 — pub fn send_to_agent(&self, agent_id: &AgentId, input: &str) -> Result<(), CortexError>
-- send_to_agent_as · function · L143-L190 — pub fn send_to_agent_as(
-- interrupt_agent · function · L199-L201 — pub fn interrupt_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- interrupt_agent_as · function · L204-L249 — pub fn interrupt_agent_as(
-- agent_output · function · L254-L263 — pub fn agent_output(
-- agent_work · function · L269-L271 — pub fn agent_work(&self, agent_id: &AgentId) -> AgentWork
-- session_environment · function · L276-L293 — fn session_environment(&self, agent_id: &AgentId, session_id: &SessionId) -> Vec<EnvVar>
-- stop_running_agents · function · L310-L433 — pub fn stop_running_agents(&self, correlation_id: &CorrelationId)
-- start_session · function · L435-L594 — fn start_session(
-- close_session · function · L598-L608 — pub(crate) fn close_session(
-- end_session · function · L615-L643 — fn end_session(
-- finish_stop · function · L647-L674 — fn finish_stop(
-- log_runtime_problem · function · L676-L678 — fn log_runtime_problem(&self, event: &'static str, agent_id: &AgentId, error: &CortexError)
-- SessionEvents · struct · L686-L695 — struct SessionEvents
-- on_event · function · L698-L722 — fn on_event(&self, event: RuntimeEvent)
-- on_exit · function · L731-L795 — fn on_exit(&self, exit: Option<ProcessExit>)
-- end_from_terminal · function · L803-L838 — fn end_from_terminal(&self)
-- REASON · constant · L804-L804 — const REASON: &str = "session ended from the terminal";
-- log_problem · function · L843-L850 — fn log_problem(log: &dyn LogPort, event: &'static str, agent_id: &AgentId, error: &CortexError)
-- restart_refused · function · L852-L865 — fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
-- exited_while_starting · function · L867-L879 — fn exited_while_starting(
-- stopped_while_starting · function · L881-L889 — fn stopped_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
-- root_gone · function · L891-L902 — fn root_gone(root_path: &Path, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L905-L905 — mod tests;
+- MODULE · constant · L43-L43 — const MODULE: &str = "application.runtime";
+- READY_TIMEOUT · constant · L45-L45 — const READY_TIMEOUT: Duration = Duration::from_secs(60);
+- SESSIONS_END_TIMEOUT · constant · L48-L48 — const SESSIONS_END_TIMEOUT: Duration = Duration::from_secs(30);
+- MAX_INPUT_CHARS · constant · L49-L49 — const MAX_INPUT_CHARS: usize = 100_000;
+- start_agent · function · L61-L63 — pub fn start_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
+- start_agent_as · function · L66-L74 — pub fn start_agent_as(
+- stop_agent · function · L81-L83 — pub fn stop_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
+- stop_agent_as · function · L86-L100 — pub fn stop_agent_as(
+- restart_agent · function · L109-L125 — pub fn restart_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
+- list_processes · function · L129-L133 — pub fn list_processes(&self) -> Result<Vec<ProcessSnapshot>, CortexError>
+- send_to_agent · function · L139-L141 — pub fn send_to_agent(&self, agent_id: &AgentId, input: &str) -> Result<(), CortexError>
+- send_to_agent_as · function · L144-L192 — pub fn send_to_agent_as(
+- interrupt_agent · function · L201-L203 — pub fn interrupt_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
+- interrupt_agent_as · function · L206-L251 — pub fn interrupt_agent_as(
+- agent_output · function · L256-L265 — pub fn agent_output(
+- agent_work · function · L271-L273 — pub fn agent_work(&self, agent_id: &AgentId) -> AgentWork
+- session_environment · function · L278-L295 — fn session_environment(&self, agent_id: &AgentId, session_id: &SessionId) -> Vec<EnvVar>
+- stop_running_agents · function · L312-L435 — pub fn stop_running_agents(&self, correlation_id: &CorrelationId)
+- start_session · function · L437-L597 — fn start_session(
+- close_session · function · L601-L611 — pub(crate) fn close_session(
+- end_session · function · L618-L646 — fn end_session(
+- finish_stop · function · L650-L677 — fn finish_stop(
+- log_runtime_problem · function · L679-L681 — fn log_runtime_problem(&self, event: &'static str, agent_id: &AgentId, error: &CortexError)
+- SessionEvents · struct · L689-L700 — struct SessionEvents
+- on_event · function · L703-L749 — fn on_event(&self, event: RuntimeEvent)
+- on_exit · function · L758-L822 — fn on_exit(&self, exit: Option<ProcessExit>)
+- end_from_terminal · function · L830-L865 — fn end_from_terminal(&self)
+- REASON · constant · L831-L831 — const REASON: &str = "session ended from the terminal";
+- log_problem · function · L870-L877 — fn log_problem(log: &dyn LogPort, event: &'static str, agent_id: &AgentId, error: &CortexError)
+- restart_refused · function · L879-L892 — fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- exited_while_starting · function · L894-L906 — fn exited_while_starting(
+- stopped_while_starting · function · L908-L916 — fn stopped_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
+- root_gone · function · L918-L929 — fn root_gone(root_path: &Path, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L932-L932 — mod tests;

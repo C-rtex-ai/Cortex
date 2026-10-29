@@ -15,7 +15,7 @@
 - names · function · L114-L124 — fn names(events: &[Event]) -> Vec<(String, String)>
 - HOOKS · constant · L126-L134 — const HOOKS: &str = r#"{"schema_version": 1, "hooks": [
 - BEHAVIORS · constant · L136-L142 — const BEHAVIORS: &str = r#"{"schema_version": 1, "behaviors": [
-- hooks_and_behaviors_from_the_data_directory_run_through_the_real_core · function · L145-L239 — fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core()
-- unreadable_policy_files_never_stop_the_core · function · L242-L262 — fn unreadable_policy_files_never_stop_the_core()
-- pid_is_running · function · L267-L277 — fn pid_is_running(pid: u64) -> bool
-- real_claude_code_runs_a_hooked_task_then_is_released_when_idle · function · L283-L383 — fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle()
+- hooks_and_behaviors_from_the_data_directory_run_through_the_real_core · function · L145-L243 — fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core()
+- unreadable_policy_files_never_stop_the_core · function · L246-L266 — fn unreadable_policy_files_never_stop_the_core()
+- pid_is_running · function · L271-L281 — fn pid_is_running(pid: u64) -> bool
+- real_claude_code_runs_a_hooked_task_then_is_released_when_idle · function · L287-L391 — fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle()

@@ -1,117 +1,160 @@
 # crates/cortex-domain/src/orchestrator.rs
 
-- NOT_CONFIGURED · constant · L38-L38 — pub const NOT_CONFIGURED: &str = "verification.not_configured";
-- VERIFICATION_CAUSE_PREFIX · constant · L41-L41 — pub const VERIFICATION_CAUSE_PREFIX: &str = "verification.";
-- SOURCE · constant · L43-L43 — const SOURCE: &str = "Orchestrator";
-- InterruptedAttempt · struct · L48-L52 — pub struct InterruptedAttempt
-- Cancellation · struct · L56-L59 — pub struct Cancellation
-- Orchestrator · struct · L67-L74 — pub struct Orchestrator
-- new · function · L77-L91 — pub fn new(
-- create · function · L96-L112 — pub fn create(
-- list · function · L115-L117 — pub fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
-- get · function · L119-L127 — pub fn get(
-- objective_of · function · L130-L140 — pub fn objective_of(
-- start_attempt · function · L147-L218 — pub fn start_attempt(
-- add_process_ref · function · L223-L240 — pub fn add_process_ref(
-- finish_attempt · function · L251-L280 — pub fn finish_attempt(
-- begin_verification · function · L288-L320 — pub fn begin_verification(
-- mark_verification_running · function · L325-L346 — pub fn mark_verification_running(
-- finish_verification · function · L355-L464 — pub fn finish_verification(
-- complete_without_verification · function · L470-L514 — pub fn complete_without_verification(
-- approve_task · function · L525-L604 — pub fn approve_task(
-- retry_task · function · L611-L663 — pub fn retry_task(
-- cancel_task · function · L671-L731 — pub fn cancel_task(
-- cancel_objective · function · L736-L778 — pub fn cancel_objective(
-- reconcile_after_restart · function · L787-L821 — pub fn reconcile_after_restart(
-- requeue_without_attempt · function · L823-L857 — fn requeue_without_attempt(
-- running · function · L860-L875 — fn running(
-- flush · function · L877-L879 — fn flush(&self)
-- enqueue · function · L883-L894 — fn enqueue(&self, changes: Vec<Change>, now: Timestamp, correlation_id: &CorrelationId)
-- Change · struct · L898-L901 — struct Change
-- created · function · L904-L917 — fn created(task: &Task) -> Self
-- routed · function · L922-L964 — fn routed(task: &Task, attempt: &Execution, decision: &RoutingDecision) -> Self
-- verification · function · L969-L997 — fn verification(
-- moved · function · L1000-L1016 — fn moved(task: &Task, from: TaskState, reason: &str) -> Self
-- with_origin · function · L1021-L1026 — fn with_origin(task: &Task, mut payload: Value) -> Value
-- task_state_event_type · function · L1029-L1039 — pub fn task_state_event_type(state: TaskState) -> &'static str
-- next_after · function · L1047-L1095 — fn next_after(
-- retry_decision · function · L1099-L1151 — fn retry_decision(
-- end_attempt · function · L1158-L1232 — fn end_attempt(
-- verification_cause · function · L1237-L1272 — fn verification_cause(
-- last_line · function · L1274-L1280 — fn last_line(tail: &OutputTail) -> Option<String>
-- blocked_cause_of · function · L1284-L1307 — fn blocked_cause_of(
-- already_decided · function · L1311-L1317 — fn already_decided(task: &Task, kind: DecisionKind, seen: Option<&ExecutionId>) -> bool
-- check_seen · function · L1321-L1344 — fn check_seen(
-- decision · function · L1347-L1366 — fn decision(
-- promote_ready · function · L1370-L1399 — fn promote_ready(
-- end_dependents · function · L1403-L1425 — fn end_dependents(
-- cancel_one · function · L1429-L1498 — fn cancel_one(
-- already_ended · function · L1500-L1513 — fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError
-- Candidate · struct · L1518-L1535 — pub struct Candidate
-- eligible_for · function · L1541-L1545 — pub fn eligible_for(&self, task: &Task) -> bool
-- missing_capabilities · function · L1549-L1555 — pub fn missing_capabilities(&self, task: &Task) -> Vec<String>
-- available · function · L1558-L1560 — pub fn available(&self) -> bool
-- Assignment · struct · L1565-L1570 — pub struct Assignment
-- plan_dispatch · function · L1581-L1626 — pub fn plan_dispatch(
-- running_tasks · function · L1629-L1635 — pub fn running_tasks(objectives: &[Objective]) -> usize
-- WaitReason · enum · L1640-L1667 — pub enum WaitReason
-- code · function · L1670-L1683 — pub fn code(&self) -> &'static str
-- message · function · L1685-L1719 — pub fn message(&self) -> String
-- wait_reason · function · L1727-L1776 — pub fn wait_reason(
-- not_routed · function · L1779-L1843 — fn not_routed(task: &Task, candidates: &[Candidate], route: &Route) -> WaitReason
-- lock · function · L1845-L1847 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L1850-L3380 — mod tests
-- Fixture · struct · L1858-L1864 — struct Fixture
-- new · function · L1867-L1883 — fn new() -> Self
-- create · function · L1885-L1897 — fn create(&self, tasks: Vec<TaskDraft>) -> Objective
-- task · function · L1899-L1905 — fn task(&self, objective: &Objective, index: usize) -> Task
-- attempts · function · L1908-L1916 — fn attempts(&self, objective: &Objective, index: usize) -> Vec<Execution>
-- start · function · L1918-L1925 — fn start(&self, task: &Task, agent: &str) -> ExecutionId
-- finish · function · L1927-L1931 — fn finish(&self, execution_id: &ExecutionId, end: AttemptEnd) -> Option<Objective>
-- complete · function · L1935-L1940 — fn complete(&self, execution_id: &ExecutionId, text: &str) -> Option<Objective>
-- verify · function · L1943-L1954 — fn verify(&self, execution_id: &ExecutionId, text: &str)
-- types · function · L1956-L1962 — fn types(&self) -> Vec<String>
-- cid · function · L1965-L1967 — fn cid() -> CorrelationId
-- attempts · function · L1970-L1976 — fn attempts(objective: &Objective, index: usize) -> Vec<Execution>
-- draft · function · L1978-L1990 — fn draft(key: &str, depends_on: &[&str]) -> TaskDraft
-- start · function · L1992-L2001 — fn start(execution_id: &ExecutionId, agent: &str) -> AttemptStart
-- spec · function · L2003-L2011 — fn spec() -> SpecSnapshot
-- result · function · L2013-L2018 — fn result(text: &str) -> ResultText
-- passed · function · L2020-L2034 — fn passed() -> VerificationOutcome
-- ended · function · L2036-L2050 — fn ended(status: VerificationStatus, exit_code: Option<i32>) -> VerificationOutcome
-- person · function · L2052-L2057 — fn person() -> Approver
-- completed · function · L2059-L2069 — fn completed(text: &str) -> AttemptEnd
-- failed · function · L2071-L2078 — fn failed(class: FailureClass) -> AttemptEnd
-- stopped · function · L2080-L2087 — fn stopped() -> AttemptEnd
-- creating_makes_ready_only_the_tasks_without_dependencies_and_announces_each · function · L2090-L2117 — fn creating_makes_ready_only_the_tasks_without_dependencies_and_announces_each()
-- a_completed_task_keeps_its_result_and_releases_the_dependents · function · L2120-L2166 — fn a_completed_task_keeps_its_result_and_releases_the_dependents()
-- a_task_whose_dependency_is_not_completed_does_not_start · function · L2169-L2185 — fn a_task_whose_dependency_is_not_completed_does_not_start()
-- a_retryable_failure_is_retried_after_the_backoff_with_a_new_attempt · function · L2188-L2225 — fn a_retryable_failure_is_retried_after_the_backoff_with_a_new_attempt()
-- exhausting_the_retries_fails_the_task_and_every_dependent_without_a_loop · function · L2228-L2261 — fn exhausting_the_retries_fails_the_task_and_every_dependent_without_a_loop()
-- a_fatal_failure_fails_the_task_at_once · function · L2264-L2278 — fn a_fatal_failure_fails_the_task_at_once()
-- a_stopped_agent_cancels_the_attempt_and_the_task_waits_again_without_spending_a_retry · function · L2281-L2297 — fn a_stopped_agent_cancels_the_attempt_and_the_task_waits_again_without_spending_a_retry()
-- a_late_fact_about_an_ended_attempt_changes_nothing · function · L2300-L2317 — fn a_late_fact_about_an_ended_attempt_changes_nothing()
-- cancelling_ends_the_running_attempt_and_the_dependents_and_is_idempotent · function · L2320-L2365 — fn cancelling_ends_the_running_attempt_and_the_dependents_and_is_idempotent()
-- an_ended_task_cannot_be_cancelled_but_its_objective_cancels_the_rest · function · L2368-L2394 — fn an_ended_task_cannot_be_cancelled_but_its_objective_cancels_the_rest()
-- a_restart_crashes_the_running_attempt_once_and_requeues_the_task · function · L2397-L2424 — fn a_restart_crashes_the_running_attempt_once_and_requeues_the_task()
-- a_start_that_reuses_an_execution_id_is_refused_and_changes_nothing · function · L2427-L2450 — fn a_start_that_reuses_an_execution_id_is_refused_and_changes_nothing()
-- a_failed_write_changes_nothing_and_publishes_nothing · function · L2453-L2481 — fn a_failed_write_changes_nothing_and_publishes_nothing()
-- candidate · function · L2483-L2495 — fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate
-- the_dispatch_rule_orders_by_priority_then_age_and_respects_the_parallel_limit · function · L2498-L2557 — fn the_dispatch_rule_orders_by_priority_then_age_and_respects_the_parallel_limit()
-- an_assigned_task_waits_for_its_agent_and_the_reason_says_why · function · L2560-L2633 — fn an_assigned_task_waits_for_its_agent_and_the_reason_says_why()
-- only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible · function · L2636-L2696 — fn only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible()
-- a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once · function · L2699-L2721 — fn a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once()
-- every_event_of_a_task_a_hook_created_names_the_chain_of_hooks · function · L2724-L2775 — fn every_event_of_a_task_a_hook_created_names_the_chain_of_hooks()
-- the_preferred_runtime_goes_first_and_never_excludes_another_candidate · function · L2778-L2810 — fn the_preferred_runtime_goes_first_and_never_excludes_another_candidate()
-- a_turn_without_evidence_never_completes_the_task · function · L2813-L2834 — fn a_turn_without_evidence_never_completes_the_task()
-- a_project_without_verification_keeps_the_candidate_and_blocks_the_task · function · L2837-L2870 — fn a_project_without_verification_keeps_the_candidate_and_blocks_the_task()
-- a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing · function · L2873-L2942 — fn a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing()
-- a_verification_that_cannot_run_blocks_at_once_without_a_retry · function · L2945-L2979 — fn a_verification_that_cannot_run_blocks_at_once_without_a_retry()
-- a_timeout_is_a_transient_failure_of_its_own · function · L2982-L3006 — fn a_timeout_is_a_transient_failure_of_its_own()
-- cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing · function · L3009-L3058 — fn cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing()
-- an_attempt_that_ends_another_way_ends_its_verification_as_it_says · function · L3061-L3104 — fn an_attempt_that_ends_another_way_ends_its_verification_as_it_says()
-- a_person_approves_a_blocked_task_and_the_decision_is_recorded · function · L3107-L3169 — fn a_person_approves_a_blocked_task_and_the_decision_is_recorded()
-- a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing · function · L3172-L3254 — fn a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing()
-- a_retry_a_person_asks_for_blocks_again_on_any_failure · function · L3257-L3300 — fn a_retry_a_person_asks_for_blocks_again_on_any_failure()
-- cancelling_a_blocked_task_records_the_decision_and_cancels_its_dependents · function · L3303-L3329 — fn cancelling_a_blocked_task_records_the_decision_and_cancels_its_dependents()
-- a_verification_begins_once_and_only_on_a_running_attempt · function · L3332-L3379 — fn a_verification_begins_once_and_only_on_a_running_attempt()
+- NOT_CONFIGURED · constant · L41-L41 — pub const NOT_CONFIGURED: &str = "verification.not_configured";
+- VERIFICATION_CAUSE_PREFIX · constant · L44-L44 — pub const VERIFICATION_CAUSE_PREFIX: &str = "verification.";
+- SOURCE · constant · L46-L46 — const SOURCE: &str = "Orchestrator";
+- InterruptedAttempt · struct · L51-L55 — pub struct InterruptedAttempt
+- Cancellation · struct · L60-L63 — pub struct Cancellation
+- Orchestrator · struct · L71-L84 — pub struct Orchestrator
+- new · function · L87-L104 — pub fn new(
+- with_jitter · function · L108-L111 — pub fn with_jitter(mut self, jitter: Arc<dyn JitterPort>) -> Self
+- with_sealer · function · L115-L118 — pub fn with_sealer(mut self, sealer: Arc<dyn OutputSealer>) -> Self
+- with_limits · function · L121-L124 — pub fn with_limits(mut self, limits: ParallelLimits) -> Self
+- limits · function · L126-L128 — pub fn limits(&self) -> &ParallelLimits
+- create · function · L133-L151 — pub fn create(
+- adopt_into · function · L156-L172 — pub fn adopt_into(
+- list · function · L175-L177 — pub fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
+- get · function · L179-L187 — pub fn get(
+- objective_of · function · L190-L200 — pub fn objective_of(
+- start_attempt · function · L213-L306 — pub fn start_attempt(
+- add_process_ref · function · L311-L328 — pub fn add_process_ref(
+- record_workspace · function · L334-L351 — pub fn record_workspace(
+- record_model · function · L356-L373 — pub fn record_model(
+- record_integration · function · L381-L421 — pub fn record_integration(
+- finish_attempt · function · L432-L462 — pub fn finish_attempt(
+- begin_verification · function · L470-L502 — pub fn begin_verification(
+- mark_verification_running · function · L507-L528 — pub fn mark_verification_running(
+- finish_verification · function · L537-L657 — pub fn finish_verification(
+- complete_without_verification · function · L663-L708 — pub fn complete_without_verification(
+- approve_task · function · L719-L806 — pub fn approve_task(
+- retry_task · function · L813-L865 — pub fn retry_task(
+- cancel_task · function · L873-L933 — pub fn cancel_task(
+- cancel_objective · function · L939-L995 — pub fn cancel_objective(
+- pause_objective · function · L1007-L1096 — pub fn pause_objective(
+- resume_objective · function · L1104-L1136 — pub fn resume_objective(
+- reassign_task · function · L1148-L1213 — pub fn reassign_task(
+- reconcile_after_restart · function · L1222-L1256 — pub fn reconcile_after_restart(
+- requeue_without_attempt · function · L1258-L1292 — fn requeue_without_attempt(
+- running · function · L1295-L1310 — fn running(
+- publish_handoff · function · L1317-L1360 — fn publish_handoff(
+- flush · function · L1362-L1364 — fn flush(&self)
+- enqueue · function · L1368-L1379 — fn enqueue(&self, changes: Vec<Change>, now: Timestamp, correlation_id: &CorrelationId)
+- Change · struct · L1383-L1386 — struct Change
+- created · function · L1389-L1402 — fn created(task: &Task) -> Self
+- routed · function · L1407-L1449 — fn routed(task: &Task, attempt: &Execution, decision: &RoutingDecision) -> Self
+- verification · function · L1454-L1482 — fn verification(
+- handoff · function · L1486-L1508 — fn handoff(task: &Task, handoff: &Handoff) -> Self
+- integrated · function · L1510-L1526 — fn integrated(task: &Task, integration: &Integration) -> Self
+- flow · function · L1532-L1554 — fn flow(
+- reassigned · function · L1557-L1574 — fn reassigned(task: &Task, record: &Reassignment) -> Self
+- moved · function · L1577-L1593 — fn moved(task: &Task, from: TaskState, reason: &str) -> Self
+- with_origin · function · L1598-L1603 — fn with_origin(task: &Task, mut payload: Value) -> Value
+- task_state_event_type · function · L1606-L1616 — pub fn task_state_event_type(state: TaskState) -> &'static str
+- next_after · function · L1627-L1691 — fn next_after(
+- retry_decision · function · L1695-L1747 — fn retry_decision(
+- end_attempt · function · L1754-L1831 — fn end_attempt(
+- verification_cause · function · L1836-L1871 — fn verification_cause(
+- last_line · function · L1873-L1879 — fn last_line(tail: &OutputTail) -> Option<String>
+- blocked_cause_of · function · L1883-L1906 — fn blocked_cause_of(
+- already_decided · function · L1910-L1916 — fn already_decided(task: &Task, kind: DecisionKind, seen: Option<&ExecutionId>) -> bool
+- check_seen · function · L1920-L1943 — fn check_seen(
+- decision · function · L1946-L1965 — fn decision(
+- promote_ready · function · L1969-L1998 — fn promote_ready(
+- end_dependents · function · L2002-L2024 — fn end_dependents(
+- cancel_one · function · L2028-L2097 — fn cancel_one(
+- execution_ids · function · L2100-L2105 — fn execution_ids(interrupted: &[InterruptedAttempt]) -> Vec<&str>
+- nothing_open · function · L2108-L2122 — fn nothing_open(objective: &Objective, what: &str, correlation_id: &CorrelationId) -> CortexError
+- already_ended · function · L2124-L2137 — fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError
+- lock · function · L2139-L2141 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L2144-L4794 — mod tests
+- Fixture · struct · L2157-L2163 — struct Fixture
+- new · function · L2166-L2168 — fn new() -> Self
+- sealing · function · L2171-L2188 — fn sealing(sealer: Arc<ScriptedSealer>) -> Self
+- create · function · L2190-L2203 — fn create(&self, tasks: Vec<TaskDraft>) -> Objective
+- task · function · L2205-L2211 — fn task(&self, objective: &Objective, index: usize) -> Task
+- attempts · function · L2214-L2222 — fn attempts(&self, objective: &Objective, index: usize) -> Vec<Execution>
+- start · function · L2224-L2231 — fn start(&self, task: &Task, agent: &str) -> ExecutionId
+- finish · function · L2233-L2237 — fn finish(&self, execution_id: &ExecutionId, end: AttemptEnd) -> Option<Objective>
+- complete · function · L2241-L2246 — fn complete(&self, execution_id: &ExecutionId, text: &str) -> Option<Objective>
+- verify · function · L2249-L2260 — fn verify(&self, execution_id: &ExecutionId, text: &str)
+- types · function · L2262-L2268 — fn types(&self) -> Vec<String>
+- cid · function · L2271-L2273 — fn cid() -> CorrelationId
+- attempts · function · L2276-L2282 — fn attempts(objective: &Objective, index: usize) -> Vec<Execution>
+- draft · function · L2284-L2300 — fn draft(key: &str, depends_on: &[&str]) -> TaskDraft
+- start · function · L2302-L2311 — fn start(execution_id: &ExecutionId, agent: &str) -> AttemptStart
+- spec · function · L2313-L2321 — fn spec() -> SpecSnapshot
+- result · function · L2323-L2328 — fn result(text: &str) -> ResultText
+- passed · function · L2330-L2344 — fn passed() -> VerificationOutcome
+- ended · function · L2346-L2360 — fn ended(status: VerificationStatus, exit_code: Option<i32>) -> VerificationOutcome
+- person · function · L2362-L2367 — fn person() -> Approver
+- completed · function · L2369-L2379 — fn completed(text: &str) -> AttemptEnd
+- failed · function · L2381-L2388 — fn failed(class: FailureClass) -> AttemptEnd
+- stopped · function · L2390-L2397 — fn stopped() -> AttemptEnd
+- creating_makes_ready_only_the_tasks_without_dependencies_and_announces_each · function · L2400-L2427 — fn creating_makes_ready_only_the_tasks_without_dependencies_and_announces_each()
+- a_completed_task_keeps_its_result_and_releases_the_dependents · function · L2430-L2477 — fn a_completed_task_keeps_its_result_and_releases_the_dependents()
+- a_task_whose_dependency_is_not_completed_does_not_start · function · L2480-L2496 — fn a_task_whose_dependency_is_not_completed_does_not_start()
+- a_retryable_failure_is_retried_after_the_backoff_with_a_new_attempt · function · L2499-L2536 — fn a_retryable_failure_is_retried_after_the_backoff_with_a_new_attempt()
+- exhausting_the_retries_fails_the_task_and_every_dependent_without_a_loop · function · L2539-L2572 — fn exhausting_the_retries_fails_the_task_and_every_dependent_without_a_loop()
+- a_fatal_failure_fails_the_task_at_once · function · L2575-L2589 — fn a_fatal_failure_fails_the_task_at_once()
+- a_stopped_agent_cancels_the_attempt_and_the_task_waits_again_without_spending_a_retry · function · L2592-L2608 — fn a_stopped_agent_cancels_the_attempt_and_the_task_waits_again_without_spending_a_retry()
+- a_late_fact_about_an_ended_attempt_changes_nothing · function · L2611-L2628 — fn a_late_fact_about_an_ended_attempt_changes_nothing()
+- cancelling_ends_the_running_attempt_and_the_dependents_and_is_idempotent · function · L2631-L2676 — fn cancelling_ends_the_running_attempt_and_the_dependents_and_is_idempotent()
+- an_ended_task_cannot_be_cancelled_but_its_objective_cancels_the_rest · function · L2679-L2705 — fn an_ended_task_cannot_be_cancelled_but_its_objective_cancels_the_rest()
+- a_restart_crashes_the_running_attempt_once_and_requeues_the_task · function · L2708-L2735 — fn a_restart_crashes_the_running_attempt_once_and_requeues_the_task()
+- a_start_that_reuses_an_execution_id_is_refused_and_changes_nothing · function · L2738-L2761 — fn a_start_that_reuses_an_execution_id_is_refused_and_changes_nothing()
+- a_failed_write_changes_nothing_and_publishes_nothing · function · L2764-L2793 — fn a_failed_write_changes_nothing_and_publishes_nothing()
+- a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once · function · L2796-L2818 — fn a_failure_of_a_class_the_retry_policy_leaves_out_fails_the_task_at_once()
+- every_event_of_a_task_a_hook_created_names_the_chain_of_hooks · function · L2821-L2874 — fn every_event_of_a_task_a_hook_created_names_the_chain_of_hooks()
+- a_turn_without_evidence_never_completes_the_task · function · L2877-L2898 — fn a_turn_without_evidence_never_completes_the_task()
+- a_project_without_verification_keeps_the_candidate_and_blocks_the_task · function · L2901-L2935 — fn a_project_without_verification_keeps_the_candidate_and_blocks_the_task()
+- a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing · function · L2938-L3007 — fn a_failed_verification_is_retried_with_its_output_and_then_blocks_never_completing()
+- a_verification_that_cannot_run_blocks_at_once_without_a_retry · function · L3010-L3044 — fn a_verification_that_cannot_run_blocks_at_once_without_a_retry()
+- a_timeout_is_a_transient_failure_of_its_own · function · L3047-L3071 — fn a_timeout_is_a_transient_failure_of_its_own()
+- cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing · function · L3074-L3123 — fn cancelling_during_the_verification_ends_it_and_its_late_result_changes_nothing()
+- an_attempt_that_ends_another_way_ends_its_verification_as_it_says · function · L3126-L3169 — fn an_attempt_that_ends_another_way_ends_its_verification_as_it_says()
+- a_person_approves_a_blocked_task_and_the_decision_is_recorded · function · L3172-L3237 — fn a_person_approves_a_blocked_task_and_the_decision_is_recorded()
+- a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing · function · L3240-L3322 — fn a_decision_names_the_attempt_it_resolved_and_a_stale_or_repeated_one_changes_nothing()
+- a_retry_a_person_asks_for_blocks_again_on_any_failure · function · L3325-L3368 — fn a_retry_a_person_asks_for_blocks_again_on_any_failure()
+- cancelling_a_blocked_task_records_the_decision_and_cancels_its_dependents · function · L3371-L3397 — fn cancelling_a_blocked_task_records_the_decision_and_cancels_its_dependents()
+- a_verification_begins_once_and_only_on_a_running_attempt · function · L3400-L3447 — fn a_verification_begins_once_and_only_on_a_running_attempt()
+- drafted_with_outputs · function · L3449-L3454 — fn drafted_with_outputs(key: &str, depends_on: &[&str], outputs: &[&str]) -> TaskDraft
+- stored · function · L3456-L3461 — fn stored(fixture: &Fixture, objective: &Objective) -> Objective
+- delivery_of · function · L3463-L3468 — fn delivery_of(handoff: &Handoff) -> &crate::handoff::Delivery
+- an_approved_task_hands_over_its_sealed_outputs_in_the_write_that_releases_its_dependents · function · L3471-L3537 — fn an_approved_task_hands_over_its_sealed_outputs_in_the_write_that_releases_its_dependents()
+- a_task_that_declares_no_output_never_asks_the_sealer · function · L3540-L3551 — fn a_task_that_declares_no_output_never_asks_the_sealer()
+- a_person_s_approval_publishes_the_handoff_with_that_evidence_and_not_before · function · L3554-L3592 — fn a_person_s_approval_publishes_the_handoff_with_that_evidence_and_not_before()
+- a_failure_or_a_cancellation_hands_over_its_status_and_cause_never_a_result · function · L3595-L3626 — fn a_failure_or_a_cancellation_hands_over_its_status_and_cause_never_a_result()
+- a_retry_hands_over_only_the_attempt_that_passed · function · L3629-L3668 — fn a_retry_hands_over_only_the_attempt_that_passed()
+- a_handoff_that_is_not_the_one_of_the_attempt_that_completed_the_task_is_not_delivered · function · L3671-L3727 — fn a_handoff_that_is_not_the_one_of_the_attempt_that_completed_the_task_is_not_delivered()
+- an_objective_is_stored_in_the_conversation_it_was_given_in · function · L3730-L3740 — fn an_objective_is_stored_in_the_conversation_it_was_given_in()
+- a_fan_in_receives_one_handoff_per_declared_dependency_in_the_order_declared · function · L3743-L3778 — fn a_fan_in_receives_one_handoff_per_declared_dependency_in_the_order_declared()
+- an_artifact_that_changed_after_the_handoff_is_a_state_the_consumer_is_told · function · L3781-L3807 — fn an_artifact_that_changed_after_the_handoff_is_a_state_the_consumer_is_told()
+- isolated · function · L3810-L3815 — fn isolated(key: &str, outputs: &[&str]) -> TaskDraft
+- worktree · function · L3817-L3823 — fn worktree(name: &str) -> Workspace
+- staged · function · L3825-L3830 — fn staged() -> Integrated
+- the_workspace_of_a_running_attempt_is_recorded_once_and_its_outputs_are_sealed_there · function · L3833-L3877 — fn the_workspace_of_a_running_attempt_is_recorded_once_and_its_outputs_are_sealed_there()
+- a_workspace_failure_blocks_the_task_for_a_person_and_spares_its_dependents · function · L3880-L3908 — fn a_workspace_failure_blocks_the_task_for_a_person_and_spares_its_dependents()
+- only_the_attempt_that_completed_an_isolated_task_is_integrated_and_only_once · function · L3911-L3983 — fn only_the_attempt_that_completed_an_isolated_task_is_integrated_and_only_once()
+- supervised · function · L3986-L3996 — fn supervised(breach: Breach) -> AttemptEnd
+- the_jitter_shortens_the_backoff_of_every_retry_and_the_ceiling_is_unchanged · function · L3999-L4027 — fn the_jitter_shortens_the_backoff_of_every_retry_and_the_ceiling_is_unchanged()
+- a_supervisor_failure_retries_within_the_ceiling_as_a_new_attempt_and_then_fails · function · L4030-L4072 — fn a_supervisor_failure_retries_within_the_ceiling_as_a_new_attempt_and_then_fails()
+- a_supervisor_failure_blocks_a_task_that_writes_the_project_folder_and_retries_the_others · function · L4075-L4134 — fn a_supervisor_failure_blocks_a_task_that_writes_the_project_folder_and_retries_the_others()
+- assigned_to · function · L4136-L4139 — fn assigned_to(agent: &str, mut draft: TaskDraft) -> TaskDraft
+- agent · function · L4141-L4143 — fn agent(id: &str) -> Option<AgentId>
+- pause · function · L4146-L4150 — fn pause(&self, objective: &Objective, policy: PausePolicy) -> Cancellation
+- resume · function · L4152-L4156 — fn resume(&self, objective: &Objective) -> Objective
+- start_id · function · L4158-L4160 — fn start_id(&self) -> ExecutionId
+- a_paused_objective_starts_nothing_and_every_task_keeps_its_own_state · function · L4164-L4233 — fn a_paused_objective_starts_nothing_and_every_task_keeps_its_own_state()
+- pausing_twice_is_one_decision_and_interrupting_tightens_a_drain_pause_once · function · L4236-L4303 — fn pausing_twice_is_one_decision_and_interrupting_tightens_a_drain_pause_once()
+- an_interrupted_task_runs_again_after_the_resume_as_the_next_attempt · function · L4306-L4330 — fn an_interrupted_task_runs_again_after_the_resume_as_the_next_attempt()
+- a_pause_that_interrupts_leaves_a_verification_to_end_by_itself · function · L4333-L4355 — fn a_pause_that_interrupts_leaves_a_verification_to_end_by_itself()
+- nothing_left_cannot_be_paused_and_resuming_one_that_runs_is_a_repeat · function · L4358-L4393 — fn nothing_left_cannot_be_paused_and_resuming_one_that_runs_is_a_repeat()
+- what_ended_while_the_objective_was_paused_stays_ended_after_the_resume · function · L4396-L4419 — fn what_ended_while_the_objective_was_paused_stays_ended_after_the_resume()
+- cancelling_an_objective_is_one_more_generation_that_ends_the_pause_and_names_what_it_interrupted · function · L4422-L4465 — fn cancelling_an_objective_is_one_more_generation_that_ends_the_pause_and_names_what_it_interrupted()
+- a_waiting_task_moves_recording_from_to_and_why_and_a_repeat_changes_nothing · function · L4468-L4522 — fn a_waiting_task_moves_recording_from_to_and_why_and_a_repeat_changes_nothing()
+- only_a_task_that_waits_can_move_and_the_move_names_the_attempt_the_person_saw · function · L4525-L4564 — fn only_a_task_that_waits_can_move_and_the_move_names_the_attempt_the_person_saw()
+- a_blocked_task_moves_and_stays_blocked_and_an_ended_one_cannot_move · function · L4567-L4599 — fn a_blocked_task_moves_and_stays_blocked_and_an_ended_one_cannot_move()
+- a_write_that_fails_leaves_a_pause_a_resume_and_a_move_undone_and_silent · function · L4602-L4661 — fn a_write_that_fails_leaves_a_pause_a_resume_and_a_move_undone_and_silent()
+- the_status_of_an_objective_follows_its_tasks_and_its_pause_in_a_fixed_order · function · L4664-L4754 — fn the_status_of_an_objective_follows_its_tasks_and_its_pause_in_a_fixed_order()
+- walk · function · L4667-L4681 — fn walk(task: &mut Task, state: TaskState)
+- an_objective_completes_only_when_every_task_has_evidence_however_it_completed · function · L4757-L4793 — fn an_objective_completes_only_when_every_task_has_evidence_however_it_completed()
