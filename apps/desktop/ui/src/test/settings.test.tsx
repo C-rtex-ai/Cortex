@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { FakeCore, errorDto } from "./fakeCore";
+import { ROUTER_POLL_MS } from "../state/SettingsProvider";
 import { renderApp } from "./renderApp";
 
 async function openSettings(core: FakeCore) {
@@ -53,6 +54,31 @@ describe("Settings screen", () => {
 
     expect(core.callsTo("updateSettings")).toEqual([[true, "sonnet"]]);
     await waitFor(() => expect(automatic.getByRole("checkbox")).toBeChecked());
+  });
+
+  it("reads the router's state again while it starts, and stops once it is ready", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const core = new FakeCore();
+      core.settings.router = { name: "KEV-4B", state: "starting", detail: "kev.serve is loading" };
+      await openSettings(core);
+      const automatic = section("Automatic Decisions");
+      expect(automatic.getByText("starting")).toBeInTheDocument();
+
+      core.settings.router = { name: "KEV-4B", state: "ready", detail: null };
+      await act(async () => {
+        vi.advanceTimersByTime(ROUTER_POLL_MS);
+      });
+      await waitFor(() => expect(automatic.getByText("ready")).toBeInTheDocument());
+
+      const reads = core.callsTo("getSettings").length;
+      await act(async () => {
+        vi.advanceTimersByTime(ROUTER_POLL_MS * 3);
+      });
+      expect(core.callsTo("getSettings")).toHaveLength(reads);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers only the registry's models as the Default Model, apart from the per-task choice", async () => {

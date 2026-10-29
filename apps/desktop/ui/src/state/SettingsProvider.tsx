@@ -17,6 +17,8 @@ import type { ApprovalDto, ErrorDto, PreferencesDto, PreferencesUpdate, Settings
 const APPROVAL_EVENTS = new Set(["approval.requested", "approval.decided"]);
 /** The most in-app notices shown at once; older ones go first. */
 const MAX_NOTICES = 4;
+/** How often the settings are read again while the router starts: no event says when it is ready. */
+export const ROUTER_POLL_MS = 2000;
 
 export type NoticeKind = "task_completed" | "task_failed" | "approval_required";
 
@@ -150,6 +152,13 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
       unlisten?.();
     };
   }, [client, notify, readApprovals, readSettings]);
+
+  const routerState = settings?.router.state;
+  useEffect(() => {
+    if (routerState !== "starting") return;
+    const timer = setInterval(() => void readSettings(), ROUTER_POLL_MS);
+    return () => clearInterval(timer);
+  }, [routerState, readSettings]);
 
   const saveSettings = useCallback(
     async (automaticDecisions: boolean, defaultModel: string) => {
