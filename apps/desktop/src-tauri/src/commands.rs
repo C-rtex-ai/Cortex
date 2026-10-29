@@ -9,17 +9,19 @@ use cortex_application::CoreSettings;
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
     CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
-    ProjectId, SessionId, SkillDecision, SkillId, TaskId, UpdateAgentRequest,
+    PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
+    SkillId, TaskId, UpdateAgentRequest,
 };
 use cortex_bootstrap::AppPreferences;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, ApprovalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto,
-    ObjectiveDto, OutputSliceDto, PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto,
-    RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto, TerminalInfoDto,
-    TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto,
+    ConversationDto, ErrorDto, HooksDto, ObjectiveDto, OutputSliceDto, PendingAuthorizationDto,
+    PreferencesDto,
+    ProcessDto, ProjectDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto,
+    TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -271,6 +273,31 @@ pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDt
         .await
 }
 
+/// Every conversation with the orchestrator, oldest first; the last one is
+/// the current chat.
+#[tauri::command]
+pub async fn list_conversations(
+    state: State<'_, CoreState>,
+) -> Result<Vec<ConversationDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_conversations()
+                .map(|conversations| conversations.iter().map(ConversationDto::from).collect())
+        })
+        .await
+}
+
+/// Starts a new conversation: the Objectives given from now on go to it.
+#[tauri::command]
+pub async fn create_conversation(state: State<'_, CoreState>) -> Result<ConversationDto, ErrorDto> {
+    state
+        .call(|api| {
+            api.create_conversation()
+                .map(|conversation| ConversationDto::from(&conversation))
+        })
+        .await
+}
+
 /// Every Objective with its Tasks, oldest first (ADR 0011).
 #[tauri::command]
 pub async fn list_objectives(state: State<'_, CoreState>) -> Result<Vec<ObjectiveDto>, ErrorDto> {
@@ -297,6 +324,89 @@ pub async fn create_objective(
                 tasks: request.tasks.into_iter().map(Into::into).collect(),
             })
             .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// Asks the planner for a plan and stores it as a pending proposal (ADR
+/// 0031). Nothing is created or run: only `approve_proposal` makes work. Up to
+/// 5 minutes, and a turn of the reference runtime each time.
+#[tauri::command]
+pub async fn propose_objective(
+    state: State<'_, CoreState>,
+    project_id: String,
+    goal: String,
+) -> Result<ProposalDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.propose_objective(&project_id, &goal)
+                .map(|proposal| ProposalDto::from(&proposal))
+        })
+        .await
+}
+
+/// The proposals, oldest first; only those of `project_id` when given.
+#[tauri::command]
+pub async fn list_proposals(
+    state: State<'_, CoreState>,
+    project_id: Option<String>,
+) -> Result<Vec<ProposalDto>, ErrorDto> {
+    let filter = ProposalFilter {
+        project_id: project_id.map(ProjectId::from_string),
+        ..ProposalFilter::default()
+    };
+    state
+        .call(move |api| {
+            api.list_proposals(&filter)
+                .map(|proposals| proposals.iter().map(ProposalDto::from).collect())
+        })
+        .await
+}
+
+/// The person's plan replaces a pending proposal as its next revision.
+#[tauri::command]
+pub async fn edit_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+    plan: PlanInput,
+) -> Result<ProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.edit_proposal(&proposal_id, plan)
+                .map(|proposal| ProposalDto::from(&proposal))
+        })
+        .await
+}
+
+/// The one step that turns a plan into an Objective, through the code of
+/// `create_objective`.
+#[tauri::command]
+pub async fn approve_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+) -> Result<ApprovedProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.approve_proposal(&proposal_id)
+                .map(|approved| ApprovedProposalDto::from(&approved))
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn reject_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+    reason: Option<String>,
+) -> Result<ProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.reject_proposal(&proposal_id, reason.as_deref())
+                .map(|proposal| ProposalDto::from(&proposal))
         })
         .await
 }
@@ -362,6 +472,60 @@ pub async fn cancel_objective(
         .call(move |api| {
             api.cancel_objective(&objective_id)
                 .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person pauses an Objective (S15, ADR 0033): nothing of it starts until it
+/// is resumed. `policy` is `drain` (default) or `interrupt`.
+#[tauri::command]
+pub async fn pause_objective(
+    state: State<'_, CoreState>,
+    objective_id: String,
+    policy: Option<PausePolicy>,
+    note: Option<String>,
+) -> Result<ObjectiveDto, ErrorDto> {
+    let objective_id = ObjectiveId::from_string(objective_id);
+    state
+        .call(move |api| {
+            api.pause_objective(&objective_id, policy.unwrap_or_default(), note.as_deref())
+                .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person resumes a paused Objective (S15, ADR 0033).
+#[tauri::command]
+pub async fn resume_objective(
+    state: State<'_, CoreState>,
+    objective_id: String,
+    note: Option<String>,
+) -> Result<ObjectiveDto, ErrorDto> {
+    let objective_id = ObjectiveId::from_string(objective_id);
+    state
+        .call(move |api| {
+            api.resume_objective(&objective_id, note.as_deref())
+                .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person moves a Task that waits to another Agent, or to none (S15, ADR 0033).
+#[tauri::command]
+pub async fn reassign_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    to_agent_id: Option<String>,
+    execution_id: Option<String>,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    let to = to_agent_id.map(AgentId::from_string);
+    let seen = execution_id.map(ExecutionId::from_string);
+    state
+        .call(move |api| {
+            api.reassign_task(&task_id, to.as_ref(), seen.as_ref(), note.as_deref())
+                .map(|task| TaskDto::from(&task))
         })
         .await
 }
@@ -694,6 +858,8 @@ pub struct PreferencesUpdate {
     notify_approval_required: bool,
     /// Blank or absent: the default workspace.
     default_workspace: Option<String>,
+    card_width: u32,
+    card_height: u32,
     launch_at_sign_in: bool,
 }
 
@@ -713,7 +879,10 @@ pub async fn update_preferences(
             notify_task_failed: preferences.notify_task_failed,
             notify_approval_required: preferences.notify_approval_required,
             default_workspace,
-        },
+            card_width: preferences.card_width,
+            card_height: preferences.card_height,
+        }
+        .clamp_card_size(),
         preferences.launch_at_sign_in,
     )
 }
@@ -1157,8 +1326,181 @@ mod tests {
         }
     }
 
+    fn seeded_proposals(project_id: &str) -> Value {
+        json!({
+            "schema_version": 1,
+            "proposals": [{
+                "proposal_id": "prop-1",
+                "project_id": project_id,
+                "goal": "Add a login page.",
+                "revision": 1,
+                "plan": {
+                    "title": "Login",
+                    "tasks": [
+                        {"key": "page", "title": "Page", "description": "A form.",
+                         "type": "implementation", "priority": "high", "depends_on": [],
+                         "requirements": [], "estimate": "small"},
+                        {"key": "tests", "title": "Tests", "description": "",
+                         "type": "test", "priority": "normal", "depends_on": ["page"],
+                         "requirements": [], "estimate": null},
+                    ],
+                },
+                "source": {"kind": "planner", "runtime": "claude-code", "model": null},
+                "created_at": 1_000,
+                "correlation_id": "corr-1",
+                "state": "pending",
+            }],
+        })
+    }
+
+    /// The proposals the window reads are the contract of ADR 0031 (the MCP
+    /// tools answer the same fields); a proposal is data until it is approved.
+    #[test]
+    fn a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person() {
+        let harness = Harness::start_with_config(|root| {
+            let data_dir = root.join("Cortex Data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::fs::write(
+                data_dir.join("proposals.json"),
+                seeded_proposals("nobody").to_string(),
+            )
+            .unwrap();
+            None
+        });
+
+        let listed = block_on(list_proposals(harness.state(), None)).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&listed).unwrap(),
+            json!([{
+                "proposal_id": "prop-1",
+                "project_id": "nobody",
+                "goal": "Add a login page.",
+                "revision": 1,
+                "previous": null,
+                "state": "pending",
+                "source": {"kind": "planner", "runtime": "claude-code", "model": null},
+                "created_at": "1970-01-01T00:00:01.000Z",
+                "plan": {
+                    "title": "Login",
+                    "tasks": [
+                        {"key": "page", "title": "Page", "description": "A form.",
+                         "type": "implementation", "priority": "high", "depends_on": [],
+                         "requirements": [], "estimate": "small"},
+                        {"key": "tests", "title": "Tests", "description": "",
+                         "type": "test", "priority": "normal", "depends_on": ["page"],
+                         "requirements": [], "estimate": null},
+                    ],
+                },
+                "resolution": null,
+            }])
+        );
+        assert!(
+            block_on(list_proposals(harness.state(), Some("other".to_owned())))
+                .unwrap()
+                .is_empty()
+        );
+        // Its project is gone, so approving it fails and creates nothing.
+        let error = block_on(approve_proposal(harness.state(), "prop-1".to_owned())).unwrap_err();
+        assert_eq!(error.code, "project.not_found");
+        assert_eq!(block_on(list_objectives(harness.state())).unwrap().len(), 0);
+
+        let rejected = block_on(reject_proposal(
+            harness.state(),
+            "prop-1".to_owned(),
+            Some("  no  ".to_owned()),
+        ))
+        .unwrap();
+
+        assert_eq!(rejected.state, "rejected");
+        let resolution = rejected.resolution.unwrap();
+        assert_eq!(
+            (resolution.by.as_str(), resolution.reason.as_deref()),
+            ("user", Some("no"))
+        );
+        let again = block_on(approve_proposal(harness.state(), "prop-1".to_owned())).unwrap_err();
+        assert_eq!(again.code, "proposal.already_decided");
+        assert_eq!(block_on(list_objectives(harness.state())).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes() {
+        let harness = Harness::start();
+        let plan = |json: Value| serde_json::from_value::<PlanInput>(json).unwrap();
+
+        assert!(
+            block_on(list_proposals(harness.state(), None))
+                .unwrap()
+                .is_empty()
+        );
+        let unknown = block_on(edit_proposal(
+            harness.state(),
+            "ghost".to_owned(),
+            plan(json!({"title": "T", "tasks": [{"key": "a", "title": "A"}]})),
+        ))
+        .unwrap_err();
+        assert_eq!(unknown.code, "proposal.not_found");
+        for error in [
+            block_on(approve_proposal(harness.state(), "ghost".to_owned())).unwrap_err(),
+            block_on(reject_proposal(harness.state(), "ghost".to_owned(), None)).unwrap_err(),
+        ] {
+            assert_eq!(error.code, "proposal.not_found");
+        }
+        let missing_project = block_on(propose_objective(
+            harness.state(),
+            "nobody".to_owned(),
+            "Add a login page.".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(missing_project.code, "project.not_found");
+        // A plan that names a field the planner may not choose never reaches the Core.
+        assert!(
+            serde_json::from_value::<PlanInput>(json!({
+                "title": "T",
+                "tasks": [{"key": "a", "title": "A", "paths": ["src"]}],
+            }))
+            .is_err()
+        );
+    }
+
     /// The JSON the UI receives is the contract of ADR 0011 (the MCP tools
     /// answer the same shape): ids, the derived status, and no attempts yet.
+    #[test]
+    fn a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let first = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id.clone(),
+                title: "First".to_owned(),
+                tasks: vec![new_task("a")],
+            },
+        ))
+        .unwrap();
+        let started = block_on(create_conversation(harness.state())).unwrap();
+
+        let listed = block_on(list_conversations(harness.state())).unwrap();
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|conversation| conversation.conversation_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [first.conversation_id.as_deref().unwrap(), started.conversation_id.as_str()]
+        );
+        let next = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id.clone(),
+                title: "Next".to_owned(),
+                tasks: vec![new_task("b")],
+            },
+        ))
+        .unwrap();
+        assert_eq!(next.conversation_id.as_deref(), Some(started.conversation_id.as_str()));
+    }
+
     #[test]
     fn an_objective_is_created_listed_and_cancelled_as_the_dto_contract() {
         let harness = Harness::start();
@@ -1185,6 +1527,7 @@ mod tests {
             json!({
                 "objective_id": created.objective_id,
                 "project_id": project.project_id,
+                "conversation_id": created.conversation_id,
                 "title": "Ship it",
                 "status": "RUNNING",
                 "created_at": created.created_at,
@@ -2461,6 +2804,8 @@ mod tests {
             notify_task_failed: true,
             notify_approval_required: true,
             default_workspace,
+            card_width: 320,
+            card_height: 300,
             launch_at_sign_in: false,
         }
     }
@@ -2480,6 +2825,8 @@ mod tests {
                 "notify_task_failed": true,
                 "notify_approval_required": true,
                 "default_workspace": null,
+                "card_width": 320,
+                "card_height": 300,
                 "launch_at_sign_in": false,
                 "remembered": true,
                 "logs_dir": harness.data_dir().join("logs").to_string_lossy(),
@@ -2532,5 +2879,16 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(cleared.default_workspace, None);
+
+        // A card size outside the range the Settings page offers is kept inside it.
+        let narrow = block_on(update_preferences(
+            harness.state(),
+            PreferencesUpdate {
+                card_width: 10,
+                ..preferences(None)
+            },
+        ))
+        .unwrap();
+        assert_eq!((narrow.card_width, narrow.card_height), (280, 300));
     }
 }

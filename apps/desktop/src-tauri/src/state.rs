@@ -229,6 +229,8 @@ impl CoreState {
             default_workspace: preferences
                 .default_workspace
                 .map(|path| path.to_string_lossy().into_owned()),
+            card_width: preferences.card_width,
+            card_height: preferences.card_height,
             launch_at_sign_in,
             remembered: self.shared.preferences.is_some(),
             logs_dir: self
