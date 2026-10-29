@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
+use crate::ids::{ConversationId, ExecutionId, ProcessId, ProjectId, SessionId};
 use crate::orchestrator::Orchestrator;
 use crate::ports::{ClockPort, IdPort, ObjectiveRepository};
 use crate::routing::SelectionCode;
@@ -65,6 +65,7 @@ impl Graph {
                     tasks,
                     origin: None,
                 },
+                &ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap()
@@ -217,7 +218,6 @@ fn candidate(agent: &str, state: AgentState, idle: bool) -> Candidate {
         project_id: crate::ids::ProjectId::from_string("project-1"),
         runtime_id: RuntimeId::try_from("claude-code".to_owned()).unwrap(),
         state,
-        structured: true,
         capabilities: vec!["interrupt", "turn_completion", "context_handoff"],
         idle,
         runtime_registered: true,
@@ -346,14 +346,14 @@ fn an_assigned_task_waits_for_its_agent_and_the_reason_says_why() {
 }
 
 #[test]
-fn only_structured_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible() {
+fn only_agents_of_the_project_with_turn_completion_and_the_requirements_are_eligible() {
     let graph = Graph::new();
     let mut needs_streaming = draft("a", &[]);
     needs_streaming.requirements = vec!["streaming".to_owned()];
     let objective = graph.create(vec![needs_streaming]);
     let task = id(&objective, 0);
     let mut terminal = candidate("terminal", AgentState::Ready, true);
-    terminal.structured = false;
+    terminal.project_id = ProjectId::from_string("project-2");
     let mut elsewhere = candidate("elsewhere", AgentState::Ready, true);
     elsewhere.project_id = ProjectId::from_string("project-2");
     let mut no_turns = candidate("no-turns", AgentState::Ready, true);
@@ -758,7 +758,7 @@ fn a_task_pinned_to_an_agent_that_cannot_run_it_never_holds_up_the_others() {
     pinned.assigned_agent_id = Some(AgentId::from_string("terminal"));
     let objective = graph.create(vec![pinned, draft("free", &[])]);
     let mut terminal = candidate("terminal", AgentState::Ready, true);
-    terminal.structured = false;
+    terminal.project_id = ProjectId::from_string("project-2");
     let agents = [terminal, candidate("worker", AgentState::Ready, true)];
 
     let decided = graph.schedule(&agents, 4);
@@ -1207,9 +1207,7 @@ fn a_task_no_agent_can_run_waits_with_every_exclusion_of_the_router() {
         draft("b", &[]),
     ]);
     let [a, b] = [0, 1].map(|index| id(&objective, index));
-    let mut terminal = candidate("t1", AgentState::Ready, true);
-    terminal.structured = false;
-    let agents = [candidate("a1", AgentState::Ready, true), terminal];
+    let agents = [candidate("a1", AgentState::Ready, true)];
 
     let decided = graph.schedule(&agents, 4);
 
@@ -1233,18 +1231,79 @@ fn a_task_no_agent_can_run_waits_with_every_exclusion_of_the_router() {
         .collect();
     assert_eq!(
         excluded,
-        [
-            (
-                "a1",
-                ExclusionCode::CapabilityMissing,
-                vec!["heartbeat".to_owned()]
-            ),
-            ("t1", ExclusionCode::TerminalMode, Vec::new()),
-        ]
+        [(
+            "a1",
+            ExclusionCode::CapabilityMissing,
+            vec!["heartbeat".to_owned()]
+        )]
     );
     let started = decided.iter().find(|decided| decided.task_id == b).unwrap();
     assert_eq!(
         started.route, None,
         "a dispatch carries its route in the assignment"
+    );
+}
+
+#[test]
+fn a_paused_objective_dispatches_nothing_and_says_why_while_another_one_goes_on() {
+    use crate::flow::PausePolicy;
+
+    let graph = Graph::new();
+    let paused = graph.create(vec![
+        draft("runs", &[]),
+        draft("blocks", &[]),
+        draft("ready", &[]),
+        draft("later", &["ready"]),
+    ]);
+    let [runs, blocks, ready, later] = [0, 1, 2, 3].map(|index| id(&paused, index));
+    let other = id(&graph.create(vec![draft("other", &[])]), 0);
+    let person = Approver {
+        origin: "desktop".to_owned(),
+        caller: "user".to_owned(),
+    };
+    graph.start(&runs, "a1");
+    let blocking = graph.start(&blocks, "a2");
+    graph
+        .orchestrator
+        .complete_without_verification(&blocking, result("trust me"), &cid())
+        .unwrap()
+        .unwrap();
+    graph
+        .orchestrator
+        .pause_objective(
+            paused.objective_id(),
+            PausePolicy::Drain,
+            None,
+            &person,
+            &cid(),
+        )
+        .unwrap();
+
+    let decided = graph.schedule(&free(&["a3", "a4"]), 4);
+
+    assert_eq!(
+        dispatched(&decided),
+        [on(&other, "a3")],
+        "only the objective nobody paused goes on"
+    );
+    assert_eq!(waiting(&decided, &ready), &WaitReason::Paused);
+    assert_eq!(
+        waiting(&decided, &later),
+        &WaitReason::Paused,
+        "the pause is what a person can change, so it is what is said"
+    );
+    assert_eq!(waiting(&decided, &blocks).code(), "waiting.blocked");
+    assert_eq!(decision(&decided, &runs), &Decision::Running);
+    assert_eq!(WaitReason::Paused.code(), "waiting.objective_paused");
+    assert!(WaitReason::Paused.message().contains("paused"));
+
+    graph
+        .orchestrator
+        .resume_objective(paused.objective_id(), None, &person, &cid())
+        .unwrap();
+    let resumed = dispatched(&graph.schedule(&free(&["a3", "a4"]), 4));
+    assert!(
+        resumed.iter().any(|(task_id, _)| *task_id == ready),
+        "{resumed:?}: the resume lets it be decided like any other"
     );
 }

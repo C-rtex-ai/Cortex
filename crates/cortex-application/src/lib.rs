@@ -17,10 +17,11 @@ use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel, LogPort, LogRecord,
-    MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort, ProcessPort,
-    ProjectRepository, RuntimeRegistryPort, SecretPort, SettingsRepository, SetupRecordRepository,
-    SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
+    ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
+    LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
+    ProcessPort,
+    ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
 };
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
@@ -53,6 +54,7 @@ mod credentials;
 mod events;
 #[cfg(test)]
 mod fixture;
+mod flow;
 mod hooks;
 mod idle;
 mod messages;
@@ -60,6 +62,7 @@ mod model_routing;
 mod oauth;
 mod orchestration;
 mod project;
+mod proposals;
 mod recovery;
 mod runtime;
 mod runtimes;
@@ -84,9 +87,11 @@ pub use cortex_domain::behavior::{
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
+pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
+    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
+    TaskId,
 };
 pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::lifecycle::AgentState;
@@ -97,11 +102,16 @@ pub use cortex_domain::message::{
     Recipient as MessageRecipient, Sender as MessageSender,
 };
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
+pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::ports::RouterStatus;
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::proposal::{
+    Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
+    ProposedTask, Resolution, Source as ProposalSource, TaskInput,
+};
 pub use cortex_domain::routing::{
     Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,
     RoutingMode, RoutingRule, SelectionCode,
@@ -139,6 +149,7 @@ pub use orchestration::{
     CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, OrchestrationConfig, TaskView,
     Waiting,
 };
+pub use proposals::{ApprovedProposal, ProposalFilter};
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
 pub use settings::SettingsView;
@@ -186,6 +197,8 @@ pub struct ApiDependencies {
     pub oauth: Arc<dyn OAuthStore>,
     /// Objectives and their Tasks (ADR 0011).
     pub objectives: Arc<dyn ObjectiveRepository>,
+    /// The conversations with the orchestrator, the chats of its history.
+    pub conversations: Arc<dyn ConversationRepository>,
     pub orchestration: OrchestrationConfig,
     /// The skill folders (ADR 0014).
     pub skill_source: Arc<dyn SkillSourcePort>,
@@ -209,6 +222,8 @@ pub struct ApiDependencies {
     pub planner: Arc<dyn PlannerPort>,
     /// The Message Bus's log (ADR 0025).
     pub messages: Arc<dyn MessageRepository>,
+    /// The plan proposals (S14, ADR 0031).
+    pub proposals: Arc<dyn ProposalRepository>,
     /// Seals the outputs of approved Tasks and checks them for the Tasks that
     /// depend on them (S10, ADR 0026).
     pub sealer: Arc<dyn OutputSealer>,
@@ -259,6 +274,10 @@ pub struct CortexApi {
     /// Owner of the Task Lifecycle (ADR 0011) and of the ceilings of running
     /// Tasks (ADR 0024).
     orchestrator: Arc<Orchestrator>,
+    conversations: Arc<dyn ConversationRepository>,
+    /// Serializes the writes that start a conversation, so two calls do not
+    /// both create the current one.
+    conversation_writer: Mutex<()>,
     /// Hands `READY` Tasks to `READY` Agents while the Core is `READY`.
     dispatcher: Dispatcher,
     /// Keeps the facts that end attempts reaching the Orchestrator.
@@ -285,6 +304,9 @@ pub struct CortexApi {
     /// The Message Bus's log (ADR 0025) and the lock of its writes.
     messages: Arc<dyn MessageRepository>,
     message_writer: Mutex<()>,
+    /// The plan proposals and the lock of their writes (ADR 0031).
+    proposals: Arc<dyn ProposalRepository>,
+    proposal_writer: Mutex<()>,
     /// Tells an Agent of its waiting messages in the turns it is given.
     notifier: Arc<InboxNotifier>,
     workspaces: Arc<dyn WorkspacePort>,
@@ -441,6 +463,8 @@ impl CortexApi {
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
             orchestrator,
+            conversations: deps.conversations,
+            conversation_writer: Mutex::new(()),
             dispatcher,
             _task_facts: task_facts,
             skill_source: deps.skill_source,
@@ -457,6 +481,8 @@ impl CortexApi {
             planner: deps.planner,
             messages: deps.messages,
             message_writer: Mutex::new(()),
+            proposals: deps.proposals,
+            proposal_writer: Mutex::new(()),
             notifier,
             workspaces: deps.workspaces,
             _supervisor_wake: supervisor_wake,

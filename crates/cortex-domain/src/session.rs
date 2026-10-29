@@ -194,6 +194,10 @@ struct Entry {
     /// The correlation of the latest turn the Core started, which the work
     /// events of that turn carry.
     turn_correlation: Option<CorrelationId>,
+    /// The turn in flight is a task typed into a terminal session: nothing
+    /// reports its end, so the Supervisor ends it once the terminal has been
+    /// quiet for the quiet period (ADR 0032).
+    terminal_turn: bool,
     /// The last sign of use, on the Core's clock (TODO 11.5): the session
     /// opened or became `ACTIVE`, an input or a turn started or ended, the
     /// process printed, or the user typed into its terminal.
@@ -298,6 +302,7 @@ impl SessionRegistry {
                 execution: None,
                 task_id: None,
                 turn_correlation: None,
+                terminal_turn: false,
                 last_activity: self.clock.now(),
                 heartbeat: None,
                 releasing: false,
@@ -615,6 +620,7 @@ impl SessionRegistry {
         entry.turns_in_flight += 1;
         entry.last_activity = now;
         entry.turn_correlation = Some(correlation_id.clone());
+        entry.terminal_turn = for_execution.is_some() && entry.interaction == InteractionMode::Terminal;
         let ticket = TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -638,6 +644,7 @@ impl SessionRegistry {
                 return;
             };
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
+            entry.terminal_turn = false;
             if entry.turns_in_flight > 0 {
                 return;
             }
@@ -661,8 +668,8 @@ impl SessionRegistry {
         self.flush();
     }
 
-    /// Binds the attempt `execution_id` to the Agent's `ACTIVE` structured
-    /// session and returns it. Refused with `runtime.turn_in_progress` while a
+    /// Binds the attempt `execution_id` to the Agent's `ACTIVE` session and
+    /// returns it. Refused with `runtime.turn_in_progress` while a
     /// turn runs (its end would be taken for the attempt's) and with
     /// `agent.state_conflict` without such a session or while another attempt
     /// is bound. The Agent Manager calls it under its lock (`request_busy`).
@@ -679,7 +686,6 @@ impl SessionRegistry {
             .get_mut(agent_id)
             .filter(|entry| {
                 entry.state == SessionState::Active
-                    && entry.interaction == InteractionMode::Structured
                     && entry.execution.is_none()
                     && !entry.releasing
             })
@@ -859,6 +865,33 @@ impl SessionRegistry {
             .flatten()
     }
 
+    /// The task typed into the terminal of the attempt `execution_id`, while
+    /// it is bound to the Agent's `ACTIVE` session: the session, the
+    /// correlation of the turn, and how long the terminal has printed and
+    /// been typed into nothing, in milliseconds at `now`. `None` when the
+    /// attempt is not bound, or no turn of it is typed in yet (ADR 0032).
+    pub fn terminal_turn_of(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        now: Timestamp,
+    ) -> Option<TerminalTurn> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        if entry.state != SessionState::Active
+            || entry.execution.as_ref() != Some(execution_id)
+            || !entry.terminal_turn
+        {
+            return None;
+        }
+        Some(TerminalTurn {
+            session_id: entry.session_id.clone(),
+            correlation_id: entry.turn_correlation.clone()?,
+            quiet_ms: u64::try_from(now.as_unix_millis() - entry.last_activity.as_unix_millis())
+                .unwrap_or(0),
+        })
+    }
+
     /// Applies what the runtime reported in a turn of the Agent's current,
     /// `ACTIVE` session (ADR 0018) and publishes the phase or progress it
     /// changed. A fact of another session, of a session that is not
@@ -914,6 +947,7 @@ impl SessionRegistry {
             }
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
             entry.last_activity = now;
+            entry.terminal_turn = false;
             // An input the runtime queued starts running when this turn ends.
             let queued = if entry.turns_in_flight > 0 {
                 let correlation = entry
@@ -1283,6 +1317,13 @@ fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionI
         entry.task_id = None;
         entry.heartbeat = None;
     }
+}
+
+/// A task typed into a terminal session and how long its terminal has been quiet.
+pub struct TerminalTurn {
+    pub session_id: SessionId,
+    pub correlation_id: CorrelationId,
+    pub quiet_ms: u64,
 }
 
 /// The session of a turn the Core starts: the one `send` goes to.
@@ -2255,26 +2296,46 @@ mod tests {
     }
 
     #[test]
-    fn an_execution_never_binds_to_a_terminal_session() {
-        let (registry, _bus) = registry();
+    fn a_task_typed_into_a_terminal_is_quiet_once_nothing_is_printed_or_typed() {
+        let (registry, clock, _slots) = clocked_registry();
         let agent = AgentId::from_string("agent-1");
-        active_terminal_session(&registry, &agent);
+        let session = active_terminal_session(&registry, &agent);
         let execution = ExecutionId::from_string("exec-1");
 
-        let refused = registry
+        registry
             .bind_execution(&agent, &execution, &task(), &cid())
-            .err()
             .unwrap();
+        assert!(
+            registry
+                .terminal_turn_of(&agent, &execution, clock.now())
+                .is_none(),
+            "no turn is typed in yet"
+        );
 
-        assert_eq!(refused.code(), "agent.state_conflict");
+        clock.set(2_000);
+        registry.begin_turn(&agent, Some(&execution), &cid()).unwrap();
+        clock.set(5_000);
+        let quiet = registry
+            .terminal_turn_of(&agent, &execution, clock.now())
+            .unwrap();
+        assert_eq!((quiet.session_id.clone(), quiet.quiet_ms), (session.clone(), 3_000));
+
+        clock.set(6_000);
+        registry.record_terminal(&agent, &session, b"working");
+        clock.set(7_000);
+        let quiet = registry
+            .terminal_turn_of(&agent, &execution, clock.now())
+            .unwrap();
+        assert_eq!(quiet.quiet_ms, 1_000, "a printed byte restarts the quiet period");
+
+        registry.record_turn(&agent, &session, &completed(), &quiet.correlation_id);
         assert!(
-            registry.bound_runtime(&agent, &execution).is_none(),
-            "nothing was bound"
+            registry
+                .terminal_turn_of(&agent, &execution, clock.now())
+                .is_none(),
+            "an ended turn is not watched"
         );
-        assert!(
-            registry.active_terminal(&agent).is_some(),
-            "the terminal session is untouched"
-        );
+        assert!(registry.turns_done(&agent, &execution));
     }
 
     #[test]

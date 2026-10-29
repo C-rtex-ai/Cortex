@@ -144,10 +144,9 @@ pub struct Candidate {
     pub project_id: crate::ids::ProjectId,
     pub runtime_id: RuntimeId,
     pub state: AgentState,
-    /// The Agent runs in structured mode: a terminal Agent takes no input
-    /// from Cortex and reports no turn.
-    pub structured: bool,
-    /// What its runtime declares.
+    /// What its runtime declares; a terminal Agent declares only what a task
+    /// typed into its terminal can honour, with `turn_completion` coming from
+    /// the quiet period of its terminal (ADR 0032).
     pub capabilities: Vec<&'static str>,
     /// Its Session is `ACTIVE` with no attempt bound and no turn running.
     pub idle: bool,
@@ -159,13 +158,11 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Whether the Agent could ever run `task`: same project, structured, and
-    /// a runtime that reports the end of a turn and declares every
-    /// requirement of the Task.
+    /// Whether the Agent could ever run `task`: same project, and a runtime
+    /// that reports the end of a turn and declares every requirement of the
+    /// Task.
     pub fn eligible_for(&self, task: &Task) -> bool {
-        self.project_id == *task.project_id()
-            && self.structured
-            && self.missing_capabilities(task).is_empty()
+        self.project_id == *task.project_id() && self.missing_capabilities(task).is_empty()
     }
 
     /// What `task` needs that its runtime does not declare: `turn_completion`,
@@ -412,6 +409,11 @@ fn standing(objective: &Objective, task: &Task, now: Timestamp) -> Option<Decisi
             }));
         }
     }
+    // A person paused the Objective: nothing of it starts, whatever else
+    // holds the Task (S15, ADR 0033). The Task keeps its own state.
+    if objective.flow().is_paused() {
+        return Some(Decision::Wait(WaitReason::Paused));
+    }
     // A `READY` Task is checked too: the Orchestrator makes it `READY` only
     // once its dependencies completed, and the scheduler does not take that
     // on trust.
@@ -470,6 +472,9 @@ fn queue_key(task: &Task) -> (i64, Timestamp, &str) {
 /// dispatch, so it always agrees with what the dispatcher does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitReason {
+    /// A person paused its Objective (S15, ADR 0033): it starts once the
+    /// Objective is resumed, if nothing else holds it.
+    Paused,
     /// Some dependency is not `COMPLETED` yet.
     Dependencies { pending: usize },
     /// A dependency is `BLOCKED`: a person must decide about it first.
@@ -513,6 +518,7 @@ pub enum WaitReason {
 impl WaitReason {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Paused => "waiting.objective_paused",
             Self::Dependencies { .. } => "waiting.dependencies",
             Self::DependencyBlocked { .. } => "waiting.dependency_blocked",
             Self::Backoff { .. } => "waiting.retry_backoff",
@@ -532,6 +538,9 @@ impl WaitReason {
 
     pub fn message(&self) -> String {
         match self {
+            Self::Paused => {
+                "Its objective is paused: nothing of it starts until a person resumes it".to_owned()
+            }
             Self::Dependencies { pending } => {
                 format!("Waiting for {pending} task(s) it depends on to complete")
             }

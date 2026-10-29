@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, event_types};
 use crate::execution::Execution;
+use crate::flow::{CANCELLED_CAUSE, PAUSED_CAUSE, PausePolicy, Reassignment};
 use crate::handoff::{Handoff, HandoffOutcome, NoOutputs, OutputSealer};
-use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId};
+use crate::ids::{
+    AgentId, ConversationId, CorrelationId, EventId, ExecutionId, ObjectiveId, ProcessId, TaskId,
+};
 use crate::model_routing::ModelDecision;
 use crate::ports::{ClockPort, EventBusPort, IdPort, JitterPort, NoJitter, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
@@ -51,7 +54,8 @@ pub struct InterruptedAttempt {
     pub agent_id: AgentId,
 }
 
-/// The outcome of a cancellation.
+/// The outcome of a cancellation, or of a pause that interrupts: the
+/// Objective as written, and the attempts that ended while they ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancellation {
     pub objective: Objective,
@@ -123,16 +127,18 @@ impl Orchestrator {
         &self.limits
     }
 
-    /// Validates and stores the Objective, then moves every Task without
-    /// dependencies to `READY`. Publishes `task.created` for each Task, then
-    /// `task.ready`.
+    /// Validates and stores the Objective in `conversation_id`, then moves every
+    /// Task without dependencies to `READY`. Publishes `task.created` for each
+    /// Task, then `task.ready`.
     pub fn create(
         &self,
         draft: ObjectiveDraft,
+        conversation_id: &ConversationId,
         correlation_id: &CorrelationId,
     ) -> Result<Objective, CortexError> {
         let now = self.clock.now();
         let mut objective = Objective::plan(draft, self.ids.as_ref(), now, correlation_id)?;
+        objective.assign_conversation(conversation_id.clone());
         let mut changes: Vec<Change> = objective.tasks().iter().map(Change::created).collect();
         promote_ready(&mut objective, now, &mut changes, correlation_id)?;
         {
@@ -142,6 +148,27 @@ impl Orchestrator {
         }
         self.flush();
         Ok(objective)
+    }
+
+    /// Gives every Objective that names no conversation the one `conversation_id`
+    /// names: the boot does it once, for the Objectives written before
+    /// conversations. Returns how many.
+    pub fn adopt_into(
+        &self,
+        conversation_id: &ConversationId,
+        correlation_id: &CorrelationId,
+    ) -> Result<usize, CortexError> {
+        let _guard = lock(&self.mutation);
+        let mut adopted = 0;
+        for mut objective in self.objectives.list(correlation_id)? {
+            if objective.conversation_id().is_some() {
+                continue;
+            }
+            objective.assign_conversation(conversation_id.clone());
+            self.objectives.update(&objective, correlation_id)?;
+            adopted += 1;
+        }
+        Ok(adopted)
     }
 
     /// Every Objective, oldest first.
@@ -211,6 +238,11 @@ impl Orchestrator {
                 .into_iter()
                 .find(|objective| objective.task(task_id).is_some())
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            // A paused Objective starts nothing, whoever decided to: a round
+            // that read it before the pause finds it here (S15, ADR 0033).
+            if objective.flow().is_paused() {
+                return Ok(None);
+            }
             // A dependent never starts before every Task it depends on is
             // `COMPLETED`, whatever made it `READY` (ADR 0023); no Task starts
             // past a ceiling, whatever the caller decided (ADR 0024), nor on
@@ -870,7 +902,7 @@ impl Orchestrator {
             cancel_one(
                 &mut objective,
                 task_id,
-                Cause::new("task.cancelled", reason),
+                Cause::new(CANCELLED_CAUSE, reason),
                 approver,
                 now,
                 &mut changes,
@@ -901,8 +933,9 @@ impl Orchestrator {
     }
 
     /// Cancels every Task of the Objective that has not ended, like
-    /// [`Self::cancel_task`]. Idempotent: an Objective with nothing left to
-    /// cancel is returned as it is.
+    /// [`Self::cancel_task`], and ends a pause: the decision is one more
+    /// generation of its flow (S15, ADR 0033). Idempotent: an Objective with
+    /// nothing left to cancel is returned as it is.
     pub fn cancel_objective(
         &self,
         objective_id: &ObjectiveId,
@@ -926,7 +959,7 @@ impl Orchestrator {
                 cancel_one(
                     &mut objective,
                     task_id,
-                    Cause::new("task.cancelled", reason),
+                    Cause::new(CANCELLED_CAUSE, reason),
                     approver,
                     now,
                     &mut changes,
@@ -935,6 +968,20 @@ impl Orchestrator {
                 )?;
             }
             if !changes.is_empty() {
+                objective
+                    .flow_mut()
+                    .cancel(Some(reason.to_owned()), approver, now)
+                    .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+                changes.insert(
+                    0,
+                    Change::flow(
+                        event_types::OBJECTIVE_CANCELLED,
+                        "cancelled by a person",
+                        &objective,
+                        approver,
+                        json!({ "interrupted": execution_ids(&interrupted) }),
+                    ),
+                );
                 self.objectives.update(&objective, correlation_id)?;
                 self.enqueue(changes, now, correlation_id);
             }
@@ -945,6 +992,224 @@ impl Orchestrator {
         };
         self.flush();
         Ok(cancellation)
+    }
+
+    /// A person pauses the Objective (S15, ADR 0033): none of its Tasks
+    /// starts until [`Self::resume_objective`], and every Task keeps its own
+    /// state. With [`PausePolicy::Interrupt`] the attempts whose turn runs
+    /// also end `CANCELLED` (returned in `interrupted`, their Agents still to
+    /// release) and their Tasks wait again without spending a retry; a
+    /// verification that already runs is no turn, and ends by itself. With
+    /// `Drain` the attempts end by themselves. Idempotent: pausing a paused
+    /// Objective changes nothing, except `Interrupt` over a `Drain` pause,
+    /// which interrupts what still runs. `objective.state_conflict` when
+    /// every Task has ended.
+    pub fn pause_objective(
+        &self,
+        objective_id: &ObjectiveId,
+        policy: PausePolicy,
+        reason: Option<String>,
+        approver: &Approver,
+        correlation_id: &CorrelationId,
+    ) -> Result<Cancellation, CortexError> {
+        let outcome = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.get(objective_id, correlation_id)?;
+            if objective
+                .tasks()
+                .iter()
+                .all(|task| task.status().is_terminal())
+            {
+                return Err(nothing_open(&objective, "paused", correlation_id));
+            }
+            let now = self.clock.now();
+            let changed = objective
+                .flow_mut()
+                .pause(policy, reason, approver, now)
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            if !changed {
+                return Ok(Cancellation {
+                    objective,
+                    interrupted: Vec::new(),
+                });
+            }
+            let mut changes = Vec::new();
+            let mut interrupted = Vec::new();
+            if policy == PausePolicy::Interrupt {
+                let turns: Vec<InterruptedAttempt> = objective
+                    .executions()
+                    .iter()
+                    .filter(|execution| {
+                        execution.is_running() && execution.verification().is_none()
+                    })
+                    .map(|execution| InterruptedAttempt {
+                        task_id: execution.task_id().clone(),
+                        execution_id: execution.execution_id().clone(),
+                        agent_id: execution.agent_id().clone(),
+                    })
+                    .collect();
+                for attempt in turns {
+                    end_attempt(
+                        &mut objective,
+                        &attempt.task_id,
+                        &attempt.execution_id,
+                        &AttemptEnd {
+                            outcome: AttemptOutcome::Cancelled,
+                            cause: Some(Cause::new(
+                                PAUSED_CAUSE,
+                                "The objective was paused and the attempt interrupted",
+                            )),
+                            failure_class: None,
+                            result: None,
+                        },
+                        None,
+                        now,
+                        self.jitter.as_ref(),
+                        &mut changes,
+                        correlation_id,
+                    )?;
+                    interrupted.push(attempt);
+                }
+            }
+            changes.insert(
+                0,
+                Change::flow(
+                    event_types::OBJECTIVE_PAUSED,
+                    "paused by a person",
+                    &objective,
+                    Some(approver),
+                    json!({
+                        "policy": policy.as_str(),
+                        "interrupted": execution_ids(&interrupted),
+                    }),
+                ),
+            );
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            Cancellation {
+                objective,
+                interrupted,
+            }
+        };
+        self.flush();
+        Ok(outcome)
+    }
+
+    /// A person resumes a paused Objective (S15, ADR 0033): its Tasks may
+    /// start again, and the graph is read afresh, so every `CREATED` Task
+    /// whose dependencies all completed is `READY`. Which Task runs, where and
+    /// when is the scheduler's decision at the next round: capabilities,
+    /// backoffs and limits are checked then, not remembered from before the
+    /// pause. Idempotent: resuming an Objective that runs changes nothing.
+    pub fn resume_objective(
+        &self,
+        objective_id: &ObjectiveId,
+        reason: Option<String>,
+        approver: &Approver,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.get(objective_id, correlation_id)?;
+            let now = self.clock.now();
+            let changed = objective
+                .flow_mut()
+                .resume(reason, approver, now)
+                .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
+            if !changed {
+                return Ok(objective);
+            }
+            let mut changes = vec![Change::flow(
+                event_types::OBJECTIVE_RESUMED,
+                "resumed by a person",
+                &objective,
+                Some(approver),
+                json!({}),
+            )];
+            promote_ready(&mut objective, now, &mut changes, correlation_id)?;
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(changes, now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(updated)
+    }
+
+    /// A person moves a Task that waits to another Agent, or to none (any
+    /// eligible Agent may run it), recording from whom to whom and why (S15,
+    /// ADR 0033). Only a `CREATED`, `READY` or `BLOCKED` Task can move, and
+    /// the state of the Task does not change: a `BLOCKED` one is still
+    /// decided with `retry_task`. Whether the Agent of its last attempt let go
+    /// of it is the caller's to check, since the Orchestrator does not know
+    /// Agents. `seen` is the attempt the person looked at, and works as in
+    /// [`Self::approve_task`]: a Task whose last attempt is another one is
+    /// refused (`task.state_conflict`), and asking again for a move already
+    /// recorded, or to the Agent it has, changes nothing.
+    pub fn reassign_task(
+        &self,
+        task_id: &TaskId,
+        to: Option<AgentId>,
+        seen: Option<&ExecutionId>,
+        reason: Option<String>,
+        approver: &Approver,
+        correlation_id: &CorrelationId,
+    ) -> Result<Objective, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let mut objective = self.objective_of(task_id, correlation_id)?;
+            let now = self.clock.now();
+            let task = objective
+                .task(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            let repeated = seen.is_some()
+                && task
+                    .reassignments()
+                    .iter()
+                    .any(|moved| moved.execution_id.as_ref() == seen && moved.to == to);
+            if repeated || task.assigned_agent_id() == to.as_ref() {
+                return Ok(objective);
+            }
+            if !matches!(
+                task.status(),
+                TaskState::Created | TaskState::Ready | TaskState::Blocked
+            ) || objective.running_execution(task_id).is_some()
+            {
+                return Err(CortexError::new(
+                    "task.state_conflict",
+                    ErrorCategory::User,
+                    format!(
+                        "Task \"{}\" ({}) is {} and cannot be moved to another agent",
+                        task.title(),
+                        task.task_id(),
+                        task.status().as_str()
+                    ),
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Only a task that waits can be reassigned: let its attempt end, or cancel the task.",
+                ));
+            }
+            let last = objective.last_execution(task_id);
+            check_seen(task, last, seen, correlation_id)?;
+            let record = Reassignment {
+                from: task.assigned_agent_id().cloned(),
+                to,
+                execution_id: last.map(|execution| execution.execution_id().clone()),
+                reason,
+                decided_by: approver.clone(),
+                decided_at: now,
+            };
+            let task = objective
+                .task_mut(task_id)
+                .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
+            task.reassign(record.clone());
+            let change = Change::reassigned(task, &record);
+            self.objectives.update(&objective, correlation_id)?;
+            self.enqueue(vec![change], now, correlation_id);
+            objective
+        };
+        self.flush();
+        Ok(updated)
     }
 
     /// Boot reconciliation (TODO 8.9, Plan §31.3): no Session survives a
@@ -1257,6 +1522,54 @@ impl Change {
                     "caller": integration.approver.caller,
                 }),
             ),
+        }
+    }
+
+    /// A person's decision about the flow of `objective`, already applied: it
+    /// carries the generation it made, and who decided. `extra` adds the
+    /// fields of that kind of decision. The person's own words stay in the
+    /// Objective.
+    fn flow(
+        event_type: &'static str,
+        reason: &str,
+        objective: &Objective,
+        by: Option<&Approver>,
+        extra: Value,
+    ) -> Self {
+        let mut payload = json!({
+            "objective_id": objective.objective_id().as_str(),
+            "generation": objective.flow().generation(),
+            "reason": reason,
+        });
+        if let Some(by) = by {
+            payload["decided_by"] = json!({ "origin": by.origin, "caller": by.caller });
+        }
+        if let (Value::Object(fields), Some(object)) = (extra, payload.as_object_mut()) {
+            object.extend(fields);
+        }
+        Self {
+            event_type,
+            payload,
+        }
+    }
+
+    /// The event of `task`, just moved to another Agent.
+    fn reassigned(task: &Task, record: &Reassignment) -> Self {
+        let payload = json!({
+            "task_id": task.task_id().as_str(),
+            "objective_id": task.objective_id().as_str(),
+            "from": record.from.as_ref().map(AgentId::as_str),
+            "to": record.to.as_ref().map(AgentId::as_str),
+            "execution_id": record.execution_id.as_ref().map(ExecutionId::as_str),
+            "reason": "reassigned by a person",
+            "decided_by": {
+                "origin": record.decided_by.origin,
+                "caller": record.decided_by.caller,
+            },
+        });
+        Self {
+            event_type: event_types::TASK_REASSIGNED,
+            payload: with_origin(task, payload),
         }
     }
 
@@ -1783,6 +2096,31 @@ fn cancel_one(
     Ok(())
 }
 
+/// The ids of the attempts a control decision interrupted, for its event.
+fn execution_ids(interrupted: &[InterruptedAttempt]) -> Vec<&str> {
+    interrupted
+        .iter()
+        .map(|attempt| attempt.execution_id.as_str())
+        .collect()
+}
+
+/// An Objective whose Tasks all ended has nothing a pause could hold.
+fn nothing_open(objective: &Objective, what: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "objective.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Objective \"{}\" ({}) has no task left to run, so it cannot be {what}",
+            objective.title(),
+            objective.objective_id()
+        ),
+        correlation_id,
+    )
+    .with_remediation(
+        "An objective whose tasks all ended stays as it is; create a new objective to redo it.",
+    )
+}
+
 fn already_ended(task: &Task, correlation_id: &CorrelationId) -> CortexError {
     CortexError::new(
         "task.state_conflict",
@@ -1858,6 +2196,7 @@ mod tests {
                         tasks,
                         origin: None,
                     },
+                    &ConversationId::from_string("conversation-1"),
                     &cid(),
                 )
                 .unwrap()
@@ -2441,6 +2780,7 @@ mod tests {
                 tasks: vec![draft("a", &[])],
                 origin: None,
             },
+            &ConversationId::from_string("conversation-1"),
             &cid(),
         );
 
@@ -2490,6 +2830,7 @@ mod tests {
                     tasks: vec![draft("a", &[])],
                     origin: Some(origin.clone()),
                 },
+                &ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap();
@@ -3386,6 +3727,19 @@ mod tests {
     }
 
     #[test]
+    fn an_objective_is_stored_in_the_conversation_it_was_given_in() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+
+        let conversation = ConversationId::from_string("conversation-1");
+        assert_eq!(objective.conversation_id(), Some(&conversation));
+        assert_eq!(
+            stored(&fixture, &objective).conversation_id(),
+            Some(&conversation)
+        );
+    }
+
+    #[test]
     fn a_fan_in_receives_one_handoff_per_declared_dependency_in_the_order_declared() {
         let fixture = Fixture::new();
         let objective = fixture.create(vec![
@@ -3777,5 +4131,664 @@ mod tests {
             TaskState::Ready,
             "only a cause of the supervisor blocks: any other failure is retried as before"
         );
+    }
+
+    fn assigned_to(agent: &str, mut draft: TaskDraft) -> TaskDraft {
+        draft.assigned_agent_id = Some(AgentId::from_string(agent));
+        draft
+    }
+
+    fn agent(id: &str) -> Option<AgentId> {
+        Some(AgentId::from_string(id))
+    }
+
+    impl Fixture {
+        fn pause(&self, objective: &Objective, policy: PausePolicy) -> Cancellation {
+            self.orchestrator
+                .pause_objective(objective.objective_id(), policy, None, &person(), &cid())
+                .unwrap()
+        }
+
+        fn resume(&self, objective: &Objective) -> Objective {
+            self.orchestrator
+                .resume_objective(objective.objective_id(), None, &person(), &cid())
+                .unwrap()
+        }
+
+        fn start_id(&self) -> ExecutionId {
+            ExecutionId::generate(&self.executions)
+        }
+    }
+
+    #[test]
+    fn a_paused_objective_starts_nothing_and_every_task_keeps_its_own_state() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"]), draft("c", &[])]);
+        let running = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.bus.clear();
+
+        let paused = fixture
+            .orchestrator
+            .pause_objective(
+                objective.objective_id(),
+                PausePolicy::Drain,
+                Some("lunch".to_owned()),
+                &person(),
+                &cid(),
+            )
+            .unwrap();
+
+        assert!(paused.interrupted.is_empty(), "a drain interrupts nothing");
+        assert_eq!(paused.objective.status(), ObjectiveStatus::Paused);
+        let states: Vec<_> = paused.objective.tasks().iter().map(Task::status).collect();
+        assert_eq!(
+            states,
+            [TaskState::Running, TaskState::Created, TaskState::Ready]
+        );
+        assert_eq!(fixture.types(), ["objective.paused"]);
+        let event = &fixture.bus.published()[0];
+        assert_eq!(
+            event.payload["objective_id"],
+            objective.objective_id().as_str()
+        );
+        assert_eq!(event.payload["generation"], 1);
+        assert_eq!(event.payload["policy"], "drain");
+        assert_eq!(event.payload["decided_by"]["caller"], "user");
+        assert!(
+            !event.payload.to_string().contains("lunch"),
+            "the person's words stay in the objective, never in an event"
+        );
+        assert_eq!(paused.objective.flow().reason(), Some("lunch"));
+
+        // `c` is READY and due, and nothing starts it, whoever decided to.
+        let c = fixture.task(&objective, 2);
+        let refused = fixture
+            .orchestrator
+            .start_attempt(c.task_id(), start(&fixture.start_id(), "agent-2"), &cid())
+            .unwrap();
+        assert_eq!(refused, None);
+        assert_eq!(fixture.task(&objective, 2), c, "nothing changed");
+        assert!(fixture.attempts(&objective, 2).is_empty());
+
+        // The attempt that ran goes on to its end, and what it releases waits.
+        let after = fixture.complete(&running, "done").unwrap();
+        let states: Vec<_> = after.tasks().iter().map(Task::status).collect();
+        assert_eq!(
+            states,
+            [TaskState::Completed, TaskState::Ready, TaskState::Ready]
+        );
+        assert_eq!(after.status(), ObjectiveStatus::Paused);
+        let b = fixture.task(&objective, 1);
+        let refused = fixture
+            .orchestrator
+            .start_attempt(b.task_id(), start(&fixture.start_id(), "agent-1"), &cid())
+            .unwrap();
+        assert_eq!(refused, None);
+
+        let resumed = fixture.resume(&objective);
+        assert_eq!(resumed.status(), ObjectiveStatus::Running);
+        assert_eq!(resumed.flow().generation(), 2);
+        assert_eq!(fixture.types().last().unwrap(), "objective.resumed");
+        fixture.start(&b, "agent-1");
+    }
+
+    #[test]
+    fn pausing_twice_is_one_decision_and_interrupting_tightens_a_drain_pause_once() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let a = fixture.task(&objective, 0);
+        let execution = fixture.start(&a, "agent-1");
+
+        assert!(
+            fixture
+                .pause(&objective, PausePolicy::Drain)
+                .interrupted
+                .is_empty()
+        );
+        fixture.bus.clear();
+        assert!(
+            fixture
+                .pause(&objective, PausePolicy::Drain)
+                .interrupted
+                .is_empty()
+        );
+        assert!(
+            fixture.bus.published().is_empty(),
+            "a repeat is not a decision"
+        );
+
+        let tightened = fixture.pause(&objective, PausePolicy::Interrupt);
+
+        assert_eq!(
+            tightened.interrupted,
+            [InterruptedAttempt {
+                task_id: a.task_id().clone(),
+                execution_id: execution.clone(),
+                agent_id: AgentId::from_string("agent-1"),
+            }]
+        );
+        let flow = tightened.objective.flow();
+        assert_eq!(
+            (flow.generation(), flow.policy()),
+            (2, Some(PausePolicy::Interrupt))
+        );
+        let task = &tightened.objective.tasks()[0];
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(task.cause().unwrap().code, PAUSED_CAUSE);
+        assert_eq!(task.not_before(), None, "no backoff: it did not fail");
+        assert_eq!(
+            tightened.objective.failures(task.task_id()),
+            0,
+            "an interruption spends no retry"
+        );
+        assert_eq!(
+            attempts(&tightened.objective, 0)[0].outcome(),
+            Some(AttemptOutcome::Cancelled)
+        );
+        assert_eq!(fixture.types(), ["objective.paused", "task.ready"]);
+
+        fixture.bus.clear();
+        assert!(
+            fixture
+                .pause(&objective, PausePolicy::Interrupt)
+                .interrupted
+                .is_empty()
+        );
+        assert!(fixture.bus.published().is_empty());
+        assert_eq!(
+            fixture.finish(&execution, completed("late")),
+            None,
+            "the turn that ends after the interruption is nobody's result"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_task_runs_again_after_the_resume_as_the_next_attempt() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let first = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.pause(&objective, PausePolicy::Interrupt);
+
+        let refused = fixture
+            .orchestrator
+            .start_attempt(
+                fixture.task(&objective, 0).task_id(),
+                start(&fixture.start_id(), "agent-2"),
+                &cid(),
+            )
+            .unwrap();
+        assert_eq!(refused, None, "paused, it waits");
+
+        fixture.resume(&objective);
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-2");
+
+        let attempts = fixture.attempts(&objective, 0);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1].execution_id(), &second);
+        assert_eq!(attempts[1].attempt_number(), 2);
+        assert_eq!(attempts[1].parent_execution_id(), Some(&first));
+    }
+
+    #[test]
+    fn a_pause_that_interrupts_leaves_a_verification_to_end_by_itself() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let turn = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let verifying = fixture.start(&fixture.task(&objective, 1), "agent-2");
+        fixture.verify(&verifying, "candidate");
+
+        let paused = fixture.pause(&objective, PausePolicy::Interrupt);
+
+        let interrupted: Vec<_> = paused.interrupted.iter().map(|a| &a.execution_id).collect();
+        assert_eq!(interrupted, [&turn], "a verification is not a turn");
+        assert_eq!(paused.objective.tasks()[1].status(), TaskState::Running);
+        let after = fixture
+            .orchestrator
+            .finish_verification(&verifying, passed(), &cid())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after.tasks()[1].status(),
+            TaskState::Completed,
+            "its verdict is evidence, and nothing starts from it"
+        );
+    }
+
+    #[test]
+    fn nothing_left_cannot_be_paused_and_resuming_one_that_runs_is_a_repeat() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        fixture.bus.clear();
+        let resumed = fixture.resume(&objective);
+        assert!(resumed.flow().is_default());
+        assert!(fixture.bus.published().is_empty());
+
+        fixture
+            .orchestrator
+            .cancel_objective(objective.objective_id(), "stop", None, &cid())
+            .unwrap();
+        let error = fixture
+            .orchestrator
+            .pause_objective(
+                objective.objective_id(),
+                PausePolicy::Drain,
+                None,
+                &person(),
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "objective.state_conflict");
+        assert_eq!(error.category(), ErrorCategory::User);
+        let missing = fixture
+            .orchestrator
+            .pause_objective(
+                &ObjectiveId::from_string("nope"),
+                PausePolicy::Drain,
+                None,
+                &person(),
+                &cid(),
+            )
+            .unwrap_err();
+        assert_eq!(missing.code(), "objective.not_found");
+    }
+
+    #[test]
+    fn what_ended_while_the_objective_was_paused_stays_ended_after_the_resume() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.pause(&objective, PausePolicy::Drain);
+
+        let ended = fixture
+            .finish(&execution, failed(FailureClass::Fatal))
+            .unwrap();
+        assert_eq!(
+            ended.status(),
+            ObjectiveStatus::Failed,
+            "the end beats the pause"
+        );
+
+        let resumed = fixture.resume(&objective);
+        let states: Vec<_> = resumed.tasks().iter().map(Task::status).collect();
+        assert_eq!(states, [TaskState::Failed, TaskState::Failed]);
+        assert_eq!(
+            resumed.tasks()[1].cause().unwrap().code,
+            "task.dependency_failed"
+        );
+        assert_eq!(resumed.status(), ObjectiveStatus::Failed);
+    }
+
+    #[test]
+    fn cancelling_an_objective_is_one_more_generation_that_ends_the_pause_and_names_what_it_interrupted()
+     {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &["a"])]);
+        let execution = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.pause(&objective, PausePolicy::Drain);
+        fixture.bus.clear();
+
+        let cancelled = fixture
+            .orchestrator
+            .cancel_objective(
+                objective.objective_id(),
+                "stop it all",
+                Some(&person()),
+                &cid(),
+            )
+            .unwrap();
+
+        assert_eq!(cancelled.objective.status(), ObjectiveStatus::Cancelled);
+        assert!(!cancelled.objective.flow().is_paused());
+        assert_eq!(cancelled.objective.flow().generation(), 2);
+        assert_eq!(cancelled.interrupted.len(), 1);
+        let published = fixture.bus.published();
+        assert_eq!(published[0].event_type, "objective.cancelled");
+        assert_eq!(published[0].payload["generation"], 2);
+        assert_eq!(
+            published[0].payload["interrupted"],
+            json!([execution.as_str()])
+        );
+        assert_eq!(fixture.types()[1..], ["task.cancelled", "task.cancelled"]);
+
+        fixture.bus.clear();
+        let again = fixture
+            .orchestrator
+            .cancel_objective(objective.objective_id(), "again", Some(&person()), &cid())
+            .unwrap();
+        assert!(again.interrupted.is_empty());
+        assert_eq!(
+            again.objective.flow().generation(),
+            2,
+            "a repeat is not a decision"
+        );
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn a_waiting_task_moves_recording_from_to_and_why_and_a_repeat_changes_nothing() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![assigned_to("agent-1", draft("a", &[]))]);
+        let a = fixture.task(&objective, 0);
+        fixture.bus.clear();
+        let reassign = |to: Option<AgentId>, reason: Option<&str>| {
+            fixture
+                .orchestrator
+                .reassign_task(
+                    a.task_id(),
+                    to,
+                    None,
+                    reason.map(str::to_owned),
+                    &person(),
+                    &cid(),
+                )
+                .unwrap()
+        };
+
+        let moved = reassign(agent("agent-2"), Some("agent-1 is slow"));
+
+        let task = &moved.tasks()[0];
+        assert_eq!(task.assigned_agent_id(), agent("agent-2").as_ref());
+        assert_eq!(task.status(), TaskState::Ready);
+        assert_eq!(
+            task.updated_at(),
+            a.updated_at(),
+            "moving it is not making it ready: its place in the queue is the same"
+        );
+        let record = &task.reassignments()[0];
+        assert_eq!(record.from, agent("agent-1"));
+        assert_eq!(record.to, agent("agent-2"));
+        assert_eq!(record.reason.as_deref(), Some("agent-1 is slow"));
+        assert_eq!(record.execution_id, None);
+        assert_eq!(record.decided_by, person());
+        assert_eq!(fixture.types(), ["task.reassigned"]);
+        let event = &fixture.bus.published()[0];
+        assert_eq!(event.payload["from"], "agent-1");
+        assert_eq!(event.payload["to"], "agent-2");
+        assert!(event.payload["execution_id"].is_null());
+        assert!(!event.payload.to_string().contains("slow"));
+
+        fixture.bus.clear();
+        let repeat = reassign(agent("agent-2"), Some("again"));
+        assert_eq!(repeat.tasks()[0].reassignments().len(), 1);
+        assert!(fixture.bus.published().is_empty());
+
+        let open = reassign(None, None);
+        let records = open.tasks()[0].reassignments();
+        assert_eq!(open.tasks()[0].assigned_agent_id(), None);
+        assert_eq!(
+            (records.len(), &records[1].from, &records[1].to),
+            (2, &agent("agent-2"), &None)
+        );
+    }
+
+    #[test]
+    fn only_a_task_that_waits_can_move_and_the_move_names_the_attempt_the_person_saw() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[])]);
+        let a = fixture.task(&objective, 0);
+        let first = fixture.start(&a, "agent-1");
+        let reassign = |seen: Option<&ExecutionId>| {
+            fixture.orchestrator.reassign_task(
+                a.task_id(),
+                agent("agent-2"),
+                seen,
+                None,
+                &person(),
+                &cid(),
+            )
+        };
+
+        let running = reassign(None).unwrap_err();
+        assert_eq!(running.code(), "task.state_conflict");
+        assert!(fixture.task(&objective, 0).reassignments().is_empty());
+
+        fixture.finish(&first, stopped());
+        let second = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        fixture.finish(&second, stopped());
+
+        // The person saw the first attempt; the task has moved on to the second.
+        assert_eq!(
+            reassign(Some(&first)).unwrap_err().code(),
+            "task.state_conflict"
+        );
+        let moved = reassign(Some(&second)).unwrap();
+        assert_eq!(
+            moved.tasks()[0].reassignments()[0].execution_id.as_ref(),
+            Some(&second)
+        );
+
+        // Asking again for that attempt is a repeat, even once another began.
+        fixture.start(&fixture.task(&objective, 0), "agent-2");
+        let repeat = reassign(Some(&second)).unwrap();
+        assert_eq!(repeat.tasks()[0].reassignments().len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_task_moves_and_stays_blocked_and_an_ended_one_cannot_move() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let attempt = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        // A turn that ends without evidence blocks the task (ADR 0020).
+        let blocked = fixture.finish(&attempt, completed("done")).unwrap();
+        assert_eq!(blocked.tasks()[0].status(), TaskState::Blocked);
+
+        let moved = fixture
+            .orchestrator
+            .reassign_task(
+                blocked.tasks()[0].task_id(),
+                agent("agent-2"),
+                Some(&attempt),
+                None,
+                &person(),
+                &cid(),
+            )
+            .unwrap();
+        assert_eq!(moved.tasks()[0].status(), TaskState::Blocked);
+        assert_eq!(moved.tasks()[0].cause(), blocked.tasks()[0].cause());
+
+        let b = fixture.task(&objective, 1);
+        fixture
+            .orchestrator
+            .cancel_task(b.task_id(), "no", None, &cid())
+            .unwrap();
+        let error = fixture
+            .orchestrator
+            .reassign_task(b.task_id(), agent("agent-2"), None, None, &person(), &cid())
+            .unwrap_err();
+        assert_eq!(error.code(), "task.state_conflict");
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_a_pause_a_resume_and_a_move_undone_and_silent() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![
+            draft("a", &[]),
+            assigned_to("agent-1", draft("b", &[])),
+        ]);
+        let (a, b) = (fixture.task(&objective, 0), fixture.task(&objective, 1));
+        let execution = fixture.start(&a, "agent-1");
+        let id = objective.objective_id();
+        fixture.bus.clear();
+        fixture.repository.fail_writes(true);
+
+        let pause = fixture.orchestrator.pause_objective(
+            id,
+            PausePolicy::Interrupt,
+            None,
+            &person(),
+            &cid(),
+        );
+        assert_eq!(pause.unwrap_err().code(), "storage.write_failed");
+        fixture.repository.fail_writes(false);
+        let stored = fixture.orchestrator.get(id, &cid()).unwrap();
+        assert!(stored.flow().is_default(), "no pause, no generation");
+        assert_eq!(stored.tasks()[0].status(), TaskState::Running);
+        assert!(stored.running_execution(a.task_id()).is_some());
+        assert!(fixture.bus.published().is_empty());
+
+        // A pause that was written, then a resume and a move that are not.
+        fixture.pause(&objective, PausePolicy::Drain);
+        fixture.bus.clear();
+        fixture.repository.fail_writes(true);
+        let resume = fixture
+            .orchestrator
+            .resume_objective(id, None, &person(), &cid());
+        let reassign = fixture.orchestrator.reassign_task(
+            b.task_id(),
+            agent("agent-2"),
+            None,
+            None,
+            &person(),
+            &cid(),
+        );
+        assert_eq!(resume.unwrap_err().code(), "storage.write_failed");
+        assert_eq!(reassign.unwrap_err().code(), "storage.write_failed");
+        fixture.repository.fail_writes(false);
+        let stored = fixture.orchestrator.get(id, &cid()).unwrap();
+        assert!(stored.flow().is_paused());
+        assert_eq!(stored.flow().generation(), 1);
+        assert_eq!(
+            stored.tasks()[1].assigned_agent_id(),
+            agent("agent-1").as_ref()
+        );
+        assert!(stored.tasks()[1].reassignments().is_empty());
+        assert!(fixture.bus.published().is_empty());
+        assert!(
+            fixture
+                .finish(&execution, completed("still running"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_status_of_an_objective_follows_its_tasks_and_its_pause_in_a_fixed_order() {
+        use TaskState::{Blocked, Cancelled, Completed, Created, Failed, Ready, Running};
+        // The shortest valid path from `CREATED` to each state.
+        fn walk(task: &mut Task, state: TaskState) {
+            let path: &[TaskState] = match state {
+                Created => &[],
+                Ready => &[Ready],
+                Running => &[Ready, Running],
+                Blocked => &[Ready, Running, Blocked],
+                Completed => &[Ready, Running, Completed],
+                Failed => &[Failed],
+                Cancelled => &[Cancelled],
+            };
+            for next in path {
+                task.move_to(*next, None, Timestamp::from_unix_millis(0))
+                    .unwrap();
+            }
+        }
+        let fixture = Fixture::new();
+        // The three tasks under test depend on a root, so they start `CREATED`.
+        let base = fixture.create(vec![
+            draft("root", &[]),
+            draft("a", &["root"]),
+            draft("b", &["root"]),
+            draft("c", &["root"]),
+        ]);
+        let all = [
+            Created, Ready, Running, Blocked, Completed, Failed, Cancelled,
+        ];
+        for a in all {
+            for b in all {
+                for c in all {
+                    for paused in [false, true] {
+                        let states = [a, b, c];
+                        let mut objective = base.clone();
+                        let (root, tested) = objective.tasks_mut().split_at_mut(1);
+                        for next in [Running, Completed] {
+                            root[0]
+                                .move_to(next, None, Timestamp::from_unix_millis(0))
+                                .unwrap();
+                        }
+                        for (task, state) in tested.iter_mut().zip(states) {
+                            walk(task, state);
+                        }
+                        if paused {
+                            objective
+                                .flow_mut()
+                                .pause(
+                                    PausePolicy::Drain,
+                                    None,
+                                    &person(),
+                                    Timestamp::from_unix_millis(0),
+                                )
+                                .unwrap();
+                        }
+                        let status = objective.status();
+                        let label = format!("{states:?} paused={paused}");
+                        let open = states.iter().any(|state| !state.is_terminal());
+                        assert_eq!(
+                            status == ObjectiveStatus::Completed,
+                            states.iter().all(|state| *state == Completed),
+                            "success only when every task completed: {label}"
+                        );
+                        if open {
+                            assert!(
+                                matches!(
+                                    status,
+                                    ObjectiveStatus::Running
+                                        | ObjectiveStatus::Paused
+                                        | ObjectiveStatus::Blocked
+                                ),
+                                "{label}"
+                            );
+                            assert_eq!(status == ObjectiveStatus::Paused, paused, "{label}");
+                        } else {
+                            assert_eq!(
+                                status == ObjectiveStatus::Failed,
+                                states.contains(&Failed),
+                                "{label}"
+                            );
+                            assert_eq!(
+                                status == ObjectiveStatus::Cancelled,
+                                !states.contains(&Failed) && states.contains(&Cancelled),
+                                "{label}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_objective_completes_only_when_every_task_has_evidence_however_it_completed() {
+        let fixture = Fixture::new();
+        let objective = fixture.create(vec![draft("a", &[]), draft("b", &[])]);
+        let a = fixture.start(&fixture.task(&objective, 0), "agent-1");
+        let b = fixture.start(&fixture.task(&objective, 1), "agent-2");
+
+        // `b`'s turn ends without evidence: the task waits for a person.
+        let blocked = fixture.finish(&b, completed("b done")).unwrap();
+        assert_eq!(blocked.tasks()[1].status(), TaskState::Blocked);
+        // `a` passes its verification, and the objective is still not done.
+        let after_a = fixture.complete(&a, "a done").unwrap();
+        assert_eq!(after_a.tasks()[0].status(), TaskState::Completed);
+        assert_eq!(after_a.status(), ObjectiveStatus::Blocked);
+
+        let approved = fixture
+            .orchestrator
+            .approve_task(
+                blocked.tasks()[1].task_id(),
+                Some(&b),
+                &person(),
+                None,
+                &cid(),
+            )
+            .unwrap();
+
+        assert_eq!(approved.status(), ObjectiveStatus::Completed);
+        let kinds: Vec<_> = approved
+            .tasks()
+            .iter()
+            .map(|task| {
+                task.result()
+                    .and_then(|result| result.evidence.as_ref())
+                    .map(Evidence::kind)
+            })
+            .collect();
+        assert_eq!(kinds, [Some("verification"), Some("human_approval")]);
     }
 }

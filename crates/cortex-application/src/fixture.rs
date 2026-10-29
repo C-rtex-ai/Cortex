@@ -17,8 +17,8 @@ use cortex_domain::ids::{CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerPort, PreparedCommand, ProcessHandle,
-    ProcessObserver, ProcessPort, SecretPort, VerificationCommandPort,
+    LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerOrigin, PlannerPort, PreparedCommand,
+    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, VerificationCommandPort,
 };
 use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
@@ -29,9 +29,11 @@ use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
     FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
-    InMemoryAgentRepository, InMemoryMessageRepository, InMemoryOAuthStore,
-    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySettings, InMemorySetupRecord,
-    InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
+    InMemoryAgentRepository, InMemoryConversationRepository, InMemoryMessageRepository,
+    InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemoryProposalRepository,
+    InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
+    ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -275,6 +277,13 @@ impl PlannerPort for FakePlanner {
         })
     }
 
+    fn origin(&self) -> PlannerOrigin {
+        PlannerOrigin {
+            runtime: Some("fake-runtime".to_owned()),
+            model: Some("fake-model".to_owned()),
+        }
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
     }
@@ -358,6 +367,7 @@ pub(crate) struct Fixture {
     pub(crate) commands: Arc<FakeCommands>,
     pub(crate) setup_record: Arc<InMemorySetupRecord>,
     pub(crate) messages: Arc<InMemoryMessageRepository>,
+    pub(crate) proposals: Arc<InMemoryProposalRepository>,
     /// What the approved Tasks seal and their dependents find (S10).
     pub(crate) sealer: Arc<ScriptedSealer>,
     /// The worktrees of isolated Tasks, without Git (S11).
@@ -604,6 +614,7 @@ impl Fixture {
         let commands = Arc::new(FakeCommands::default());
         let setup_record = Arc::new(InMemorySetupRecord::default());
         let messages = Arc::new(InMemoryMessageRepository::default());
+        let proposals = Arc::new(InMemoryProposalRepository::default());
         let sealer = Arc::new(ScriptedSealer::new());
         let workspaces = Arc::new(FakeWorkspaces::new(
             std::env::temp_dir()
@@ -639,6 +650,7 @@ impl Fixture {
             },
             oauth: oauth.clone(),
             objectives: objectives.clone(),
+            conversations: Arc::new(InMemoryConversationRepository::new()),
             orchestration: OrchestrationConfig { limits },
             skill_source: skill_source.clone(),
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
@@ -650,6 +662,7 @@ impl Fixture {
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
             messages: messages.clone(),
+            proposals: proposals.clone(),
             sealer: sealer.clone(),
             workspaces: workspaces.clone(),
             jitter: jitter.clone(),
@@ -680,6 +693,7 @@ impl Fixture {
             commands,
             setup_record,
             messages,
+            proposals,
             sealer,
             workspaces,
             jitter,

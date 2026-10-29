@@ -941,3 +941,117 @@ fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged() {
     );
     assert_eq!(harness.core.api().list_objectives().unwrap().len(), 1);
 }
+
+#[test]
+fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot() {
+    let harness = Harness::start();
+    let agent = harness.ready_agent("worker");
+    let objectives = harness.data_dir.join("objectives.json");
+    let proposals = harness.data_dir.join("proposals.json");
+    let before = fs::read(&objectives).ok();
+    let goal = json!({"project_id": harness.project_id(), "goal": "Add a login page."});
+
+    let proposed = harness.ok("propose_objective", goal.clone())["proposal"].clone();
+
+    let first = proposed["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(proposed["state"], "pending");
+    assert_eq!(proposed["revision"], 1);
+    assert_eq!(proposed["source"]["kind"], "planner");
+    assert_eq!(proposed["plan"]["tasks"][1]["depends_on"], json!(["page"]));
+    assert_eq!(proposed["resolution"], Value::Null);
+    assert!(proposals.exists(), "proposals.json holds the proposal");
+    assert_eq!(
+        fs::read(&objectives).ok(),
+        before,
+        "objectives.json is untouched"
+    );
+    assert_eq!(harness.ok("list_tasks", json!({}))["objectives"], json!([]));
+    let worker = &harness.runtime.sessions()[0];
+    assert!(
+        worker.inputs().is_empty(),
+        "the idle agent was given no turn"
+    );
+
+    // An agent's credential reads proposals and decides none.
+    let session = harness.agent_token(0);
+    let (is_error, read) = harness.call_as(&session, "list_proposals", json!({}));
+    assert!(
+        !is_error && read["proposals"][0]["proposal_id"] == first.as_str(),
+        "{read}"
+    );
+    for (tool, arguments) in [
+        ("propose_objective", goal.clone()),
+        (
+            "edit_proposal",
+            json!({"proposal_id": first, "title": "T", "tasks": [{"key": "a", "title": "A"}]}),
+        ),
+        ("approve_proposal", json!({"proposal_id": first})),
+        ("reject_proposal", json!({"proposal_id": first})),
+    ] {
+        let (is_error, denied) = harness.call_as(&session, tool, arguments);
+        assert!(is_error, "{tool}");
+        assert_eq!(denied["error"]["kind"], "authorization_error", "{tool}");
+        assert_eq!(denied["error"]["code"], "permission.denied", "{tool}");
+    }
+    assert_eq!(fs::read(&objectives).ok(), before, "still untouched");
+
+    // An injected field is refused by the schema, before the Core.
+    let injected = harness.fails(
+        "edit_proposal",
+        json!({"proposal_id": first, "title": "T", "tasks": [
+            {"key": "a", "title": "A", "assigned_agent_id": agent.agent_id().as_str()}]}),
+    );
+    assert_eq!(injected["code"], "validation.invalid_arguments");
+
+    let edited = harness.ok(
+        "edit_proposal",
+        json!({"proposal_id": first, "title": "Login v2", "tasks": [
+            {"key": "all", "title": "Everything", "estimate": "large"}]}),
+    )["proposal"]
+        .clone();
+    let second = edited["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (edited["revision"].clone(), edited["previous"].clone()),
+        (json!(2), json!(first))
+    );
+    assert_eq!(edited["source"]["kind"], "operator");
+    let stale = harness.fails("approve_proposal", json!({"proposal_id": first}));
+    assert_eq!(stale["kind"], "state_conflict");
+    assert_eq!(stale["code"], "proposal.superseded");
+    assert_eq!(fs::read(&objectives).ok(), before, "nothing was approved");
+    let listed = harness.ok("list_proposals", json!({"state": "pending"}));
+    assert_eq!(listed["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["proposals"][0]["proposal_id"], second.as_str());
+
+    let approved = harness.ok("approve_proposal", json!({"proposal_id": second}));
+
+    assert_eq!(approved["proposal"]["state"], "approved");
+    let objective = &approved["objective"];
+    assert_eq!(objective["title"], "Login v2");
+    assert_eq!(
+        approved["proposal"]["resolution"]["objective_id"],
+        objective["objective_id"]
+    );
+    assert_eq!(objective["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(objective["tasks"][0]["paths"], json!([]));
+    assert_eq!(objective["tasks"][0]["timeout_secs"], Value::Null);
+    assert_ne!(
+        fs::read(&objectives).ok(),
+        before,
+        "approval stored the objective"
+    );
+    let again = harness.fails("approve_proposal", json!({"proposal_id": second}));
+    assert_eq!(again["kind"], "state_conflict");
+    assert_eq!(again["code"], "proposal.already_decided");
+    assert_eq!(harness.core.api().list_objectives().unwrap().len(), 1);
+
+    // Every revision is kept with its decision, across a read of the file.
+    let stored: Value = serde_json::from_str(&fs::read_to_string(&proposals).unwrap()).unwrap();
+    let states: Vec<&Value> = stored["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|proposal| &proposal["state"])
+        .collect();
+    assert_eq!(states, [&json!("superseded"), &json!("approved")]);
+}

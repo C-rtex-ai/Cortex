@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
+use crate::ids::{ConversationId, ExecutionId, ProcessId, ProjectId, SessionId};
 use crate::orchestrator::Orchestrator;
 use crate::ports::IdPort;
 use crate::task::{
@@ -24,7 +24,6 @@ fn candidate(agent: &str, runtime_id: &str) -> Candidate {
         project_id: ProjectId::from_string("project-1"),
         runtime_id: runtime(runtime_id),
         state: AgentState::Ready,
-        structured: true,
         capabilities: vec!["interrupt", "turn_completion"],
         idle: true,
         runtime_registered: true,
@@ -100,6 +99,7 @@ impl Tasks {
                     }],
                     origin: None,
                 },
+                &ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap();
@@ -234,8 +234,6 @@ fn the_router_depends_on_nothing_that_starts_reserves_or_schedules() {
 #[test]
 fn every_hard_filter_excludes_with_its_reason() {
     let task = Tasks::new().task(TaskType::Implementation, None);
-    let mut terminal = candidate("terminal", "claude-code");
-    terminal.structured = false;
     let mut missing = candidate("missing", "ghost");
     missing.runtime_registered = false;
     let mut unhealthy = candidate("unhealthy", "codex");
@@ -246,15 +244,11 @@ fn every_hard_filter_excludes_with_its_reason() {
     stopped.state = AgentState::Stopped;
     let mut elsewhere = candidate("elsewhere", "claude-code");
     elsewhere.project_id = ProjectId::from_string("project-2");
-    let candidates = [terminal, missing, unhealthy, no_turns, stopped, elsewhere];
+    let candidates = [missing, unhealthy, no_turns, stopped, elsewhere];
 
     let route = route(&task, &candidates, &RoutingPolicy::default());
 
     assert_eq!(route.selected, None);
-    assert_eq!(
-        code_of(&route, "terminal"),
-        Some(ExclusionCode::TerminalMode)
-    );
     assert_eq!(
         code_of(&route, "missing"),
         Some(ExclusionCode::RuntimeMissing)
@@ -273,7 +267,7 @@ fn every_hard_filter_excludes_with_its_reason() {
     );
     assert_eq!(
         route.considered.len(),
-        5,
+        4,
         "an Agent of another project is not a candidate"
     );
     let no_turns = route
@@ -286,7 +280,7 @@ fn every_hard_filter_excludes_with_its_reason() {
         "{}",
         no_turns.message
     );
-    assert!(route.reasons.last().unwrap().contains("5 of 5 excluded"));
+    assert!(route.reasons.last().unwrap().contains("4 of 4 excluded"));
 }
 
 #[test]
@@ -679,6 +673,7 @@ fn requiring(requirements: &[&str]) -> Task {
                 }],
                 origin: None,
             },
+            &ConversationId::from_string("conversation-1"),
             &cid(),
         )
         .unwrap();
@@ -908,12 +903,6 @@ fn a_recheck_refuses_a_candidate_that_left_eligibility_and_ignores_the_round() {
     assert_eq!(
         recheck(&task, &stopped, RoutingMode::Auto, &auto).map(|e| e.code),
         Some(ExclusionCode::AgentUnavailable)
-    );
-    let mut terminal = eligible.clone();
-    terminal.structured = false;
-    assert_eq!(
-        recheck(&task, &terminal, RoutingMode::Auto, &auto).map(|e| e.code),
-        Some(ExclusionCode::TerminalMode)
     );
     let denied = policy(
         RoutingMode::Auto,

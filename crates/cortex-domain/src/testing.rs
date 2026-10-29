@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::agent::{Agent, InteractionMode};
+use crate::conversation::Conversation;
 use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
@@ -18,16 +19,18 @@ use crate::message::MessageLog;
 use crate::model_routing::MODEL_SWITCHING;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, EventBusPort, FilesystemPort, IdPort, JitterPort,
-    MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle, ProcessObserver,
-    ProcessPort, ProjectRepository, RouterStatus, RuntimeRegistryPort, SettingsRepository,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    AgentRepository, ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort,
+    JitterPort, MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle,
+    ProcessObserver,
+    ProcessPort, ProjectRepository, ProposalRepository, RouterStatus, RuntimeRegistryPort,
+    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
     ProcessState,
 };
 use crate::project::Project;
+use crate::proposal::ProposalLog;
 use crate::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
@@ -613,6 +616,48 @@ impl ObjectiveRepository for InMemoryObjectiveRepository {
     }
 }
 
+/// Conversations in memory, like the file repository: in creation order.
+#[derive(Default)]
+pub struct InMemoryConversationRepository {
+    conversations: Mutex<Vec<Conversation>>,
+}
+
+impl InMemoryConversationRepository {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ConversationRepository for InMemoryConversationRepository {
+    fn insert(
+        &self,
+        conversation: &Conversation,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut conversations = lock(&self.conversations);
+        if conversations
+            .iter()
+            .any(|stored| stored.conversation_id() == conversation.conversation_id())
+        {
+            return Err(CortexError::new(
+                "conversation.duplicate_id",
+                ErrorCategory::Internal,
+                format!(
+                    "Conversation {} already exists",
+                    conversation.conversation_id()
+                ),
+                correlation_id,
+            ));
+        }
+        conversations.push(conversation.clone());
+        Ok(())
+    }
+
+    fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError> {
+        Ok(lock(&self.conversations).clone())
+    }
+}
+
 /// The Message Bus's log in memory, like the file repository: replaced whole.
 #[derive(Default)]
 pub struct InMemoryMessageRepository {
@@ -648,6 +693,35 @@ impl MessageRepository for InMemoryMessageRepository {
     }
 
     fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        *lock(&self.log) = log.clone();
+        Ok(())
+    }
+}
+
+/// The plan proposals in memory, like the file repository: replaced whole.
+#[derive(Default)]
+pub struct InMemoryProposalRepository {
+    log: Mutex<ProposalLog>,
+    fail_writes: AtomicBool,
+}
+
+impl InMemoryProposalRepository {
+    /// While `true`, `save` fails with an `Integration` error and changes
+    /// nothing.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl ProposalRepository for InMemoryProposalRepository {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError> {
+        Ok(lock(&self.log).clone())
+    }
+
+    fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(write_failed(correlation_id));
         }
@@ -1290,6 +1364,10 @@ struct FakeProcess {
     turn_models: Vec<Option<String>>,
     /// `set_model` fails while the session lives.
     failing_model_switch: bool,
+    /// `interrupt` is accepted and the turn goes on, like a slow runtime.
+    ignoring_interrupts: bool,
+    /// Every `interrupt` accepted so far.
+    interrupts: usize,
     /// Every `answer_permission`, in order.
     answers: Vec<(String, PermissionAnswer)>,
 }
@@ -1451,6 +1529,17 @@ impl FakeRuntimeSession {
     /// While `true`, `set_model` fails.
     pub fn fail_model_switch(&self, fail: bool) {
         lock(&self.state).failing_model_switch = fail;
+    }
+
+    /// While `true`, `interrupt` is accepted but the turn goes on: a runtime
+    /// too slow to stop, which only `stop` ends.
+    pub fn ignore_interrupts(&self, ignore: bool) {
+        lock(&self.state).ignoring_interrupts = ignore;
+    }
+
+    /// The interrupts the session accepted so far.
+    pub fn interrupts(&self) -> usize {
+        lock(&self.state).interrupts
     }
 
     /// Every answer to a permission request so far, oldest first.
@@ -1766,7 +1855,13 @@ impl RuntimeSession for FakeRuntimeSession {
         if self.interaction == InteractionMode::Terminal {
             return Err(unsupported_in_terminal_mode(correlation_id));
         }
-        if lock(&self.state).turn.take().is_some() {
+        let mut process = lock(&self.state);
+        process.interrupts += 1;
+        if process.ignoring_interrupts {
+            return Ok(());
+        }
+        if process.turn.take().is_some() {
+            drop(process);
             self.changed.notify_all();
             self.end_turn(TurnOutcome::Failed {
                 cause: TurnFailure {

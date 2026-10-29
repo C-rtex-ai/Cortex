@@ -5,7 +5,7 @@
 
 use cortex_domain::agent::{AgentConfig, AgentDraft, InteractionMode};
 use cortex_domain::execution::ExecutionState;
-use cortex_domain::ids::{ExecutionId, ProjectId, RuntimeId, SessionId, TaskId};
+use cortex_domain::ids::{ConversationId, ExecutionId, ProjectId, RuntimeId, SessionId, TaskId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::name::DisplayName;
 use cortex_domain::ports::ClockPort;
@@ -703,6 +703,7 @@ fn after_a_restart_the_recovery_ends_the_attempt_once_and_the_supervisor_has_not
                 }],
                 origin: None,
             },
+            &ConversationId::from_string("conversation-1"),
             &startup,
         )
         .unwrap();

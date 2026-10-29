@@ -63,10 +63,10 @@ impl Drop for Subscription {
     }
 }
 
-/// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
-/// `mcp.*`, `skill.*`, `hook.*` and `message.*` event type the Core emits
-/// (Plan §18.2), the only place that spells them out. The V1.0 catalog has no
-/// formal versioning.
+/// Every `agent.*`, `task.*`, `objective.*`, `session.*`, `process.*`,
+/// `runtime.*`, `core.*`, `mcp.*`, `skill.*`, `hook.*` and `message.*` event
+/// type the Core emits (Plan §18.2), the only place that spells them out. The
+/// V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -109,6 +109,18 @@ pub mod event_types {
     /// folder (S11, ADR 0027); the payload names the commit and counts files,
     /// never a path.
     pub const TASK_INTEGRATED: &str = "task.integrated";
+    /// A person moved a Task to another Agent (S15, ADR 0033); the payload
+    /// names the Agents it left and went to, and the attempt that came before.
+    pub const TASK_REASSIGNED: &str = "task.reassigned";
+    /// A person decided about the flow of a whole Objective (S15, ADR 0033).
+    /// Each carries `objective_id`, `generation` (which only grows: discard an
+    /// event no newer than the snapshot), a stable `reason` and `decided_by`;
+    /// the person's own words stay in the Objective, never in an event.
+    /// `objective.paused` also carries the `policy`, and it and
+    /// `objective.cancelled` the `interrupted` attempts.
+    pub const OBJECTIVE_PAUSED: &str = "objective.paused";
+    pub const OBJECTIVE_RESUMED: &str = "objective.resumed";
+    pub const OBJECTIVE_CANCELLED: &str = "objective.cancelled";
     /// The Router chose who runs an attempt of a Task (TODO 12.5), published
     /// just before the `task.started` of that attempt.
     pub const ROUTING_DECISION: &str = "routing.decision";
@@ -147,6 +159,13 @@ pub mod event_types {
     pub const MESSAGE_ACKED: &str = "message.acked";
     /// A message reached its TTL before its recipient acknowledged it.
     pub const MESSAGE_EXPIRED: &str = "message.expired";
+    /// A plan proposal (ADR 0031) changed: its revision exists, was replaced
+    /// by an edit, was approved into an Objective or was rejected. Facts
+    /// carry ids and the actor, never the plan's text.
+    pub const PROPOSAL_CREATED: &str = "proposal.created";
+    pub const PROPOSAL_EDITED: &str = "proposal.edited";
+    pub const PROPOSAL_APPROVED: &str = "proposal.approved";
+    pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

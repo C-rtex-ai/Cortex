@@ -42,7 +42,8 @@ pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
     self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
-    FileProjectRepository, FileSettings, FileSetupRecord, FileSkillApprovals, ObjectivesMigration,
+    FileProjectRepository, FileProposalRepository, FileSettings, FileSetupRecord,
+    FileSkillApprovals, ObjectivesMigration,
 };
 use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
@@ -362,6 +363,7 @@ pub fn start_with(
         filesystem,
         oauth: Arc::new(FileOAuthStore::new(Arc::clone(&storage))),
         objectives: Arc::new(FileObjectiveRepository::new(storage.clone())),
+        conversations: Arc::new(repositories::FileConversationRepository::new(storage.clone())),
         orchestration: OrchestrationConfig {
             limits: ParallelLimits {
                 tasks: orchestrator.max_parallel_tasks as usize,
@@ -378,6 +380,7 @@ pub fn start_with(
         commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
         messages: Arc::new(FileMessageRepository::new(storage.clone())),
+        proposals: Arc::new(FileProposalRepository::new(storage.clone())),
         sealer: Arc::new(
             FsOutputSealer::new(projects.clone(), ids.clone()).with_worktrees(dirs.worktrees_dir()),
         ),
@@ -413,6 +416,8 @@ pub fn start_with(
         log.as_ref(),
         &correlation_id,
     );
+    // Before recovery reads the Objectives: those written before conversations get one.
+    api.adopt_unassigned_objectives(&correlation_id)?;
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.

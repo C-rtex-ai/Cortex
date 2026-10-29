@@ -250,8 +250,6 @@ pub enum ExclusionCode {
     /// The assigned Agent belongs to another project.
     #[serde(rename = "routing.other_project")]
     OtherProject,
-    #[serde(rename = "routing.terminal_mode")]
-    TerminalMode,
     /// No adapter is registered for its runtime.
     #[serde(rename = "routing.runtime_missing")]
     RuntimeMissing,
@@ -279,7 +277,6 @@ impl ExclusionCode {
         match self {
             Self::NotAssigned => "routing.not_assigned",
             Self::OtherProject => "routing.other_project",
-            Self::TerminalMode => "routing.terminal_mode",
             Self::RuntimeMissing => "routing.runtime_missing",
             Self::RuntimeUnavailable => "routing.runtime_unavailable",
             Self::CapabilityMissing => "routing.capability_missing",
@@ -615,13 +612,6 @@ fn exclusion(
         return excluded(
             ExclusionCode::OtherProject,
             "it belongs to another project".to_owned(),
-            None,
-        );
-    }
-    if !candidate.structured {
-        return excluded(
-            ExclusionCode::TerminalMode,
-            "it runs in terminal mode, which takes no task".to_owned(),
             None,
         );
     }

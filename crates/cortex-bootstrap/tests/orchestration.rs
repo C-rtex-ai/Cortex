@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use cortex_application::{
     Agent, AgentId, AgentState, AttemptOutcome, CreateAgentRequest, CreateObjectiveRequest,
-    CreateTaskRequest, InteractionMode, ObjectiveStatus, Project, TaskId, TaskState, TaskView,
+    CreateTaskRequest, InteractionMode, ObjectiveStatus, PausePolicy, Project, TaskId, TaskState,
+    TaskView,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start_with};
 use cortex_domain::runtime::AgentRuntime;
@@ -435,6 +436,94 @@ fn a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run() {
     assert_eq!(
         rebooted.api().get_agent(worker.agent_id()).unwrap().state(),
         AgentState::Stopped
+    );
+    rebooted.shutdown().unwrap();
+}
+
+/// Sprint S15: the boot rebuilds the control state from the file. A pause and
+/// a move made before a crash are still there, the attempt that ran when
+/// Cortex ended is crashed once, and nothing starts, even with every Agent
+/// started again, until a person resumes the Objective.
+#[test]
+fn a_pause_and_a_move_survive_a_crash_and_nothing_starts_until_the_resume() {
+    let setup = Setup::new();
+    let fake = Arc::new(FakeRuntime::with_turns(RUNTIME));
+    fake.set_turns(FakeTurns::Hold);
+    let core = setup.boot(&fake);
+    let project = core.api().list_projects().unwrap().remove(0);
+    let worker = agent(&core, &project, "Worker");
+    let spare = agent(&core, &project, "Spare");
+    core.api().start_agent(worker.agent_id()).unwrap();
+    let created = core
+        .api()
+        .create_objective(CreateObjectiveRequest {
+            project_id: project.project_id().clone(),
+            title: "Paused by a person".to_owned(),
+            tasks: vec![
+                task("a", &[], worker.agent_id()),
+                task("b", &["a"], worker.agent_id()),
+            ],
+        })
+        .unwrap();
+    let (a, b) = (
+        created.tasks[0].task.task_id().clone(),
+        created.tasks[1].task.task_id().clone(),
+    );
+    let objective_id = created.objective.objective_id().clone();
+    wait_status(&core, &a, TaskState::Running);
+    core.api()
+        .pause_objective(&objective_id, PausePolicy::Drain, Some("lunch"))
+        .unwrap();
+    core.api()
+        .reassign_task(&b, Some(spare.agent_id()), None, Some("spare is idle"))
+        .unwrap();
+    // A crash: nothing is stopped, only the states are persisted.
+    drop(core);
+
+    let rebooted = setup.boot(&fake);
+
+    let objective = rebooted.api().list_objectives().unwrap().remove(0);
+    assert_eq!(objective.status, ObjectiveStatus::Paused);
+    let flow = objective.objective.flow();
+    assert_eq!((flow.generation(), flow.reason()), (1, Some("lunch")));
+    assert_eq!(flow.policy(), Some(PausePolicy::Drain));
+    let ran = rebooted.api().get_task(&a).unwrap();
+    assert_eq!(ran.task.status(), TaskState::Ready);
+    assert_eq!(ran.executions.len(), 1);
+    assert_eq!(ran.executions[0].outcome(), Some(AttemptOutcome::Crashed));
+    assert_eq!(
+        ran.executions[0].cause().unwrap().code,
+        "recovery.cortex_restart",
+        "the attempt that ran is ended once, by the boot"
+    );
+    let moved = rebooted.api().get_task(&b).unwrap();
+    assert_eq!(moved.task.assigned_agent_id(), Some(spare.agent_id()));
+    assert_eq!(moved.task.reassignments().len(), 1);
+    assert_eq!(
+        moved.task.reassignments()[0].reason.as_deref(),
+        Some("spare is idle")
+    );
+
+    // Every Agent is back, and the paused Objective still starts nothing.
+    fake.set_turns(FakeTurns::Complete);
+    rebooted.api().start_agent(worker.agent_id()).unwrap();
+    rebooted.api().start_agent(spare.agent_id()).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let held = rebooted.api().get_task(&a).unwrap();
+    assert_eq!(held.executions.len(), 1, "no new attempt while paused");
+    assert_eq!(held.waiting.unwrap().code, "waiting.objective_paused");
+
+    rebooted
+        .api()
+        .resume_objective(&objective_id, None)
+        .unwrap();
+    let done = wait_status(&rebooted, &a, TaskState::Completed);
+    assert_eq!(done.executions.len(), 2, "one new attempt, never more");
+    let last = wait_status(&rebooted, &b, TaskState::Completed);
+    assert_eq!(last.executions[0].agent_id(), spare.agent_id());
+    assert_eq!(
+        rebooted.api().list_objectives().unwrap()[0].status,
+        ObjectiveStatus::Completed
     );
     rebooted.shutdown().unwrap();
 }

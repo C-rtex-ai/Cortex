@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -21,6 +22,12 @@ use crate::storage::{CORRUPT_RECORD, FileStorage};
 pub const PREFERENCES_RECORD: &str = "preferences";
 const SCHEMA_VERSION: u32 = 1;
 
+/// The Agent card sizes the Settings page offers, in CSS pixels.
+const CARD_WIDTH_RANGE: RangeInclusive<u32> = 280..=800;
+const CARD_HEIGHT_RANGE: RangeInclusive<u32> = 220..=800;
+const DEFAULT_CARD_WIDTH: u32 = 320;
+const DEFAULT_CARD_HEIGHT: u32 = 300;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppPreferences {
@@ -31,6 +38,19 @@ pub struct AppPreferences {
     /// Saving it never switches the workspace that runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_workspace: Option<PathBuf>,
+    /// The size of every Agent card. A file saved before cards were resizable keeps the defaults.
+    #[serde(default = "default_card_width")]
+    pub card_width: u32,
+    #[serde(default = "default_card_height")]
+    pub card_height: u32,
+}
+
+fn default_card_width() -> u32 {
+    DEFAULT_CARD_WIDTH
+}
+
+fn default_card_height() -> u32 {
+    DEFAULT_CARD_HEIGHT
 }
 
 impl Default for AppPreferences {
@@ -40,8 +60,24 @@ impl Default for AppPreferences {
             notify_task_failed: true,
             notify_approval_required: true,
             default_workspace: None,
+            card_width: DEFAULT_CARD_WIDTH,
+            card_height: DEFAULT_CARD_HEIGHT,
         }
     }
+}
+
+impl AppPreferences {
+    /// Keeps the card size inside the range the Settings page offers, so a size
+    /// sent from outside the app never leaves the grid unusable.
+    pub fn clamp_card_size(mut self) -> Self {
+        self.card_width = within(self.card_width, &CARD_WIDTH_RANGE);
+        self.card_height = within(self.card_height, &CARD_HEIGHT_RANGE);
+        self
+    }
+}
+
+fn within(value: u32, range: &RangeInclusive<u32>) -> u32 {
+    value.clamp(*range.start(), *range.end())
 }
 
 pub struct PreferencesStore {
@@ -207,6 +243,39 @@ mod tests {
         .unwrap();
 
         assert_eq!(store(dir.path()).load().unwrap_err().code(), CORRUPT_RECORD);
+    }
+
+    #[test]
+    fn a_file_saved_before_resizable_cards_keeps_the_default_card_size() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("preferences.json"),
+            r#"{"schema_version":1,"notify_task_completed":false,"notify_task_failed":true,"notify_approval_required":true}"#,
+        )
+        .unwrap();
+
+        let loaded = store(dir.path()).load().unwrap();
+        assert!(!loaded.notify_task_completed);
+        assert_eq!(
+            (loaded.card_width, loaded.card_height),
+            (DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn a_card_size_outside_the_range_the_settings_offer_is_kept_inside_it() {
+        let clamped = AppPreferences {
+            card_width: 10,
+            card_height: 5000,
+            ..AppPreferences::default()
+        }
+        .clamp_card_size();
+
+        assert_eq!((clamped.card_width, clamped.card_height), (280, 800));
+        assert_eq!(
+            AppPreferences::default().clamp_card_size(),
+            AppPreferences::default()
+        );
     }
 
     #[test]

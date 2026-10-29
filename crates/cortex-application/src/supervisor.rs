@@ -17,23 +17,34 @@
 //! the next round, which stops any Agent still `BUSY` with an attempt the
 //! Supervisor ended. An attempt whose turn ended and is being verified is the
 //! Verifier's, with a timeout of its own (ADR 0020): it is not looked at.
+//!
+//! The same round keeps the patience of a person's decision (S15, ADR 0033):
+//! cancelling an attempt, or pausing an Objective with `interrupt`, asks the
+//! turn to stop and ends the Execution at once. An Agent that still hosts it
+//! once the shutdown grace has passed is stopped, so a runtime too slow to
+//! stop never leaves the work running.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use cortex_domain::agent::InteractionMode;
 use cortex_domain::error::CortexError;
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
+use cortex_domain::flow::{PAUSED_CAUSE, SHUTDOWN_GRACE_SECS, ended_by_control};
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::ports::{IdPort, LogLevel, LogPort, LogRecord};
+use cortex_domain::runtime::TurnOutcome;
+use cortex_domain::time::Timestamp;
 use cortex_domain::supervision::{
     Beat, Breach, HEARTBEAT_INTERVAL_SECS, HEARTBEAT_WINDOW_SECS, Liveness, Watch,
 };
 use cortex_domain::task::{AttemptEnd, AttemptOutcome, Cause, FailureClass, Task};
 
+use crate::orchestration::TERMINAL_QUIET_PERIOD;
 use crate::{Access, CortexApi};
 
 const MODULE: &str = "application.supervisor";
@@ -123,8 +134,9 @@ impl Supervisor {
         }
     }
 
-    /// The subscriber that wakes the Supervisor when a Task starts: a new
-    /// Execution to time.
+    /// The subscriber that wakes the Supervisor when a Task starts (a new
+    /// Execution to time) or a person's decision ends an attempt (a shutdown
+    /// grace to watch).
     pub(crate) fn waker(&self) -> SupervisorWake {
         SupervisorWake(Arc::clone(&self.signal))
     }
@@ -222,7 +234,15 @@ pub(crate) struct SupervisorWake(Arc<Signal>);
 
 impl EventSubscriber for SupervisorWake {
     fn on_event(&self, event: &Event) -> Result<(), CortexError> {
-        if event.event_type == event_types::TASK_STARTED {
+        // A started Task has limits to watch; a decision of a person that ends
+        // an attempt starts the clock of its shutdown grace (S15).
+        if matches!(
+            event.event_type,
+            event_types::TASK_STARTED
+                | event_types::TASK_CANCELLED
+                | event_types::OBJECTIVE_PAUSED
+                | event_types::OBJECTIVE_CANCELLED
+        ) {
             self.0.wake();
         }
         Ok(())
@@ -335,6 +355,13 @@ impl CortexApi {
             if execution.verification().is_some() {
                 continue;
             }
+            if agents.iter().any(|agent| {
+                agent.agent_id() == execution.agent_id()
+                    && agent.interaction() == InteractionMode::Terminal
+            }) {
+                let ms = self.watch_terminal_turn(execution, now);
+                next_ms = Some(next_ms.map_or(ms, |next| next.min(ms)));
+            }
             let assessment = Watch {
                 started_at: execution.started_at(),
                 timeout_secs: task.timeout_secs(),
@@ -379,12 +406,81 @@ impl CortexApi {
                     })
                     .is_err();
             }
+            // A person's decision ended the attempt (a cancellation, or a
+            // pause that interrupts) and its Agent still hosts it: the turn
+            // was asked to stop, and once the shutdown grace has passed the
+            // Agent is stopped, which ends the process tree (S15, ADR 0033).
+            if !execution.is_running()
+                && let (Some(cause), Some(ended)) = (execution.cause(), execution.finished_at())
+                && ended_by_control(&cause.code)
+            {
+                let grace_ms = i64::try_from(SHUTDOWN_GRACE_SECS)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000);
+                let left_ms = ended
+                    .as_unix_millis()
+                    .saturating_add(grace_ms)
+                    .saturating_sub(now.as_unix_millis());
+                if left_ms > 0 {
+                    let left = u64::try_from(left_ms).unwrap_or(u64::MAX);
+                    next_ms = Some(next_ms.map_or(left, |next| next.min(left)));
+                } else {
+                    let what = if cause.code == PAUSED_CAUSE {
+                        "objective paused"
+                    } else {
+                        "task cancelled"
+                    };
+                    trouble |= self
+                        .run_use_case("supervise_execution", Access::Write, |correlation_id| {
+                            self.stop_agent_of_attempt(
+                                execution.agent_id(),
+                                execution.execution_id(),
+                                &format!(
+                                    "{what}: the turn did not stop within {SHUTDOWN_GRACE_SECS} s"
+                                ),
+                                correlation_id,
+                            );
+                            Ok(())
+                        })
+                        .is_err();
+                }
+            }
         }
         if trouble {
             Some(RETRY_AFTER_ERROR)
         } else {
             next_ms.map(Duration::from_millis)
         }
+    }
+
+    /// A task typed into a terminal reports no end: its turn ends once the
+    /// terminal has been quiet for the quiet period (ADR 0032). Returns the
+    /// milliseconds until the next look.
+    fn watch_terminal_turn(&self, execution: &Execution, now: Timestamp) -> u64 {
+        let quiet = u64::try_from(TERMINAL_QUIET_PERIOD.as_millis()).unwrap_or(u64::MAX);
+        let Some(turn) =
+            self.sessions
+                .terminal_turn_of(execution.agent_id(), execution.execution_id(), now)
+        else {
+            // The turn is not typed in yet.
+            return quiet;
+        };
+        if turn.quiet_ms < quiet {
+            return quiet - turn.quiet_ms;
+        }
+        // Refused once the Core drains: the stop of the Agent then ends the attempt.
+        drop(
+            self.run_use_case("supervise_terminal_turn", Access::Write, |_| {
+                self.sessions.record_turn(
+                    execution.agent_id(),
+                    &turn.session_id,
+                    &TurnOutcome::Completed { result: None },
+                    &turn.correlation_id,
+                );
+                Ok(())
+            }),
+        );
+        quiet
     }
 
     /// What the Core knows of the heartbeat of the runtime of `execution`.

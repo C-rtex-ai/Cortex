@@ -62,7 +62,7 @@ impl CortexApi {
     }
 
     /// Types `input` (1 to 16384 bytes of UTF-8, control characters included)
-    /// into the terminal of a `READY` Agent. Fail closed: `session_id` must be
+    /// into the terminal of a `READY` or `BUSY` Agent. Fail closed: `session_id` must be
     /// the Agent's current `ACTIVE` terminal session (`terminal.session_mismatch`
     /// otherwise, also for an Agent in structured mode, and `agent.state_conflict`
     /// while the Agent is not `READY`), and then nothing is written.
@@ -146,7 +146,8 @@ impl CortexApi {
             )
             .with_remediation("Start the agent and wait until it is READY.")
         };
-        if agent.state() != AgentState::Ready {
+        // A terminal Agent running a Task is `BUSY` and its user still answers the CLI.
+        if !matches!(agent.state(), AgentState::Ready | AgentState::Busy) {
             return Err(not_ready());
         }
         let active = self
@@ -250,6 +251,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{Fixture, RUNTIME, TERMINAL_RUNTIME};
+    use crate::orchestration::TERMINAL_QUIET_PERIOD;
     use crate::{
         CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, TaskId,
         TaskState, TaskView, UpdateAgentRequest,
@@ -908,62 +910,58 @@ mod tests {
     }
 
     #[test]
-    fn a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks() {
+    fn a_task_can_be_assigned_to_a_terminal_agent_of_a_runtime_that_has_a_terminal() {
         let fixture = claude_like();
         let terminal = claude_terminal(&fixture, "Coder");
 
-        let refused = one_task(&fixture, Some(&terminal)).unwrap_err();
+        one_task(&fixture, Some(&terminal)).unwrap();
 
-        assert_eq!(refused.code(), "task.agent_not_eligible");
-        assert_eq!(refused.category(), ErrorCategory::User);
-        assert!(refused.message().contains("terminal agent"), "{refused:?}");
-        assert!(refused.remediation().is_some());
-        assert!(fixture.api.list_objectives().unwrap().is_empty());
-        // The same runtime in structured mode is accepted: the mode was the
-        // reason, not the runtime.
-        let structured =
-            create(&fixture, "Worker", CLAUDE_LIKE, InteractionMode::Structured).unwrap();
-        one_task(&fixture, Some(&structured)).unwrap();
         assert_eq!(fixture.api.list_objectives().unwrap().len(), 1);
     }
 
     #[test]
-    fn a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks() {
+    fn a_task_is_typed_into_a_terminal_agent_and_ends_when_its_terminal_goes_quiet() {
         let fixture = claude_like();
         let terminal = claude_terminal(&fixture, "Coder");
         let created = one_task(&fixture, None).unwrap();
         let task_id = created.tasks[0].task.task_id().clone();
 
-        let waiting = fixture.api.get_task(&task_id).unwrap();
-        assert_eq!(waiting.task.status(), TaskState::Ready);
-        assert_eq!(waiting.waiting.unwrap().code, "waiting.no_eligible_agent");
-        assert_eq!(state(&fixture, &terminal), AgentState::Ready);
+        let process = claude_session(&fixture, 0);
+        let deadline = Instant::now() + PATIENCE;
+        while process.terminal_writes().len() < 2 {
+            assert!(Instant::now() < deadline, "the task was never typed in");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let writes = process.terminal_writes();
+        let pasted = String::from_utf8(writes[0].clone()).unwrap();
+        assert!(
+            pasted.starts_with("\u{1b}[200~") && pasted.ends_with("\u{1b}[201~"),
+            "the task goes in as a bracketed paste: {pasted:?}"
+        );
+        assert!(pasted.contains("Do a."), "{pasted:?}");
+        assert_eq!(writes[1], b"\r", "then Enter submits it");
+        assert!(process.inputs().is_empty(), "no structured input was sent");
+        assert_eq!(state(&fixture, &terminal), AgentState::Busy);
 
-        // A structured Agent on the very same runtime takes the Task, though
-        // the terminal one came first and is just as READY: the dispatcher did
-        // consider it, and passed.
-        let structured =
-            create(&fixture, "Worker", CLAUDE_LIKE, InteractionMode::Structured).unwrap();
-        fixture.api.start_agent(structured.agent_id()).unwrap();
+        // Still printing within the quiet period: nothing ends.
+        fixture.clock.advance(1_000);
+        fixture.api.supervise_executions();
+        assert_eq!(
+            fixture.api.get_task(&task_id).unwrap().task.status(),
+            TaskState::Running
+        );
+
+        let quiet_ms = i64::try_from(TERMINAL_QUIET_PERIOD.as_millis()).unwrap();
+        fixture.clock.advance(quiet_ms);
+        fixture.api.supervise_executions();
         let done = wait_completed(&fixture, &task_id);
 
-        assert_eq!(
-            done.executions[0].agent_id(),
-            structured.agent_id(),
-            "the Task ran on the structured Agent"
-        );
-        assert_eq!(state(&fixture, &terminal), AgentState::Ready);
-        assert!(claude_session(&fixture, 0).inputs().is_empty());
-        assert!(claude_session(&fixture, 0).terminal_writes().is_empty());
-        assert!(!claude_session(&fixture, 0).turn_running());
-        assert!(
-            !fixture.bus.published().iter().any(|event| {
-                event.event_type == "agent.state_changed"
-                    && event.payload["agent_id"] == terminal.agent_id().as_str()
-                    && event.payload["to"] == AgentState::Busy.as_str()
-            }),
-            "the terminal Agent never became BUSY"
-        );
+        assert_eq!(done.executions[0].agent_id(), terminal.agent_id());
+        let deadline = Instant::now() + PATIENCE;
+        while state(&fixture, &terminal) != AgentState::Ready {
+            assert!(Instant::now() < deadline, "the Agent was never released");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

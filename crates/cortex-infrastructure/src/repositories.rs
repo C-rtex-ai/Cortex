@@ -4,14 +4,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::Agent;
+use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
-    AgentRepository, FilesystemPort, MessageRepository, ObjectiveRepository, ProjectRepository,
-    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, StoragePort,
+    AgentRepository, ConversationRepository, FilesystemPort, MessageRepository,
+    ObjectiveRepository, ProjectRepository, ProposalRepository, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
+use cortex_domain::proposal::ProposalLog;
 use cortex_domain::settings::{CoreSettings, SETTINGS_RECORD, SETTINGS_SCHEMA_VERSION};
 use cortex_domain::skill::SkillApproval;
 use cortex_domain::task::Objective;
@@ -25,9 +28,11 @@ use crate::storage::{CORRUPT_RECORD, FileStorage, UNSUPPORTED_SCHEMA_VERSION};
 const PROJECTS_RECORD: &str = "projects";
 const AGENTS_RECORD: &str = "agents";
 const OBJECTIVES_RECORD: &str = "objectives";
+const CONVERSATIONS_RECORD: &str = "conversations";
 const SKILLS_RECORD: &str = "skills";
 const SETUP_RECORD: &str = "setup";
 const MESSAGES_RECORD: &str = "messages";
+const PROPOSALS_RECORD: &str = "proposals";
 const SCHEMA_VERSION: u32 = 1;
 /// `objectives.json` since sprint S06: the Executions of the Tasks are the
 /// Objective's `executions`, beside its `tasks`. Every other record stays 1.
@@ -324,6 +329,53 @@ fn executions_out_of_tasks(fields: &mut Value) -> Result<(), String> {
         objective.insert("executions".to_owned(), Value::Array(executions));
     }
     Ok(())
+}
+
+/// The conversations with the orchestrator, stored as the `conversations`
+/// record in creation order: the last one is the current chat.
+pub struct FileConversationRepository {
+    conversations: Collection<Conversation>,
+}
+
+impl FileConversationRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            conversations: Collection::new(storage, CONVERSATIONS_RECORD, |conversation| {
+                conversation.conversation_id().as_str()
+            }),
+        }
+    }
+}
+
+impl ConversationRepository for FileConversationRepository {
+    fn insert(
+        &self,
+        conversation: &Conversation,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.conversations.modify(correlation_id, |conversations| {
+            if conversations
+                .iter()
+                .any(|stored| stored.conversation_id() == conversation.conversation_id())
+            {
+                return Err(CortexError::new(
+                    "conversation.duplicate_id",
+                    ErrorCategory::Internal,
+                    format!(
+                        "Conversation {} already exists",
+                        conversation.conversation_id()
+                    ),
+                    correlation_id,
+                ));
+            }
+            conversations.push(conversation.clone());
+            Ok(())
+        })
+    }
+
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError> {
+        self.conversations.load(correlation_id)
+    }
 }
 
 /// Objectives, each with its Tasks and their Executions, stored as the
@@ -633,6 +685,66 @@ impl MessageRepository for FileMessageRepository {
     }
 }
 
+/// The plan proposals (ADR 0031), stored as the `proposals` record
+/// `{"proposals": [...]}` with `schema_version` 1. Its size is bounded by the
+/// log: the pending proposals and the newest decided ones.
+pub struct FileProposalRepository {
+    storage: Arc<dyn StoragePort>,
+}
+
+impl FileProposalRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self { storage }
+    }
+
+    fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            CORRUPT_RECORD,
+            ErrorCategory::Integration,
+            format!("Record \"{PROPOSALS_RECORD}\" is not valid: {problem}"),
+            correlation_id,
+        )
+        .with_remediation(
+            "Fix proposals.json by hand or delete it: only the plan proposals are lost.",
+        )
+    }
+}
+
+impl ProposalRepository for FileProposalRepository {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(PROPOSALS_RECORD, SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(ProposalLog::default());
+        };
+        let log: ProposalLog = serde_path_to_error::deserialize(fields).map_err(|error| {
+            Self::corrupt(
+                &format!("{}: {}", error.path(), error.inner()),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        log.check()
+            .map_err(|problem| Self::corrupt(&problem, correlation_id))?;
+        Ok(log)
+    }
+
+    fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        let fields = serde_json::to_value(log).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{PROPOSALS_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage
+            .write_record(PROPOSALS_RECORD, SCHEMA_VERSION, &fields, correlation_id)
+    }
+}
+
 /// Every item of one kind (an aggregate, or the record of a launched
 /// process), in creation order, as the single record
 /// `{"<key>": [...]}`. A write reads the whole collection, changes it and
@@ -840,6 +952,45 @@ mod tests {
             None
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once() {
+        let dir = data_dir();
+        let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        ));
+        let conversation = |id: &str, at: i64| {
+            Conversation::new(
+                cortex_domain::ids::ConversationId::from_string(id),
+                Timestamp::from_unix_millis(at),
+            )
+        };
+        let repository = FileConversationRepository::new(storage.clone());
+        repository
+            .insert(&conversation("conversation-1", 1_000), &cid())
+            .unwrap();
+        repository
+            .insert(&conversation("conversation-2", 2_000), &cid())
+            .unwrap();
+        let repeated = repository
+            .insert(&conversation("conversation-1", 3_000), &cid())
+            .unwrap_err();
+        assert_eq!(repeated.code(), "conversation.duplicate_id");
+
+        let listed = FileConversationRepository::new(storage)
+            .list(&cid())
+            .unwrap();
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|stored| stored.conversation_id().as_str())
+            .collect();
+        assert_eq!(ids, ["conversation-1", "conversation-2"]);
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("conversations.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored["schema_version"], 1);
     }
 
     #[test]
@@ -1161,6 +1312,7 @@ mod tests {
                     }],
                     origin: None,
                 },
+                &cortex_domain::ids::ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap();
@@ -1236,6 +1388,7 @@ line two"
                     tasks: vec![draft("a", &[]), draft("b", &["a"])],
                     origin: None,
                 },
+                &cortex_domain::ids::ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap();
@@ -1350,6 +1503,146 @@ line two"
             Some(1),
             "a Task never routed has no Execution"
         );
+    }
+
+    #[test]
+    fn a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither()
+     {
+        use cortex_domain::flow::PausePolicy;
+        use cortex_domain::ids::{ExecutionId, ProcessId, SessionId};
+        use cortex_domain::orchestrator::Orchestrator;
+        use cortex_domain::task::{
+            AttemptStart, ObjectiveDraft, ObjectiveStatus, RetryPolicy, TaskDraft, TaskPriority,
+            TaskState, TaskType,
+        };
+        use cortex_domain::testing::{FakeClock, RecordingEventBus};
+        use cortex_domain::verification::Approver;
+
+        let dir = data_dir();
+        let boot = || {
+            let storage: Arc<dyn StoragePort> = Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ));
+            Orchestrator::new(
+                Arc::new(FileObjectiveRepository::new(storage)),
+                Arc::new(RecordingEventBus::new()),
+                Arc::new(FakeClock::new(1_000)),
+                Arc::new(SequentialIds::new("id")),
+            )
+        };
+        let draft = |key: &str| TaskDraft {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: String::new(),
+            task_type: TaskType::default(),
+            priority: TaskPriority::default(),
+            depends_on: Vec::new(),
+            assigned_agent_id: Some(AgentId::from_string("agent-1")),
+            requirements: Vec::new(),
+            outputs: Vec::new(),
+            paths: Vec::new(),
+            timeout_secs: None,
+            model: None,
+            retry_policy: RetryPolicy::default(),
+        };
+        let objective_of = |orchestrator: &Orchestrator, key: &str| {
+            orchestrator
+                .create(
+                    ObjectiveDraft {
+                        project_id: ProjectId::from_string("project-1"),
+                        title: key.to_owned(),
+                        tasks: vec![draft(key)],
+                        origin: None,
+                    },
+                    &cortex_domain::ids::ConversationId::from_string("conversation-1"),
+                    &cid(),
+                )
+                .unwrap()
+        };
+        let person = Approver {
+            origin: "desktop".to_owned(),
+            caller: "user".to_owned(),
+        };
+        let orchestrator = boot();
+        let controlled = objective_of(&orchestrator, "controlled");
+        let quiet = objective_of(&orchestrator, "quiet");
+        let a = controlled.tasks()[0].task_id().clone();
+        let execution = ExecutionId::from_string("exec-1");
+        let start = |execution_id: &ExecutionId| AttemptStart {
+            execution_id: execution_id.clone(),
+            agent_id: AgentId::from_string("agent-1"),
+            runtime_id: RuntimeId::parse("claude-code", &cid()).unwrap(),
+            session_id: SessionId::from_string("session-1"),
+            process_refs: vec![ProcessId::from_string("process-1")],
+            routing: None,
+        };
+        orchestrator
+            .start_attempt(&a, start(&execution), &cid())
+            .unwrap()
+            .unwrap();
+        orchestrator
+            .pause_objective(
+                controlled.objective_id(),
+                PausePolicy::Interrupt,
+                Some("lunch".to_owned()),
+                &person,
+                &cid(),
+            )
+            .unwrap();
+        let moved = orchestrator
+            .reassign_task(
+                &a,
+                Some(AgentId::from_string("agent-2")),
+                Some(&execution),
+                Some("agent-1 is slow".to_owned()),
+                &person,
+                &cid(),
+            )
+            .unwrap();
+
+        // A new Core on the same directory finds the decision as it was made.
+        let rebooted = boot();
+        let reloaded = rebooted.get(controlled.objective_id(), &cid()).unwrap();
+        assert_eq!(reloaded, moved);
+        let flow = reloaded.flow();
+        assert!(flow.is_paused());
+        assert_eq!(
+            (flow.generation(), flow.policy()),
+            (1, Some(PausePolicy::Interrupt))
+        );
+        assert_eq!(flow.reason(), Some("lunch"));
+        assert_eq!(reloaded.status(), ObjectiveStatus::Paused);
+        assert_eq!(reloaded.tasks()[0].status(), TaskState::Ready);
+        assert_eq!(reloaded.tasks()[0].reassignments().len(), 1);
+
+        // The boot recovery finds nothing to end, and the pause still holds.
+        assert!(rebooted.reconcile_after_restart(&cid()).unwrap().is_empty());
+        let refused = rebooted
+            .start_attempt(&a, start(&ExecutionId::from_string("exec-2")), &cid())
+            .unwrap();
+        assert_eq!(refused, None);
+
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("objectives.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            stored["schema_version"], OBJECTIVES_SCHEMA_VERSION,
+            "no new schema"
+        );
+        let (controlled_json, quiet_json) = (&stored["objectives"][0], &stored["objectives"][1]);
+        assert_eq!(controlled_json["flow"]["state"], "PAUSED");
+        assert_eq!(controlled_json["flow"]["policy"], "interrupt");
+        assert_eq!(
+            controlled_json["tasks"][0]["reassignments"][0]["to"],
+            "agent-2"
+        );
+        assert!(
+            quiet_json.get("flow").is_none(),
+            "an objective nobody controlled keeps its record as it was"
+        );
+        assert!(quiet_json["tasks"][0].get("reassignments").is_none());
+        assert_eq!(quiet.objective_id().as_str(), quiet_json["objective_id"]);
     }
 
     #[test]
@@ -1968,6 +2261,82 @@ line two"
         let mut repeated = stored.clone();
         repeated["messages"][1]["message_id"] = json!("m1");
         fs::write(&path, repeated.to_string()).unwrap();
+        assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
+        let mut newer = stored;
+        newer["schema_version"] = json!(2);
+        fs::write(&path, newer.to_string()).unwrap();
+        assert_eq!(
+            repository.load(&cid()).unwrap_err().code(),
+            UNSUPPORTED_SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused() {
+        use cortex_domain::ids::ProposalId;
+        use cortex_domain::proposal::{NewProposal, Plan, ProposalState, Source};
+
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let repository = FileProposalRepository::new(storage());
+        assert_eq!(repository.load(&cid()).unwrap(), ProposalLog::default());
+
+        let plan = Plan::parse(
+            r#"{"title":"Login","tasks":[
+                {"key":"a","title":"A","estimate":"small"},
+                {"key":"b","title":"B","depends_on":["a"]}]}"#,
+            &cid(),
+        )
+        .unwrap();
+        let mut log = ProposalLog::default();
+        log.propose(
+            NewProposal {
+                proposal_id: ProposalId::from_string("p1"),
+                project_id: ProjectId::from_string("proj"),
+                goal: "add a login".to_owned(),
+                plan,
+                source: Source::Planner {
+                    runtime: Some("claude-code".to_owned()),
+                    model: None,
+                },
+            },
+            Timestamp::from_unix_millis(5),
+            &cid(),
+        )
+        .unwrap();
+        log.reject(
+            &ProposalId::from_string("p1"),
+            Some("no"),
+            "user",
+            Timestamp::from_unix_millis(6),
+            &cid(),
+        )
+        .unwrap();
+        repository.save(&log, &cid()).unwrap();
+
+        let reloaded = FileProposalRepository::new(storage()).load(&cid()).unwrap();
+        assert_eq!(reloaded, log);
+        assert_eq!(reloaded.proposals()[0].state(), ProposalState::Rejected);
+        let path = dir.path().join("proposals.json");
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(
+            stored["proposals"][0]["plan"]["tasks"][0]["estimate"],
+            "small"
+        );
+
+        let mut unknown_field = stored.clone();
+        unknown_field["proposals"][0]["plan"]["tasks"][0]["paths"] = json!(["src"]);
+        fs::write(&path, unknown_field.to_string()).unwrap();
+        assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
+        let mut unresolved = stored.clone();
+        unresolved["proposals"][0]["state"] = json!("approved");
+        fs::write(&path, unresolved.to_string()).unwrap();
         assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
         let mut newer = stored;
         newer["schema_version"] = json!(2);

@@ -84,6 +84,11 @@ opaque_id!(
     ObjectiveId
 );
 opaque_id!(
+    /// Stable identifier of a conversation with the orchestrator: the chat an
+    /// Objective was given in (the history of the Orchestrator panel).
+    ConversationId
+);
+opaque_id!(
     /// Stable identifier of a Task (Plan §15.1).
     TaskId
 );
@@ -100,6 +105,10 @@ opaque_id!(
 opaque_id!(
     /// Identifier of one message of the Message Bus (S09, ADR 0025).
     MessageId
+);
+opaque_id!(
+    /// Identifier of one revision of a plan proposal (S14, ADR 0031).
+    ProposalId
 );
 
 const RUNTIME_ID_RULE: &str =

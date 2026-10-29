@@ -119,6 +119,96 @@ fn skip_backoff(fixture: &Fixture) {
 }
 
 #[test]
+fn an_objective_joins_the_current_conversation_and_a_new_one_starts_another() {
+    let fixture = Fixture::new();
+    let first = objective(&fixture, vec![task("a", &[])]);
+    let second = objective(&fixture, vec![task("b", &[])]);
+    let conversations = fixture.api.list_conversations().unwrap();
+    assert_eq!(conversations.len(), 1);
+    let current = conversations[0].conversation_id().clone();
+    assert_eq!(first.objective.conversation_id(), Some(&current));
+    assert_eq!(second.objective.conversation_id(), Some(&current));
+
+    let started = fixture.api.create_conversation().unwrap();
+    let later = objective(&fixture, vec![task("c", &[])]);
+    assert_eq!(later.objective.conversation_id(), Some(started.conversation_id()));
+    let listed: Vec<ConversationId> = fixture
+        .api
+        .list_conversations()
+        .unwrap()
+        .iter()
+        .map(|conversation| conversation.conversation_id().clone())
+        .collect();
+    assert_eq!(listed, [current, started.conversation_id().clone()]);
+}
+
+#[test]
+fn objectives_written_before_conversations_join_one_at_boot_and_only_once() {
+    let fixture = Fixture::new();
+    let correlation = CorrelationId::generate(&SequentialIds::new("boot"));
+    let legacy = Objective::plan(
+        ObjectiveDraft {
+            project_id: project(&fixture).project_id().clone(),
+            title: "Written before conversations".to_owned(),
+            tasks: vec![TaskDraft {
+                key: "a".to_owned(),
+                title: "A".to_owned(),
+                description: String::new(),
+                task_type: TaskType::default(),
+                priority: TaskPriority::default(),
+                depends_on: Vec::new(),
+                assigned_agent_id: None,
+                requirements: Vec::new(),
+                outputs: Vec::new(),
+                paths: Vec::new(),
+                timeout_secs: None,
+                model: None,
+                retry_policy: RetryPolicy::default(),
+            }],
+            origin: None,
+        },
+        &SequentialIds::new("legacy"),
+        Timestamp::from_unix_millis(500),
+        &correlation,
+    )
+    .unwrap();
+    fixture.objectives.insert(&legacy, &correlation).unwrap();
+    assert!(fixture.api.list_conversations().unwrap().is_empty());
+
+    assert_eq!(
+        fixture
+            .api
+            .adopt_unassigned_objectives(&correlation)
+            .unwrap(),
+        1
+    );
+    let conversations = fixture.api.list_conversations().unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(
+        conversations[0].created_at(),
+        Timestamp::from_unix_millis(500)
+    );
+    let listed = fixture.api.list_objectives().unwrap();
+    assert_eq!(
+        listed[0].objective.conversation_id(),
+        Some(conversations[0].conversation_id())
+    );
+
+    assert_eq!(
+        fixture
+            .api
+            .adopt_unassigned_objectives(&correlation)
+            .unwrap(),
+        0
+    );
+    let later = objective(&fixture, vec![task("b", &[])]);
+    assert_eq!(
+        later.objective.conversation_id(),
+        Some(conversations[0].conversation_id())
+    );
+}
+
+#[test]
 fn an_objective_runs_on_an_existing_agent_and_ends_with_the_turn_result() {
     let fixture = Fixture::new();
     let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
@@ -1168,6 +1258,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
                 }],
                 origin: None,
             },
+            &ConversationId::from_string("conversation-1"),
             &startup,
         )
         .unwrap();
@@ -3163,5 +3254,77 @@ fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_rese
     assert_eq!(
         routing.route.selected_by,
         Some(cortex_domain::routing::SelectionCode::OnlyEligible)
+    );
+}
+
+#[test]
+fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_decides_again() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, PER_TURN_RUNTIME, FakeTurns::Complete);
+    let slots = fixture.slots.in_use();
+    fixture.api.dispatcher.pause();
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    let orchestration = &fixture.api.dispatcher.orchestration;
+    let objectives = orchestration.orchestrator.list(&cid()).unwrap();
+    let agents = orchestration.agents.list(&cid()).unwrap();
+    let decided = schedule(
+        &objectives,
+        &candidates(
+            &agents,
+            &orchestration.sessions,
+            orchestration.runtimes.as_ref(),
+            &orchestration.health,
+        ),
+        orchestration.orchestrator.limits(),
+        fixture.clock.now(),
+        |task| routing_policy(&orchestration.behaviors, task),
+        &cid(),
+    );
+    let assignment = decided
+        .into_iter()
+        .find_map(|decided| match decided.decision {
+            Decision::Dispatch(assignment) => Some(assignment),
+            _ => None,
+        })
+        .expect("decided before the pause");
+
+    // A person pauses the Objective between the decision and the claim.
+    fixture
+        .api
+        .pause_objective(
+            created.objective.objective_id(),
+            cortex_domain::flow::PausePolicy::Drain,
+            None,
+        )
+        .unwrap();
+    let task = objectives[0].tasks()[0].clone();
+    assert!(matches!(
+        orchestration.claim(&assignment, &task, &cid()),
+        Err(Unclaimed::Lost)
+    ));
+
+    assert_eq!(
+        agent_state(&fixture, &agent),
+        AgentState::Ready,
+        "the Agent taken for the claim is given back"
+    );
+    assert!(fixture.sessions.is_idle(agent.agent_id()), "nothing bound");
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert!(view.executions.is_empty(), "no attempt started");
+    assert_eq!(view.waiting.unwrap().code, "waiting.objective_paused");
+    assert_eq!(fixture.slots.in_use(), slots, "no process slot was taken");
+
+    fixture.api.dispatcher.resume();
+    fixture
+        .api
+        .resume_objective(created.objective.objective_id(), None)
+        .unwrap();
+    let done = wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(
+        done.executions.len(),
+        1,
+        "one attempt, from the second decision"
     );
 }

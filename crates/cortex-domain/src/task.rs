@@ -16,14 +16,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::execution::Execution;
+use crate::flow::{Flow, Reassignment};
 use crate::handoff::{MAX_OUTPUT_PATH_CHARS, MAX_OUTPUTS_PER_TASK, check_output_path};
 use crate::hook::HookOrigin;
 use crate::ids::{
-    AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
-    TaskId,
+    AgentId, ConversationId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId,
+    RuntimeId, SessionId, TaskId,
 };
 use crate::model_routing;
 use crate::ports::IdPort;
+use crate::proposal::Plan;
 use crate::routing::RoutingDecision;
 use crate::supervision::TIMEOUT_SECS_RANGE;
 use crate::time::Timestamp;
@@ -432,6 +434,10 @@ pub struct Task {
     /// first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decisions: Vec<HumanDecision>,
+    /// Who moved it to another Agent, from whom to whom and why (S15, ADR
+    /// 0033), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reassignments: Vec<Reassignment>,
     created_at: Timestamp,
     updated_at: Timestamp,
     started_at: Option<Timestamp>,
@@ -560,6 +566,10 @@ impl Task {
         &self.decisions
     }
 
+    pub fn reassignments(&self) -> &[Reassignment] {
+        &self.reassignments
+    }
+
     /// A person asked for a new attempt after it was `BLOCKED`: its retry
     /// budget no longer protects the dependents, and a failure blocks it
     /// again instead of failing it.
@@ -630,6 +640,14 @@ impl Task {
         self.decisions.push(decision);
     }
 
+    /// Keeps the move and takes its target as the Agent of the Task. Its
+    /// place in the queue (`updated_at`) does not change: moving it is not
+    /// making it ready.
+    pub(crate) fn reassign(&mut self, reassignment: Reassignment) {
+        self.assigned_agent_id = reassignment.to.clone();
+        self.reassignments.push(reassignment);
+    }
+
     pub(crate) fn set_integration(&mut self, integration: Integration) {
         self.integration = Some(integration);
     }
@@ -668,87 +686,18 @@ pub struct ObjectiveDraft {
     pub origin: Option<HookOrigin>,
 }
 
-/// The answer a planner must give (ADR 0021): the fields of
-/// `create_objective` a planner may choose, and nothing else.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlannedObjective {
-    title: String,
-    tasks: Vec<PlannedTask>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlannedTask {
-    key: String,
-    title: String,
-    #[serde(default)]
-    description: String,
-    #[serde(rename = "type")]
-    task_type: Option<String>,
-    priority: Option<String>,
-    #[serde(default)]
-    depends_on: Vec<String>,
-    #[serde(default)]
-    requirements: Vec<String>,
-}
-
 impl ObjectiveDraft {
     /// Reads a planner's raw answer (F14, ADR 0021) as a draft of
     /// `project_id`, checked by every rule of [`Objective::plan`]. The answer
-    /// must be one JSON object and nothing else, whitespace aside: text
-    /// around it, a field it does not know or a wrong type is
-    /// `planner.invalid_plan`. The draft names no Agent and no hook, and has
-    /// the default retry policy; `create_objective` applies the behaviors when
-    /// the draft is created.
+    /// is read by [`Plan::parse`]. The draft names no Agent and no hook, and
+    /// has the default retry policy; `create_objective` applies the behaviors
+    /// when the draft is created.
     pub fn from_plan(
         raw: &str,
         project_id: ProjectId,
         correlation_id: &CorrelationId,
     ) -> Result<Self, CortexError> {
-        let planned: PlannedObjective = serde_json::from_str(raw).map_err(|error| {
-            CortexError::new(
-                "planner.invalid_plan",
-                ErrorCategory::Integration,
-                format!("The planner's answer is not a plan: {error}"),
-                correlation_id,
-            )
-            .with_remediation("Plan again, or list the tasks yourself in create_objective.")
-        })?;
-        let mut tasks = Vec::with_capacity(planned.tasks.len());
-        for task in planned.tasks {
-            tasks.push(TaskDraft {
-                task_type: task
-                    .task_type
-                    .as_deref()
-                    .map(|raw| TaskType::parse(raw, correlation_id))
-                    .transpose()?
-                    .unwrap_or_default(),
-                priority: task
-                    .priority
-                    .as_deref()
-                    .map(|raw| TaskPriority::parse(raw, correlation_id))
-                    .transpose()?
-                    .unwrap_or_default(),
-                key: task.key,
-                title: task.title,
-                description: task.description,
-                depends_on: task.depends_on,
-                assigned_agent_id: None,
-                requirements: task.requirements,
-                outputs: Vec::new(),
-                paths: Vec::new(),
-                timeout_secs: None,
-                model: None,
-                retry_policy: RetryPolicy::default(),
-            });
-        }
-        let draft = Self {
-            project_id,
-            title: planned.title,
-            tasks,
-            origin: None,
-        };
+        let draft = Plan::parse(raw, correlation_id)?.draft(project_id);
         draft.validate(correlation_id)?;
         Ok(draft)
     }
@@ -793,12 +742,26 @@ pub fn parse_goal<'a>(
     Ok(goal)
 }
 
-/// Derived state of an Objective; it is not a state machine of its own.
+/// Derived state of an Objective; it is not a state machine of its own. It
+/// comes from the states of its Tasks, in this order (ADR 0033):
+///
+/// 1. some Task has not ended: `PAUSED` if a person paused the Objective
+///    (its [`Flow`]), else `BLOCKED` if one is blocked and none can move,
+///    else `RUNNING`;
+/// 2. every Task ended: `FAILED` if one failed, else `CANCELLED` if one was
+///    cancelled, else `COMPLETED`.
+///
+/// `COMPLETED` is therefore never declared while a Task is incomplete,
+/// blocked or paused, and a Task enters `COMPLETED` only with evidence (ADR
+/// 0020), except those a build before it concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ObjectiveStatus {
     /// Some Task has not ended yet.
     Running,
+    /// A person paused it and some Task has not ended: nothing new starts
+    /// until it is resumed; the attempts that ran may still be ending.
+    Paused,
     /// Some Task is `BLOCKED` and none runs or is ready to: nothing moves
     /// until a person decides (ADR 0020).
     Blocked,
@@ -814,6 +777,7 @@ impl ObjectiveStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "RUNNING",
+            Self::Paused => "PAUSED",
             Self::Blocked => "BLOCKED",
             Self::Completed => "COMPLETED",
             Self::Failed => "FAILED",
@@ -836,6 +800,14 @@ pub struct Objective {
     tasks: Vec<Task>,
     /// Every attempt of its Tasks, in the order they started (schema 3).
     executions: Vec<Execution>,
+    /// Whether its Tasks may start, and the last control decision (S15, ADR
+    /// 0033). An Objective nobody controlled keeps its record as it was.
+    #[serde(default, skip_serializing_if = "Flow::is_default")]
+    flow: Flow,
+    /// The conversation it was given in. Only an Objective written before
+    /// conversations has none, until the boot gives it one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<ConversationId>,
 }
 
 impl Objective {
@@ -973,6 +945,7 @@ impl Objective {
                 origin: draft.origin.clone(),
                 cause: None,
                 decisions: Vec::new(),
+                reassignments: Vec::new(),
                 created_at: now,
                 updated_at: now,
                 started_at: None,
@@ -988,6 +961,8 @@ impl Objective {
             correlation_id: correlation_id.clone(),
             tasks,
             executions: Vec::new(),
+            flow: Flow::default(),
+            conversation_id: None,
         })
     }
 
@@ -1076,11 +1051,31 @@ impl Objective {
         u32::try_from(failures).unwrap_or(u32::MAX)
     }
 
-    /// Never `COMPLETED` while a Task has not completed: a `BLOCKED` one
-    /// keeps it `BLOCKED` (when nothing else moves) or `RUNNING`.
+    pub fn flow(&self) -> &Flow {
+        &self.flow
+    }
+
+    pub(crate) fn flow_mut(&mut self) -> &mut Flow {
+        &mut self.flow
+    }
+
+    pub fn conversation_id(&self) -> Option<&ConversationId> {
+        self.conversation_id.as_ref()
+    }
+
+    pub fn assign_conversation(&mut self, conversation_id: ConversationId) {
+        self.conversation_id = Some(conversation_id);
+    }
+
+    /// See [`ObjectiveStatus`] for the order. Never `COMPLETED` while a Task
+    /// has not completed: a `BLOCKED` one keeps it `BLOCKED` (when nothing
+    /// else moves) or `RUNNING`, and a pause keeps it `PAUSED`.
     pub fn status(&self) -> ObjectiveStatus {
         let states: Vec<TaskState> = self.tasks.iter().map(Task::status).collect();
         if states.iter().any(|state| !state.is_terminal()) {
+            if self.flow.is_paused() {
+                return ObjectiveStatus::Paused;
+            }
             let moving = states
                 .iter()
                 .any(|state| matches!(state, TaskState::Running | TaskState::Ready));

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::conversation::Conversation;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
@@ -17,6 +18,7 @@ use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
+use crate::proposal::ProposalLog;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
 use crate::settings::CoreSettings;
@@ -298,12 +300,41 @@ pub trait ObjectiveRepository: Send + Sync {
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
 }
 
+/// Persistence of the conversations with the orchestrator, oldest first.
+pub trait ConversationRepository: Send + Sync {
+    /// Fails if a conversation with the same id exists.
+    fn insert(
+        &self,
+        conversation: &Conversation,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+    /// Oldest first; the last one is the current chat.
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>;
+}
+
 /// Persistence of the Message Bus (ADR 0025): the whole log, read and
 /// replaced whole. Only the bus writes, one change at a time.
 pub trait MessageRepository: Send + Sync {
     /// The stored log; an empty one when nothing was stored yet.
     fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>;
     fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Persistence of the plan proposals (ADR 0031): the whole log, read and
+/// replaced whole. Only the proposal use cases write, one change at a time.
+pub trait ProposalRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>;
+    fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Where a planner's answers come from, as far as it can tell (ADR 0031):
+/// the runtime and the model that wrote them. A field it does not know is
+/// `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlannerOrigin {
+    pub runtime: Option<String>,
+    pub model: Option<String>,
 }
 
 /// The planner of F14 (ADR 0021): asks the reference runtime, with no person
@@ -319,6 +350,11 @@ pub trait PlannerPort: Send + Sync {
         project: &Project,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError>;
+
+    /// Where its answers come from, recorded with each proposal (ADR 0031).
+    fn origin(&self) -> PlannerOrigin {
+        PlannerOrigin::default()
+    }
 
     /// The Core is stopping: every `propose` in progress returns
     /// `planner.cancelled` and ends its runtime session, and later ones fail
