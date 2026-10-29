@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const RUNTIME: &str = "test-runtime";
 /// A runtime that reports turn ends and can interrupt them.
 const TURN_RUNTIME: &str = "turn-runtime";
-const TOOLS: [&str; 27] = [
+const TOOLS: [&str; 31] = [
     "list_projects",
     "list_runtimes",
     "list_agents",
