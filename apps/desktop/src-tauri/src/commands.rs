@@ -1530,6 +1530,14 @@ mod tests {
                 "conversation_id": created.conversation_id,
                 "title": "Ship it",
                 "status": "RUNNING",
+                "flow": {
+                    "state": "RUNNING",
+                    "generation": 0,
+                    "policy": null,
+                    "reason": null,
+                    "decided_by": null,
+                    "changed_at": null,
+                },
                 "created_at": created.created_at,
                 "tasks": [{
                     "task_id": task.task_id,
@@ -1541,6 +1549,10 @@ mod tests {
                     "priority": "normal",
                     "dependencies": [],
                     "requirements": [],
+                    "outputs": [],
+                    "paths": [],
+                    "timeout_secs": null,
+                    "model": null,
                     "assigned_agent_id": null,
                     "max_retries": 1,
                     "attempts": [],
@@ -1557,6 +1569,8 @@ mod tests {
                     "started_at": null,
                     "finished_at": null,
                     "decisions": [],
+                    "reassignments": [],
+                    "integration": null,
                 }],
             })
         );
@@ -1627,6 +1641,330 @@ mod tests {
             },
         ));
         assert_eq!(no_project.unwrap_err().code, "project.not_found");
+    }
+
+    /// One `tools/call` over HTTP as the user: whether it failed, and its
+    /// structured result.
+    fn mcp_call(port: u16, token: &str, tool: &str, arguments: Value) -> (bool, Value) {
+        use std::io::{Read, Write};
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        })
+        .to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Authorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a complete response");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{body}");
+        let response: Value = serde_json::from_str(body).unwrap();
+        let result = &response["result"];
+        (
+            result["isError"].as_bool().unwrap(),
+            result["structuredContent"].clone(),
+        )
+    }
+
+    fn full_task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
+        CreateTaskRequest {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: format!("Do {key}"),
+            task_type: None,
+            priority: None,
+            depends_on: depends_on.iter().map(|key| (*key).to_owned()).collect(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            outputs: vec![format!("out/{key}.txt")],
+            paths: vec![format!("src/{key}")],
+            timeout_secs: Some(600),
+            max_retries: Some(2),
+            model: None,
+        }
+    }
+
+    /// What the window lists, as JSON, without the one field only it has: the
+    /// conversation an Objective was given in.
+    fn window_objectives(harness: &Harness) -> Value {
+        let mut listed =
+            serde_json::to_value(block_on(list_objectives(harness.state())).unwrap()).unwrap();
+        for objective in listed.as_array_mut().unwrap() {
+            objective.as_object_mut().unwrap().remove("conversation_id");
+        }
+        listed
+    }
+
+    fn mcp_objectives(port: u16, token: &str) -> Value {
+        let (failed, listed) = mcp_call(port, token, "list_tasks", json!({}));
+        assert!(!failed, "{listed}");
+        listed["objectives"].clone()
+    }
+
+    /// S16: the window and the MCP tools are two views of one Core, so the
+    /// same Objectives come out of both field for field, whichever of them
+    /// decided what the other sees.
+    #[test]
+    fn the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided() {
+        let harness =
+            Harness::start_with_config(|_| Some(json!({"schema_version": 1, "mcp": {"port": 0}})));
+        let (port, token) = harness.mcp();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let created = harness
+            .api()
+            .create_objective(CreateObjectiveRequest {
+                project_id: ProjectId::from_string(project.project_id.clone()),
+                title: "Parity".to_owned(),
+                tasks: vec![full_task("a", &[]), full_task("b", &["a"])],
+            })
+            .unwrap();
+        let objective_id = created.objective.objective_id().to_string();
+        let task_a = created.tasks[0].task.task_id().to_string();
+        let same = |what: &str| {
+            let window = window_objectives(&harness);
+            assert_eq!(window, mcp_objectives(port, &token), "{what}");
+            window
+        };
+
+        let fresh = same("a new objective");
+        assert_eq!(fresh[0]["tasks"][0]["outputs"], json!(["out/a.txt"]));
+        assert_eq!(fresh[0]["tasks"][0]["paths"], json!(["src/a"]));
+        assert_eq!(fresh[0]["tasks"][0]["timeout_secs"], 600);
+        assert_eq!(fresh[0]["tasks"][1]["dependencies"], json!([task_a]));
+        assert_eq!(fresh[0]["flow"]["generation"], 0);
+
+        // The MCP client pauses it...
+        let (failed, paused) = mcp_call(
+            port,
+            &token,
+            "pause_objective",
+            json!({"objective_id": objective_id, "policy": "interrupt", "note": "lunch"}),
+        );
+        assert!(!failed, "{paused}");
+        assert_eq!(paused["objective"]["status"], "PAUSED");
+        let after_pause = same("paused over MCP");
+        assert_eq!(after_pause[0]["flow"]["generation"], 1);
+        assert_eq!(after_pause[0]["flow"]["policy"], "interrupt");
+        assert_eq!(after_pause[0]["flow"]["reason"], "lunch");
+        assert_eq!(after_pause[0]["flow"]["decided_by"]["origin"], "mcp");
+        assert_eq!(
+            after_pause[0]["tasks"][0]["waiting"]["code"],
+            "waiting.objective_paused"
+        );
+
+        // ...moves a Task...
+        let (failed, moved) = mcp_call(
+            port,
+            &token,
+            "reassign_task",
+            json!({"task_id": task_a, "to_agent_id": agent.agent_id, "note": "closer"}),
+        );
+        assert!(!failed, "{moved}");
+        let after_move = same("moved over MCP");
+        assert_eq!(
+            after_move[0]["tasks"][0]["assigned_agent_id"],
+            agent.agent_id
+        );
+        assert_eq!(
+            after_move[0]["tasks"][0]["reassignments"][0]["reason"],
+            "closer"
+        );
+        assert_eq!(
+            after_move[0]["tasks"][0]["reassignments"][0]["to"],
+            agent.agent_id
+        );
+
+        // ...and the window resumes it.
+        let resumed = block_on(resume_objective(
+            harness.state(),
+            objective_id.clone(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(resumed.status, "RUNNING");
+        let after_resume = same("resumed in the window");
+        assert_eq!(after_resume[0]["flow"]["generation"], 2);
+        assert_eq!(after_resume[0]["flow"]["decided_by"]["origin"], "desktop");
+
+        // Both ends of a repeat are the same repeat.
+        let (failed, _) = mcp_call(
+            port,
+            &token,
+            "resume_objective",
+            json!({"objective_id": objective_id}),
+        );
+        assert!(!failed);
+        assert_eq!(same("a repeated resume")[0]["flow"]["generation"], 2);
+
+        // Cancelled in the window, the MCP client sees the cause, and refuses
+        // to pause what has ended with the code the window gets.
+        block_on(cancel_objective(harness.state(), objective_id.clone())).unwrap();
+        let ended = same("cancelled in the window");
+        assert_eq!(ended[0]["status"], "CANCELLED");
+        assert_eq!(ended[0]["tasks"][0]["cause"]["code"], "task.cancelled");
+        let (failed, refusal) = mcp_call(
+            port,
+            &token,
+            "pause_objective",
+            json!({"objective_id": objective_id}),
+        );
+        assert!(failed);
+        let window_refusal =
+            block_on(pause_objective(harness.state(), objective_id, None, None)).unwrap_err();
+        assert_eq!(refusal["error"]["code"], window_refusal.code);
+        assert_eq!(window_refusal.code, "objective.state_conflict");
+    }
+
+    #[test]
+    fn the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let created = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id,
+                title: "Flow".to_owned(),
+                tasks: vec![new_task("a")],
+            },
+        ))
+        .unwrap();
+
+        let paused = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+            Some("lunch".to_owned()),
+        ))
+        .unwrap();
+        assert_eq!(paused.status, "PAUSED");
+        let flow = serde_json::to_value(&paused).unwrap()["flow"].clone();
+        assert!(is_rfc3339(flow["changed_at"].as_str().unwrap()));
+        assert_eq!(
+            flow,
+            json!({
+                "state": "PAUSED",
+                "generation": 1,
+                "policy": "drain",
+                "reason": "lunch",
+                "decided_by": {"origin": "desktop", "caller": "user"},
+                "changed_at": flow["changed_at"],
+            })
+        );
+        assert_eq!(
+            paused.tasks[0].waiting.as_ref().map(|waiting| waiting.code),
+            Some("waiting.objective_paused")
+        );
+        // The same decision again is a repeat, and `interrupt` tightens it once.
+        let again = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(again.flow["generation"], 1);
+        let tightened = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            Some(PausePolicy::Interrupt),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(tightened.flow["generation"], 2);
+        assert_eq!(tightened.flow["policy"], "interrupt");
+
+        let resumed = block_on(resume_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(resumed.status, "RUNNING");
+        assert_eq!(resumed.flow["state"], "RUNNING");
+        assert_eq!(resumed.flow["generation"], 3);
+        assert_eq!(resumed.flow["policy"], Value::Null);
+
+        let moved = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some(agent.agent_id.clone()),
+            None,
+            Some("closer".to_owned()),
+        ))
+        .unwrap();
+        assert_eq!(
+            moved.assigned_agent_id.as_deref(),
+            Some(agent.agent_id.as_str())
+        );
+        assert_eq!(moved.status, "READY");
+        let record = &moved.reassignments[0];
+        assert_eq!(record["from"], Value::Null);
+        assert_eq!(record["to"], agent.agent_id);
+        assert_eq!(record["reason"], "closer");
+        assert!(is_rfc3339(record["decided_at"].as_str().unwrap()));
+        // The same move again changes nothing.
+        let same_move = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some(agent.agent_id),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(same_move.reassignments.as_array().map(Vec::len), Some(1));
+
+        assert_eq!(
+            block_on(pause_objective(
+                harness.state(),
+                "missing".to_owned(),
+                None,
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "objective.not_found"
+        );
+        assert_eq!(
+            block_on(resume_objective(
+                harness.state(),
+                "missing".to_owned(),
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "objective.not_found"
+        );
+        assert_eq!(
+            block_on(reassign_task(
+                harness.state(),
+                "missing".to_owned(),
+                None,
+                None,
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "task.not_found"
+        );
+        let stranger = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some("missing".to_owned()),
+            None,
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(stranger.code, "agent.not_found");
     }
 
     #[test]

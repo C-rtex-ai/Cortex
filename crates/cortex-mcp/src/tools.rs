@@ -14,7 +14,7 @@ use cortex_application::{
     MAX_REASON_CHARS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind,
     MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView, PausePolicy,
     PlanInput, PostMessageRequest, Posted, Project, ProjectId, Proposal, ProposalFilter,
-    ProposalId, ProposalSource, ProposalState, ReadMessagesRequest, RuntimeView,
+    ProposalId, ProposalSource, ProposalState, ReadMessagesRequest, RoutingExclusion, RuntimeView,
     SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource, SkillState, SkillsView,
     TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority, TaskType, TaskView,
     with_rfc3339_timestamps,
@@ -1619,7 +1619,7 @@ fn task(view: &TaskView) -> Value {
             "code": waiting.code,
             "message": waiting.message,
             // The agents the router excluded for it and why (ADR 0029); empty when the wait is not the router's.
-            "excluded": serde_json::to_value(&waiting.excluded).unwrap_or_default(),
+            "excluded": waiting.excluded.iter().map(exclusion).collect::<Vec<_>>(),
         })),
         "cause": task.cause().map(|cause| json!({ "code": cause.code, "message": cause.message })),
         "not_before": task.not_before().map(|at| at.to_rfc3339()),
@@ -1627,6 +1627,17 @@ fn task(view: &TaskView) -> Value {
         "started_at": task.started_at().map(|at| at.to_rfc3339()),
         "finished_at": task.finished_at().map(|at| at.to_rfc3339()),
     })
+}
+
+/// An agent the router ruled out. `rule` and `missing` are always there (`null`, `[]`), as the
+/// window shows them, so a client reads the same fields whatever the reason.
+fn exclusion(excluded: &RoutingExclusion) -> Value {
+    let mut shown = serde_json::to_value(excluded).unwrap_or_default();
+    if let Some(fields) = shown.as_object_mut() {
+        fields.entry("rule").or_insert(Value::Null);
+        fields.entry("missing").or_insert_with(|| json!([]));
+    }
+    shown
 }
 
 /// A message of the bus (ADR 0025). Absent values are `null`.

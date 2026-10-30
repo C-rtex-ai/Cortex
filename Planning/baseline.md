@@ -203,3 +203,40 @@ Os testes novos: 19 de domínio (`proposal/tests.rs`), 18 de aplicação (`propo
 - sem o lock de `proposal_writer` na aprovação, `concurrent_approvals_create_exactly_one_objective` falha (2 Objectives em vez de 1);
 - tratando `superseded` como `pending` em `pending_proposal`, `two_edits_of_the_same_revision_cannot_both_win`, `an_edited_or_rejected_revision_cannot_be_approved` e `concurrent_edits_of_one_revision_have_exactly_one_winner` falham;
 - sem a recusa de `workspace_isolation` em `Plan::parse`, `a_planner_cannot_choose_where_a_task_writes` falha.
+
+## Execução da sessão 16 da sprint (2026-10-29)
+
+| Item | Valor |
+| --- | --- |
+| Data | 2026-10-29 (UTC-03:00) |
+| Árvore | `feat/s15-flow-control` sobre `6c00d97`. Outra sessão fez commits às 18:40 que levaram a maior parte do código da S16 (tools e comandos novos, DTO, tela) junto com os da S14 e da S15; o restante (testes de ponta a ponta e de paridade, mapa de erros do MCP, documentos e ADR) estava sem commit nas medições |
+| SO / cargo | Windows 11 Pro 10.0.26300 / 1.98.1 |
+| Issue | Linear WIT-17 |
+
+| # | Comando | Saída | Contagens |
+| --- | --- | --- | --- |
+| 1 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 0 diagnósticos |
+| 2 | `cargo test --workspace --exclude cortex-bootstrap --exclude cortex-desktop --no-fail-fast` | 0 | domínio 430, aplicação 341, infraestrutura 187 + 1 ignorado (+ `agent_persistence` 2, `processes` 32), MCP 71, runtimes claude-code 53, codex 56, opencode 73 |
+| 3 | `cargo test -p cortex-desktop --bin cortex-desktop` | 0 | 59 (2 novos) |
+| 4 | `cargo test -p cortex-bootstrap --lib` + cada `--test` exceto `codex` | 0 | `agents` 5, `architecture` 4, `control` 14, `hooks` 2 + 1 ignorado, `kill_recovery` 21, `lifecycle` 7, `mcp` 32, `messages` 3, `oauth` 8, `orchestration` 5, `runtime` 6 + 6 ignorados, `skills` 1, `supervisor` 1, `tasks_mcp` 11 (3 novos), `verification` 8, `workspaces` 4, `worktrees` 2 |
+| 5 | `npx tsc --noEmit` e `npx vitest run --maxWorkers=3` (`apps/desktop/ui`) | 0 | 0 erros de tipo; 31 arquivos, 554 testes (16 novos em `operation.test.tsx`, 5 linhas novas em `tauriClient.test.ts`) |
+| 6 | `npm run check` (`apps/docs`) | 0 | 8 páginas, 427 referências, 130 entradas de busca |
+| 7 | `rustfmt --edition 2024 --emit stdout < arquivo` nos 9 `.rs` tocados, contra o próprio arquivo | 0 | sem diferença nas regiões da sessão; `commands.rs` mantém 19 linhas que já tinha no `HEAD` (a lista de `use crate::dto` e duas asserções de outra sessão) |
+
+**Dois tropeços do ambiente, nenhum do código.**
+- A 1ª execução da linha 2 rodou ao mesmo tempo que a execução real e um build, e `orchestration::tests::dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents` (aplicação, teste com prazo de espera) estourou o prazo. Sozinho passou 5 de 5, e a linha 2 acima é a repetição na máquina parada (341 de 341). A sessão não toca a aplicação.
+- `cargo test -p cortex-desktop` sem `--bin` não substitui `target\debug\cortex-desktop.exe` enquanto o Cortex do usuário roda dele (`Acesso negado`); por isso a linha 3 usa `--bin`. O `vitest` com os trabalhadores padrão deixou 7 arquivos sem iniciar (`Timeout waiting for worker to respond`, nenhum teste falhou); por isso a linha 5 usa `--maxWorkers=3`.
+
+**Os testes novos.** 1 de domínio (`Flow::shown`), 2 de comandos Tauri (contrato do DTO dos comandos de fluxo e a paridade janela × MCP), 1 de MCP de unidade (argumentos das tools de fluxo) e os de catálogo, anotações, schema e documento de referência estendidos, 3 de MCP de ponta a ponta (`tasks_mcp.rs`: fan-out em paralelo com pausa que interrompe e retomada; falha, reatribuição, retentativa e aprovação; cancelar o Objective e agente negado), 16 de tela e 5 linhas do contrato do cliente. Não rodou: `cortex-bootstrap --test codex` (o antivírus põe em quarentena o executável do teste, ADR da S07).
+
+**Mutações.** Cada regra nova foi quebrada de propósito e restaurada do arquivo guardado:
+- `pause_objective` do MCP ignorando a política pedida: `an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence` falha (a asserção da política `interrupt`);
+- o DTO da janela sem o `flow` (`null`): a paridade janela × MCP falha;
+- o MCP sem `reassignments`: a paridade falha;
+- a janela sem a leitura que fecha a assinatura: `catches up on what happened before it was listening` falha.
+
+Dois defeitos reais saíram dos próprios testes novos, antes das mutações: o MCP omitia `rule` e `missing` das exclusões do roteador (a paridade), e `objective.state_conflict` chegava ao cliente como `invalid_argument` (o teste de ponta a ponta). Os dois foram corrigidos.
+
+Uma armadilha de método: restaurar o arquivo mutado com `Copy-Item` manteve a data de modificação antiga, o `cargo` achou que nada mudou e rodou o binário mutado (os testes seguiram falhando depois da restauração). Tocar o arquivo (`LastWriteTime`) resolveu, e as suítes afetadas passaram de novo (11, 59 e 71).
+
+**Execução real (D-09).** Execuções 3 a 6 de 10 pela convenção de `Planning/wp06-run.md`, ou 10 de 10 contadas em turnos de modelo; ver "Operação integrada (S16)" naquele arquivo. Resumo: o OpenCode falhou no provedor (`Free usage limit reached`); o Claude Code fez o fan-out de quatro Tasks em 16,5 s, com duas rodando ao mesmo tempo, pausa e retomada pela tela, e uma interrupção e um cancelamento reais (0,7 s até `PAUSED`, sem retry gasto), sem processo órfão.

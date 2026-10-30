@@ -27,6 +27,7 @@ fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
         | "agent.runtime_not_registered" => "not_found",
         "agent.state_conflict"
         | "task.state_conflict"
+        | "objective.state_conflict"
         | "core.not_ready"
         | "resource.limit_reached"
         | "runtime.turn_in_progress"
@@ -93,6 +94,11 @@ mod tests {
                 "state_conflict",
             ),
             ("task.state_conflict", ErrorCategory::User, "state_conflict"),
+            (
+                "objective.state_conflict",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
             ("core.not_ready", ErrorCategory::User, "state_conflict"),
             (
                 "resource.limit_reached",

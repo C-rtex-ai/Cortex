@@ -259,6 +259,48 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_is_shown_with_the_same_fields_whatever_its_state() {
+        let mut flow = Flow::default();
+        let fields = |shown: &serde_json::Value| -> Vec<String> {
+            shown.as_object().unwrap().keys().cloned().collect()
+        };
+        let quiet = flow.shown();
+        assert_eq!(
+            quiet,
+            serde_json::json!({
+                "state": "RUNNING", "generation": 0, "policy": null,
+                "reason": null, "decided_by": null, "changed_at": null,
+            })
+        );
+
+        flow.pause(
+            PausePolicy::Interrupt,
+            Some("lunch".to_owned()),
+            &person(),
+            at(1_700_000_000_000),
+        )
+        .unwrap();
+        let paused = flow.shown();
+        assert_eq!(fields(&paused), fields(&quiet));
+        assert_eq!(paused["state"], "PAUSED");
+        assert_eq!(paused["generation"], 1);
+        assert_eq!(paused["policy"], "interrupt");
+        assert_eq!(paused["reason"], "lunch");
+        assert_eq!(
+            paused["decided_by"],
+            serde_json::json!({"origin": "desktop", "caller": "user"})
+        );
+        assert_eq!(paused["changed_at"], at(1_700_000_000_000).to_rfc3339());
+
+        flow.resume(None, &person(), at(1_700_000_001_000)).unwrap();
+        let resumed = flow.shown();
+        assert_eq!(fields(&resumed), fields(&quiet));
+        assert_eq!(resumed["state"], "RUNNING");
+        assert_eq!(resumed["generation"], 2);
+        assert_eq!(resumed["policy"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn the_flow_accepts_exactly_running_to_paused_and_back() {
         use FlowState::{Paused, Running};
         assert_eq!(Running.transition_to(Paused), Ok(Paused));

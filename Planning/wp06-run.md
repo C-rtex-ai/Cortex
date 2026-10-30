@@ -176,3 +176,49 @@ Harness: `target/tmp/wp02-close-trials/trials.ps1` (WP-02, não versionado), est
 - **Testes.** `main.rs`: o guarda de fechamento dispara quando o app não sai e fica quieto quando o `Exit` chega. `tests/lifecycle.rs`: os passos em ordem antes do drain, e `window.close_stalled` como erro antes do drain.
 - **Verificação no app real.** Fechamentos normais pelo `WM_CLOSE` (sem CDP, com CDP e com agente) e pelo botão Close: 6 de 6 saíram, com a cadeia completa no log e sem `window.close_stalled`; mais 2 com o binário final. O travamento foi simulado com um patch descartável (o `ExitRequested` impedido por variável de ambiente, já removido; o `main.rs` voltou byte a byte): vivo aos 4 s com a janela já destruída; saída aos 10,0 s (10,03 a 10,09 s em três execuções), código 1, log `window.close_requested`, `window.destroyed`, `window.exit_requested`, `window.close_stalled`, `core.draining`, `core.stopped`, `mcp.stopped`, porta MCP livre e nenhum processo filho.
 - **O que isso não prova.** O guarda encerra o app no estado visto (janela destruída, laço ocioso, sem `Exit`), mas a causa do `Destroyed` que não chegou continua desconhecida, e o travamento real não voltou a acontecer para provar a correção na ocorrência original. Se acontecer, o log agora mostra até onde a cadeia andou. O prazo de 10 s foi escolhido sem medir um fechamento lento de verdade: o mais lento visto foi 2,7 s (com agente), mas sob carga o fechamento nunca passou de 0,8 s.
+
+# Operação integrada (S16) — execuções 3 a 6 de 10 (2026-10-29, sessão 16 da sprint)
+
+Quatro execuções reais de D-09 feitas como parte da implementação da S16, no app real e pela tela real (WebView2 dirigido por CDP). O objetivo era ver o operador acompanhar e controlar um Objective de várias Tasks: paralelismo, causa de espera, pausa, retomada, interrupção, cancelamento e evidência.
+
+| Campo | Valor |
+| --- | --- |
+| Data | 2026-10-29, 22:04 a 22:08 UTC (19:04 a 19:08 no -03:00) |
+| Árvore | `feat/s15-flow-control` sobre `6c00d97`. Outra sessão fez commits às 18:40 que levaram a maior parte do código da S16 (tools e comandos novos, DTO, tela) junto com os da S14 e da S15; o restante (testes de ponta a ponta e de paridade, mapa de erros do MCP, documentos e ADR) estava sem commit nas medições; binário `target\e2e\debug\cortex-desktop.exe` (debug, build das 19:01) |
+| claude / opencode | Claude Code 2.1.312 (login `claude.ai`, assinatura); OpenCode v2.1.4 |
+| Dados | `CORTEX_DATA_DIR`, perfil do WebView2 (`WEBVIEW2_USER_DATA_FOLDER`) e sandbox isolados no scratchpad; `verification.projects.s16-sandbox = ["node", "check.js"]` (`check.js` sai com 0). O comando não pode levar `( )`: a validação do `config.json` recusa metacaracteres do `cmd` |
+| Como | Objectives criados pelo MCP (`create_objective`, `max_retries: 0`, `timeout_secs: 240`) com prompts de uma palavra ("Reply with exactly the single word READY. Do not use any tools..."); a tela real lida e clicada por CDP (`element.click()`: o clique em Pause, Interrupt e Cancel foi disparado por script, não por uma pessoa) |
+| Teto de custo | US$ 1,00 por execução. **Não medido**: o login é por assinatura e o Cortex não mostra custo nem tokens. O OpenCode não cobrou (ver a execução 3) |
+
+**Execução 3: OpenCode (`opencode/big-pickle`), fan-out de quatro Tasks.** A `Prepare` falhou 0,8 s depois de começar: `Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.` As três dependentes terminaram `FAILED` com "A task it depends on failed", sem retry (`max_retries: 0`). É falha do provedor, não do Cortex, e nenhum trabalho foi feito. A tela real mostrou a causa e o grafo ("Step 1 · unblocks Left half (FAILED), Right half (FAILED)"). Com isso a alternância com o OpenCode ficou impossível hoje; o provedor `nvidia` que o `opencode auth list` mostra não foi usado, porque o custo dele é desconhecido.
+
+**Execução 4: a mesma coisa, por engano.** Refeita com agentes do Claude Code, mas a Task não é presa a um Agent, e o despachante entregou a `Prepare` ao agente OpenCode que seguia `READY`: mesma falha. É o roteamento automático funcionando; o script passou a parar os agentes de outro runtime antes.
+
+**Execução 5: Claude Code, fan-out de quatro Tasks e pausa pela tela.** Duas Tasks do mesmo passo, uma antes e uma depois. Tempos desde a criação do Objective:
+
+| t | O que se viu |
+| --- | --- |
+| +0,4 s | `Prepare` `RUNNING` no agente A |
+| +5,7 s | `Prepare` `COMPLETED` (verificação `node check.js` passou, handoff publicado); `Left half` `RUNNING` no agente B e `Right half` `RUNNING` no agente A, **ao mesmo tempo**; clique em Pause na tela |
+| +7,0 s | Objective `PAUSED` (`flow.generation` 1, política `drain`); `Join` `CREATED` com `waiting.objective_paused`: "Its objective is paused: nothing of it starts until a person resumes it" |
+| +9,1 e +9,5 s | as duas metades terminam sozinhas (`drain`); `Join` fica `READY` e não começa |
+| +12,1 s | 2,5 s depois, `Join` segue `READY`, sem tentativa; geração 1 |
+| +12,7 s | `resume_objective` pelo MCP; a tela acompanhou |
+| +13,1 s | `Join` `RUNNING` |
+| +16,5 s | Objective `COMPLETED`, geração 2 |
+
+Quatro turnos, uma tentativa por Task: `Prepare` 5,1 s, `Left half` 3,9 s, `Right half` 3,5 s, `Join` 3,7 s. Todas `COMPLETED` com evidência `verification` (exit 0) e handoff `completed`. O modelo registrado nas tentativas foi `sonnet (Default Model)` (modo `auto`), não o `haiku` do `config` do Agent: a escolha do modelo de uma Task é da Decisão Automática, não do Agent. A pausa pegou as duas metades já rodando, então nada foi interrompido; o que ela segurou foi o `Join`.
+
+Na tela (capturas no scratchpad da sessão; não versionadas): o cabeçalho do Objective `PAUSED` com Resume, Interrupt e Cancel, a linha "Paused · running attempts end by themselves", as duas metades `RUNNING` cada uma no seu agente e o `Join` dizendo por que espera; na tela de Tasks, as linhas "Step 1 · unblocks…", "Step 2 · after Prepare (COMPLETED) · unblocks Join (CREATED)" e, por Task, "Evidence · verification passed (exit 0) · Verification · node check.js exit 0 (expected 0) · Handed over".
+
+**Execução 6: Claude Code, interrupção e cancelamento pela tela.** Uma Task que pede os inteiros de 1 a 60. O clique em Interrupt veio com o turno rodando havia 3,3 s. Em 0,7 s o Objective estava `PAUSED` (geração 1, política `interrupt`, decidido por `desktop`/`user`), a tentativa 1 `CANCELLED` com a causa `objective.paused`, e a Task `READY` com `waiting.objective_paused`, sem retry gasto; 0,4 s depois os dois agentes `READY`. O clique em Cancel levou o Objective a `CANCELLED` (geração 2) e a Task à causa `task.cancelled`. O turno real obedeceu à interrupção; o Supervisor não precisou parar o Agent.
+
+**Processos.** Fechado por `CloseMainWindow`: o app saiu, o log tem `window.close_requested`, `window.destroyed`, `core.draining`, `core.stopped` e `mcp.stopped`, e os dois `claude.exe` dos agentes sumiram. O `msedgewebview2.exe` do perfil de teste ficou vivo alguns segundos depois da saída e já não existia na conferência seguinte (chamei `Stop-Process` nele; não distingui se saiu sozinho). O Cortex do usuário (`target\debug`, PID 25684, aberto às 18:16) ficou intacto: por ele o e2e precisou de um perfil de WebView2 próprio (sem isso a janela não abre: `window.unavailable`).
+
+**Contas do limite D-09.**
+- Pela convenção deste arquivo (uma execução é um cenário com suas tentativas): execuções 3 a 6, **6 de 10** no total.
+- Em turnos de modelo: 7 nesta sessão (2 recusados pelo provedor OpenCode, sem custo; 5 do Claude Code, curtos), mais 3 das execuções 1 e 2: **10**. Pelo critério de turnos o limite está esgotado. Não fazer outra execução real sem o usuário dizer qual é a unidade de D-09.
+
+**O que não foi visto de verdade.** Propor e aprovar um plano com o planner real (não gastei o turno de planejamento; a proposta e a aprovação estão cobertas com runtime fake); mover uma Task a outro Agent com runtime real; recuperação de uma queda do app com runtime real (a S15 cobre com o Core real e runtime fake); a interrupção e o cancelamento no OpenCode; um agente que corrige código (o Claude Code estruturado nega `Edit` e `Bash`, como nas execuções 1 e 2).
+
+**Classificação.** Fluxo de operação (paralelismo, causa de espera, pausa, retomada, interrupção, cancelamento, evidência, mesmo estado na tela e no MCP): correto. Execução do agente: limitada como antes (só responde em texto). OpenCode: falha do provedor, fora do Cortex.

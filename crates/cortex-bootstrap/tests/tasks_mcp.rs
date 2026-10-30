@@ -193,6 +193,18 @@ impl Harness {
         });
     }
 
+    /// Ends the held turn of `agent_id`, one of `agents` in the order they were made, once it
+    /// runs (a held turn is the only way to see two attempts at once).
+    fn finish_turn(&self, agents: &[Agent], agent_id: &str, text: &str) {
+        let index = agents
+            .iter()
+            .position(|agent| agent.agent_id().as_str() == agent_id)
+            .expect("an agent of this test");
+        let session = Arc::clone(&self.runtime.sessions()[index]);
+        eventually("the turn runs", || session.turn_running().then_some(()));
+        session.complete_turn(text);
+    }
+
     /// The session credential the runtime put in the agent's environment.
     fn agent_token(&self, session: usize) -> String {
         self.runtime.environments()[session]
@@ -1054,4 +1066,353 @@ fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot() {
         .map(|proposal| &proposal["state"])
         .collect();
     assert_eq!(states, [&json!("superseded"), &json!("approved")]);
+}
+
+/// What the planner answers in the S16 scenario: one task, two halves that wait for it and can
+/// run side by side, and a task that waits for both.
+const FAN_OUT: &str = r#"{"title": "Fan out", "tasks": [
+    {"key": "root", "title": "Prepare", "description": "Prepare the ground."},
+    {"key": "left", "title": "Left half", "description": "Do the left.", "depends_on": ["root"]},
+    {"key": "right", "title": "Right half", "description": "Do the right.", "depends_on": ["root"]},
+    {"key": "join", "title": "Join", "description": "Put both together.", "depends_on": ["left", "right"]}]}"#;
+
+/// S16, the operator's whole story through the tools, on the real Core: a proposal becomes an
+/// objective only when approved, its two halves run at once on two agents, a pause that
+/// interrupts stops both without spending a retry, the resume runs them again as the next
+/// attempt, and the objective ends `COMPLETED` with the evidence of every task reachable. The
+/// window, which reads the same API, shows each state the tools show.
+#[test]
+fn an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence() {
+    let harness = Harness::start();
+    let agents = [harness.ready_agent("One"), harness.ready_agent("Two")];
+    for session in harness.runtime.sessions() {
+        session.set_turns(FakeTurns::Hold);
+    }
+    harness
+        .planner
+        .set_turns(FakeTurns::Answer(FAN_OUT.to_owned()));
+    let same_as_the_window = |what: &str| {
+        let listed = harness.ok("list_tasks", json!({}));
+        assert_eq!(
+            summary_of_tool(&listed),
+            summary_of_api(&harness.core),
+            "{what}"
+        );
+        listed["objectives"][0].clone()
+    };
+
+    let proposal = harness.ok(
+        "propose_objective",
+        json!({"project_id": harness.project_id(), "goal": "Do both halves."}),
+    )["proposal"]
+        .clone();
+    assert_eq!(harness.ok("list_tasks", json!({}))["objectives"], json!([]));
+    let approved = harness.ok(
+        "approve_proposal",
+        json!({"proposal_id": proposal["proposal_id"]}),
+    );
+    let objective_id = approved["objective"]["objective_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ids: Vec<String> = approved["objective"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["task_id"].as_str().unwrap().to_owned())
+        .collect();
+    let [root, left, right, join] = [&ids[0], &ids[1], &ids[2], &ids[3]];
+
+    // The first task runs alone, and the others say what they wait for.
+    let running = harness.wait_status(root, "RUNNING");
+    assert_eq!(
+        harness.task(left)["waiting"]["code"],
+        "waiting.dependencies"
+    );
+    assert_eq!(
+        harness.task(join)["waiting"]["code"],
+        "waiting.dependencies"
+    );
+    harness.finish_turn(
+        &agents,
+        running["attempts"][0]["agent_id"].as_str().unwrap(),
+        "ground ready",
+    );
+    let done_root = harness.wait_status(root, "COMPLETED");
+    assert_eq!(done_root["result"]["evidence"]["kind"], "verification");
+    assert_eq!(
+        done_root["attempts"][0]["handoff"]["outcome"]["status"],
+        "completed"
+    );
+
+    // The fan-out: both halves run at once, on different agents.
+    let first = harness.wait_status(left, "RUNNING");
+    let second = harness.wait_status(right, "RUNNING");
+    assert_ne!(
+        first["attempts"][0]["agent_id"],
+        second["attempts"][0]["agent_id"]
+    );
+    assert_eq!(
+        same_as_the_window("two halves running")["status"],
+        "RUNNING"
+    );
+    assert_eq!(
+        harness.task(join)["waiting"]["code"],
+        "waiting.dependencies"
+    );
+
+    // A pause that interrupts: nothing is lost, nothing is spent, and the cause is a pause.
+    let paused = harness.ok(
+        "pause_objective",
+        json!({"objective_id": objective_id, "policy": "interrupt", "note": "lunch"}),
+    );
+    assert_eq!(paused["objective"]["status"], "PAUSED");
+    assert_eq!(paused["objective"]["flow"]["generation"], 1);
+    assert_eq!(paused["objective"]["flow"]["policy"], "interrupt");
+    assert_eq!(paused["objective"]["flow"]["decided_by"]["origin"], "mcp");
+    for id in [left, right] {
+        let stopped = harness.wait_task(id, "back to READY", |task| task["status"] == "READY");
+        assert_eq!(stopped["attempts"][0]["outcome"], "CANCELLED");
+        assert_eq!(stopped["attempts"][0]["cause"]["code"], "objective.paused");
+        assert_eq!(stopped["waiting"]["code"], "waiting.objective_paused");
+    }
+    assert_eq!(
+        harness.task(join)["waiting"]["code"],
+        "waiting.objective_paused"
+    );
+    for agent in &agents {
+        harness.wait_agent(agent.agent_id().as_str(), "READY");
+    }
+    let view = same_as_the_window("paused");
+    assert_eq!(view["status"], "PAUSED");
+    let by_the_api = harness.core.api().list_objectives().unwrap();
+    assert_eq!(by_the_api[0].objective.flow().generation(), 1);
+    let repeated = harness.ok(
+        "pause_objective",
+        json!({"objective_id": objective_id, "policy": "interrupt"}),
+    );
+    assert_eq!(
+        repeated["objective"]["flow"]["generation"], 1,
+        "a repeat is not a decision"
+    );
+
+    // The resume reads the graph afresh; what the pause interrupted runs as the next attempt.
+    let resumed = harness.ok("resume_objective", json!({"objective_id": objective_id}));
+    assert_eq!(resumed["objective"]["status"], "RUNNING");
+    assert_eq!(resumed["objective"]["flow"]["generation"], 2);
+    for id in [left, right] {
+        let again = harness.wait_task(id, "second attempt running", |task| {
+            task["status"] == "RUNNING" && task["attempts"].as_array().unwrap().len() == 2
+        });
+        assert_eq!(again["attempts"][1]["attempt_number"], 2);
+        harness.finish_turn(
+            &agents,
+            again["attempts"][1]["agent_id"].as_str().unwrap(),
+            "half done",
+        );
+    }
+    let joining = harness.wait_status(join, "RUNNING");
+    harness.finish_turn(
+        &agents,
+        joining["attempts"][0]["agent_id"].as_str().unwrap(),
+        "all together",
+    );
+
+    // The evidence of every task is on the objective the tools list.
+    let done = harness.wait_status(join, "COMPLETED");
+    assert_eq!(done["result"]["evidence"]["kind"], "verification");
+    assert_eq!(
+        done["attempts"][0]["handoff"]["source"]["task_id"],
+        join.as_str()
+    );
+    let finished = same_as_the_window("completed");
+    assert_eq!(finished["status"], "COMPLETED");
+    for task in finished["tasks"].as_array().unwrap() {
+        assert_eq!(task["status"], "COMPLETED", "{task}");
+        assert_eq!(task["result"]["evidence"]["kind"], "verification", "{task}");
+    }
+    assert_eq!(finished["flow"]["generation"], 2);
+    let conflict = harness.fails("pause_objective", json!({"objective_id": objective_id}));
+    assert_eq!(conflict["kind"], "state_conflict");
+    assert_eq!(conflict["code"], "objective.state_conflict");
+}
+
+/// S16, a failure and its recovery by a person, through the tools: a check that fails blocks the
+/// task for the one who ran it, the operator moves the task to the other agent as the attempt
+/// they looked at (a stale view is refused, a repeat is not a second move), asks for a new
+/// attempt there, and approves it. Every step leaves its record on the task.
+#[test]
+fn a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools() {
+    let harness = Harness::start_with_verification(json!({
+        "command": ["cmd", "/d", "/c", "exit", "3"],
+    }));
+    let agents = [harness.ready_agent("One"), harness.ready_agent("Two")];
+    let (one, two) = (agents[0].agent_id().as_str(), agents[1].agent_id().as_str());
+    let created = harness.ok(
+        "create_objective",
+        json!({
+            "project_id": harness.project_id(),
+            "title": "Recover",
+            "tasks": [{"key": "a", "title": "Task a", "assigned_agent_id": one, "max_retries": 0}],
+        }),
+    );
+    let a = created["objective"]["tasks"][0]["task_id"]
+        .as_str()
+        .unwrap();
+
+    let blocked = harness.wait_status(a, "BLOCKED");
+    assert_eq!(blocked["cause"]["code"], "verification.failed");
+    assert_eq!(blocked["attempts"][0]["agent_id"], one);
+    let seen = blocked["attempts"][0]["execution_id"].as_str().unwrap();
+    harness.wait_agent(one, "READY");
+
+    let moved = harness.ok(
+        "reassign_task",
+        json!({"task_id": a, "to_agent_id": two, "execution_id": seen, "note": "One keeps failing the check"}),
+    )["task"]
+        .clone();
+    assert_eq!(
+        moved["status"], "BLOCKED",
+        "a move is not a decision about the block"
+    );
+    assert_eq!(moved["assigned_agent_id"], two);
+    let record = &moved["reassignments"][0];
+    assert_eq!(record["from"], one);
+    assert_eq!(record["to"], two);
+    assert_eq!(record["execution_id"], seen);
+    assert_eq!(record["reason"], "One keeps failing the check");
+    assert_eq!(record["decided_by"]["origin"], "mcp");
+    assert!(
+        record["decided_at"]
+            .as_str()
+            .is_some_and(|at| at.contains('T'))
+    );
+    let again = harness.ok(
+        "reassign_task",
+        json!({"task_id": a, "to_agent_id": two, "execution_id": seen}),
+    );
+    assert_eq!(
+        again["task"]["reassignments"].as_array().unwrap().len(),
+        1,
+        "not moved twice"
+    );
+    let stale = harness.fails(
+        "reassign_task",
+        json!({"task_id": a, "execution_id": "elsewhere"}),
+    );
+    assert_eq!(stale["code"], "task.state_conflict");
+    let stranger = harness.fails(
+        "reassign_task",
+        json!({"task_id": a, "to_agent_id": "no-such-agent"}),
+    );
+    assert_eq!(stranger["code"], "agent.not_found");
+    assert_eq!(
+        harness.task(a)["reassignments"].as_array().unwrap().len(),
+        1
+    );
+
+    // The new attempt runs on the agent it was moved to, and its check fails again.
+    harness.ok("retry_task", json!({"task_id": a, "execution_id": seen}));
+    let blocked_again = harness.wait_task(a, "a second attempt blocked", |task| {
+        task["status"] == "BLOCKED" && task["attempts"].as_array().unwrap().len() == 2
+    });
+    assert_eq!(blocked_again["attempts"][1]["agent_id"], two);
+    let second = blocked_again["attempts"][1]["execution_id"]
+        .as_str()
+        .unwrap();
+
+    // The person approves the attempt they read: the evidence of the completion is them.
+    let approved = harness.ok(
+        "approve_task",
+        json!({"task_id": a, "execution_id": second, "note": "the check is wrong here"}),
+    );
+    assert_eq!(approved["task"]["status"], "COMPLETED");
+    assert_eq!(
+        approved["task"]["result"]["evidence"]["kind"],
+        "human_approval"
+    );
+    assert_eq!(approved["task"]["decisions"].as_array().unwrap().len(), 2);
+    let listed = harness.ok("list_tasks", json!({}));
+    assert_eq!(listed["objectives"][0]["status"], "COMPLETED");
+    assert_eq!(summary_of_tool(&listed), summary_of_api(&harness.core));
+    assert_eq!(
+        listed["objectives"][0]["tasks"][0]["reassignments"],
+        harness.task(a)["reassignments"],
+        "get_task_status and list_tasks agree on the moves"
+    );
+}
+
+/// S16: cancelling an objective through the tools ends every task and releases the agent, is one
+/// decision however often it is asked, and is refused to an agent, like every decision about the
+/// flow.
+#[test]
+fn cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide() {
+    let harness = Harness::start();
+    let agent = harness.ready_agent("Worker");
+    let agent_id = agent.agent_id().as_str();
+    harness.runtime.sessions()[0].set_turns(FakeTurns::Hold);
+    let created = harness.ok(
+        "create_objective",
+        json!({
+            "project_id": harness.project_id(),
+            "title": "Long",
+            "tasks": [
+                {"key": "a", "title": "Task a", "assigned_agent_id": agent_id, "max_retries": 0},
+                task("b", &["a"]),
+            ],
+        }),
+    );
+    let objective_id = created["objective"]["objective_id"].as_str().unwrap();
+    let (a, b) = (
+        created["objective"]["tasks"][0]["task_id"]
+            .as_str()
+            .unwrap(),
+        created["objective"]["tasks"][1]["task_id"]
+            .as_str()
+            .unwrap(),
+    );
+    harness.wait_status(a, "RUNNING");
+    harness.wait_agent(agent_id, "BUSY");
+
+    let session = harness.agent_token(0);
+    for (tool, arguments) in [
+        ("cancel_objective", json!({"objective_id": objective_id})),
+        ("pause_objective", json!({"objective_id": objective_id})),
+        ("resume_objective", json!({"objective_id": objective_id})),
+        ("reassign_task", json!({"task_id": b})),
+    ] {
+        let (is_error, denied) = harness.call_as(&session, tool, arguments);
+        assert!(is_error, "{tool}");
+        assert_eq!(denied["error"]["kind"], "authorization_error", "{tool}");
+        assert_eq!(denied["error"]["code"], "permission.denied", "{tool}");
+    }
+    let untouched = harness.ok("list_tasks", json!({}));
+    assert_eq!(untouched["objectives"][0]["status"], "RUNNING");
+    assert_eq!(untouched["objectives"][0]["flow"]["generation"], 0);
+
+    let cancelled = harness.ok("cancel_objective", json!({"objective_id": objective_id}));
+    let objective = &cancelled["objective"];
+    assert_eq!(objective["status"], "CANCELLED");
+    assert_eq!(
+        objective["flow"]["generation"], 1,
+        "a cancellation is a decision"
+    );
+    assert_eq!(objective["flow"]["decided_by"]["origin"], "mcp");
+    for task in objective["tasks"].as_array().unwrap() {
+        assert_eq!(task["status"], "CANCELLED", "{task}");
+        assert_eq!(task["cause"]["code"], "task.cancelled", "{task}");
+    }
+    assert_eq!(objective["tasks"][0]["attempts"][0]["outcome"], "CANCELLED");
+    harness.wait_agent(agent_id, "READY");
+
+    let again = harness.ok("cancel_objective", json!({"objective_id": objective_id}));
+    assert_eq!(
+        again["objective"]["flow"]["generation"], 1,
+        "nothing was left to cancel"
+    );
+    let unknown = harness.fails("cancel_objective", json!({"objective_id": "missing"}));
+    assert_eq!(unknown["kind"], "not_found");
+    assert_eq!(unknown["code"], "objective.not_found");
+    let listed = harness.ok("list_tasks", json!({}));
+    assert_eq!(summary_of_tool(&listed), summary_of_api(&harness.core));
 }

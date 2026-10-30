@@ -68,6 +68,23 @@ impl Harness {
         self.core.api()
     }
 
+    /// The loopback port and the user's token of the MCP server, for a Core
+    /// started with `{"mcp": {"port": 0}}` in its config.
+    pub fn mcp(&self) -> (u16, String) {
+        let port = self
+            .core
+            .mcp_endpoint()
+            .expect("the MCP server is up")
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.strip_suffix("/mcp"))
+            .and_then(|port| port.parse().ok())
+            .expect("a loopback endpoint");
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(self.data_dir().join("mcp.json")).unwrap())
+                .unwrap();
+        (port, record["user_token"].as_str().unwrap().to_owned())
+    }
+
     /// An existing directory a Project can point at.
     pub fn project_dir(&self) -> PathBuf {
         let dir = self.root.path().join("My Project");
