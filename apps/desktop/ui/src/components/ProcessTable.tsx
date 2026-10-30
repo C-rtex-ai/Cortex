@@ -15,7 +15,7 @@ function formatStarted(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString("sv-SE");
 }
 
-/** The Core does not measure memory yet, so this is a dash until it sends a number. */
+/** The main process's working set; a dash when the system did not say. */
 function formatMemory(bytes: number | null): string {
   return bytes === null ? "—" : `${Math.round(bytes / (1024 * 1024))} MB`;
 }

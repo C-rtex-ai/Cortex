@@ -43,6 +43,11 @@ export type TerminalClient = Pick<
  */
 export interface CortexClient {
   coreStatus(): Promise<CoreStatusDto>;
+  /**
+   * When `config.json` kept the Core from starting (`config.invalid`): the Core keeps it as `config.json.invalid` and
+   * starts with default values. Rejects with `config.reset_refused` otherwise.
+   */
+  resetConfiguration(): Promise<CoreStatusDto>;
   /** The workspaces a switch can go back to. */
   listWorkspaces(): Promise<WorkspacesDto>;
   /**

@@ -454,6 +454,7 @@ impl Shared {
             owner: self.owner.clone(),
             state: self.tracking().state,
             started_at: self.started_at,
+            memory_bytes: job::working_set(self.pid),
         }
     }
 
@@ -1260,6 +1261,33 @@ pub(crate) mod job {
     /// How often `wait_empty` looks again; it only runs while a tree ends.
     const EMPTY_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
+    /// The working set of the process `pid`, in bytes; `None` when it cannot
+    /// be read (it ended, or the system refused).
+    pub(crate) fn working_set(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        // SAFETY: a plain query; the handle is owned and closed on drop.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is a process handle this function opened.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        // SAFETY: `counters` is a valid buffer of the size given in `cb`.
+        let read =
+            unsafe { K32GetProcessMemoryInfo(process.as_raw_handle(), &mut counters, counters.cb) };
+        (read != 0).then(|| counters.WorkingSetSize as u64)
+    }
+
     pub(crate) struct Job(OwnedHandle);
 
     impl Job {
@@ -1479,6 +1507,10 @@ pub(crate) mod job {
 
     pub(crate) fn resume(_child: &Child) -> io::Result<()> {
         unreachable!("no job exists outside Windows")
+    }
+
+    pub(crate) fn working_set(_pid: u32) -> Option<u64> {
+        None
     }
 }
 

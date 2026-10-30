@@ -226,6 +226,10 @@ impl CoreState {
             notify_task_completed: preferences.notify_task_completed,
             notify_task_failed: preferences.notify_task_failed,
             notify_approval_required: preferences.notify_approval_required,
+            default_workspace_missing: preferences
+                .default_workspace
+                .as_ref()
+                .is_some_and(|path| !path.exists()),
             default_workspace: preferences
                 .default_workspace
                 .map(|path| path.to_string_lossy().into_owned()),
@@ -294,6 +298,55 @@ impl CoreState {
             status: self.status(),
             error: error.as_ref().map(ErrorDto::from),
         })
+    }
+
+    /// Puts aside the `config.json` that kept the Core from starting, as
+    /// `config.json.invalid`, and starts a Core over the same data directory,
+    /// which recreates the file with default values (QA-010). Refused unless
+    /// the startup error is `config.invalid`: a working configuration is
+    /// never reset.
+    pub async fn reset_configuration<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        options: cortex_bootstrap::BootOptions,
+    ) -> Result<CoreStatusDto, ErrorDto> {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || state.reset_blocking(app, options))
+            .await
+            .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    fn reset_blocking<R: Runtime>(
+        &self,
+        app: AppHandle<R>,
+        options: cortex_bootstrap::BootOptions,
+    ) -> Result<CoreStatusDto, ErrorDto> {
+        let closed = self.closed();
+        if *closed {
+            return Err(ErrorDto::closing());
+        }
+        match self.current() {
+            Err(error) if error.code == "config.invalid" => {}
+            _ => {
+                return Err(ErrorDto::system(
+                    "config.reset_refused",
+                    "Only a configuration that kept Cortex from starting can be reset".to_owned(),
+                    "Change the setting in Settings or in config.json instead.",
+                ));
+            }
+        }
+        cortex_bootstrap::set_aside_config(&options).map_err(|error| ErrorDto::from(&error))?;
+        let core = cortex_bootstrap::start(options)
+            .map(Arc::new)
+            .map_err(|error| ErrorDto::from(&error));
+        *self
+            .shared
+            .core
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = core;
+        self.forward_events(app);
+        drop(closed);
+        Ok(self.status())
     }
 
     /// Shuts down the Core that runs now, for good: the app is exiting. A

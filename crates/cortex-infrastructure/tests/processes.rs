@@ -803,6 +803,12 @@ fn a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends() {
     assert_eq!(snapshot.command, "PING.EXE -n 60 127.0.0.1");
     assert_eq!(snapshot.state, ProcessState::Running);
     assert_eq!(snapshot.owner.agent_id.as_str(), "agent-1");
+    // QUAL-007: the working set of a live process is reported.
+    assert!(
+        snapshot.memory_bytes.is_some_and(|bytes| bytes > 0),
+        "{:?}",
+        snapshot.memory_bytes
+    );
 
     handle.stop(Duration::from_millis(200), &cid()).unwrap();
 

@@ -909,6 +909,7 @@ fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining
         },
         state: ProcessState::Running,
         started_at: Timestamp::from_unix_millis(1_000),
+        memory_bytes: None,
     };
     fixture.processes.set_processes(vec![snapshot.clone()]);
 

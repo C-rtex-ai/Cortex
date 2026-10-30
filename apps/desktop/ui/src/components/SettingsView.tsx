@@ -15,6 +15,9 @@ const ROUTER_STATES: Record<string, string> = {
   unavailable: "unavailable",
 };
 
+/** How long "Saved." stays after a save. */
+const SAVED_NOTE_MS = 2500;
+
 function sameSize(a: CardSize, b: CardSize): boolean {
   return a.width === b.width && a.height === b.height;
 }
@@ -47,8 +50,16 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
   const cardHeightId = useId();
   const [cardWidth, setCardWidth] = useState("");
   const [cardHeight, setCardHeight] = useState("");
+  /** A save just went through (QUAL-005); cleared after a moment. */
+  const [saved, setSaved] = useState(false);
   const savedCard = cardSizeOf(preferences);
   const typedCard = readCardSize(cardWidth, cardHeight);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), SAVED_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [saved]);
 
   useEffect(() => {
     setWorkspace(preferences?.default_workspace ?? "");
@@ -59,11 +70,14 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
     setCardHeight(String(savedCard.height));
   }, [savedCard.width, savedCard.height]);
 
-  const run = async (action: () => Promise<void>) => {
+  /** Runs a change; `announce` says "Saved" once it went through (not for opening a folder). */
+  const run = async (action: () => Promise<void>, announce = true) => {
     setBusy(true);
     setFailure(null);
+    setSaved(false);
     try {
       await action();
+      if (announce) setSaved(true);
     } catch (reason) {
       setFailure(toErrorDto(reason));
     } finally {
@@ -95,6 +109,9 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
           <ErrorNotice error={error} />
         </div>
       ) : null}
+      <p className={styles.saved} role="status">
+        {saved ? "Saved." : ""}
+      </p>
 
       <Section title="My Account">
         <p className={styles.text}>Not connected.</p>
@@ -232,6 +249,12 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
                 </Button>
               )}
             </div>
+            {typedCard === null ? (
+              <p className={styles.warning} role="alert">
+                Use a width from {CARD_WIDTH.min} to {CARD_WIDTH.max} and a height from {CARD_HEIGHT.min} to{" "}
+                {CARD_HEIGHT.max} pixels to save.
+              </p>
+            ) : null}
             <p className={styles.hint}>
               Every Agent card has this size, and dragging the corner of a card changes it too. Widths from{" "}
               {CARD_WIDTH.min} to {CARD_WIDTH.max} pixels, heights from {CARD_HEIGHT.min} to {CARD_HEIGHT.max}.
@@ -319,6 +342,11 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
                 </Button>
               ) : null}
             </div>
+            {preferences.default_workspace_missing ? (
+              <p className={styles.warning} role="status">
+                This folder does not exist yet: Cortex creates it the next time it starts.
+              </p>
+            ) : null}
             <p className={styles.hint}>
               Opened the next time Cortex starts. Saving never switches the workspace that runs now; use the
               workspace switch in the sidebar for that.
@@ -344,7 +372,7 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
           <dd className={styles.value}>{preferences?.logs_dir ?? "—"}</dd>
         </dl>
         <div className={styles.actions}>
-          <Button size="sm" disabled={busy} onClick={() => void run(openLogsFolder)}>
+          <Button size="sm" disabled={busy} onClick={() => void run(openLogsFolder, false)}>
             Open logs folder
           </Button>
         </div>

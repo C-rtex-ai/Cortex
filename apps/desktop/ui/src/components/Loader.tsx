@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { toErrorDto } from "../api/errors";
 import type { ErrorDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
+import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./Loader.module.css";
 import { WindowControls } from "./WindowControls";
@@ -14,9 +16,15 @@ export type LoaderState =
   | { kind: "ready" }
   | { kind: "failed"; error: ErrorDto };
 
-export function Loader({ state }: { state: LoaderState }) {
+/**
+ * `onReset` is offered when `config.json` kept the Core from starting (QA-010): the Core keeps the file as
+ * `config.json.invalid` and starts with default values.
+ */
+export function Loader({ state, onReset }: { state: LoaderState; onReset?: () => Promise<void> }) {
   const [started, setStarted] = useState(false);
   const [minElapsed, setMinElapsed] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<ErrorDto | null>(null);
 
   useEffect(() => {
     // The bar starts one tick after mount so its width transition runs.
@@ -30,6 +38,20 @@ export function Loader({ state }: { state: LoaderState }) {
 
   const hidden = state.kind === "ready" && minElapsed;
   const barClass = state.kind === "ready" ? styles.barReady : started ? styles.barLoading : styles.bar;
+  const resettable = state.kind === "failed" && state.error.code === "config.invalid" && onReset !== undefined;
+
+  const reset = async () => {
+    if (!onReset) return;
+    setResetting(true);
+    setResetError(null);
+    try {
+      await onReset();
+    } catch (reason) {
+      setResetError(toErrorDto(reason));
+    } finally {
+      setResetting(false);
+    }
+  };
 
   return (
     <div className={`${styles.overlay} ${hidden ? styles.hidden : ""}`} aria-hidden={hidden}>
@@ -42,6 +64,12 @@ export function Loader({ state }: { state: LoaderState }) {
         <div className={styles.failure}>
           <h2 className={styles.failureTitle}>Cortex Core could not start</h2>
           <ErrorNotice error={state.error} />
+          {resettable ? (
+            <Button variant="primary" disabled={resetting} onClick={() => void reset()}>
+              {resetting ? "Resetting…" : "Reset configuration"}
+            </Button>
+          ) : null}
+          {resetError ? <ErrorNotice error={resetError} /> : null}
         </div>
       ) : (
         <>

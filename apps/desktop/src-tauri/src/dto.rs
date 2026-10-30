@@ -952,8 +952,9 @@ pub struct ProcessOwnerDto {
 }
 
 /// A live process of the Process Manager (ADR 0005). Every Process belongs to
-/// a runtime Session (Plan §12.4), so `kind` has one value for now. Memory is
-/// not measured (S16/S24): `memory_bytes` is always `null`, never an estimate.
+/// a runtime Session (Plan §12.4), so `kind` has one value for now.
+/// `memory_bytes` is the main process's working set, `null` when the system
+/// did not say, never an estimate.
 #[derive(Debug, Serialize)]
 pub struct ProcessDto {
     pub process_id: String,
@@ -981,7 +982,7 @@ impl From<&ProcessSnapshot> for ProcessDto {
             kind: "runtime",
             state: process.state.as_str(),
             started_at: process.started_at.to_rfc3339(),
-            memory_bytes: None,
+            memory_bytes: process.memory_bytes,
         }
     }
 }
@@ -1902,6 +1903,9 @@ pub struct PreferencesDto {
     pub notify_approval_required: bool,
     /// The workspace the app opens at start; `None`: the default one.
     pub default_workspace: Option<String>,
+    /// The default workspace is a folder that does not exist yet: the next
+    /// start creates it (QUAL-006), so Settings says so.
+    pub default_workspace_missing: bool,
     /// The size of every Agent card, in CSS pixels.
     pub card_width: u32,
     pub card_height: u32,
@@ -2045,6 +2049,7 @@ mod tests {
             },
             state: ProcessState::Running,
             started_at: Timestamp::from_unix_millis(1_000),
+            memory_bytes: Some(236 * 1024 * 1024),
         };
 
         let dto = ProcessDto::from(&snapshot);
@@ -2060,8 +2065,16 @@ mod tests {
                 "kind": "runtime",
                 "state": "RUNNING",
                 "started_at": "1970-01-01T00:00:01.000Z",
-                "memory_bytes": null,
+                "memory_bytes": 247_463_936,
             })
+        );
+        let unknown = ProcessSnapshot {
+            memory_bytes: None,
+            ..snapshot
+        };
+        assert_eq!(
+            serde_json::to_value(ProcessDto::from(&unknown)).unwrap()["memory_bytes"],
+            Value::Null
         );
     }
 

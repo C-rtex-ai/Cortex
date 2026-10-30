@@ -34,6 +34,24 @@ describe("Core startup", () => {
     expect(core.callsTo("listAgents")).toEqual([]);
   });
 
+  it("offers Reset configuration for an invalid config.json and opens Cortex after it", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
+    core.status = {
+      ...core.status,
+      phase: null,
+      startup_error: errorDto("config.invalid", "Invalid configuration in C:\\data\\config.json: it is not valid", {
+        remediation: "Correct the file, or choose Reset configuration.",
+      }),
+    };
+    render(<App client={core} />);
+
+    const reset = await screen.findByRole("button", { name: "Reset configuration" });
+    reset.click();
+
+    expect(await screen.findByRole("heading", { name: "Agents" }, { timeout: 3000 })).toBeInTheDocument();
+    expect(core.callsTo("resetConfiguration")).toEqual([[]]);
+  });
+
   it("reports a failure to even reach the Core as an ipc.failed communication error", async () => {
     const core = new FakeCore();
     core.coreStatus = () => Promise.reject("ipc is not available");

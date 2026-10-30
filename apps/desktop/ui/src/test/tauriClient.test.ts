@@ -22,6 +22,7 @@ beforeEach(() => {
 describe("tauriClient", () => {
   it.each([
     ["core_status", undefined, () => tauriClient.coreStatus()],
+    ["reset_configuration", undefined, () => tauriClient.resetConfiguration()],
     ["list_workspaces", undefined, () => tauriClient.listWorkspaces()],
     ["switch_workspace", { path: "D:\\Cortex\\client-a" }, () => tauriClient.switchWorkspace("D:\\Cortex\\client-a")],
     ["list_projects", undefined, () => tauriClient.listProjects()],

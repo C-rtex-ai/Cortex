@@ -536,6 +536,15 @@ export class FakeCore implements CortexClient {
     return this.status;
   }
 
+  async resetConfiguration() {
+    this.record("resetConfiguration");
+    if (this.status.startup_error?.code !== "config.invalid") {
+      throw errorDto("config.reset_refused", "Only a configuration that kept Cortex from starting can be reset");
+    }
+    this.status = { ...this.status, phase: "READY", startup_error: null };
+    return this.status;
+  }
+
   async listWorkspaces() {
     this.record("listWorkspaces");
     return { ...this.workspaces, recent: this.workspaces.recent.map((workspace) => ({ ...workspace })) };
@@ -1272,12 +1281,15 @@ export class FakeCore implements CortexClient {
     notify_task_failed: true,
     notify_approval_required: true,
     default_workspace: null,
+    default_workspace_missing: false,
     card_width: 320,
     card_height: 300,
     launch_at_sign_in: false,
     remembered: true,
     logs_dir: "C:\\Users\\tester\\AppData\\Local\\Cortex\\logs",
   };
+  /** Folders a default workspace may name that exist; any other is missing (QUAL-006). */
+  existingFolders = new Set<string>();
 
   async getSettings() {
     this.record("getSettings");
@@ -1327,7 +1339,12 @@ export class FakeCore implements CortexClient {
     if (update.default_workspace !== null && !/^[A-Za-z]:\\/.test(update.default_workspace)) {
       throw errorDto("preferences.invalid_workspace", "The default workspace must be an absolute path");
     }
-    this.preferences = { ...this.preferences, ...update };
+    this.preferences = {
+      ...this.preferences,
+      ...update,
+      default_workspace_missing:
+        update.default_workspace !== null && !this.existingFolders.has(update.default_workspace),
+    };
     return { ...this.preferences };
   }
 

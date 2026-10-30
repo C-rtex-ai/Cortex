@@ -863,6 +863,8 @@ export interface PreferencesDto {
   notify_approval_required: boolean;
   /** The workspace the app opens at start; `null`: the default one. */
   default_workspace: string | null;
+  /** The default workspace does not exist yet: the next start creates it. */
+  default_workspace_missing: boolean;
   /** The size of every Agent card, in CSS pixels. */
   card_width: number;
   card_height: number;
@@ -873,4 +875,4 @@ export interface PreferencesDto {
   logs_dir: string | null;
 }
 
-export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir">;
+export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;

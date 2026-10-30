@@ -289,14 +289,19 @@ pub fn load_or_create(
             if error.code() == storage::CORRUPT_RECORD
                 || error.code() == storage::UNSUPPORTED_SCHEMA_VERSION =>
         {
-            let reason = error.message().to_owned();
+            // The storage names the file first; the message names it once.
+            let prefix = format!("{} ", config_file.display());
+            let reason = error
+                .message()
+                .strip_prefix(&prefix)
+                .map_or_else(|| error.message().to_owned(), |rest| format!("it {rest}"));
             return Err(invalid(config_file, &reason, None, correlation_id).with_cause(error));
         }
         Err(error) => return Err(error),
     };
     let mut config: CortexConfig = serde_path_to_error::deserialize(fields).map_err(|error| {
         let field = error.path().to_string();
-        let reason = error.inner().to_string();
+        let reason = plain_reason(&error.inner().to_string());
         let field = (field != ".").then_some(field);
         invalid(config_file, &reason, field.as_deref(), correlation_id).with_cause(error)
     })?;
@@ -528,6 +533,21 @@ fn check_range<T: PartialOrd + std::fmt::Display>(
     Ok(())
 }
 
+/// The parser's wording of an unknown setting in words for a person
+/// (QUAL-008); anything else as it is.
+fn plain_reason(reason: &str) -> String {
+    let Some(rest) = reason.strip_prefix("unknown field `") else {
+        return reason.to_owned();
+    };
+    let Some((name, known)) = rest.split_once("`, expected ") else {
+        return reason.to_owned();
+    };
+    let known = known
+        .trim_start_matches("one of ")
+        .trim_start_matches("a field ");
+    format!("`{name}` is not a setting this version of Cortex knows (it reads {known})")
+}
+
 fn invalid(
     config_file: &Path,
     reason: &str,
@@ -540,10 +560,12 @@ fn invalid(
             format!("Invalid configuration in {file}: `{field}`: {reason}"),
             format!("Correct `{field}` in {file}, or remove it to use its default value."),
         ),
+        // Deleting the file would lose every other setting: Reset keeps it.
         None => (
             format!("Invalid configuration in {file}: {reason}"),
             format!(
-                "Correct {file}, or delete it so that Cortex recreates it with default values."
+                "Correct the file, or choose Reset configuration: Cortex keeps it as \
+                 config.json.invalid and starts with default values."
             ),
         ),
     };
@@ -1070,6 +1092,32 @@ mod tests {
         );
     }
 
+    /// QUAL-008: an unknown setting is said in words, with the known ones.
+    #[test]
+    fn an_unknown_setting_is_named_with_the_settings_cortex_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.json"),
+            json!({"schema_version": 1, "resorces": {}}).to_string(),
+        )
+        .unwrap();
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert!(
+            error
+                .message()
+                .contains("`resorces` is not a setting this version of Cortex knows (it reads "),
+            "{}",
+            error.message()
+        );
+        assert!(
+            !error.message().contains("unknown field"),
+            "{}",
+            error.message()
+        );
+    }
+
     #[test]
     fn malformed_file_is_a_config_error_with_the_storage_cause() {
         let dir = tempfile::tempdir().unwrap();
@@ -1078,7 +1126,22 @@ mod tests {
         let error = load(dir.path()).unwrap_err();
 
         assert_eq!(error.code(), "config.invalid");
-        assert!(error.remediation().unwrap().contains("delete it"));
+        // QUAL-008: the path once, and a remedy that keeps the file.
+        let file = dir.path().join("config.json").display().to_string();
+        assert_eq!(
+            error.message().matches(&file).count(),
+            1,
+            "{}",
+            error.message()
+        );
+        assert!(
+            error.message().contains(": it is not a valid record: "),
+            "{}",
+            error.message()
+        );
+        let remediation = error.remediation().unwrap();
+        assert!(remediation.contains("Reset configuration"), "{remediation}");
+        assert!(!remediation.contains("delete"), "{remediation}");
         let cause = error
             .source()
             .and_then(|source| source.downcast_ref::<CortexError>())

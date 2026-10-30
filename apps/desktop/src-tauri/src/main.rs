@@ -141,6 +141,7 @@ fn main() -> ExitCode {
                 commands::decide_authorization,
                 commands::list_mcp_clients,
                 commands::revoke_mcp_client,
+                commands::reset_configuration,
                 commands::local_token_status,
                 commands::set_local_token_enabled,
                 commands::regenerate_local_token,

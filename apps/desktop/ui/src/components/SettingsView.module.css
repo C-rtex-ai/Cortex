@@ -8,6 +8,23 @@
   padding: 12px 16px 0;
 }
 
+/* "Saved." after a change, where it does not move the screen while scrolled. */
+.saved {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.saved:empty {
+  display: none;
+}
+
 .section {
   padding: 16px;
   border-bottom: 1px solid var(--border);

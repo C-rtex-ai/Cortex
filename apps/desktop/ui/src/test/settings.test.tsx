@@ -151,8 +151,29 @@ describe("Settings screen", () => {
     await waitFor(() => expect(core.preferences.default_workspace).toBe("D:\\Cortex\\client-a"));
     expect(core.callsTo("switchWorkspace")).toEqual([]);
     expect(workspace.getByText(/Saving never switches the workspace that runs now/)).toBeInTheDocument();
+    // QUAL-006: a folder that does not exist yet is accepted, and said so.
+    expect(await workspace.findByText(/does not exist yet: Cortex creates it the next time it starts/)).toBeInTheDocument();
     await user.click(workspace.getByRole("button", { name: "Use the default" }));
     await waitFor(() => expect(core.preferences.default_workspace).toBeNull());
+    expect(workspace.queryByText(/does not exist yet/)).toBeNull();
+  });
+
+  // QUAL-005: a change says it went through; a size out of range says why Save waits.
+  it("says Saved after a change and explains a card size it cannot save", async () => {
+    const core = new FakeCore();
+    const { user } = await openSettings(core);
+
+    await user.click(section("Notifications").getByRole("checkbox", { name: "Task failed" }));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+
+    const cards = section("Agent card size");
+    const width = cards.getByRole("spinbutton", { name: "Width" });
+    await user.clear(width);
+    await user.type(width, "100");
+    expect(cards.getByRole("alert")).toHaveTextContent(/Use a width from \d+ to \d+ and a height/);
+    await user.clear(width);
+    await user.type(width, "400");
+    expect(cards.queryByRole("alert")).toBeNull();
   });
 
   it("saves the Agent card size, refuses one out of range, and goes back to the default", async () => {

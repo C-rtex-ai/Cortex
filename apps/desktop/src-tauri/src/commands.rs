@@ -118,6 +118,20 @@ pub async fn switch_workspace<R: Runtime>(
     state.switch_workspace(app, path).await
 }
 
+/// The Reset configuration of the startup error screen (QA-010): keeps the
+/// `config.json` that kept the Core from starting as `config.json.invalid`
+/// and starts a Core with default values. Only for `config.invalid`; the
+/// Core that failed was the one of the default data directory (`main`).
+#[tauri::command]
+pub async fn reset_configuration<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, CoreState>,
+) -> Result<CoreStatusDto, ErrorDto> {
+    state
+        .reset_configuration(app, cortex_bootstrap::BootOptions::default())
+        .await
+}
+
 #[tauri::command]
 pub async fn list_projects(state: State<'_, CoreState>) -> Result<Vec<ProjectDto>, ErrorDto> {
     state
@@ -2478,6 +2492,22 @@ mod tests {
         assert!(revoke.remediation.is_some());
     }
 
+    /// QA-010: a Core that runs is never reset; nothing is set aside.
+    #[test]
+    fn reset_configuration_is_refused_while_the_core_runs() {
+        let harness = Harness::start();
+
+        let refused = block_on(reset_configuration(
+            harness.app.handle().clone(),
+            harness.state(),
+        ))
+        .unwrap_err();
+
+        assert_eq!(refused.code, "config.reset_refused");
+        assert!(harness.data_dir().join("config.json").exists());
+        assert!(!harness.data_dir().join("config.json.invalid").exists());
+    }
+
     /// SEC-002 from the window: the token starts off, turns on, is copied,
     /// and a regenerated one keeps the switch; the status never carries it.
     #[test]
@@ -3242,6 +3272,7 @@ mod tests {
                 "notify_task_failed": true,
                 "notify_approval_required": true,
                 "default_workspace": null,
+                "default_workspace_missing": false,
                 "card_width": 320,
                 "card_height": 300,
                 "launch_at_sign_in": false,
@@ -3260,6 +3291,7 @@ mod tests {
         assert_eq!(saved.default_workspace.as_deref(), next.to_str());
         assert!(!saved.launch_at_sign_in);
         assert!(!next.exists(), "the default workspace is not opened now");
+        assert!(saved.default_workspace_missing, "QUAL-006: Settings says so");
         assert_eq!(
             harness.state().status().data_dir.as_deref(),
             harness.data_dir().to_str(),

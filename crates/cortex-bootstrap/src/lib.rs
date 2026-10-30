@@ -4,13 +4,14 @@
 //! starts the Core through [`start`] or [`start_with`]; there is no second
 //! bootstrap path.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::error::CortexError;
+use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
@@ -85,6 +86,34 @@ pub struct RuntimeContext<'a> {
 /// Codex and OpenCode (ADR 0009).
 pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
     start_with(options, production_runtimes)
+}
+
+/// Moves the `config.json` of the data directory `options` names aside, as
+/// `config.json.invalid` (over an older one), so the next start recreates it
+/// with default values and the user keeps what they wrote (QA-010). Returns
+/// where it went.
+pub fn set_aside_config(options: &BootOptions) -> Result<PathBuf, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let dirs = CortexDirs::discover(options.data_dir.clone(), &correlation_id)?;
+    let file = dirs.data_dir().join(format!("{CONFIG_RECORD}.json"));
+    let aside = dirs
+        .data_dir()
+        .join(format!("{CONFIG_RECORD}.json.invalid"));
+    fs::rename(&file, &aside).map_err(|error| {
+        CortexError::new(
+            "config.reset_failed",
+            ErrorCategory::Integration,
+            format!(
+                "{} could not be renamed to {}",
+                file.display(),
+                aside.display()
+            ),
+            &correlation_id,
+        )
+        .with_remediation("Close any program that has the file open, or rename it yourself.")
+        .with_cause(error)
+    })?;
+    Ok(aside)
 }
 
 /// The adapters production registers. A runtime that is not installed is
