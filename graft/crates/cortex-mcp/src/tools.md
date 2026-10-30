@@ -1,83 +1,89 @@
 # crates/cortex-mcp/src/tools.rs
 
-- MAX_ID_CHARS · constant · L30-L30 — const MAX_ID_CHARS: usize = 128;
-- catalog · function · L35-L464 — pub(crate) fn catalog() -> Value
-- Hints · enum · L468-L472 — enum Hints
-- tool · function · L474-L487 — fn tool(name: &str, description: &str, input_schema: Value, hints: Hints) -> Value
-- note_schema · function · L489-L495 — fn note_schema() -> Value
-- execution_id_schema · function · L497-L501 — fn execution_id_schema() -> Value
-- id_schema · function · L503-L510 — fn id_schema(description: &str) -> Value
-- schema · function · L513-L523 — fn schema(properties: Value, required: &[&str]) -> Value
-- proposed_task_schema · function · L527-L561 — fn proposed_task_schema() -> Value
-- new_task_schema · function · L564-L623 — fn new_task_schema() -> Value
-- NoArguments · struct · L629-L629 — struct NoArguments {}
-- Id · struct · L634-L634 — struct Id(String);
-- Error · type · L637-L637 — type Error = String;
-- try_from · function · L639-L645 — fn try_from(value: String) -> Result<Self, String>
-- AgentArguments · struct · L650-L652 — struct AgentArguments
-- CreateArguments · struct · L656-L662 — struct CreateArguments
-- SendArguments · struct · L666-L669 — struct SendArguments
-- PollArguments · struct · L673-L675 — struct PollArguments
-- SkillsArguments · struct · L679-L681 — struct SkillsArguments
-- TaskArguments · struct · L685-L687 — struct TaskArguments
-- DecisionArguments · struct · L691-L695 — struct DecisionArguments
-- IntegrateArguments · struct · L699-L702 — struct IntegrateArguments
-- CreateObjectiveArguments · struct · L706-L710 — struct CreateObjectiveArguments
-- PostArguments · struct · L714-L725 — struct PostArguments
-- ReadArguments · struct · L729-L733 — struct ReadArguments
-- AckArguments · struct · L737-L739 — struct AckArguments
-- PlanArguments · struct · L743-L746 — struct PlanArguments
-- ListProposalsArguments · struct · L750-L754 — struct ListProposalsArguments
-- ProposalArguments · struct · L758-L760 — struct ProposalArguments
-- EditProposalArguments · struct · L764-L768 — struct EditProposalArguments
-- RejectProposalArguments · struct · L772-L775 — struct RejectProposalArguments
-- NewTask · struct · L779-L799 — struct NewTask
-- from · function · L802-L818 — fn from(task: NewTask) -> Self
-- Failure · enum · L822-L831 — enum Failure
-- core · function · L834-L839 — fn core(error: CortexError) -> Self
-- on_agent · function · L841-L846 — fn on_agent(agent_id: &str) -> impl FnOnce(CortexError) -> Self + '_
-- parse · function · L850-L869 — fn parse<A: DeserializeOwned>(tool: &str, arguments: Value) -> Result<A, Failure>
-- call · function · L875-L1161 — pub(crate) fn call(
-- result · function · L1165-L1172 — fn result(structured: Value, is_error: bool) -> Value
-- error · function · L1177-L1189 — fn error(api: &CortexApi, context: &CallContext, failure: Failure, tool: &str) -> Value
-- project · function · L1193-L1200 — fn project(project: &Project) -> Value
-- skills · function · L1204-L1262 — fn skills(view: &SkillsView) -> Value
-- ids · function · L1212-L1214 — fn ids(ids: &[SkillId]) -> Vec<&str>
-- agent · function · L1266-L1296 — fn agent(api: &CortexApi, agent: &Agent) -> Value
-- work · function · L1299-L1326 — fn work(work: &AgentWork) -> Value
-- runtime · function · L1329-L1362 — fn runtime(view: &RuntimeView) -> Value
-- objective_draft · function · L1367-L1381 — fn objective_draft(draft: &ObjectiveDraft) -> Value
-- proposal_dto · function · L1385-L1421 — fn proposal_dto(proposal: &Proposal) -> Value
-- objective · function · L1423-L1432 — fn objective(view: &ObjectiveView) -> Value
-- task · function · L1436-L1478 — fn task(view: &TaskView) -> Value
-- message · function · L1481-L1512 — fn message(message: &Message) -> Value
-- messages · function · L1514-L1519 — fn messages(inbox: &Inbox) -> Value
-- attempt · function · L1521-L1553 — fn attempt(attempt: &Execution) -> Value
-- events · function · L1555-L1561 — fn events(slice: &AgentEventSlice) -> Value
-- event · function · L1563-L1607 — fn event(event: &AgentEvent) -> Value
-- tests · module · L1610-L2130 — mod tests
-- tools · function · L1613-L1615 — fn tools() -> Vec<Value>
-- named · function · L1617-L1622 — fn named(name: &str) -> Value
-- failure_message · function · L1624-L1629 — fn failure_message<T>(result: Result<T, Failure>) -> String
-- the_catalog_has_the_fifteen_tools_in_order · function · L1632-L1669 — fn the_catalog_has_the_fifteen_tools_in_order()
-- every_schema_is_a_closed_object · function · L1672-L1710 — fn every_schema_is_a_closed_object()
-- create_objective_describes_its_tasks · function · L1713-L1758 — fn create_objective_describes_its_tasks()
-- the_descriptions_that_send_to_an_agent_mention_busy · function · L1761-L1766 — fn the_descriptions_that_send_to_an_agent_mention_busy()
-- the_annotations_follow_the_class_of_the_tool · function · L1769-L1819 — fn the_annotations_follow_the_class_of_the_tool()
-- no_arguments_means_an_empty_object · function · L1822-L1830 — fn no_arguments_means_an_empty_object()
-- a_missing_field_is_named · function · L1833-L1839 — fn a_missing_field_is_named()
-- a_wrong_type_names_the_field_and_the_path_inside_a_value · function · L1842-L1865 — fn a_wrong_type_names_the_field_and_the_path_inside_a_value()
-- an_unknown_field_is_refused_by_name · function · L1868-L1876 — fn an_unknown_field_is_refused_by_name()
-- arguments_that_are_not_an_object_are_refused_without_naming_internals · function · L1879-L1887 — fn arguments_that_are_not_an_object_are_refused_without_naming_internals()
-- an_id_has_1_to_128_characters · function · L1890-L1908 — fn an_id_has_1_to_128_characters()
-- the_arguments_of_create_objective_are_read_with_their_defaults · function · L1911-L1940 — fn the_arguments_of_create_objective_are_read_with_their_defaults()
-- plan_objective_takes_a_project_and_a_goal_only · function · L1943-L1964 — fn plan_objective_takes_a_project_and_a_goal_only()
-- the_proposal_tools_take_the_ids_and_the_plan_fields_a_planner_may_choose_only · function · L1967-L2046 — fn the_proposal_tools_take_the_ids_and_the_plan_fields_a_planner_may_choose_only()
-- a_bad_task_argument_names_its_path · function · L2049-L2084 — fn a_bad_task_argument_names_its_path()
-- a_task_id_is_validated_like_any_id · function · L2087-L2113 — fn a_task_id_is_validated_like_any_id()
-- a_result_carries_the_same_object_as_text · function · L2116-L2129 — fn a_result_carries_the_same_object_as_text()
-- reference_docs · module · L2136-L2215 — mod reference_docs
-- REFERENCE · constant · L2139-L2142 — const REFERENCE: &str = include_str!(concat!(
-- section · function · L2146-L2166 — fn section<'a>(document: &'a str, tool: &str) -> Option<&'a str>
-- property_names · function · L2170-L2182 — fn property_names(schema: &Value, names: &mut Vec<String>)
-- the_reference_documents_every_tool_and_every_parameter · function · L2185-L2214 — fn the_reference_documents_every_tool_and_every_parameter()
+- MAX_ID_CHARS · constant · L31-L31 — const MAX_ID_CHARS: usize = 128;
+- catalog · function · L36-L543 — pub(crate) fn catalog() -> Value
+- Hints · enum · L547-L551 — enum Hints
+- tool · function · L553-L566 — fn tool(name: &str, description: &str, input_schema: Value, hints: Hints) -> Value
+- note_schema · function · L568-L574 — fn note_schema() -> Value
+- execution_id_schema · function · L576-L580 — fn execution_id_schema() -> Value
+- id_schema · function · L582-L589 — fn id_schema(description: &str) -> Value
+- schema · function · L592-L602 — fn schema(properties: Value, required: &[&str]) -> Value
+- proposed_task_schema · function · L606-L640 — fn proposed_task_schema() -> Value
+- new_task_schema · function · L643-L702 — fn new_task_schema() -> Value
+- NoArguments · struct · L708-L708 — struct NoArguments {}
+- Id · struct · L713-L713 — struct Id(String);
+- Error · type · L716-L716 — type Error = String;
+- try_from · function · L718-L724 — fn try_from(value: String) -> Result<Self, String>
+- AgentArguments · struct · L729-L731 — struct AgentArguments
+- CreateArguments · struct · L735-L741 — struct CreateArguments
+- SendArguments · struct · L745-L748 — struct SendArguments
+- PollArguments · struct · L752-L754 — struct PollArguments
+- SkillsArguments · struct · L758-L760 — struct SkillsArguments
+- TaskArguments · struct · L764-L766 — struct TaskArguments
+- ObjectiveArguments · struct · L770-L772 — struct ObjectiveArguments
+- PauseArguments · struct · L776-L780 — struct PauseArguments
+- ResumeArguments · struct · L784-L787 — struct ResumeArguments
+- ReassignArguments · struct · L791-L796 — struct ReassignArguments
+- DecisionArguments · struct · L800-L804 — struct DecisionArguments
+- IntegrateArguments · struct · L808-L811 — struct IntegrateArguments
+- CreateObjectiveArguments · struct · L815-L819 — struct CreateObjectiveArguments
+- PostArguments · struct · L823-L834 — struct PostArguments
+- ReadArguments · struct · L838-L842 — struct ReadArguments
+- AckArguments · struct · L846-L848 — struct AckArguments
+- PlanArguments · struct · L852-L855 — struct PlanArguments
+- ListProposalsArguments · struct · L859-L863 — struct ListProposalsArguments
+- ProposalArguments · struct · L867-L869 — struct ProposalArguments
+- EditProposalArguments · struct · L873-L877 — struct EditProposalArguments
+- RejectProposalArguments · struct · L881-L884 — struct RejectProposalArguments
+- NewTask · struct · L888-L908 — struct NewTask
+- from · function · L911-L927 — fn from(task: NewTask) -> Self
+- Failure · enum · L931-L940 — enum Failure
+- core · function · L943-L948 — fn core(error: CortexError) -> Self
+- on_agent · function · L950-L955 — fn on_agent(agent_id: &str) -> impl FnOnce(CortexError) -> Self + '_
+- parse · function · L959-L978 — fn parse<A: DeserializeOwned>(tool: &str, arguments: Value) -> Result<A, Failure>
+- call · function · L984-L1309 — pub(crate) fn call(
+- result · function · L1313-L1320 — fn result(structured: Value, is_error: bool) -> Value
+- error · function · L1325-L1337 — fn error(api: &CortexApi, context: &CallContext, failure: Failure, tool: &str) -> Value
+- project · function · L1341-L1348 — fn project(project: &Project) -> Value
+- skills · function · L1352-L1410 — fn skills(view: &SkillsView) -> Value
+- ids · function · L1360-L1362 — fn ids(ids: &[SkillId]) -> Vec<&str>
+- agent · function · L1414-L1444 — fn agent(api: &CortexApi, agent: &Agent) -> Value
+- work · function · L1447-L1474 — fn work(work: &AgentWork) -> Value
+- runtime · function · L1477-L1510 — fn runtime(view: &RuntimeView) -> Value
+- objective_draft · function · L1515-L1529 — fn objective_draft(draft: &ObjectiveDraft) -> Value
+- proposal_dto · function · L1533-L1569 — fn proposal_dto(proposal: &Proposal) -> Value
+- objective · function · L1571-L1582 — fn objective(view: &ObjectiveView) -> Value
+- task · function · L1586-L1630 — fn task(view: &TaskView) -> Value
+- exclusion · function · L1634-L1641 — fn exclusion(excluded: &RoutingExclusion) -> Value
+- message · function · L1644-L1675 — fn message(message: &Message) -> Value
+- messages · function · L1677-L1682 — fn messages(inbox: &Inbox) -> Value
+- attempt · function · L1684-L1716 — fn attempt(attempt: &Execution) -> Value
+- events · function · L1718-L1724 — fn events(slice: &AgentEventSlice) -> Value
+- event · function · L1726-L1770 — fn event(event: &AgentEvent) -> Value
+- tests · module · L1773-L2342 — mod tests
+- tools · function · L1776-L1778 — fn tools() -> Vec<Value>
+- named · function · L1780-L1785 — fn named(name: &str) -> Value
+- failure_message · function · L1787-L1792 — fn failure_message<T>(result: Result<T, Failure>) -> String
+- the_catalog_has_the_fifteen_tools_in_order · function · L1795-L1836 — fn the_catalog_has_the_fifteen_tools_in_order()
+- every_schema_is_a_closed_object · function · L1839-L1887 — fn every_schema_is_a_closed_object()
+- create_objective_describes_its_tasks · function · L1890-L1935 — fn create_objective_describes_its_tasks()
+- the_descriptions_that_send_to_an_agent_mention_busy · function · L1938-L1943 — fn the_descriptions_that_send_to_an_agent_mention_busy()
+- the_annotations_follow_the_class_of_the_tool · function · L1946-L2000 — fn the_annotations_follow_the_class_of_the_tool()
+- no_arguments_means_an_empty_object · function · L2003-L2011 — fn no_arguments_means_an_empty_object()
+- a_missing_field_is_named · function · L2014-L2020 — fn a_missing_field_is_named()
+- a_wrong_type_names_the_field_and_the_path_inside_a_value · function · L2023-L2046 — fn a_wrong_type_names_the_field_and_the_path_inside_a_value()
+- an_unknown_field_is_refused_by_name · function · L2049-L2057 — fn an_unknown_field_is_refused_by_name()
+- arguments_that_are_not_an_object_are_refused_without_naming_internals · function · L2060-L2068 — fn arguments_that_are_not_an_object_are_refused_without_naming_internals()
+- an_id_has_1_to_128_characters · function · L2071-L2089 — fn an_id_has_1_to_128_characters()
+- the_arguments_of_create_objective_are_read_with_their_defaults · function · L2092-L2121 — fn the_arguments_of_create_objective_are_read_with_their_defaults()
+- plan_objective_takes_a_project_and_a_goal_only · function · L2124-L2145 — fn plan_objective_takes_a_project_and_a_goal_only()
+- the_proposal_tools_take_the_ids_and_the_plan_fields_a_planner_may_choose_only · function · L2148-L2227 — fn the_proposal_tools_take_the_ids_and_the_plan_fields_a_planner_may_choose_only()
+- the_flow_tools_take_ids_a_policy_and_a_note_only · function · L2230-L2258 — fn the_flow_tools_take_ids_a_policy_and_a_note_only()
+- a_bad_task_argument_names_its_path · function · L2261-L2296 — fn a_bad_task_argument_names_its_path()
+- a_task_id_is_validated_like_any_id · function · L2299-L2325 — fn a_task_id_is_validated_like_any_id()
+- a_result_carries_the_same_object_as_text · function · L2328-L2341 — fn a_result_carries_the_same_object_as_text()
+- reference_docs · module · L2348-L2427 — mod reference_docs
+- REFERENCE · constant · L2351-L2354 — const REFERENCE: &str = include_str!(concat!(
+- section · function · L2358-L2378 — fn section<'a>(document: &'a str, tool: &str) -> Option<&'a str>
+- property_names · function · L2382-L2394 — fn property_names(schema: &Value, names: &mut Vec<String>)
+- the_reference_documents_every_tool_and_every_parameter · function · L2397-L2426 — fn the_reference_documents_every_tool_and_every_parameter()
