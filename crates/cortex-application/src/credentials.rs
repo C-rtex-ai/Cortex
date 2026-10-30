@@ -3,10 +3,11 @@
 //! runtime's process through its environment.
 
 use std::mem;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
+use cortex_domain::ports::{LogLevel, LogRecord, UserToken, UserTokenStore};
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::time::Timestamp;
@@ -25,18 +26,57 @@ pub const MCP_URL_ENV: &str = "CORTEX_MCP_URL";
 /// Variable carrying the credential of the Session to a runtime.
 pub const MCP_TOKEN_ENV: &str = "CORTEX_MCP_TOKEN";
 
+const MODULE: &str = "application.credentials";
+
+/// Whether local MCP clients may use the user token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTokenStatus {
+    pub enabled: bool,
+}
+
 /// The Cortex MCP server as the Core needs to know it: where runtimes reach it
-/// and the credential that identifies the user.
+/// and the token that identifies the user, with where a change of it is kept.
 pub struct McpAccess {
     /// `http://127.0.0.1:<port>/mcp`.
     pub endpoint: String,
-    pub user_credential: Secret,
     /// The HTTPS origin that reaches the server from outside (`mcp.public_url`
     /// of the configuration, already validated, with no final `/`), if any.
     pub public_url: Option<String>,
+    user_token: Mutex<UserToken>,
+    token_store: Arc<dyn UserTokenStore>,
 }
 
 impl McpAccess {
+    pub fn new(
+        endpoint: String,
+        user_token: UserToken,
+        token_store: Arc<dyn UserTokenStore>,
+        public_url: Option<String>,
+    ) -> Self {
+        Self {
+            endpoint,
+            public_url,
+            user_token: Mutex::new(user_token),
+            token_store,
+        }
+    }
+
+    /// Whether `credential` is the user token and local clients may use it.
+    fn local_token_matches(&self, credential: &str) -> bool {
+        let token = self.token();
+        token.enabled && token.token.matches(credential)
+    }
+
+    /// The token's value, on or off, for the redaction set.
+    pub(crate) fn user_token_value(&self) -> String {
+        self.token().token.expose().to_owned()
+    }
+
+    fn token(&self) -> MutexGuard<'_, UserToken> {
+        self.user_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
     /// `B` of ADR 0010, the base of the OAuth endpoints and the issuer: the
     /// public URL when there is one, else `http://127.0.0.1:<port>`.
     pub fn base_url(&self) -> &str {
@@ -189,7 +229,7 @@ impl CortexApi {
                 let user = self
                     .mcp
                     .as_ref()
-                    .is_some_and(|mcp| mcp.user_credential.matches(credential));
+                    .is_some_and(|mcp| mcp.local_token_matches(credential));
                 let caller = if user {
                     Caller::User
                 } else if let Some((agent_id, session_id)) =
@@ -208,6 +248,87 @@ impl CortexApi {
             },
             |error| self.log_refusal("authenticate", origin, error),
         )
+    }
+
+    /// Whether local MCP clients may use the user token (SEC-002), for the
+    /// MCP screen; never its value. `mcp.disabled` while the server is off.
+    pub fn local_token_status(&self) -> Result<LocalTokenStatus, CortexError> {
+        self.run_use_case("local_token_status", Access::Read, |correlation_id| {
+            let mcp = self.mcp_on(correlation_id)?;
+            Ok(LocalTokenStatus {
+                enabled: mcp.token().enabled,
+            })
+        })
+    }
+
+    /// Turns the user token on or off for local clients. Desktop only: a
+    /// person decides that whoever reads the data directory may act as them.
+    pub fn set_local_token_enabled(&self, enabled: bool) -> Result<LocalTokenStatus, CortexError> {
+        self.run_use_case("set_local_token_enabled", Access::Write, |correlation_id| {
+            let mcp = self.mcp_on(correlation_id)?;
+            let mut token = mcp.token();
+            let changed = UserToken {
+                token: token.token.clone(),
+                enabled,
+            };
+            mcp.token_store.save(&changed, correlation_id)?;
+            *token = changed;
+            drop(token);
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "mcp.local_token_changed",
+                    correlation_id,
+                )
+                .field("enabled", if enabled { "true" } else { "false" }),
+            );
+            Ok(LocalTokenStatus { enabled })
+        })
+    }
+
+    /// Replaces the user token with a new one; the old value stops working at
+    /// once, for every client that has it. Whether it is on stays. Desktop only.
+    pub fn regenerate_local_token(&self) -> Result<LocalTokenStatus, CortexError> {
+        self.run_use_case("regenerate_local_token", Access::Write, |correlation_id| {
+            let mcp = self.mcp_on(correlation_id)?;
+            let mut token = mcp.token();
+            let regenerated = UserToken {
+                token: self.secrets.new_secret(),
+                enabled: token.enabled,
+            };
+            mcp.token_store.save(&regenerated, correlation_id)?;
+            *token = regenerated;
+            let enabled = token.enabled;
+            drop(token);
+            self.log.log(LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "mcp.local_token_regenerated",
+                correlation_id,
+            ));
+            Ok(LocalTokenStatus { enabled })
+        })
+    }
+
+    /// The user token's value, for the window's Copy button: the only place
+    /// it is shown, now that the file holds it sealed. Desktop only.
+    pub fn reveal_local_token(&self) -> Result<Secret, CortexError> {
+        self.run_use_case("reveal_local_token", Access::Read, |correlation_id| {
+            Ok(self.mcp_on(correlation_id)?.token().token.clone())
+        })
+    }
+
+    fn mcp_on(&self, correlation_id: &CorrelationId) -> Result<&McpAccess, CortexError> {
+        self.mcp.as_ref().ok_or_else(|| {
+            CortexError::new(
+                "mcp.disabled",
+                ErrorCategory::User,
+                "The MCP server is off",
+                correlation_id,
+            )
+            .with_remediation("Set mcp.enabled to true in config.json and restart Cortex.")
+        })
     }
 
     /// Logs the refusal of a call no credential stands behind (a failed
@@ -362,6 +483,78 @@ mod tests {
             .authenticate(Origin::Mcp, Some(USER_TOKEN))
             .unwrap_err();
         assert_eq!(error.code(), "auth.credential_invalid");
+    }
+
+    /// SEC-002: the user token works only while the user has it on; turning
+    /// it off or regenerating it is saved and takes effect at once.
+    #[test]
+    fn the_user_token_works_only_while_it_is_on_and_a_new_one_retires_the_old() {
+        let fixture = Fixture::with_mcp();
+        let refused = |token: &str| {
+            fixture
+                .api
+                .authenticate(Origin::Mcp, Some(token))
+                .unwrap_err()
+                .code()
+        };
+
+        let off = fixture.api.set_local_token_enabled(false).unwrap();
+        assert!(!off.enabled);
+        assert_eq!(refused(USER_TOKEN), "auth.credential_invalid");
+        assert!(!fixture.api.local_token_status().unwrap().enabled);
+
+        fixture.api.set_local_token_enabled(true).unwrap();
+        assert!(
+            fixture
+                .api
+                .authenticate(Origin::Mcp, Some(USER_TOKEN))
+                .is_ok()
+        );
+
+        let regenerated = fixture.api.regenerate_local_token().unwrap();
+        assert!(regenerated.enabled, "a new token keeps the switch");
+        assert_eq!(refused(USER_TOKEN), "auth.credential_invalid");
+        let new = fixture.api.reveal_local_token().unwrap();
+        assert!(!new.matches(USER_TOKEN));
+        let context = fixture
+            .api
+            .authenticate(Origin::Mcp, Some(new.expose()))
+            .unwrap();
+        assert_eq!(context.caller(), &Caller::User);
+
+        let saved = fixture.token_store.saved();
+        assert_eq!(
+            saved.iter().map(|token| token.enabled).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        assert!(saved[2].token.matches(new.expose()));
+        assert!(
+            fixture
+                .log
+                .records()
+                .iter()
+                .all(|record| !format!("{record:?}").contains(new.expose())),
+            "the value is never logged"
+        );
+    }
+
+    #[test]
+    fn the_user_token_cannot_be_changed_while_the_mcp_server_is_off() {
+        let fixture = Fixture::new();
+
+        for error in [
+            fixture.api.local_token_status().map(drop).unwrap_err(),
+            fixture
+                .api
+                .set_local_token_enabled(true)
+                .map(drop)
+                .unwrap_err(),
+            fixture.api.regenerate_local_token().map(drop).unwrap_err(),
+            fixture.api.reveal_local_token().map(drop).unwrap_err(),
+        ] {
+            assert_eq!(error.code(), "mcp.disabled");
+        }
+        assert!(fixture.token_store.saved().is_empty());
     }
 
     #[test]

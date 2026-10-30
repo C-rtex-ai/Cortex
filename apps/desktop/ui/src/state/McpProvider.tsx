@@ -32,6 +32,8 @@ interface McpApi {
   decide(requestId: string, approve: boolean, userCode?: string): Promise<void>;
   /** Takes a client's access away, then refreshes (also when it fails). */
   revoke(clientId: string): Promise<void>;
+  /** The client, for the user token's calls (SEC-002), which no event announces. */
+  client: CortexClient;
 }
 
 const McpContext = createContext<McpApi | null>(null);
@@ -144,7 +146,10 @@ export function McpProvider({ client, children }: { client: CortexClient; childr
     [client, refresh],
   );
 
-  const api = useMemo<McpApi>(() => ({ ...snapshot, refresh, decide, revoke }), [snapshot, refresh, decide, revoke]);
+  const api = useMemo<McpApi>(
+    () => ({ ...snapshot, refresh, decide, revoke, client }),
+    [snapshot, refresh, decide, revoke, client],
+  );
 
   return <McpContext.Provider value={api}>{children}</McpContext.Provider>;
 }

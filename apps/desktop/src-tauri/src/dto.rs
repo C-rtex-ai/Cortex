@@ -21,7 +21,7 @@ use cortex_application::{
     IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
-use cortex_application::{ApprovalView, Conversation, DecidedBy, SettingsView};
+use cortex_application::{ApprovalView, Conversation, DecidedBy, LocalTokenStatus, SettingsView};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -200,6 +200,20 @@ impl fmt::Debug for PendingAuthorizationDto {
             .field("requested_at", &self.requested_at)
             .field("expires_at", &self.expires_at)
             .finish()
+    }
+}
+
+/// Whether local MCP clients may use the user token (SEC-002); never its value.
+#[derive(Debug, Serialize)]
+pub struct LocalTokenDto {
+    pub enabled: bool,
+}
+
+impl From<LocalTokenStatus> for LocalTokenDto {
+    fn from(status: LocalTokenStatus) -> Self {
+        Self {
+            enabled: status.enabled,
+        }
     }
 }
 

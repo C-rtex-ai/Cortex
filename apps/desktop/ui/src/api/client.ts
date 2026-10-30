@@ -10,6 +10,7 @@ import type {
   CreateObjectiveRequest,
   CreateProjectRequest,
   HooksDto,
+  LocalTokenDto,
   ObjectiveDto,
   OutputSliceDto,
   PausePolicy,
@@ -113,6 +114,13 @@ export interface CortexClient {
   listMcpClients(): Promise<ConnectedClientDto[]>;
   /** Rejects with `oauth.client_not_found` when there is no such client. */
   revokeMcpClient(clientId: string): Promise<void>;
+  /** Whether local MCP clients may use the user token; rejects with `mcp.disabled` while the server is off. */
+  localTokenStatus(): Promise<LocalTokenDto>;
+  setLocalTokenEnabled(enabled: boolean): Promise<LocalTokenDto>;
+  /** A new user token; the old value stops working at once. */
+  regenerateLocalToken(): Promise<LocalTokenDto>;
+  /** The user token's value, for Copy; the only place the window reads it. */
+  revealLocalToken(): Promise<string>;
   /**
    * The skills of the global folder and of every Project (the Core scans the folders on each call), the folders that
    * are not valid skills and the name conflicts. With `agentId` the answer also has that Agent's effective set

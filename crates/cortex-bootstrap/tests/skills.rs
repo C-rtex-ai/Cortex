@@ -43,9 +43,9 @@ fn boot(data_dir: &Path) -> Booted {
         .and_then(|rest| rest.strip_suffix("/mcp"))
         .and_then(|port| port.parse().ok())
         .expect("a loopback endpoint");
-    let record: Value =
-        serde_json::from_str(&fs::read_to_string(data_dir.join("mcp.json")).unwrap()).unwrap();
-    let token = record["user_token"].as_str().unwrap().to_owned();
+    // Off until the user turns it on (SEC-002).
+    core.api().set_local_token_enabled(true).unwrap();
+    let token = core.api().reveal_local_token().unwrap().expose().to_owned();
     Booted {
         core,
         runtime,

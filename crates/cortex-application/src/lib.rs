@@ -136,7 +136,7 @@ pub use cortex_domain::verification::{
 };
 pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
 pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
-pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
+pub use credentials::{LocalTokenStatus, MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use hooks::{HookOutcome, HookRun, HooksView};
 pub use messages::{PostMessageRequest, ReadMessagesRequest};
@@ -739,7 +739,7 @@ impl CortexApi {
             .collect();
         secrets.extend(self.credentials.values());
         if let Some(mcp) = &self.mcp {
-            secrets.push(mcp.user_credential.expose().to_owned());
+            secrets.push(mcp.user_token_value());
         }
         Redactor::new(secrets)
     }

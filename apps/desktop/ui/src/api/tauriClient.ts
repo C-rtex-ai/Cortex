@@ -60,6 +60,10 @@ export const tauriClient: CortexClient = {
     call("decide_authorization", { requestId, approve, userCode: userCode ?? null }),
   listMcpClients: () => call("list_mcp_clients"),
   revokeMcpClient: (clientId) => call("revoke_mcp_client", { clientId }),
+  localTokenStatus: () => call("local_token_status"),
+  setLocalTokenEnabled: (enabled) => call("set_local_token_enabled", { enabled }),
+  regenerateLocalToken: () => call("regenerate_local_token"),
+  revealLocalToken: () => call("reveal_local_token"),
   listSkills: (agentId) => call("list_skills", { agentId }),
   setSkillEnabled: (skillId, enabled, fingerprint) =>
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),

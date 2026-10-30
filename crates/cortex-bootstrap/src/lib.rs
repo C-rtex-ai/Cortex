@@ -47,7 +47,7 @@ use cortex_infrastructure::repositories::{
 };
 use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
-use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
+use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
 pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
@@ -271,7 +271,7 @@ pub fn start_with(
     let secrets = Arc::new(RandomSecrets);
     let mcp = prepare_mcp(
         &loaded.config.mcp,
-        storage.as_ref(),
+        &storage,
         secrets.as_ref(),
         log.as_ref(),
         &correlation_id,
@@ -645,7 +645,7 @@ pub fn switch_workspace_with(
 /// port is never left bound by a server that will not run.
 fn prepare_mcp(
     config: &McpConfig,
-    storage: &FileStorage,
+    storage: &Arc<FileStorage>,
     secrets: &RandomSecrets,
     log: &dyn LogPort,
     correlation_id: &CorrelationId,
@@ -668,8 +668,8 @@ fn prepare_mcp(
             return None;
         }
     };
-    let user_credential = match secrets::load_or_create_user_token(
-        storage,
+    let user_token = match secrets::load_or_create_user_token(
+        storage.as_ref(),
         &storage.record_path(MCP_RECORD),
         secrets,
         correlation_id,
@@ -687,11 +687,12 @@ fn prepare_mcp(
             return None;
         }
     };
-    let access = McpAccess {
-        endpoint: listener.endpoint(),
-        user_credential,
-        public_url: config.public_url.clone(),
-    };
+    let access = McpAccess::new(
+        listener.endpoint(),
+        user_token,
+        Arc::new(FileUserTokenStore::new(Arc::clone(storage))),
+        config.public_url.clone(),
+    );
     Some((listener, access))
 }
 

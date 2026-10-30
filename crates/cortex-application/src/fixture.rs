@@ -18,7 +18,8 @@ use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerOrigin, PlannerPort, PreparedCommand,
-    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, VerificationCommandPort,
+    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, UserToken, UserTokenStore,
+    VerificationCommandPort,
 };
 use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
 use cortex_domain::resource::ProcessSlots;
@@ -80,6 +81,29 @@ impl SecretPort for SequentialSecrets {
             "secret-{}",
             self.0.fetch_add(1, Ordering::SeqCst) + 1
         ))
+    }
+}
+
+/// What the user token store was asked to keep, in order (SEC-002).
+#[derive(Default)]
+pub(crate) struct RecordingTokenStore(Mutex<Vec<UserToken>>);
+
+impl RecordingTokenStore {
+    pub(crate) fn saved(&self) -> Vec<UserToken> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl UserTokenStore for RecordingTokenStore {
+    fn save(&self, token: &UserToken, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(token.clone());
+        Ok(())
     }
 }
 
@@ -374,6 +398,8 @@ pub(crate) struct Fixture {
     pub(crate) workspaces: Arc<FakeWorkspaces>,
     /// The jitter of every backoff: none until a test sets it (S12).
     pub(crate) jitter: Arc<FixedJitter>,
+    /// Where the user token's changes went (SEC-002).
+    pub(crate) token_store: Arc<RecordingTokenStore>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -622,6 +648,7 @@ impl Fixture {
                 .join("worktrees"),
         ));
         let jitter = Arc::new(FixedJitter::new(0));
+        let token_store = Arc::new(RecordingTokenStore::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -642,11 +669,16 @@ impl Fixture {
             permissions: Arc::new(BasicPermissions),
             mcp: match mcp {
                 Mcp::Off => None,
-                Mcp::Local | Mcp::Public => Some(McpAccess {
-                    endpoint: MCP_ENDPOINT.to_owned(),
-                    user_credential: Secret::new(USER_TOKEN),
-                    public_url: matches!(mcp, Mcp::Public).then(|| PUBLIC_URL.to_owned()),
-                }),
+                // On, as a user who turned it on in the MCP screen.
+                Mcp::Local | Mcp::Public => Some(McpAccess::new(
+                    MCP_ENDPOINT.to_owned(),
+                    UserToken {
+                        token: Secret::new(USER_TOKEN),
+                        enabled: true,
+                    },
+                    token_store.clone(),
+                    matches!(mcp, Mcp::Public).then(|| PUBLIC_URL.to_owned()),
+                )),
             },
             oauth: oauth.clone(),
             objectives: objectives.clone(),
@@ -697,6 +729,7 @@ impl Fixture {
             sealer,
             workspaces,
             jitter,
+            token_store,
         }
     }
 }

@@ -151,6 +151,10 @@ describe("tauriClient", () => {
     ],
     ["list_mcp_clients", undefined, () => tauriClient.listMcpClients()],
     ["revoke_mcp_client", { clientId: "c1" }, () => tauriClient.revokeMcpClient("c1")],
+    ["local_token_status", undefined, () => tauriClient.localTokenStatus()],
+    ["set_local_token_enabled", { enabled: true }, () => tauriClient.setLocalTokenEnabled(true)],
+    ["regenerate_local_token", undefined, () => tauriClient.regenerateLocalToken()],
+    ["reveal_local_token", undefined, () => tauriClient.revealLocalToken()],
     ["runtime_setup", undefined, () => tauriClient.runtimeSetup()],
     ["check_runtime_setup", undefined, () => tauriClient.checkRuntimeSetup()],
     [

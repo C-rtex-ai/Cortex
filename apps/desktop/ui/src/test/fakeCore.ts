@@ -428,6 +428,9 @@ export class FakeCore implements CortexClient {
   /** The code each pending request shows on its browser page, by `request_id`; `BROWSER_CODE` when absent. */
   browserCodes = new Map<string, string>();
   mcpClients: ConnectedClientDto[] = [];
+  /** The user token of the MCP surface (SEC-002): off until the user turns it on. */
+  localToken = { enabled: false, value: "a".repeat(64) };
+  private regenerations = 0;
   /** What the Core finds in the skill folders; `setSkillEnabled` moves the state of a valid one. */
   skills: SkillDto[] = [];
   invalidSkills: InvalidSkillDto[] = [];
@@ -1015,6 +1018,41 @@ export class FakeCore implements CortexClient {
     }
     this.mcpClients.splice(index, 1);
     this.emit("mcp.client_revoked", { client_id: clientId });
+  }
+
+  private mcpOn() {
+    if (!this.status.mcp) {
+      throw errorDto("mcp.disabled", "The MCP server is off", {
+        remediation: "Set mcp.enabled to true in config.json and restart Cortex.",
+      });
+    }
+  }
+
+  async localTokenStatus() {
+    this.record("localTokenStatus");
+    this.mcpOn();
+    return { enabled: this.localToken.enabled };
+  }
+
+  async setLocalTokenEnabled(enabled: boolean) {
+    this.record("setLocalTokenEnabled", enabled);
+    this.mcpOn();
+    this.localToken.enabled = enabled;
+    return { enabled };
+  }
+
+  async regenerateLocalToken() {
+    this.record("regenerateLocalToken");
+    this.mcpOn();
+    this.regenerations += 1;
+    this.localToken.value = String(this.regenerations % 10).repeat(64);
+    return { enabled: this.localToken.enabled };
+  }
+
+  async revealLocalToken() {
+    this.record("revealLocalToken");
+    this.mcpOn();
+    return this.localToken.value;
   }
 
   async listHooks(): Promise<HooksDto> {

@@ -7,6 +7,7 @@ pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod dirs;
+pub mod dpapi;
 pub mod event_bus;
 pub mod filesystem;
 pub mod ids;

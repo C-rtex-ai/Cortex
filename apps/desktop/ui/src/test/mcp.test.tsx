@@ -88,6 +88,49 @@ describe("MCP screen", () => {
       expect(screen.getByText(/mcp\.enabled/)).toBeInTheDocument();
       expect(screen.queryByText("Local endpoint")).toBeNull();
       expect(screen.queryByText("Public URL")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Local clients" })).toBeNull();
+    });
+  });
+
+  // SEC-002: the user token is off until the user turns it on, and only Copy reads it.
+  describe("Local clients", () => {
+    function running(core: FakeCore) {
+      core.status = { ...core.status, mcp: { endpoint: "http://127.0.0.1:47821/mcp", public_url: null } };
+    }
+
+    it("starts off, warns of full access, and turns on and off", async () => {
+      const core = new FakeCore();
+      running(core);
+      const { user } = await openMcp(core);
+
+      expect(await screen.findByText("User token off")).toBeInTheDocument();
+      expect(screen.getByText(/acts as you, with full access to Cortex/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Turn on" }));
+      expect(await screen.findByText("User token on")).toBeInTheDocument();
+      expect(core.localToken.enabled).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Turn off" }));
+      expect(await screen.findByText("User token off")).toBeInTheDocument();
+      expect(core.callsTo("setLocalTokenEnabled")).toEqual([[true], [false]]);
+    });
+
+    it("copies the token only on Copy and regenerates it after a confirmation", async () => {
+      const core = new FakeCore();
+      running(core);
+      const { user } = await openMcp(core);
+      const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+
+      await screen.findByText("User token off");
+      expect(core.callsTo("revealLocalToken")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Copy token" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("a".repeat(64)));
+      expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Regenerate" }));
+      expect(core.callsTo("regenerateLocalToken")).toEqual([]);
+      expect(screen.getByText("Clients with the old token stop working.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Confirm regenerate" }));
+      await waitFor(() => expect(core.callsTo("regenerateLocalToken")).toEqual([[]]));
+      expect(core.localToken.value).not.toBe("a".repeat(64));
     });
   });
 

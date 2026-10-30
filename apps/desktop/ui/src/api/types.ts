@@ -69,6 +69,11 @@ export interface PendingAuthorizationDto {
   expires_at: string;
 }
 
+/** Whether local MCP clients may use the user token (SEC-002); the value is read only by `revealLocalToken`. */
+export interface LocalTokenDto {
+  enabled: boolean;
+}
+
 /** A remote client the user approved. */
 export interface ConnectedClientDto {
   client_id: string;

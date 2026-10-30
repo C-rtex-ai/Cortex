@@ -18,7 +18,8 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
     AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto,
-    ConversationDto, ErrorDto, HooksDto, ObjectiveDto, OutputSliceDto, PendingAuthorizationDto,
+    ConversationDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
+    PendingAuthorizationDto,
     PreferencesDto,
     ProcessDto, ProjectDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto,
     TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
@@ -680,6 +681,51 @@ pub async fn revoke_mcp_client(
 ) -> Result<(), ErrorDto> {
     state
         .call(move |api| api.revoke_oauth_client(&client_id))
+        .await
+}
+
+/// Whether local MCP clients may use the user token (SEC-002); never its
+/// value. `mcp.disabled` while the MCP server is off.
+#[tauri::command]
+pub async fn local_token_status(state: State<'_, CoreState>) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(|api| api.local_token_status().map(LocalTokenDto::from))
+        .await
+}
+
+/// Turns the user token on or off for local MCP clients.
+#[tauri::command]
+pub async fn set_local_token_enabled(
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.set_local_token_enabled(enabled)
+                .map(LocalTokenDto::from)
+        })
+        .await
+}
+
+/// Replaces the user token; the old value stops working at once.
+#[tauri::command]
+pub async fn regenerate_local_token(
+    state: State<'_, CoreState>,
+) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(|api| api.regenerate_local_token().map(LocalTokenDto::from))
+        .await
+}
+
+/// The user token's value, for the MCP screen's Copy button: the only place
+/// it is shown.
+#[tauri::command]
+pub async fn reveal_local_token(state: State<'_, CoreState>) -> Result<String, ErrorDto> {
+    state
+        .call(|api| {
+            api.reveal_local_token()
+                .map(|token| token.expose().to_owned())
+        })
         .await
 }
 
@@ -2432,6 +2478,35 @@ mod tests {
         assert!(revoke.remediation.is_some());
     }
 
+    /// SEC-002 from the window: the token starts off, turns on, is copied,
+    /// and a regenerated one keeps the switch; the status never carries it.
+    #[test]
+    fn the_local_token_is_off_turns_on_and_regenerates_from_the_window() {
+        let off = Harness::start();
+        let refused = block_on(local_token_status(off.state())).unwrap_err();
+        assert_eq!(refused.code, "mcp.disabled");
+        let harness =
+            Harness::start_with_config(|_| Some(json!({"schema_version": 1, "mcp": {"port": 0}})));
+
+        let status = block_on(local_token_status(harness.state())).unwrap();
+        assert_eq!(serde_json::to_value(&status).unwrap(), json!({"enabled": false}));
+        let on = block_on(set_local_token_enabled(harness.state(), true)).unwrap();
+        assert!(on.enabled);
+        let first = block_on(reveal_local_token(harness.state())).unwrap();
+        assert_eq!(first.len(), 64);
+
+        let regenerated = block_on(regenerate_local_token(harness.state())).unwrap();
+        assert!(regenerated.enabled);
+        let second = block_on(reveal_local_token(harness.state())).unwrap();
+        assert_ne!(first, second);
+        assert!(
+            harness
+                .api()
+                .authenticate(cortex_application::Origin::Mcp, Some(&first))
+                .is_err()
+        );
+    }
+
     /// The whole desktop side of ADR 0010 against a real Core: a request shows
     /// up with the fields the window needs, approving it connects the client,
     /// and revoking removes it. The DTOs are snake_case JSON.
@@ -2917,6 +2992,10 @@ mod tests {
             )),
             block_on(list_mcp_clients(state())).map(drop),
             block_on(revoke_mcp_client(state(), "c".to_owned())),
+            block_on(local_token_status(state())).map(drop),
+            block_on(set_local_token_enabled(state(), true)).map(drop),
+            block_on(regenerate_local_token(state())).map(drop),
+            block_on(reveal_local_token(state())).map(drop),
             block_on(list_skills(state(), None)).map(drop),
             block_on(set_skill_enabled(state(), "global/s".to_owned(), None)),
         ];

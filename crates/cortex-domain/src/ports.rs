@@ -98,6 +98,20 @@ pub trait SecretPort: Send + Sync {
     fn new_secret(&self) -> Secret;
 }
 
+/// The user token of the MCP surface (ADR 0008). Whoever presents it acts as
+/// the user, and any process of the user can read the data directory, so a
+/// local client may use it only once the user turned it on (SEC-002).
+#[derive(Debug, Clone)]
+pub struct UserToken {
+    pub token: Secret,
+    pub enabled: bool,
+}
+
+/// Where the user token is kept between runs (the `mcp` record).
+pub trait UserTokenStore: Send + Sync {
+    fn save(&self, token: &UserToken, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
 /// Severity of a log record, from most to least severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
