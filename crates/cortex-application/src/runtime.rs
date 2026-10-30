@@ -588,8 +588,9 @@ impl CortexApi {
                 // leaves STARTING (TODO 4.4). The session is finished only
                 // after the transition: while it is registered no other start
                 // can open one, so FAILED cannot hit a newer start.
+                // A failed or stopped start has no use for its CLI: no grace (QA-005).
                 if let Some(session) = started
-                    && let Err(stop_error) = session.stop(correlation_id)
+                    && let Err(stop_error) = session.abort(correlation_id)
                 {
                     self.log_runtime_problem("runtime.start_cleanup_failed", agent_id, &stop_error);
                 }

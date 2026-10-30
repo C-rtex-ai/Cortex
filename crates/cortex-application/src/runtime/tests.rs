@@ -278,7 +278,9 @@ fn a_stop_during_the_startup_ends_it_and_the_start_reports_the_conflict() {
         assert_eq!(error.code(), "agent.state_conflict");
     });
     // QA-005: the start is cut short with the short grace, not a full stop.
-    assert_eq!(runtime(&fixture).sessions()[0].aborts(), 1);
+    let session = &runtime(&fixture).sessions()[0];
+    assert!(session.aborts() >= 1);
+    assert_eq!(session.stops(), session.aborts(), "every end of a cut start is an abort");
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(state(&fixture, &agent), AgentState::Stopped);
     runtime(&fixture).set_start(FakeStart::Ready);
