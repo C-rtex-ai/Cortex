@@ -84,6 +84,9 @@ impl CortexApi {
             .collect();
         let mut agents_crashed = Vec::new();
         for agent in self.agents.list(correlation_id)? {
+            // What the earlier run's console showed (QA-002); only once.
+            self.sessions
+                .seed_output(agent.agent_id(), self.transcripts.load(agent.agent_id()));
             let from = agent.state();
             if !matches!(
                 from,
@@ -203,6 +206,51 @@ mod tests {
 
     fn stored(fixture: &Fixture, agent: &Agent) -> Agent {
         fixture.agents.get(agent.agent_id(), &cid()).unwrap()
+    }
+
+    /// QA-002: the console shows what the earlier run kept, then a line that
+    /// marks the restart; a second recovery adds nothing.
+    #[test]
+    fn the_console_of_each_agent_shows_the_earlier_run_then_the_restart() {
+        use cortex_domain::process::OutputStream;
+        use cortex_domain::session::RESTART_BOUNDARY;
+
+        let fixture = Fixture::starting();
+        let talked = left_in(&fixture, "Talked", AgentState::Ready);
+        let quiet = left_in(&fixture, "Quiet", AgentState::Stopped);
+        fixture.transcripts.put(
+            talked.agent_id(),
+            vec![
+                (OutputStream::Stdout, "1".to_owned()),
+                (OutputStream::Stderr, "warning".to_owned()),
+            ],
+        );
+
+        fixture.api.recover(&cid()).unwrap();
+        fixture.api.recover(&cid()).unwrap();
+
+        let lines: Vec<_> = fixture
+            .sessions
+            .output(talked.agent_id(), None)
+            .lines
+            .into_iter()
+            .map(|line| (line.stream, line.text))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (OutputStream::Stdout, "1".to_owned()),
+                (OutputStream::Stderr, "warning".to_owned()),
+                (OutputStream::Stdout, RESTART_BOUNDARY.to_owned()),
+            ]
+        );
+        assert!(
+            fixture
+                .sessions
+                .output(quiet.agent_id(), None)
+                .lines
+                .is_empty()
+        );
     }
 
     #[test]

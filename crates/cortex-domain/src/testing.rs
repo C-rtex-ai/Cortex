@@ -1511,6 +1511,11 @@ impl FakeRuntimeSession {
         self.report(RuntimeEvent::Heartbeat);
     }
 
+    /// The terminal shows `prompt`, as an adapter that watches for it says.
+    pub fn emit_terminal_prompt(&self, prompt: crate::runtime::TerminalPrompt) {
+        self.report(RuntimeEvent::TerminalPrompt(prompt));
+    }
+
     /// A tool of the turn asks the host's permission (S13.1).
     pub fn ask_permission(&self, request: ToolRequest) {
         self.report(RuntimeEvent::PermissionRequested(request));

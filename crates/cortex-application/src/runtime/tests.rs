@@ -677,11 +677,37 @@ fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor() {
     // Output outlives the session, until the Agent is removed.
     fixture.api.stop_agent(id).unwrap();
     assert_eq!(fixture.api.agent_output(id, None).unwrap().lines.len(), 3);
+    // QA-002: every line was kept for the next run too.
+    assert_eq!(fixture.transcripts.kept(id).unwrap().len(), 3);
     fixture.api.remove_agent(id).unwrap();
     assert_eq!(
         fixture.api.agent_output(id, None).unwrap_err().code(),
         "agent.not_found"
     );
+    assert_eq!(fixture.transcripts.kept(id), None, "removed with the Agent");
+}
+
+/// QA-002: what is kept for the next run never holds a secret Cortex knows,
+/// the session's own credential included.
+#[test]
+fn the_kept_transcript_is_redacted() {
+    let (fixture, mut agents) = fixture_with_agents(Fixture::with_mcp(), 1);
+    let agent = agents.remove(0);
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    let credential = runtime(&fixture).environments()[0]
+        .iter()
+        .find(|(name, _)| name == "CORTEX_MCP_TOKEN")
+        .map(|(_, value)| value.clone())
+        .unwrap();
+
+    runtime(&fixture).sessions()[0]
+        .emit_output(OutputStream::Stdout, &format!("token={credential} done"));
+
+    let kept = fixture.transcripts.kept(id).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].1.contains(&credential), "{}", kept[0].1);
+    assert!(kept[0].1.ends_with("done"), "{}", kept[0].1);
 }
 
 #[test]

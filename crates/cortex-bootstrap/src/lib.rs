@@ -52,6 +52,7 @@ use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, Rando
 use cortex_infrastructure::skills::FileSkillSource;
 pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::transcripts::FileTranscripts;
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
@@ -417,6 +418,11 @@ pub fn start_with(
         jitter: Arc::new(SystemJitter),
         settings: Arc::new(FileSettings::new(storage.clone())),
         router: Arc::clone(&router),
+        transcripts: Arc::new(FileTranscripts::new(
+            dirs.data_dir().join("transcripts"),
+            log.clone(),
+            ids.clone(),
+        )),
         projects,
         agents,
         sessions,

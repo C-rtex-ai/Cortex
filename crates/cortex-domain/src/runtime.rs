@@ -557,9 +557,28 @@ pub enum RuntimeEvent {
     PermissionWithdrawn { request_id: String },
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
+    /// The terminal of a terminal session shows a question the CLI asks
+    /// before it takes any input; the user answers it there (QA-001).
+    TerminalPrompt(TerminalPrompt),
     /// The session ended; nothing follows. How its process ended, `None` when
     /// it had none running (a per-turn session between turns).
     Exited(Option<ProcessExit>),
+}
+
+/// A question a CLI asks in its terminal before it takes input: the Agent's
+/// terminal is live, but typed instructions would answer the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalPrompt {
+    /// Claude Code asks whether to trust the project folder.
+    TrustFolder,
+}
+
+impl TerminalPrompt {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TrustFolder => "trust_folder",
+        }
+    }
 }
 
 /// Receives a session's events in order, on adapter or Process Manager

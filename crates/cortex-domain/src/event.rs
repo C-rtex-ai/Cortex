@@ -87,6 +87,9 @@ pub mod event_types {
     pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
     /// The progress of the runtime's own plan changed (ADR 0018).
     pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
+    /// The terminal of the Agent's session asks the user something before
+    /// the CLI takes input (`prompt`), or no longer does (`null`) (QA-001).
+    pub const AGENT_TERMINAL_PROMPT: &str = "agent.terminal_prompt";
     /// One per transition of the Task Lifecycle (TODO 8.2), named after the
     /// state the Task entered; `task.created` comes with the Objective.
     pub const TASK_CREATED: &str = "task.created";

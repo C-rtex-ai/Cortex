@@ -21,7 +21,9 @@ use cortex_application::{
     IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
-use cortex_application::{ApprovalView, Conversation, DecidedBy, LocalTokenStatus, SettingsView};
+use cortex_application::{
+    ApprovalView, Conversation, DecidedBy, LocalTokenStatus, SettingsView, TerminalPrompt,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -312,6 +314,9 @@ pub struct AgentDto {
     pub last_failure: Option<AgentFailureDto>,
     /// What the runtime reported in the Agent's latest turn (ADR 0018).
     pub work: AgentWorkDto,
+    /// The question its terminal asks before the CLI takes input
+    /// (`trust_folder`), `None` when none (QA-001).
+    pub terminal_prompt: Option<&'static str>,
 }
 
 /// An Agent's work phase and progress (ADR 0018), the same fields the
@@ -358,7 +363,7 @@ impl From<&AgentWork> for AgentWorkDto {
 }
 
 impl AgentDto {
-    pub fn new(agent: &Agent, work: &AgentWork) -> Self {
+    pub fn new(agent: &Agent, work: &AgentWork, terminal_prompt: Option<TerminalPrompt>) -> Self {
         Self {
             agent_id: agent.agent_id().to_string(),
             display_name: agent.display_name().to_string(),
@@ -379,6 +384,7 @@ impl AgentDto {
             updated_at: agent.updated_at().to_rfc3339(),
             last_failure: agent.last_failure().map(AgentFailureDto::from),
             work: AgentWorkDto::from(work),
+            terminal_prompt: terminal_prompt.map(TerminalPrompt::as_str),
         }
     }
 }

@@ -16,12 +16,14 @@ use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
 use crate::resource::{ProcessReservation, ProcessSlots};
-use crate::runtime::{RuntimeSession, TurnOutcome, turn_in_progress};
+use crate::runtime::{RuntimeSession, TerminalPrompt, TurnOutcome, turn_in_progress};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 use crate::time::Timestamp;
 use crate::work::{AgentWork, RuntimeActivity, WorkChange, WorkTracker};
 
 const SOURCE: &str = "SessionRegistry";
+/// The line between the output an earlier run of Cortex kept and this run's.
+pub const RESTART_BOUNDARY: &str = "— Cortex restarted: the lines above are from before —";
 /// The most characters of a turn's result or failure message an event
 /// carries; the full text is in the Agent's output.
 const MAX_TURN_TEXT_CHARS: usize = 4_096;
@@ -210,6 +212,9 @@ struct Entry {
     /// on it any more, so nothing that comes after the decision is lost when
     /// it closes.
     releasing: bool,
+    /// The question the terminal asks before the CLI takes input (QA-001),
+    /// until the user answers it there.
+    terminal_prompt: Option<TerminalPrompt>,
     /// Released when the entry is dropped.
     _reservation: ProcessReservation,
 }
@@ -306,6 +311,7 @@ impl SessionRegistry {
                 last_activity: self.clock.now(),
                 heartbeat: None,
                 releasing: false,
+                terminal_prompt: None,
                 _reservation: reservation,
             },
         );
@@ -817,22 +823,43 @@ impl SessionRegistry {
 
     /// Keeps a line the session produced, unless the session is no longer
     /// the Agent's current one.
+    /// Returns whether the line was kept: a line of a stale session is not.
     pub fn record_output(
         &self,
         agent_id: &AgentId,
         session_id: &SessionId,
         stream: OutputStream,
         text: &str,
-    ) {
+    ) -> bool {
         let now = self.clock.now();
         let mut registry = self.lock();
         let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
-            return;
+            return false;
         };
         entry.last_activity = now;
-        if let Some(buffer) = registry.outputs.get_mut(agent_id) {
-            buffer.push(stream, text);
+        let Some(buffer) = registry.outputs.get_mut(agent_id) else {
+            return false;
+        };
+        buffer.push(stream, text);
+        true
+    }
+
+    /// Puts the output an earlier run of Cortex kept for the Agent (QA-002)
+    /// before anything of this run, followed by [`RESTART_BOUNDARY`]. Only
+    /// an Agent with no output yet is seeded, so a second call adds nothing.
+    pub fn seed_output(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>) {
+        if lines.is_empty() {
+            return;
         }
+        let mut registry = self.lock();
+        if registry.outputs.contains_key(agent_id) {
+            return;
+        }
+        let buffer = registry.outputs.entry(agent_id.clone()).or_default();
+        for (stream, text) in lines {
+            buffer.push(stream, &text);
+        }
+        buffer.push(OutputStream::Stdout, RESTART_BOUNDARY);
     }
 
     /// Keeps the time of a heartbeat of the Agent's current, `ACTIVE` session
@@ -1084,6 +1111,48 @@ impl SessionRegistry {
             }
             _ => false,
         }
+    }
+
+    /// The terminal of the Agent's current session asks `prompt`, or no
+    /// longer asks anything (`None`): the user typed Enter or Esc into it
+    /// (QA-001). Publishes `agent.terminal_prompt` when that changes; a
+    /// stale session changes nothing.
+    pub fn record_terminal_prompt(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        prompt: Option<TerminalPrompt>,
+        correlation_id: &CorrelationId,
+    ) {
+        {
+            let mut registry = self.lock();
+            let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
+                return;
+            };
+            if entry.terminal_prompt == prompt {
+                return;
+            }
+            entry.terminal_prompt = prompt;
+            self.enqueue(
+                event_types::AGENT_TERMINAL_PROMPT,
+                correlation_id,
+                json!({
+                    "agent_id": agent_id.as_str(),
+                    "session_id": session_id.as_str(),
+                    "prompt": prompt.map(TerminalPrompt::as_str),
+                }),
+            );
+        }
+        self.flush();
+    }
+
+    /// The question the terminal of the Agent's live session asks, if any.
+    pub fn terminal_prompt(&self, agent_id: &AgentId) -> Option<TerminalPrompt> {
+        self.lock()
+            .sessions
+            .get(agent_id)
+            .filter(|entry| matches!(entry.state, SessionState::Opening | SessionState::Active))
+            .and_then(|entry| entry.terminal_prompt)
     }
 
     /// Remembers the size last given to the session's console.
@@ -2456,6 +2525,42 @@ mod tests {
         assert!(
             !registry.record_terminal_input(&agent, &session),
             "typing after the release was claimed is refused"
+        );
+    }
+
+    /// QA-001: the terminal's question is kept until answered, published
+    /// once per change, and gone with the session; a stale one is ignored.
+    #[test]
+    fn a_terminal_question_is_published_once_per_change_and_ends_with_its_session() {
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+        let prompts = |bus: &RecordingEventBus| {
+            bus.published()
+                .into_iter()
+                .filter(|event| event.event_type == event_types::AGENT_TERMINAL_PROMPT)
+                .map(|event| event.payload["prompt"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        let asked = Some(TerminalPrompt::TrustFolder);
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), asked);
+        let stale = SessionId::from_string("an-older-session");
+        registry.record_terminal_prompt(&agent, &stale, None, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), asked);
+
+        registry.record_terminal_prompt(&agent, &session, None, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), None);
+        assert_eq!(prompts(&bus), [json!("trust_folder"), Value::Null]);
+
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        registry.begin_close(&agent);
+        assert_eq!(
+            registry.terminal_prompt(&agent),
+            None,
+            "a closing session asks nothing"
         );
     }
 

@@ -2,7 +2,7 @@
 //! and to the shared `AgentManager`, so it can inspect what the use cases did
 //! and drive an Agent into states the use cases cannot reach yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -13,15 +13,17 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::hook::HookCatalog;
-use cortex_domain::ids::{CorrelationId, ProcessId};
+use cortex_domain::ids::{AgentId, CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
     LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerOrigin, PlannerPort, PreparedCommand,
-    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, UserToken, UserTokenStore,
-    VerificationCommandPort,
+    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, TranscriptStore, UserToken,
+    UserTokenStore, VerificationCommandPort,
 };
-use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
+use cortex_domain::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
+};
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::secret::Secret;
@@ -104,6 +106,41 @@ impl UserTokenStore for RecordingTokenStore {
             .unwrap_or_else(PoisonError::into_inner)
             .push(token.clone());
         Ok(())
+    }
+}
+
+/// Console transcripts in memory, by Agent (QA-002).
+#[derive(Default)]
+pub(crate) struct MemoryTranscripts(Mutex<HashMap<AgentId, Vec<(OutputStream, String)>>>);
+
+impl MemoryTranscripts {
+    pub(crate) fn put(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>) {
+        self.lock().insert(agent_id.clone(), lines);
+    }
+
+    pub(crate) fn kept(&self, agent_id: &AgentId) -> Option<Vec<(OutputStream, String)>> {
+        self.lock().get(agent_id).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, Vec<(OutputStream, String)>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl TranscriptStore for MemoryTranscripts {
+    fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str) {
+        self.lock()
+            .entry(agent_id.clone())
+            .or_default()
+            .push((stream, text.to_owned()));
+    }
+
+    fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)> {
+        self.kept(agent_id).unwrap_or_default()
+    }
+
+    fn remove(&self, agent_id: &AgentId) {
+        self.lock().remove(agent_id);
     }
 }
 
@@ -400,6 +437,8 @@ pub(crate) struct Fixture {
     pub(crate) jitter: Arc<FixedJitter>,
     /// Where the user token's changes went (SEC-002).
     pub(crate) token_store: Arc<RecordingTokenStore>,
+    /// The console transcripts kept between runs (QA-002).
+    pub(crate) transcripts: Arc<MemoryTranscripts>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -649,6 +688,7 @@ impl Fixture {
         ));
         let jitter = Arc::new(FixedJitter::new(0));
         let token_store = Arc::new(RecordingTokenStore::default());
+        let transcripts = Arc::new(MemoryTranscripts::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -703,6 +743,7 @@ impl Fixture {
                 Some(router) => router,
                 None => Arc::new(NoRouter) as Arc<dyn ModelRouterPort>,
             },
+            transcripts: transcripts.clone(),
         });
         Self {
             api,
@@ -730,6 +771,7 @@ impl Fixture {
             workspaces,
             jitter,
             token_store,
+            transcripts,
         }
     }
 }

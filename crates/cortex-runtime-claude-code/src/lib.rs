@@ -88,8 +88,11 @@ use cortex_domain::setup::{
 };
 use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
+
+mod trust_prompt;
 use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
 use serde_json::{Value, json};
+use trust_prompt::TrustPromptWatch;
 
 pub const RUNTIME_ID: &str = "claude-code";
 /// The native installer's executable. An npm install only provides a `.cmd`
@@ -316,13 +319,14 @@ impl AgentRuntime for ClaudeCodeRuntime {
             io: ProcessIo::Pipes,
         };
         if terminal {
-            // No handshake to send: the CLI draws its interface when it is up.
+            // No handshake to send: the CLI draws its interface when it is up,
+            // its folder-trust question first in a folder never trusted.
             return start_terminal_session(
                 self.processes.as_ref(),
                 TERMINAL_CLI,
                 spec,
                 request.terminal_size,
-                events,
+                Arc::new(TrustPromptWatch::new(events)),
                 correlation_id,
             );
         }

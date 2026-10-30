@@ -97,7 +97,14 @@ impl CortexApi {
                 )
                 .with_remediation("Start the agent again once it is STOPPED."));
             }
-            terminal_of(&active, correlation_id)?.write(input.as_bytes(), correlation_id)
+            terminal_of(&active, correlation_id)?.write(input.as_bytes(), correlation_id)?;
+            // Enter or Esc answers the question the terminal asked (QA-001);
+            // the arrow keys only move between its choices.
+            if input.contains(['\r', '\n']) || input == "\u{1b}" {
+                self.sessions
+                    .record_terminal_prompt(agent_id, session_id, None, correlation_id);
+            }
+            Ok(())
         })
     }
 
@@ -333,6 +340,33 @@ mod tests {
                 &cid(),
             )
             .unwrap()
+    }
+
+    /// QA-001: the question the terminal asks is the Agent's until the user
+    /// answers it with Enter; the arrow keys keep it.
+    #[test]
+    fn the_terminal_question_stays_until_enter_answers_it() {
+        use cortex_domain::runtime::TerminalPrompt;
+
+        let (fixture, agent, session) = ready_terminal();
+        let id = agent.agent_id();
+        fake_session(&fixture, 0).emit_terminal_prompt(TerminalPrompt::TrustFolder);
+        assert_eq!(
+            fixture.api.agent_terminal_prompt(id),
+            Some(TerminalPrompt::TrustFolder)
+        );
+
+        fixture
+            .api
+            .write_terminal(id, &session, "\u{1b}[B")
+            .unwrap();
+        assert_eq!(
+            fixture.api.agent_terminal_prompt(id),
+            Some(TerminalPrompt::TrustFolder),
+            "moving between the choices answers nothing"
+        );
+        fixture.api.write_terminal(id, &session, "\r").unwrap();
+        assert_eq!(fixture.api.agent_terminal_prompt(id), None);
     }
 
     #[test]

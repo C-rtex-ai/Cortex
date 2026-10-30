@@ -981,7 +981,11 @@ async fn agent_call(
 
 /// The Agent's snapshot with its current work phase and progress.
 fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto {
-    AgentDto::new(agent, &api.agent_work(agent.agent_id()))
+    AgentDto::new(
+        agent,
+        &api.agent_work(agent.agent_id()),
+        api.agent_terminal_prompt(agent.agent_id()),
+    )
 }
 
 #[cfg(test)]
@@ -1109,6 +1113,8 @@ mod tests {
                 "task_id": null,
                 "updated_at": null,
             },
+            // QA-001: no terminal, so no question asked in it.
+            "terminal_prompt": null,
         });
         assert_eq!(serde_json::to_value(&agent).unwrap(), expected);
         let listed = block_on(list_agents(harness.state())).unwrap();

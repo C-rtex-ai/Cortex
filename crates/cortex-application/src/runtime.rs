@@ -18,11 +18,12 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::output::OutputSlice;
-use cortex_domain::ports::{LogLevel, LogPort, LogRecord};
+use cortex_domain::ports::{LogLevel, LogPort, LogRecord, TranscriptStore};
 use cortex_domain::process::{ProcessExit, ProcessSnapshot};
+use cortex_domain::redaction::Redactor;
 use cortex_domain::runtime::{
-    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, capability_missing,
-    unsupported_in_terminal_mode,
+    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, TerminalPrompt,
+    capability_missing, unsupported_in_terminal_mode,
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
@@ -272,6 +273,12 @@ impl CortexApi {
         self.sessions.work(agent_id)
     }
 
+    /// The question the terminal of the Agent's live session asks before
+    /// its CLI takes input (QA-001); `None` when it asks nothing.
+    pub fn agent_terminal_prompt(&self, agent_id: &AgentId) -> Option<TerminalPrompt> {
+        self.sessions.terminal_prompt(agent_id)
+    }
+
     /// What the runtime of a new Session gets in its environment (ADR 0008):
     /// the endpoint of the Cortex MCP server and a credential of the Session's
     /// own, issued here. Nothing while the MCP server is off.
@@ -508,6 +515,9 @@ impl CortexApi {
             agents: Arc::clone(&self.agents),
             log: Arc::clone(&self.log),
             approvals: Arc::clone(&self.approvals),
+            transcripts: Arc::clone(&self.transcripts),
+            // The secrets known now, this session's credential included.
+            redactor: self.redactor(),
         });
         let mut started: Option<Arc<dyn RuntimeSession>> = None;
         let opened = (|| {
@@ -702,14 +712,22 @@ struct SessionEvents {
     log: Arc<dyn LogPort>,
     /// Where its tool permission requests go (S13.1, ADR 0030).
     approvals: Arc<Approvals>,
+    /// Keeps the console's lines for after a restart (QA-002), redacted.
+    transcripts: Arc<dyn TranscriptStore>,
+    redactor: Redactor,
 }
 
 impl RuntimeEventSink for SessionEvents {
     fn on_event(&self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::Output { stream, text } => {
-                self.sessions
-                    .record_output(&self.agent_id, &self.session_id, stream, &text);
+                if self
+                    .sessions
+                    .record_output(&self.agent_id, &self.session_id, stream, &text)
+                {
+                    self.transcripts
+                        .append(&self.agent_id, stream, &self.redactor.redact(&text));
+                }
             }
             RuntimeEvent::Terminal(bytes) => {
                 self.sessions
@@ -718,6 +736,14 @@ impl RuntimeEventSink for SessionEvents {
             RuntimeEvent::Activity(activity) => {
                 self.sessions
                     .record_activity(&self.agent_id, &self.session_id, &activity);
+            }
+            RuntimeEvent::TerminalPrompt(prompt) => {
+                self.sessions.record_terminal_prompt(
+                    &self.agent_id,
+                    &self.session_id,
+                    Some(prompt),
+                    &self.correlation_id,
+                );
             }
             RuntimeEvent::Heartbeat => {
                 self.sessions

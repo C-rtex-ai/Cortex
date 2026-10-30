@@ -112,6 +112,29 @@ pub trait UserTokenStore: Send + Sync {
     fn save(&self, token: &UserToken, correlation_id: &CorrelationId) -> Result<(), CortexError>;
 }
 
+/// Each Agent's console output kept between runs of Cortex (QA-002): its
+/// latest lines, already redacted, oldest first. It never fails a use case:
+/// a line it cannot keep is its own to log, and the console goes on.
+pub trait TranscriptStore: Send + Sync {
+    fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str);
+    fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)>;
+    fn remove(&self, agent_id: &AgentId);
+}
+
+/// Keeps nothing: no console output outlives the run.
+#[derive(Debug, Default)]
+pub struct NoTranscripts;
+
+impl TranscriptStore for NoTranscripts {
+    fn append(&self, _agent_id: &AgentId, _stream: OutputStream, _text: &str) {}
+
+    fn load(&self, _agent_id: &AgentId) -> Vec<(OutputStream, String)> {
+        Vec::new()
+    }
+
+    fn remove(&self, _agent_id: &AgentId) {}
+}
+
 /// Severity of a log record, from most to least severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

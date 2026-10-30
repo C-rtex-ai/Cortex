@@ -21,7 +21,8 @@ use cortex_domain::ports::{
     LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
     ProcessPort,
     ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort, SettingsRepository,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, VerificationCommandPort,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, TranscriptStore,
+    VerificationCommandPort,
 };
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
@@ -116,6 +117,7 @@ pub use cortex_domain::routing::{
     Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,
     RoutingMode, RoutingRule, SelectionCode,
 };
+pub use cortex_domain::runtime::TerminalPrompt;
 pub use cortex_domain::secret::Secret;
 pub use cortex_domain::settings::CoreSettings;
 pub use cortex_domain::skill::{
@@ -237,6 +239,9 @@ pub struct ApiDependencies {
     /// The local model router; [`cortex_domain::ports::NoRouter`] when none is
     /// configured.
     pub router: Arc<dyn ModelRouterPort>,
+    /// Each Agent's console output kept between runs (QA-002);
+    /// [`cortex_domain::ports::NoTranscripts`] keeps none.
+    pub transcripts: Arc<dyn TranscriptStore>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -320,6 +325,7 @@ pub struct CortexApi {
     router: Arc<dyn ModelRouterPort>,
     /// The tool permission requests of the running turns.
     pub(crate) approvals: Arc<Approvals>,
+    transcripts: Arc<dyn TranscriptStore>,
 }
 
 impl CortexApi {
@@ -490,6 +496,7 @@ impl CortexApi {
             settings,
             router: deps.router,
             approvals,
+            transcripts: deps.transcripts,
         }
     }
 

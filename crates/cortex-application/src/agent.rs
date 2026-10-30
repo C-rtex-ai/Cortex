@@ -174,6 +174,7 @@ impl CortexApi {
         self.run_use_case("remove_agent", Access::Write, |correlation_id| {
             self.agents.remove(agent_id, correlation_id)?;
             self.sessions.forget_output(agent_id);
+            self.transcripts.remove(agent_id);
             Ok(())
         })
     }

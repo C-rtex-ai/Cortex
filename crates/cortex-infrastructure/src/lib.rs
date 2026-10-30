@@ -29,6 +29,7 @@ pub mod secrets;
 pub mod skills;
 pub mod startup;
 pub mod storage;
+pub mod transcripts;
 pub mod verification;
 pub mod windows_cmd;
 pub mod workspaces;
