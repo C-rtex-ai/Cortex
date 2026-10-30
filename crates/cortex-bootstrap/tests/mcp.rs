@@ -777,6 +777,14 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
     let project_id = server.project_id();
     let agent_id = server.create_agent(&project_id, "Worker");
     let other_id = server.create_agent(&project_id, "Other");
+    let elsewhere = server
+        .core
+        .api()
+        .create_project("Elsewhere", &std::env::temp_dir())
+        .unwrap()
+        .project_id()
+        .to_string();
+    let stranger_id = server.create_agent(&elsewhere, "Stranger");
     server.ok("start_agent", json!({"agent_id": agent_id}));
     let environment = server.fake.environments().remove(0);
     let value = |name: &str| {
@@ -793,7 +801,8 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
         "a session never gets the token of the user"
     );
 
-    // It reads what the user reads.
+    // It reads what the user reads in its own project, and nothing of
+    // another (SEC-001).
     let seen = server.call_as(&session, "list_agents", json!({}));
     assert!(!seen.is_error);
     assert_eq!(seen.structured["agents"].as_array().unwrap().len(), 2);
@@ -801,6 +810,21 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
         !server
             .call_as(&session, "get_agent_status", json!({"agent_id": other_id}))
             .is_error
+    );
+    let hidden = server.call_as(
+        &session,
+        "get_agent_status",
+        json!({"agent_id": stranger_id}),
+    );
+    assert!(hidden.is_error);
+    assert_eq!(hidden.structured["error"]["code"], "agent.not_found");
+    assert_eq!(
+        server.ok("list_agents", json!({}))["agents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "the user reads every project"
     );
     assert!(
         !server
@@ -835,7 +859,7 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
     }
     assert_eq!(
         server.core.api().list_agents().unwrap().len(),
-        2,
+        3,
         "nothing was created"
     );
     assert!(server.fake.sessions()[0].inputs().is_empty());

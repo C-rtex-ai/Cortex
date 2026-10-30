@@ -107,16 +107,20 @@ impl CortexApi {
         filter: &ProposalFilter,
     ) -> Result<Vec<Proposal>, CortexError> {
         self.run_use_case_as(context, Action::ListProposals, |correlation_id| {
+            let scope = self.read_scope(context, correlation_id)?;
             Ok(self
                 .proposals
                 .load(correlation_id)?
                 .proposals()
                 .iter()
                 .filter(|proposal| {
-                    filter
-                        .proposal_id
+                    scope
                         .as_ref()
-                        .is_none_or(|id| proposal.proposal_id() == id)
+                        .is_none_or(|project| proposal.project_id() == project)
+                        && filter
+                            .proposal_id
+                            .as_ref()
+                            .is_none_or(|id| proposal.proposal_id() == id)
                         && filter
                             .project_id
                             .as_ref()

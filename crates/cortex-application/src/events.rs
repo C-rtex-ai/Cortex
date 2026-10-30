@@ -199,8 +199,19 @@ impl CortexApi {
         context: &CallContext,
         after: Option<u64>,
     ) -> Result<AgentEventSlice, CortexError> {
-        self.run_use_case_as(context, Action::ReadAgentEvents, |_| {
-            Ok(self.agent_events.since(after))
+        self.run_use_case_as(context, Action::ReadAgentEvents, |correlation_id| {
+            let mut slice = self.agent_events.since(after);
+            if let Some(project) = self.read_scope(context, correlation_id)? {
+                // A removed Agent is gone from the store, so its events stay
+                // out too: an Agent reads only Agents its project still has.
+                let agents = self.agents.list(correlation_id)?;
+                slice.events.retain(|event| {
+                    agents.iter().any(|agent| {
+                        agent.agent_id() == &event.agent_id && agent.project_id() == &project
+                    })
+                });
+            }
+            Ok(slice)
         })
     }
 }

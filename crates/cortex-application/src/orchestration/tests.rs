@@ -1177,6 +1177,94 @@ fn an_agent_may_read_tasks_but_not_create_or_cancel_them() {
     assert_eq!(denied.code(), "permission.denied");
 }
 
+/// SEC-001: an Agent reads the Agents, Agent events, Objectives and Tasks of
+/// its own project only; another project's read as not found. The user reads
+/// them all.
+#[test]
+fn an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project() {
+    let other_root = std::env::temp_dir().join("Cortex Fixture scope");
+    let fixture = Fixture::with_directories(std::slice::from_ref(&other_root));
+    let mine = objective(&fixture, vec![task("a", &[])]);
+    let reader = fixture.agent_on(TURN_RUNTIME);
+    let other = fixture.api.create_project("Other", &other_root).unwrap();
+    let stranger = fixture
+        .api
+        .create_agent(crate::CreateAgentRequest {
+            display_name: "Stranger".to_owned(),
+            project_id: other.project_id().clone(),
+            runtime_id: TURN_RUNTIME.to_owned(),
+            config: std::collections::BTreeMap::new(),
+            interaction: crate::InteractionMode::Structured,
+        })
+        .unwrap();
+    let theirs = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: other.project_id().clone(),
+            title: "Their plan".to_owned(),
+            tasks: vec![task("b", &[])],
+        })
+        .unwrap();
+    let caller = CallContext::new(
+        crate::Origin::Mcp,
+        crate::Caller::Agent {
+            agent_id: reader.agent_id().clone(),
+            session_id: cortex_domain::ids::SessionId::from_string("session"),
+        },
+    );
+
+    let agents = fixture.api.list_agents_as(&caller).unwrap();
+    assert_eq!(
+        agents.iter().map(Agent::agent_id).collect::<Vec<_>>(),
+        [reader.agent_id()]
+    );
+    let hidden = fixture
+        .api
+        .get_agent_as(&caller, stranger.agent_id())
+        .unwrap_err();
+    assert_eq!(hidden.code(), "agent.not_found");
+    let objectives = fixture.api.list_objectives_as(&caller).unwrap();
+    assert_eq!(
+        objectives
+            .iter()
+            .map(|view| view.objective.objective_id())
+            .collect::<Vec<_>>(),
+        [mine.objective.objective_id()]
+    );
+    let hidden = fixture
+        .api
+        .get_task_as(&caller, &task_id(&theirs, 0))
+        .unwrap_err();
+    assert_eq!(hidden.code(), "task.not_found");
+    assert!(fixture.api.get_task_as(&caller, &task_id(&mine, 0)).is_ok());
+    let events = fixture.api.agent_events_as(&caller, None).unwrap();
+    assert!(
+        events
+            .events
+            .iter()
+            .any(|event| &event.agent_id == reader.agent_id())
+    );
+    assert!(
+        events
+            .events
+            .iter()
+            .all(|event| &event.agent_id != stranger.agent_id())
+    );
+
+    assert_eq!(fixture.api.list_agents().unwrap().len(), 2);
+    assert_eq!(fixture.api.list_objectives().unwrap().len(), 2);
+    assert!(fixture.api.get_task(&task_id(&theirs, 0)).is_ok());
+    assert_eq!(
+        fixture
+            .api
+            .agent_events_as(&CallContext::DESKTOP, None)
+            .unwrap()
+            .events
+            .len(),
+        2
+    );
+}
+
 #[test]
 fn the_shutdown_cancels_running_attempts_and_dispatches_nothing_more() {
     let fixture = Fixture::new();

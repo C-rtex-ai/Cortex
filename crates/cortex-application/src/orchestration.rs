@@ -422,7 +422,11 @@ impl CortexApi {
         context: &CallContext,
     ) -> Result<Vec<ObjectiveView>, CortexError> {
         self.run_use_case_as(context, Action::ListTasks, |correlation_id| {
-            let objectives = self.orchestrator.list(correlation_id)?;
+            let scope = self.read_scope(context, correlation_id)?;
+            let mut objectives = self.orchestrator.list(correlation_id)?;
+            if let Some(project) = scope {
+                objectives.retain(|objective| objective.project_id() == &project);
+            }
             let facts = self.dispatch_facts(&objectives, correlation_id)?;
             Ok(objectives
                 .iter()
@@ -442,7 +446,11 @@ impl CortexApi {
         task_id: &TaskId,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::GetTask, |correlation_id| {
+            let scope = self.read_scope(context, correlation_id)?;
             let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+            if scope.is_some_and(|project| objective.project_id() != &project) {
+                return Err(Task::not_found_error(task_id, correlation_id));
+            }
             task_view(
                 self.view(objective, correlation_id)?,
                 task_id,

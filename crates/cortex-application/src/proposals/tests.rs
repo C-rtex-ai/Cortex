@@ -701,6 +701,47 @@ fn an_agent_may_read_proposals_but_changes_none() {
     assert_eq!(listed, [proposal]);
 }
 
+/// SEC-001: an Agent lists the proposals of its own project only, even when
+/// it names another project's proposal; the user lists them all.
+#[test]
+fn an_agent_lists_only_the_proposals_of_its_own_project() {
+    let other_root = std::env::temp_dir().join("Cortex Fixture proposals scope");
+    let fixture = Fixture::with_directories(std::slice::from_ref(&other_root));
+    let mine = proposed(&fixture);
+    let other = fixture.api.create_project("Other", &other_root).unwrap();
+    fixture.planner.answer(Ok(PLAN));
+    let theirs = fixture
+        .api
+        .propose_objective(other.project_id(), "Add a login page.")
+        .unwrap();
+    let agent = as_agent(&fixture);
+
+    let listed = fixture
+        .api
+        .list_proposals_as(&agent, &ProposalFilter::default())
+        .unwrap();
+    assert_eq!(listed, [mine]);
+    let named = fixture
+        .api
+        .list_proposals_as(
+            &agent,
+            &ProposalFilter {
+                proposal_id: Some(theirs.proposal_id().clone()),
+                ..ProposalFilter::default()
+            },
+        )
+        .unwrap();
+    assert!(named.is_empty());
+    assert_eq!(
+        fixture
+            .api
+            .list_proposals(&ProposalFilter::default())
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 #[test]
 fn an_approval_that_cannot_be_recorded_names_the_objective_it_created() {
     let fixture = Fixture::new();
