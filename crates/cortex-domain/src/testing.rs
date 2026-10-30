@@ -1356,6 +1356,8 @@ struct FakeProcess {
     size: TerminalSize,
     resizes: usize,
     stops: usize,
+    /// The stops that were `abort`s (counted in `stops` too).
+    aborts: usize,
     /// The model the next turns run on, once `set_model` set one.
     model: Option<String>,
     /// Every `set_model`, in order.
@@ -1441,6 +1443,11 @@ impl FakeRuntimeSession {
 
     pub fn stops(&self) -> usize {
         lock(&self.state).stops
+    }
+
+    /// How many of [`Self::stops`] cut a start short with `abort`.
+    pub fn aborts(&self) -> usize {
+        lock(&self.state).aborts
     }
 
     /// Whether a pretend process is alive: the session's until it ended, or,
@@ -1657,6 +1664,10 @@ impl RuntimeSession for FakeSessionHandle {
 
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.0.stop(correlation_id)
+    }
+
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.0.abort(correlation_id)
     }
 }
 
@@ -1901,6 +1912,12 @@ impl RuntimeSession for FakeRuntimeSession {
             None
         };
         Ok(self.end(exit))
+    }
+
+    /// A stop, counted apart in [`FakeRuntimeSession::aborts`].
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        lock(&self.state).aborts += 1;
+        self.stop(correlation_id)
     }
 }
 

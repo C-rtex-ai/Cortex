@@ -642,6 +642,20 @@ fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
     assert_eq!(*lock(&process.stops), [STOP_GRACE]);
 }
 
+/// QA-005: a start cut short does not wait the whole grace for a CLI that
+/// is still initializing.
+#[test]
+fn aborting_a_start_ends_the_process_after_the_short_grace() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let (_, process) = fixture.processes.only();
+
+    let exit = session.abort(&cid()).unwrap();
+
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
+    assert_eq!(*lock(&process.stops), [ABORT_GRACE]);
+}
+
 /// The version the scripted CLI reports in its `system`/`init` message.
 const SCRIPTED_CLI_VERSION: &str = "9.9.9";
 

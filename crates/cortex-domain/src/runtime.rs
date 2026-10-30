@@ -424,7 +424,19 @@ pub trait RuntimeSession: Send + Sync {
     /// of its process tree after a grace period. Idempotent: it returns how
     /// the process it ended ended, `None` when none was running.
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>;
+
+    /// [`stop`](Self::stop) for a start being cut short: a CLI still
+    /// initializing reads no cooperative stop, so waiting the whole grace
+    /// only delays the Agent's `STOPPED` (QA-005). An adapter whose grace is
+    /// long ends its process after [`ABORT_GRACE`] instead.
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.stop(correlation_id)
+    }
 }
+
+/// How long [`RuntimeSession::abort`] lets a starting process end by itself
+/// before its tree is ended.
+pub const ABORT_GRACE: Duration = Duration::from_millis(300);
 
 /// The input side of a terminal session, bound to its process: the output side
 /// is the `Terminal` events. Once the session ended, every operation is a

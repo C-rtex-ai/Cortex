@@ -78,7 +78,7 @@ use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
+    ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
     RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
     RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
 };
@@ -1108,6 +1108,10 @@ impl RuntimeSession for ClaudeCodeSession {
 
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id).map(Some)
+    }
+
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.process.stop(ABORT_GRACE, correlation_id).map(Some)
     }
 }
 

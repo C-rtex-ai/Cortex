@@ -427,35 +427,45 @@ fn redirect_uris_are_https_or_loopback_http_without_fragment_or_user_information
     }
 }
 
+/// SEC-003: 32 registrations cannot push out one nobody approved yet; a full
+/// table refuses newcomers until a registration has been idle for 10 minutes,
+/// and one being authorized then still stays.
 #[test]
-fn at_most_32_unapproved_clients_are_kept_and_one_being_authorized_stays() {
+fn a_full_table_refuses_newcomers_and_only_stale_idle_clients_make_room() {
     let fixture = Fixture::with_mcp();
     let first = register(&fixture, None);
     let second = register(&fixture, None);
     for _ in 0..30 {
         register(&fixture, None);
     }
-    // The first one is being authorized when the 33rd registers.
-    begin(&fixture, &first);
 
+    let refused = fixture
+        .api
+        .register_oauth_client(registration(None))
+        .unwrap_err();
+    assert_eq!(refused.code(), "oauth.temporarily_unavailable");
+    assert_eq!(fixture.api.oauth.lock().registered.len(), 32);
+    assert!(
+        fixture
+            .api
+            .begin_oauth_authorization(authorization_request(&second))
+            .is_ok(),
+        "a pending registration survives the flood"
+    );
+
+    // Ten minutes on, the first one is being authorized when a newcomer
+    // registers: the idle ones leave, the first one stays.
+    fixture.clock.advance(10 * MINUTE);
+    begin(&fixture, &first);
     register(&fixture, None);
 
-    assert_eq!(fixture.api.oauth.lock().registered.len(), 32);
+    assert_eq!(fixture.api.oauth.lock().registered.len(), 2);
     assert!(
         fixture
             .api
             .begin_oauth_authorization(authorization_request(&first))
             .is_ok(),
         "a client with a request in progress stays"
-    );
-    assert_eq!(
-        code_of(
-            fixture
-                .api
-                .begin_oauth_authorization(authorization_request(&second))
-        ),
-        "oauth.unknown_client",
-        "the oldest idle client left"
     );
 }
 

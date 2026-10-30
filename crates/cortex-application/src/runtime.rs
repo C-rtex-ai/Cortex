@@ -348,6 +348,7 @@ impl CortexApi {
                 } => (runtime, None),
                 CloseTicket::NoSession | CloseTicket::Await { runtime: None, .. } => continue,
             };
+            let aborting = session_id.is_none();
             running += 1;
             if session_id.is_some() {
                 owned.insert(agent_id.clone());
@@ -357,7 +358,11 @@ impl CortexApi {
             let stop_correlation_id = correlation_id.clone();
             let stopping = agent_id.clone();
             let stop = move || {
-                let outcome = runtime.stop(&stop_correlation_id);
+                let outcome = if aborting {
+                    runtime.abort(&stop_correlation_id)
+                } else {
+                    runtime.stop(&stop_correlation_id)
+                };
                 if let Some(session_id) = session_id {
                     sessions.finish(&agent_id, &session_id, &stop_correlation_id);
                 }
@@ -636,7 +641,7 @@ impl CortexApi {
             } => {
                 // Cutting a start short; the start reports its own outcome.
                 if let Some(runtime) = runtime
-                    && let Err(error) = runtime.stop(correlation_id)
+                    && let Err(error) = runtime.abort(correlation_id)
                 {
                     self.log_runtime_problem("runtime.stop_failed", agent_id, &error);
                 }

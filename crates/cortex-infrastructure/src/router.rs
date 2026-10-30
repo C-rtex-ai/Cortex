@@ -1,7 +1,7 @@
 //! KEV-4B as Cortex's model router (S13.1, ADR 0030). Cortex launches
 //! `kev.serve` from a checkout of `jaredpalmer/kev` (`uv run --extra serve
-//! python -m kev.serve --run <run> --port <port>`), in a Job Object of its
-//! own inside Cortex's, and asks it over HTTP on `127.0.0.1`:
+//! python -m kev.serve --run <run> --host 127.0.0.1 --port <port>`), in a Job
+//! Object of its own inside Cortex's, and asks it over HTTP on `127.0.0.1`:
 //!
 //! - `POST /v1/systemone` with `{"state": "", "model": "kev-latest",
 //!   "questions": <the department question>}`; the answer is
@@ -61,7 +61,9 @@ impl KevRouter {
         }
     }
 
-    /// The command line it runs, without the executable.
+    /// The command line it runs, without the executable. The host is given
+    /// although `kev.serve` binds loopback by default, so that a later default
+    /// never puts the unauthenticated endpoint on the network (SEC-004).
     pub fn arguments(config: &RouterConfig) -> Vec<String> {
         [
             "run",
@@ -72,6 +74,8 @@ impl KevRouter {
             "kev.serve",
             "--run",
             &config.run,
+            "--host",
+            "127.0.0.1",
             "--port",
             &config.port.to_string(),
         ]
@@ -80,13 +84,24 @@ impl KevRouter {
     }
 
     /// Launches the server and returns at once; it loads in the background.
-    /// `Err` is why it could not launch, also kept for [`Self::status`].
+    /// `Err` is why it could not launch, in words the Settings screen shows
+    /// as they are, also kept for [`Self::status`].
     pub fn start(&self) -> Result<(), String> {
         let mut server = lock(&self.server);
         if server.child.is_some() {
             return Ok(());
         }
-        let launched = self.launch();
+        // Windows says "the directory name is invalid" for a missing working
+        // folder, which points away from the cause (QUAL-003).
+        let launched = if self.config.kev_dir.is_dir() {
+            self.launch().map_err(|error| self.launch_problem(&error))
+        } else {
+            Err(format!(
+                "The KEV checkout was not found at {}. Set router.kev_dir in config.json \
+                 to the folder where jaredpalmer/kev is cloned.",
+                self.config.kev_dir.display()
+            ))
+        };
         match launched {
             Ok((child, job)) => {
                 server.child = Some(child);
@@ -94,12 +109,22 @@ impl KevRouter {
                 server.problem = None;
                 Ok(())
             }
-            Err(error) => {
-                let problem = format!("kev.serve could not be launched: {error}");
+            Err(problem) => {
                 server.problem = Some(problem.clone());
                 Err(problem)
             }
         }
+    }
+
+    fn launch_problem(&self, error: &io::Error) -> String {
+        if error.kind() == io::ErrorKind::NotFound {
+            let uv = self.config.uv.clone().unwrap_or_else(|| "uv".into());
+            return format!(
+                "uv was not found ({}). Install uv, or set router.uv in config.json to its full path.",
+                uv.display()
+            );
+        }
+        format!("kev.serve could not be launched: {error}")
     }
 
     fn launch(&self) -> io::Result<(Child, Option<Job>)> {
@@ -405,6 +430,8 @@ mod tests {
                 "kev.serve",
                 "--run",
                 "jaredpalmer/kev-4b@v1.0",
+                "--host",
+                "127.0.0.1",
                 "--port",
                 "8008"
             ]
@@ -524,7 +551,25 @@ mod tests {
 
         let error = router.start().unwrap_err();
 
-        assert!(error.contains("could not be launched"), "{error}");
+        assert!(error.starts_with("uv was not found"), "{error}");
+        assert!(error.contains("no-such-uv.exe"), "{error}");
+        assert_eq!(router.status().detail.as_deref(), Some(error.as_str()));
+    }
+
+    #[test]
+    fn a_missing_checkout_is_named_with_its_path_and_how_to_fix_it() {
+        let mut config = config(1);
+        config.kev_dir = std::env::temp_dir().join("no-such-kev-checkout");
+        let router = KevRouter::new(config, std::env::temp_dir().join("kev-test-3.log"));
+
+        let error = router.start().unwrap_err();
+
+        assert!(
+            error.starts_with("The KEV checkout was not found at "),
+            "{error}"
+        );
+        assert!(error.contains("no-such-kev-checkout"), "{error}");
+        assert!(error.contains("router.kev_dir"), "{error}");
         assert_eq!(router.status().detail.as_deref(), Some(error.as_str()));
     }
 }
