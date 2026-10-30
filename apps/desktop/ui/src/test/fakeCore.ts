@@ -109,6 +109,7 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     last_failure: null,
     current_execution_id: null,
     work: makeWork(),
+    terminal_prompt: null,
     ...overrides,
   };
 }
@@ -639,7 +640,10 @@ export class FakeCore implements CortexClient {
         remediation: "Stop the agent first.",
       });
     }
-    this.agents[index] = { ...current, interaction: request.interaction, updated_at: tick() };
+    const config = { ...current.config };
+    if (request.model === "") delete config.model;
+    else if (request.model !== undefined) config.model = request.model;
+    this.agents[index] = { ...current, interaction: request.interaction, config, updated_at: tick() };
     return this.snapshot(agentId);
   }
 

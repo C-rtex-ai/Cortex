@@ -135,7 +135,7 @@ describe("Agent state comes from the Core", () => {
 
     await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "FAILED" })).toBeInTheDocument());
     expect(within(card("alpha")).getByText("claude exited with code 1")).toBeInTheDocument();
-    expect(within(card("alpha")).getByText("agent.start_failed")).toBeInTheDocument();
+    expect(within(card("alpha")).getByTitle(/\(agent\.start_failed\)$/)).toBeInTheDocument();
     // The persisted failure and the command error are the same failure: one notice, not two.
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();

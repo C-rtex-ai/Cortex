@@ -1,6 +1,6 @@
 import type { AgentDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
-import { useAgentOutput } from "../state/useAgentOutput";
+import { isProducingOutput, useAgentOutput } from "../state/useAgentOutput";
 import styles from "./MiniTerminal.module.css";
 
 /** The box shows this many lines at most and clips from the top if it is shorter. */
@@ -16,7 +16,9 @@ const CARD_POLL_MS = 1000;
  */
 export function MiniTerminal({ agent }: { agent: AgentDto }) {
   const { state } = useAgents();
-  useAgentOutput(agent, { intervalMs: CARD_POLL_MS, readWhenIdle: false });
+  // A live Agent's card reads once even while it is idle, so it shows what came before; it polls only while
+  // output may come. A card of a stopped Agent reads nothing.
+  useAgentOutput(agent, { intervalMs: CARD_POLL_MS, readWhenIdle: isProducingOutput(agent.state) });
   const lines = (state.output[agent.agent_id]?.lines ?? []).slice(-VISIBLE_LINES);
   const live = agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY";
 

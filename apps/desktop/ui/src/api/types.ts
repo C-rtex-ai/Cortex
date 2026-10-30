@@ -178,6 +178,8 @@ export interface AgentDto {
   last_failure: FailureDto | null;
   /** Always the Core's latest at the time of the snapshot; the UI keeps the greatest `revision` apart from it. */
   work: AgentWorkDto;
+  /** The question its terminal asks before the CLI takes input (QA-001); `null` when none. */
+  terminal_prompt: "trust_folder" | null;
 }
 
 export interface ProcessOwnerDto {
@@ -511,6 +513,8 @@ export interface CreateAgentRequest {
 /** What the Edit dialog changes of an existing Agent; the Core refuses it while the Agent has a live session. */
 export interface UpdateAgentRequest {
   interaction: InteractionMode;
+  /** Only when it changes (QUAL-004): `""` goes back to the runtime's default, a name replaces it. */
+  model?: string;
 }
 
 /** One Task of a `CreateObjectiveRequest`; `key` names it for `depends_on`, absent options take the Core's defaults. */

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
+import { PANEL_TAB_KEY, recall, remember } from "../windowMemory";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
 import { useHooks } from "../state/HooksProvider";
@@ -54,7 +55,11 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const [query, setQuery] = useState("");
   // Open by default; the tab and the visibility outlive the screen change.
   const [panelOpen, setPanelOpen] = useState(true);
-  const [tab, setTab] = useState<PanelTab>("orchestrator");
+  // A reload of the page keeps the tab (QA-012).
+  const [tab, setTab] = useState<PanelTab>(() =>
+    recall(PANEL_TAB_KEY) === "console" ? "console" : "orchestrator",
+  );
+  useEffect(() => remember(PANEL_TAB_KEY, tab), [tab]);
   const [adding, setAdding] = useState(false);
   const closeDialog = useCallback(() => setAdding(false), []);
   // A switch that did not reach its target reopens the dialog with why, once the views reloaded.

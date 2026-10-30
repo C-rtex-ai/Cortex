@@ -1,4 +1,4 @@
-import { agentActions } from "../agentActions";
+import { REPLYING_NOTE, TERMINAL_QUESTION_NOTE, agentActions, isReplying } from "../agentActions";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { isProducingOutput, useAgentOutput } from "../state/useAgentOutput";
@@ -38,12 +38,16 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
 
   const id = agent.agent_id;
   const terminalMode = agent.interaction === "terminal";
-  const canSend = agentActions(agent.state).canSend;
+  // The terminal asks the user something first: typed text would answer it (QA-001).
+  const question = terminalMode && agent.terminal_prompt ? TERMINAL_QUESTION_NOTE[agent.terminal_prompt] : null;
+  const canSend = agentActions(agent.state).canSend && question === null;
+  const replying = isReplying(agent, state.work[id] ?? agent.work);
   const busy = (state.pending[id] ?? []).length > 0;
   const project = state.projects.find((candidate) => candidate.project_id === agent.project_id);
   const output = state.output[id];
   const draft = drafts[id] ?? "";
-  const canSubmit = canSend && !busy && draft.trim() !== "";
+  // While a reply runs a second instruction would only queue unseen (QUAL-002); the draft stays.
+  const canSubmit = canSend && !busy && !replying && draft.trim() !== "";
   const commandError = state.commandError[id];
   const persistedFailure =
     (agent.state === "FAILED" || agent.state === "CRASHED") &&
@@ -63,13 +67,17 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
   const sendTitle =
     agent.state === "BUSY"
       ? TASK_RUNNING_NOTE
-      : !canSend
-        ? "Start the agent to send instructions"
-        : busy
-          ? BUSY_REASON
-          : draft.trim() === ""
-            ? "Type an instruction first"
-            : undefined;
+      : question
+        ? question
+        : !canSend
+          ? "Start the agent to send instructions"
+          : busy
+            ? BUSY_REASON
+            : replying
+              ? REPLYING_NOTE
+              : draft.trim() === ""
+                ? "Type an instruction first"
+                : undefined;
 
   return (
     <div className={styles.console}>
@@ -79,6 +87,7 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
         </h2>
         <span className={styles.state}>
           <StateIndicator state={agent.state} label />
+          {replying ? <span className={styles.replying}>Replying…</span> : null}
         </span>
       </div>
       <div className={styles.actions}>
@@ -92,6 +101,11 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
           {commandError ? <ErrorNotice error={commandError} onDismiss={() => dismissCommandError(id)} /> : null}
           {persistedFailure ? <ErrorNotice error={persistedFailure} /> : null}
         </div>
+      ) : null}
+      {question ? (
+        <p className={styles.question} role="status">
+          {question}
+        </p>
       ) : null}
       {terminalMode ? (
         <p className={styles.terminalNote}>{TERMINAL_MODE_NOTE}</p>
@@ -113,7 +127,9 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
               : `Send an instruction to ${agent.display_name}`
             : agent.state === "BUSY"
               ? TASK_RUNNING_NOTE
-              : "Start the agent to send instructions"
+              : question
+                ? "Answer the question in the terminal first"
+                : "Start the agent to send instructions"
         }
         value={draft}
         onChange={(value) => setDrafts((held) => ({ ...held, [id]: value }))}

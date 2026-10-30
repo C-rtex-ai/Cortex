@@ -190,6 +190,20 @@ describe("Add agent dialog", () => {
     expect(methods(core)).toEqual([]);
   });
 
+  // QA-007: the Core's 64-character limit holds while typing, with a count.
+  it("keeps the name within 64 characters and counts them", async () => {
+    const core = new FakeCore({ projects: [], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+
+    expect(within(dialog).getByText("0/64 characters")).toBeInTheDocument();
+    await user.type(name, "A".repeat(70));
+
+    expect(name).toHaveValue("A".repeat(64));
+    expect(within(dialog).getByText("64/64 characters")).toBeInTheDocument();
+  });
+
   it("creates the Project, then the Agent, selects it as CREATED and starts nothing", async () => {
     const core = new FakeCore({ projects: [], agents: [] });
     const { user } = await renderApp(core);

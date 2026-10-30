@@ -176,6 +176,17 @@ describe("Runtimes screen", () => {
     expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 
+  // QUAL-012: a window that comes back reads a running check at once, not at its throttled timer.
+  it("reads a running check again as soon as the window is focused", async () => {
+    const core = seed([makeSetupItem({ runtime_id: "codex", checking: true })]);
+    await openRuntimes(core);
+    const before = core.callsTo("runtimeSetup").length;
+
+    window.dispatchEvent(new Event("focus"));
+
+    await waitFor(() => expect(core.callsTo("runtimeSetup").length).toBeGreaterThan(before), { timeout: 500 });
+  });
+
   it("selects the text when no clipboard is available", async () => {
     const core = seed([makeSetupItem({ runtime_id: "opencode" })]);
     const { user } = await openRuntimes(core);

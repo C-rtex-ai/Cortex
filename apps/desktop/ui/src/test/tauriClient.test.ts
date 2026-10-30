@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tauriClient, tauriDesktopWindow } from "../api/tauriClient";
+import { inDesktopApp, tauriClient, tauriDesktopWindow } from "../api/tauriClient";
 import type { CortexEventDto } from "../api/types";
 import { errorDto } from "./fakeCore";
 
@@ -17,6 +17,26 @@ const listenMock = vi.mocked(listen);
 beforeEach(() => {
   invokeMock.mockReset();
   listenMock.mockReset();
+  // What the desktop app's webview has and a plain browser lacks.
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+});
+
+afterEach(() => {
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+// QUAL-009: in a plain browser the page says it needs the desktop app, without calling the bridge.
+describe("outside the desktop app", () => {
+  it("refuses every call with a plain explanation", async () => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+
+    expect(inDesktopApp()).toBe(false);
+    await expect(tauriClient.coreStatus()).rejects.toMatchObject({
+      code: "ipc.no_desktop",
+      message: "This page is not running inside the Cortex desktop app",
+    });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("tauriClient", () => {

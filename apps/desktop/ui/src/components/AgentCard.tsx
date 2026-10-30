@@ -6,7 +6,7 @@ import { NOT_AVAILABLE } from "../notAvailable";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useProcesses } from "../state/ProcessesProvider";
-import { agentActions } from "../agentActions";
+import { agentActions, isReplying } from "../agentActions";
 import { workView, type PhaseTone } from "../workPhase";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
@@ -68,7 +68,11 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const projectName = project?.name ?? "—";
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
   // The design's task line: no Task exists yet, so it carries what the Core does know.
-  const taskLine = `${agent.state} · ${runtime} · ${projectName} · ${agent.interaction}`;
+  const shownState = isReplying(agent, state.work[agent.agent_id] ?? agent.work)
+    ? `${agent.state} · replying`
+    : agent.state;
+  const taskLine = `${shownState} · ${runtime} · ${projectName} · ${agent.interaction}`;
+  const question = agent.interaction === "terminal" && agent.terminal_prompt ? agent.terminal_prompt : null;
   const { canEdit, canRemove } = agentActions(agent.state);
   const { phase, progress } = workView(agent, state.work[agent.agent_id]);
   const pending = state.pending[agent.agent_id] ?? [];
@@ -118,9 +122,14 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
             {taskLine}
           </div>
           {failure ? (
-            <div className={styles.failure} title={failure.message}>
+            // The code stays in the tooltip, for a report; the card says what happened (QA-006).
+            <div className={styles.failure} title={`${failure.message} (${failure.code})`}>
               <span className={styles.failureMessage}>{failure.message}</span>
-              <span className={styles.failureCode}>{failure.code}</span>
+            </div>
+          ) : null}
+          {question ? (
+            <div className={styles.question} role="status">
+              Waiting for you in the terminal: trust this folder?
             </div>
           ) : null}
           {agent.interaction === "terminal" ? <TerminalView agent={agent} /> : <MiniTerminal agent={agent} />}

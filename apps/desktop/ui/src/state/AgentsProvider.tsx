@@ -20,6 +20,7 @@ import type {
   ProjectDto,
   UpdateAgentRequest,
 } from "../api/types";
+import { SELECTED_AGENT_KEY, recall, remember } from "../windowMemory";
 import { WORK_EVENTS, workFromEvent } from "./agentWork";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
@@ -105,6 +106,11 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
         client.listAgents(),
       ]);
       dispatch({ type: "loaded", projects, runtimes, agents });
+      // A reload of the page keeps the Agent that was selected, if it is still there (QA-012).
+      const remembered = recall(SELECTED_AGENT_KEY);
+      if (remembered && agents.some((agent) => agent.agent_id === remembered)) {
+        dispatch({ type: "selected", agentId: remembered });
+      }
     } catch (reason) {
       dispatch({ type: "loadFailed", error: toErrorDto(reason) });
     }
@@ -115,6 +121,10 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
   }, [load]);
 
   useEffect(() => {
+    if (state.loaded) remember(SELECTED_AGENT_KEY, state.selectedId);
+  }, [state.loaded, state.selectedId]);
+
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const handle = (event: CortexEventDto) => {
@@ -122,7 +132,12 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       if (typeof agentId !== "string") return;
       if (event.event_type === "agent.removed") {
         dispatch({ type: "agentRemoved", agentId });
-      } else if (event.event_type === "agent.created" || event.event_type === "agent.state_changed") {
+      } else if (
+        event.event_type === "agent.created" ||
+        event.event_type === "agent.state_changed" ||
+        // The terminal asks the user something first, or no longer does (QA-001).
+        event.event_type === "agent.terminal_prompt"
+      ) {
         void refreshAgent(agentId);
       } else if (WORK_EVENTS.has(event.event_type)) {
         // The event carries the whole work snapshot, so it is applied as is; only a malformed one reads the Agent.

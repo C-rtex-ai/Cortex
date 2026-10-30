@@ -243,7 +243,9 @@ describe("Behaviours screen", () => {
     const core = new FakeCore();
     await open(core, "Behaviours");
     expect(
-      screen.getByText(/No behaviours\. Add them to .*behaviors\.json; Cortex reads it when it starts\./),
+      screen.getByText(
+        /No behaviours yet\. Add them to the file behaviors\.json \(.*behaviors\.json\); Cortex reads it when it starts\./,
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "Conflicts" })).not.toBeInTheDocument();
   });

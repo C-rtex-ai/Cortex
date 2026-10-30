@@ -62,7 +62,9 @@ describe("Agents grid", () => {
     expect(alpha.getByText("FAILED · Claude Code · cortex · structured")).toBeInTheDocument();
     expect(alpha.getByTitle(failed.agent_id)).toHaveTextContent(failed.agent_id.slice(-8));
     expect(alpha.getByText("claude exited with code 1")).toBeInTheDocument();
-    expect(alpha.getByText("agent.start_failed")).toBeInTheDocument();
+    // QA-006: the code is for a report, in the tooltip, not on the card.
+    expect(alpha.queryByText("agent.start_failed")).toBeNull();
+    expect(alpha.getByTitle("claude exited with code 1 (agent.start_failed)")).toBeInTheDocument();
 
     const beta = within(card("beta"));
     expect(beta.getByText("CREATED · codex · — · structured")).toBeInTheDocument();

@@ -27,6 +27,25 @@
 
 .state {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A structured Agent answering an instruction: READY, but its turn runs (QUAL-001). */
+.replying {
+  color: var(--text-secondary);
+}
+
+/* The terminal asks the user something first (QA-001). */
+.question {
+  flex: none;
+  margin: 8px 14px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
 }
 
 .placeholder {

@@ -18,6 +18,8 @@ import { ErrorNotice } from "./ErrorNotice";
 import styles from "./AddAgentDialog.module.css";
 
 const NEW_PROJECT_VALUE = "";
+/** The longest name the Core takes (`display_name`). */
+const MAX_NAME_CHARS = 64;
 /** What each interaction mode gives the operator (ADR 0006). */
 export const INTERACTION_HINTS: Record<InteractionMode, string> = {
   structured: "A console in the right panel: send instructions and read the structured output.",
@@ -228,7 +230,8 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           Add agent
         </h2>
 
-        <Field label="Name" error={problems.name}>
+        {/* The Core's limit, kept while typing instead of refused on submit (QA-007). */}
+        <Field label="Name" error={problems.name} hint={`${[...name].length}/${MAX_NAME_CHARS} characters`}>
           {(control) => (
             <input
               {...control}
@@ -236,6 +239,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
               className={styles.input}
               type="text"
               autoComplete="off"
+              maxLength={MAX_NAME_CHARS}
               value={name}
               onChange={(event) => setName(event.target.value)}
             />

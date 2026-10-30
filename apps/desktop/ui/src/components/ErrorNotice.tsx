@@ -8,7 +8,10 @@ export interface NoticeError extends FailureDto {
   correlation_id?: string;
 }
 
-/** Shows an error from the Core in full; a state conflict is a neutral warning, not a failure. */
+/**
+ * Shows an error from the Core: the message and what to do in plain sight, the code, correlation id and causes
+ * behind Details, for a report (QA-006). A state conflict is a neutral warning, not a failure.
+ */
 export function ErrorNotice({ error, onDismiss }: { error: NoticeError; onDismiss?: () => void }) {
   const warning = error.code === "agent.state_conflict";
   const causes = error.causes ?? [];
@@ -26,20 +29,20 @@ export function ErrorNotice({ error, onDismiss }: { error: NoticeError; onDismis
         ) : null}
       </div>
       {error.remediation ? <p className={styles.remediation}>{error.remediation}</p> : null}
-      <p className={styles.meta}>
-        <span className={styles.code}>{error.code}</span>
-        {error.correlation_id ? <span>correlation {error.correlation_id}</span> : null}
-      </p>
-      {causes.length > 0 ? (
-        <details className={styles.causes}>
-          <summary>Causes ({causes.length})</summary>
+      <details className={styles.causes}>
+        <summary>Details</summary>
+        <p className={styles.meta}>
+          <span className={styles.code}>{error.code}</span>
+          {error.correlation_id ? <span>correlation {error.correlation_id}</span> : null}
+        </p>
+        {causes.length > 0 ? (
           <ul>
             {causes.map((cause, index) => (
               <li key={index}>{cause}</li>
             ))}
           </ul>
-        </details>
-      ) : null}
+        ) : null}
+      </details>
     </div>
   );
 }

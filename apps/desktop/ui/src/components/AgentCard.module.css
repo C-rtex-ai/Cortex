@@ -251,9 +251,11 @@
   overflow-wrap: anywhere;
 }
 
-.failureCode {
-  font-family: var(--font-mono);
-  font-size: 10px;
+/* The terminal asks the user something before the CLI takes input (QA-001). */
+.question {
+  padding: 6px 12px 0;
+  color: var(--text);
+  line-height: 1.35;
 }
 
 @media (prefers-reduced-motion: reduce) {

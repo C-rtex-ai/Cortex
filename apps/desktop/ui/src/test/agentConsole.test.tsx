@@ -54,6 +54,79 @@ describe("Agent console", () => {
     expect(panel.getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
+  // QUAL-001/002, QA-003/004: a reply shows, and a second instruction waits with the draft kept.
+  it("says the agent is replying and holds Send, keeping the draft, until the reply ends", async () => {
+    const alpha = makeAgent({ display_name: "alpha", state: "READY" });
+    const core = new FakeCore({ agents: [alpha] });
+    const { user } = await renderApp(core, { tab: "console" });
+    const panel = within(await selectAgent(user, "alpha"));
+
+    await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "running", phase: "unclassified" }));
+    expect(await panel.findByText("Replying…")).toBeInTheDocument();
+    const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
+    await user.type(box, "and then?");
+    const send = panel.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "The agent is replying. Send when it finishes.");
+
+    await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "completed", phase: "finished" }));
+    await waitFor(() => expect(panel.queryByText("Replying…")).toBeNull());
+    expect(box).toHaveValue("and then?");
+    expect(panel.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
+  // QA-012: a reload of the page keeps the selected agent and the Console tab.
+  it("keeps the selected agent and the tab across a reload of the page", async () => {
+    const alpha = makeAgent({ display_name: "alpha", state: "READY" });
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "beta" }), alpha] });
+    const { user, unmount } = await renderApp(core, { tab: "console" });
+    await selectAgent(user, "alpha");
+    unmount();
+
+    await renderApp(core);
+
+    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    expect(await panel.findByRole("heading", { name: "alpha" })).toBeInTheDocument();
+  });
+
+  // QA-006: the message and what to do are in sight; the code and correlation id wait behind Details.
+  it("puts the code and the correlation id of an error behind Details", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
+    core.startAgent = async () => {
+      throw errorDto("runtime.not_installed", "Claude Code is not installed", {
+        remediation: "Install it from Runtimes.",
+        correlation_id: "corr-7",
+      });
+    };
+    const { user } = await renderApp(core, { tab: "console" });
+    const panel = within(await selectAgent(user, "alpha"));
+    await user.click(panel.getByRole("button", { name: "Start" }));
+
+    const notice = await panel.findByRole("alert");
+    const details = notice.querySelector("details")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(within(details).getByText("runtime.not_installed")).toBeInTheDocument();
+    expect(within(details).getByText("correlation corr-7")).toBeInTheDocument();
+    expect(within(notice).getByText("Install it from Runtimes.")).toBeVisible();
+  });
+
+  // QA-001: while the terminal asks whether to trust the folder, the console says so and takes no instruction.
+  it("tells a terminal agent's user to answer the trust question first and blocks instructions", async () => {
+    const alpha = makeAgent({
+      display_name: "alpha",
+      state: "READY",
+      interaction: "terminal",
+      terminal_prompt: "trust_folder",
+    });
+    const core = new FakeCore({ agents: [alpha] });
+    const { user } = await renderApp(core, { tab: "console" });
+    const panel = within(await selectAgent(user, "alpha"));
+
+    expect(panel.getByRole("status")).toHaveTextContent(/asking whether to trust this folder/);
+    expect(panel.getByRole("textbox", { name: "Instruction for alpha" })).toBeDisabled();
+    expect(within(card("alpha")).getByText("Waiting for you in the terminal: trust this folder?")).toBeInTheDocument();
+  });
+
   it("explains why an action is unavailable and tells a non-READY Agent to start", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
     const { user } = await renderApp(core, { tab: "console" });

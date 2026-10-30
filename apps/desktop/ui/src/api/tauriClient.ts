@@ -8,7 +8,23 @@ import type { CortexEventDto } from "./types";
 
 const EVENT_NAME = "cortex://event";
 
+/** Whether the page runs in the desktop app; in a plain browser (the dev server) no Core is behind it. */
+export function inDesktopApp(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inDesktopApp()) {
+    // Said plainly, instead of the JavaScript error of a missing bridge (QUAL-009).
+    throw {
+      code: "ipc.no_desktop",
+      category: "user",
+      message: "This page is not running inside the Cortex desktop app",
+      remediation: "Open Cortex from its desktop app: a browser has no Cortex Core behind this page.",
+      causes: [],
+      correlation_id: "",
+    };
+  }
   try {
     return await invoke<T>(command, args);
   } catch (reason) {

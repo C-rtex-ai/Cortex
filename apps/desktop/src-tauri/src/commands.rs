@@ -43,10 +43,14 @@ pub struct NewAgent {
     interaction: InteractionMode,
 }
 
-/// What the UI edits of an existing Agent (ADR 0006): the mode, always named.
+/// What the UI edits of an existing Agent (ADR 0006): the mode, always named,
+/// and the model when it changes (QUAL-004): `""` goes back to the runtime's
+/// default, a name replaces it.
 #[derive(Debug, Deserialize)]
 pub struct AgentUpdate {
     interaction: InteractionMode,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,9 +207,10 @@ pub async fn create_agent(
         .await
 }
 
-/// Changes the interaction mode of an Agent. The Core refuses it with
-/// `agent.state_conflict` while the Agent may have a live Session, and with
-/// `runtime.capability_missing` for `terminal` on a runtime without a terminal.
+/// Changes the interaction mode of an Agent, and its model when asked. The
+/// Core refuses it with `agent.state_conflict` while the Agent may have a live
+/// Session, and with `runtime.capability_missing` for `terminal` on a runtime
+/// without a terminal.
 #[tauri::command]
 pub async fn update_agent_config(
     state: State<'_, CoreState>,
@@ -215,11 +220,29 @@ pub async fn update_agent_config(
     let agent_id = AgentId::from_string(agent_id);
     state
         .call(move |api| {
+            // The other entries of the config stay as they are.
+            let config = match request.model {
+                None => None,
+                Some(model) => {
+                    let mut config: BTreeMap<String, String> = api
+                        .get_agent(&agent_id)?
+                        .config()
+                        .iter()
+                        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                        .collect();
+                    if model.is_empty() {
+                        config.remove("model");
+                    } else {
+                        config.insert("model".to_owned(), model);
+                    }
+                    Some(config)
+                }
+            };
             api.update_agent_config(
                 &agent_id,
                 UpdateAgentRequest {
                     display_name: None,
-                    config: None,
+                    config,
                     interaction: Some(request.interaction),
                 },
             )
@@ -2106,16 +2129,13 @@ mod tests {
         );
     }
 
-    /// The mode is the only thing the request carries and it is never implied.
+    /// The mode is always named, never implied; the model only when it changes.
     #[test]
     fn update_agent_config_switches_the_mode_of_a_created_agent_and_back() {
         let update = |value: Value| serde_json::from_value::<AgentUpdate>(value);
-        assert_eq!(
-            update(json!({"interaction": "terminal"}))
-                .unwrap()
-                .interaction,
-            InteractionMode::Terminal
-        );
+        let mode_only = update(json!({"interaction": "terminal"})).unwrap();
+        assert_eq!(mode_only.interaction, InteractionMode::Terminal);
+        assert_eq!(mode_only.model, None);
         assert!(update(json!({})).is_err());
         assert!(update(json!({"interaction": "tty"})).is_err());
 
@@ -2126,7 +2146,10 @@ mod tests {
             block_on(update_agent_config(
                 harness.state(),
                 agent.agent_id.clone(),
-                AgentUpdate { interaction: mode },
+                AgentUpdate {
+                    interaction: mode,
+                    model: None,
+                },
             ))
         };
 
@@ -2143,11 +2166,33 @@ mod tests {
         let fetched = block_on(get_agent(harness.state(), agent.agent_id.clone())).unwrap();
         assert_eq!(fetched.interaction, "structured");
 
+        // QUAL-004: the model changes with the mode, and "" goes back to the
+        // runtime's default.
+        let set_model = |model: &str| {
+            block_on(update_agent_config(
+                harness.state(),
+                agent.agent_id.clone(),
+                AgentUpdate {
+                    interaction: InteractionMode::Structured,
+                    model: Some(model.to_owned()),
+                },
+            ))
+        };
+        let haiku = set_model("haiku").unwrap();
+        assert_eq!(haiku.config.get("model").map(String::as_str), Some("haiku"));
+        let default = set_model("").unwrap();
+        assert!(
+            !default.config.contains_key("model"),
+            "{:?}",
+            default.config
+        );
+
         let unknown = block_on(update_agent_config(
             harness.state(),
             "missing".to_owned(),
             AgentUpdate {
                 interaction: InteractionMode::Structured,
+                model: None,
             },
         ));
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
@@ -2175,6 +2220,7 @@ mod tests {
                 structured.agent_id.clone(),
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
+                    model: None,
                 },
             ))
             .unwrap();
@@ -2984,6 +3030,7 @@ mod tests {
                 "a".to_owned(),
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
+                    model: None,
                 },
             ))
             .map(drop),

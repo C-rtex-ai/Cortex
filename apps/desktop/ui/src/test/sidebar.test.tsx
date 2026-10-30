@@ -201,7 +201,7 @@ describe("Sidebar", () => {
     async (name) => {
       const onNavigate = renderSidebar();
       const item = screen.getByRole("button", { name });
-      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toBeDisabled();
       expect(item).toHaveAttribute("title", "Not available yet");
       expect(item).not.toHaveAttribute("aria-current");
 

@@ -107,7 +107,8 @@ export function Sidebar({
                   type="button"
                   className={`${styles.item} ${current ? styles.selected : available ? styles.link : styles.unavailable}`}
                   aria-current={current ? "page" : undefined}
-                  aria-disabled={available ? undefined : true}
+                  // Really disabled, so it takes no click and says so (QA-009).
+                  disabled={!available}
                   title={available ? undefined : NOT_AVAILABLE}
                   onClick={available ? () => onNavigate(target) : undefined}
                 >

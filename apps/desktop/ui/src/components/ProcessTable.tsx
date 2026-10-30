@@ -90,6 +90,11 @@ export function ProcessTable({ query }: { query: string }) {
         ))}
       </div>
       {empty ? <p className={styles.empty}>{empty}</p> : null}
+      {/* A READY Codex agent with no row here is not lost: its runtime has no process between turns (QUAL-011). */}
+      {processes !== null ? <p className={styles.empty}>{PER_TURN_NOTE}</p> : null}
     </div>
   );
 }
+
+export const PER_TURN_NOTE =
+  "Codex starts a process for each turn only, so a ready Codex agent has none listed between turns.";
