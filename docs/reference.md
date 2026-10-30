@@ -89,8 +89,8 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | `user_token` in `mcp.json` in the data directory (64 hex characters; never shown in the window). Whoever holds it acts as you | All 31 tools |
-| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`) |
+| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 31 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
 | An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 31 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
@@ -806,8 +806,9 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | --- | --- |
 | Start, Stop, Restart | As on the card |
 | Output | The agent's stdout and stderr (structured agents). "Select an agent." with none selected; a note instead for a terminal-mode agent |
-| Instruction field and Send | Sends the text to the agent; disabled unless the agent is `READY` and structured, or when the text is blank. Enter sends, Shift+Enter inserts a newline. The Core accepts 1 to 100,000 characters |
+| Instruction field and Send | Sends the text to the agent; disabled unless the agent is `READY` and structured, or when the text is blank. While the agent replies ("Replying…" in the header) Send waits and the text stays. Enter sends, Shift+Enter inserts a newline. The Core accepts 1 to 100,000 characters |
 | Dismiss (on an error notice) | Hides the command error |
+| Details (on an error notice) | Shows the error code, the correlation id and the causes, for a report |
 
 **Orchestrator tab:**
 
