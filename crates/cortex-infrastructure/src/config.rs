@@ -563,10 +563,9 @@ fn invalid(
         // Deleting the file would lose every other setting: Reset keeps it.
         None => (
             format!("Invalid configuration in {file}: {reason}"),
-            format!(
-                "Correct the file, or choose Reset configuration: Cortex keeps it as \
-                 config.json.invalid and starts with default values."
-            ),
+            "Correct the file, or choose Reset configuration: Cortex keeps it as \
+             config.json.invalid and starts with default values."
+                .to_owned(),
         ),
     };
     CortexError::new(

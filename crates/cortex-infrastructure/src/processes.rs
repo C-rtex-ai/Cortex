@@ -1285,7 +1285,7 @@ pub(crate) mod job {
         // SAFETY: `counters` is a valid buffer of the size given in `cb`.
         let read =
             unsafe { K32GetProcessMemoryInfo(process.as_raw_handle(), &mut counters, counters.cb) };
-        (read != 0).then(|| counters.WorkingSetSize as u64)
+        (read != 0).then_some(counters.WorkingSetSize as u64)
     }
 
     pub(crate) struct Job(OwnedHandle);
