@@ -5,23 +5,24 @@
 - create_agent · function · L37-L39 — pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError>
 - create_agent_as · function · L42-L77 — pub fn create_agent_as(
 - get_agent · function · L79-L81 — pub fn get_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- get_agent_as · function · L83-L91 — pub fn get_agent_as(
-- list_agents · function · L93-L95 — pub fn list_agents(&self) -> Result<Vec<Agent>, CortexError>
-- list_agents_as · function · L97-L101 — pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError>
-- update_agent_config · function · L106-L139 — pub fn update_agent_config(
-- remove_agent · function · L143-L149 — pub fn remove_agent(&self, agent_id: &AgentId) -> Result<(), CortexError>
-- project_not_found · function · L152-L163 — pub(crate) fn project_not_found(
-- runtime_not_registered · function · L165-L176 — pub(crate) fn runtime_not_registered(
-- tests · module · L179-L487 — mod tests
-- request · function · L186-L199 — fn request(
-- valid_request · function · L201-L203 — fn valid_request(name: &str, project_id: &ProjectId) -> CreateAgentRequest
-- config · function · L205-L210 — fn config(entries: &[(&str, &str)]) -> BTreeMap<String, String>
-- fixture_with_project · function · L212-L217 — fn fixture_with_project() -> (Fixture, ProjectId)
-- move_through · function · L219-L227 — fn move_through(fixture: &Fixture, agent_id: &AgentId, states: &[AgentState])
-- creating_an_agent_stores_it_in_created_and_publishes_only_agent_created · function · L230-L247 — fn creating_an_agent_stores_it_in_created_and_publishes_only_agent_created()
-- lists_agents_in_creation_order_each_created_under_its_own_correlation_id · function · L250-L266 — fn lists_agents_in_creation_order_each_created_under_its_own_correlation_id()
-- rejects_a_request_in_validation_order_and_persists_nothing · function · L269-L313 — fn rejects_a_request_in_validation_order_and_persists_nothing()
-- updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged · function · L316-L358 — fn updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged()
-- an_invalid_update_is_rejected_as_a_whole · function · L361-L394 — fn an_invalid_update_is_rejected_as_a_whole()
-- update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after · function · L397-L449 — fn update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after()
-- every_operation_on_a_removed_agent_reports_agent_not_found · function · L452-L486 — fn every_operation_on_a_removed_agent_reports_agent_not_found()
+- get_agent_as · function · L83-L96 — pub fn get_agent_as(
+- list_agents · function · L98-L100 — pub fn list_agents(&self) -> Result<Vec<Agent>, CortexError>
+- list_agents_as · function · L102-L111 — pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError>
+- read_scope · function · L117-L131 — pub(crate) fn read_scope(
+- update_agent_config · function · L136-L169 — pub fn update_agent_config(
+- remove_agent · function · L173-L180 — pub fn remove_agent(&self, agent_id: &AgentId) -> Result<(), CortexError>
+- project_not_found · function · L183-L194 — pub(crate) fn project_not_found(
+- runtime_not_registered · function · L196-L207 — pub(crate) fn runtime_not_registered(
+- tests · module · L210-L518 — mod tests
+- request · function · L217-L230 — fn request(
+- valid_request · function · L232-L234 — fn valid_request(name: &str, project_id: &ProjectId) -> CreateAgentRequest
+- config · function · L236-L241 — fn config(entries: &[(&str, &str)]) -> BTreeMap<String, String>
+- fixture_with_project · function · L243-L248 — fn fixture_with_project() -> (Fixture, ProjectId)
+- move_through · function · L250-L258 — fn move_through(fixture: &Fixture, agent_id: &AgentId, states: &[AgentState])
+- creating_an_agent_stores_it_in_created_and_publishes_only_agent_created · function · L261-L278 — fn creating_an_agent_stores_it_in_created_and_publishes_only_agent_created()
+- lists_agents_in_creation_order_each_created_under_its_own_correlation_id · function · L281-L297 — fn lists_agents_in_creation_order_each_created_under_its_own_correlation_id()
+- rejects_a_request_in_validation_order_and_persists_nothing · function · L300-L344 — fn rejects_a_request_in_validation_order_and_persists_nothing()
+- updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged · function · L347-L389 — fn updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged()
+- an_invalid_update_is_rejected_as_a_whole · function · L392-L425 — fn an_invalid_update_is_rejected_as_a_whole()
+- update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after · function · L428-L480 — fn update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after()
+- every_operation_on_a_removed_agent_reports_agent_not_found · function · L483-L517 — fn every_operation_on_a_removed_agent_reports_agent_not_found()

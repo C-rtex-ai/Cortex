@@ -1,33 +1,34 @@
 # crates/cortex-bootstrap/src/lib.rs
 
-- MODULE · constant · L63-L63 — const MODULE: &str = "bootstrap";
-- VERSION · constant · L64-L64 — const VERSION: &str = env!("CARGO_PKG_VERSION");
-- MCP_JOIN_TIMEOUT · constant · L67-L67 — const MCP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
-- BootOptions · struct · L70-L73 — pub struct BootOptions
-- RuntimeContext · struct · L76-L82 — pub struct RuntimeContext<'a>
-- start · function · L86-L88 — pub fn start(options: BootOptions) -> Result<RunningCore, CortexError>
-- production_runtimes · function · L93-L119 — pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>
-- warn_about_verifications · function · L125-L165 — fn warn_about_verifications(
-- start_with · function · L178-L460 — pub fn start_with(
-- user_workspace_history · function · L466-L473 — pub fn user_workspace_history() -> Option<WorkspaceHistory>
-- workspace_history_in · function · L476-L478 — pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory
-- preferences_beside · function · L481-L483 — pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore
-- check_default_workspace · function · L486-L491 — pub fn check_default_workspace(path: &Path) -> Result<(), CortexError>
-- recent_workspaces · function · L495-L503 — pub fn recent_workspaces(
-- WorkspaceSwitch · enum · L506-L525 — pub enum WorkspaceSwitch
-- switch_workspace · function · L528-L534 — pub fn switch_workspace(
-- switch_workspace_with · function · L545-L640 — pub fn switch_workspace_with(
-- prepare_mcp · function · L646-L696 — fn prepare_mcp(
-- log_partial_writes · function · L700-L733 — fn log_partial_writes(
-- log_mcp_start_failed · function · L737-L753 — fn log_mcp_start_failed(
-- WindowStep · enum · L759-L763 — pub enum WindowStep
-- event · function · L766-L772 — fn event(self) -> &'static str
-- RunningCore · struct · L777-L787 — pub struct RunningCore
-- api · function · L790-L792 — pub fn api(&self) -> &CortexApi
-- data_dir · function · L796-L798 — pub fn data_dir(&self) -> &Path
-- mcp_endpoint · function · L802-L804 — pub fn mcp_endpoint(&self) -> Option<&str>
-- mcp_public_url · function · L808-L810 — pub fn mcp_public_url(&self) -> Option<&str>
-- record_window_unavailable · function · L815-L829 — pub fn record_window_unavailable(&self)
-- record_window_step · function · L835-L842 — pub fn record_window_step(&self, step: WindowStep, window: Option<&str>)
-- record_window_close_stalled · function · L847-L858 — pub fn record_window_close_stalled(&self, waited_secs: u32)
-- shutdown · function · L870-L899 — pub fn shutdown(&self) -> Result<(), CortexError>
+- MODULE · constant · L65-L65 — const MODULE: &str = "bootstrap";
+- VERSION · constant · L66-L66 — const VERSION: &str = env!("CARGO_PKG_VERSION");
+- MCP_JOIN_TIMEOUT · constant · L69-L69 — const MCP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+- BootOptions · struct · L72-L75 — pub struct BootOptions
+- RuntimeContext · struct · L78-L84 — pub struct RuntimeContext<'a>
+- start · function · L88-L90 — pub fn start(options: BootOptions) -> Result<RunningCore, CortexError>
+- set_aside_config · function · L96-L118 — pub fn set_aside_config(options: &BootOptions) -> Result<PathBuf, CortexError>
+- production_runtimes · function · L123-L149 — pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>
+- warn_about_verifications · function · L155-L195 — fn warn_about_verifications(
+- start_with · function · L208-L495 — pub fn start_with(
+- user_workspace_history · function · L501-L508 — pub fn user_workspace_history() -> Option<WorkspaceHistory>
+- workspace_history_in · function · L511-L513 — pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory
+- preferences_beside · function · L516-L518 — pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore
+- check_default_workspace · function · L521-L526 — pub fn check_default_workspace(path: &Path) -> Result<(), CortexError>
+- recent_workspaces · function · L530-L538 — pub fn recent_workspaces(
+- WorkspaceSwitch · enum · L541-L560 — pub enum WorkspaceSwitch
+- switch_workspace · function · L563-L569 — pub fn switch_workspace(
+- switch_workspace_with · function · L580-L675 — pub fn switch_workspace_with(
+- prepare_mcp · function · L681-L732 — fn prepare_mcp(
+- log_partial_writes · function · L736-L769 — fn log_partial_writes(
+- log_mcp_start_failed · function · L773-L789 — fn log_mcp_start_failed(
+- WindowStep · enum · L795-L799 — pub enum WindowStep
+- event · function · L802-L808 — fn event(self) -> &'static str
+- RunningCore · struct · L813-L823 — pub struct RunningCore
+- api · function · L826-L828 — pub fn api(&self) -> &CortexApi
+- data_dir · function · L832-L834 — pub fn data_dir(&self) -> &Path
+- mcp_endpoint · function · L838-L840 — pub fn mcp_endpoint(&self) -> Option<&str>
+- mcp_public_url · function · L844-L846 — pub fn mcp_public_url(&self) -> Option<&str>
+- record_window_unavailable · function · L851-L865 — pub fn record_window_unavailable(&self)
+- record_window_step · function · L871-L878 — pub fn record_window_step(&self, step: WindowStep, window: Option<&str>)
+- record_window_close_stalled · function · L883-L894 — pub fn record_window_close_stalled(&self, waited_secs: u32)
+- shutdown · function · L906-L935 — pub fn shutdown(&self) -> Result<(), CortexError>

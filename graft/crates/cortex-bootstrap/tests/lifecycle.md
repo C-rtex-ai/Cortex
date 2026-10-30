@@ -11,3 +11,4 @@
 - shutdown_is_idempotent_even_when_called_concurrently · function · L168-L187 — fn shutdown_is_idempotent_even_when_called_concurrently()
 - second_instance_on_the_same_data_dir_is_refused · function · L190-L205 — fn second_instance_on_the_same_data_dir_is_refused()
 - invalid_config_fails_startup_with_an_actionable_error_and_releases_the_lock · function · L208-L235 — fn invalid_config_fails_startup_with_an_actionable_error_and_releases_the_lock()
+- a_config_set_aside_keeps_what_the_user_wrote_and_frees_its_place · function · L240-L257 — fn a_config_set_aside_keeps_what_the_user_wrote_and_frees_its_place()
