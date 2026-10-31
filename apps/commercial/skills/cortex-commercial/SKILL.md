@@ -1,6 +1,6 @@
 ---
 name: cortex-commercial
-description: Create short, viral, brand-accurate commercial videos for Cortex AI (vertical social ads, product demos, feature announcements). Covers brief, script, ElevenLabs narration with Edge TTS fallback, motion design, rendering and marketing QA. Use when asked to plan, script, narrate, build or review a Cortex commercial.
+description: Create short, viral, brand-accurate commercial videos for Cortex AI (vertical social ads, product demos, feature announcements). Covers brief, script, ElevenLabs narration (API key or MCP connector) with Edge TTS as last-resort fallback, motion design, rendering and marketing QA. Use when asked to plan, script, narrate, build or review a Cortex commercial.
 ---
 
 # Cortex Commercial
@@ -11,7 +11,7 @@ Produce a Cortex AI commercial from brief to approved render. This skill is plai
 
 1. **Never invent Cortex features, capabilities, numbers, quotes, customers or integrations.** Every claim must trace to `README.md`, `docs/`, or the product UI source. Cite the source in the script's claim table (see `references/scriptwriting.md`).
 2. **Never show UI that does not exist.** Inert sidebar items, stale screenshots and mock controls are off limits unless labelled as graphic devices. See `references/asset-library.md`.
-3. **Narration: ElevenLabs first, Edge TTS only as automatic fallback.** See `references/narration.md`.
+3. **Narration: ElevenLabs first (API key via `scripts/narrate.py`, or an ElevenLabs MCP connector when no key is set), Edge TTS only as the last-resort fallback.** See `references/narration.md`.
 4. **Preserve existing assets and compositions.** Never edit or delete files in `public/`, `src/Commercial.tsx`, `src/v2/`, `src/v3/` etc. New work gets a new directory and a new composition id.
 5. **No secrets in files.** API keys come from environment variables only.
 6. **Approval gate: marketing QA score >= 85/100** (`references/quality-control.md`).
@@ -37,5 +37,6 @@ SKILL.md
 references/   brand, viral-strategy, scriptwriting, narration, motion-design,
               hyperframes-workflow, asset-library, quality-control
 templates/    vertical-commercial, product-demo, feature-announcement
-scripts/      narrate.py   (ElevenLabs -> Edge TTS fallback, stdlib only)
+scripts/      narrate.py   (ElevenLabs API -> Edge TTS fallback, stdlib only;
+              the connector route is driven by the agent, see references/narration.md)
 ```

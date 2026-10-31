@@ -144,7 +144,9 @@ Why, checked in the container on 2026-10-31:
 - Edge TTS fallback: `speech.platform.bing.com:443` is denied the same way, and the `edge_tts` module is not installed (PyPI is reachable, the Microsoft host is not).
 - Rule 4 of the brief: with neither engine reachable, stop at script + captions and do not fake audio.
 
-To unblock (requester): in the cloud environment's Network access, allow `api.elevenlabs.io` (and `speech.platform.bing.com` if the Edge fallback should work); add `ELEVENLABS_API_KEY` as an environment secret, optionally `ELEVENLABS_VOICE_ID`; start a new session. The voice id must come from the API or the requester, not from memory. Then:
+To unblock, either ElevenLabs route works (`skills/cortex-commercial/references/narration.md`):
+- **Route B, connector, no key needed.** The ElevenLabs connector is configured in the Claude session: `creative_list_voices` returned voices on 2026-10-31 (read-only, nothing generated). Not yet verified: that this container can download the generated audio from the host the connector returns.
+- **Route A, API.** In the cloud environment's Network access, allow `api.elevenlabs.io`; add `ELEVENLABS_API_KEY` as an environment secret, optionally `ELEVENLABS_VOICE_ID`; start a new session. The voice id must come from the API or the requester, not from memory. Then:
 
 ```bash
 python apps/commercial/skills/cortex-commercial/scripts/narrate.py \

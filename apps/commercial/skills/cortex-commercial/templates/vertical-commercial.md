@@ -22,7 +22,7 @@ Spec: 1080x1920, 30 fps, 900 frames, H.264 + AAC. Copy into `PRODUCTION-<name>.m
 Type: <face> · Signature device: <one> · Composition: <rule> · Endcard: <description>
 
 ## Audio
-VO engine: ElevenLabs (fallback Edge TTS) · Score: <procedural script> · Ducking: 12-18 dB
+VO engine: ElevenLabs (API or connector; fallback Edge TTS) · Score: <procedural script> · Ducking: 12-18 dB
 
 ## QA
 Score <n>/100 (>= 85), blockers: none.

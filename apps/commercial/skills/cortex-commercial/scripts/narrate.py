@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate narration: ElevenLabs first, Edge TTS only as automatic fallback.
+"""Generate narration: ElevenLabs API first, Edge TTS only as automatic fallback.
 
 Usage:
   narrate.py --text "Line" --out path/to/file.mp3
@@ -8,6 +8,11 @@ Usage:
 Environment: ELEVENLABS_API_KEY (required for the primary engine),
              ELEVENLABS_VOICE_ID (optional; otherwise pass --voice-id).
 Fallback needs the `edge-tts` package or CLI. Existing outputs are skipped unless --force.
+
+--no-fallback: exit with an error instead of using Edge TTS. Use it while another
+ElevenLabs route (an MCP connector driven by the agent, see references/narration.md)
+is still available, so a missing key never silently produces Edge audio. Files that
+route wrote to the same <outdir>/<id>.mp3 names are skipped like any existing output.
 """
 import argparse
 import json
@@ -64,6 +69,8 @@ def render(text, out, args):
         eleven(text, out, args.voice_id or os.environ.get("ELEVENLABS_VOICE_ID"), args.model)
         return "elevenlabs"
     except RuntimeError as err:
+        if args.no_fallback:
+            raise
         print(f"warning: {err}; falling back to Edge TTS", file=sys.stderr)
     edge(text, out, args.edge_voice)
     return "edge-tts"
@@ -78,6 +85,7 @@ def main():
     p.add_argument("--voice-id")
     p.add_argument("--model", default="eleven_multilingual_v2")
     p.add_argument("--edge-voice", default="en-US-GuyNeural")
+    p.add_argument("--no-fallback", action="store_true", help="fail instead of falling back to Edge TTS")
     p.add_argument("--force", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
