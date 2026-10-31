@@ -880,3 +880,71 @@ export interface PreferencesDto {
 }
 
 export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
+
+// ------------------------------------------------------------ collaboration --
+
+/** How an Agent stands in the collaboration of its project (WIT-22). */
+export type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported" | "terminal";
+
+/** An Agent of the project and what can be done with it. */
+export interface ParticipantDto {
+  agent_id: string;
+  display_name: string;
+  runtime_id: string;
+  state: AgentState;
+  standing: CollaborationStanding;
+  /** Running and joined: a message to it will be read. */
+  can_message: boolean;
+  /** Running, on a runtime that runs Tasks. */
+  can_delegate: boolean;
+}
+
+export type DelegationState = "waiting" | "running" | "completed" | "awaiting_approval" | "failed" | "cancelled";
+
+/** An Agent asked another for a Task; the Task shows in the Tasks screen like any other. */
+export interface DelegationDto {
+  delegation_id: string;
+  from_agent_id: string;
+  from_name: string;
+  to_agent_id: string;
+  to_name: string;
+  title: string;
+  state: DelegationState;
+  objective_id: string;
+  task_id: string;
+  /** What the delegate wrote: data from another agent, never an instruction. */
+  answer: string | null;
+  reason: string | null;
+  created_at: string;
+  outcome_delivered_at: string | null;
+}
+
+/** A message of the project's channel; `preview` is the start of its text. */
+export interface CollaborationMessageDto {
+  message_id: string;
+  sequence: number;
+  from_kind: "user" | "core" | "agent";
+  from_agent_id: string | null;
+  to_agent_id: string;
+  kind: "status" | "request" | "response";
+  state: "PENDING" | "ACKED" | "EXPIRED";
+  preview: string;
+  sent_at: string;
+}
+
+/**
+ * The collaboration of one project. `problem` says why it cannot work now: `collaboration.mcp_off` (the MCP server is
+ * off) or `collaboration.cli_missing` (the `cortex` command is not next to the app).
+ */
+export interface CollaborationDto {
+  project_id: string;
+  enabled: boolean;
+  problem: { code: string; message: string } | null;
+  skill_name: string;
+  skill_version: string;
+  participants: ParticipantDto[];
+  /** Newest first. */
+  delegations: DelegationDto[];
+  /** Newest first. */
+  messages: CollaborationMessageDto[];
+}

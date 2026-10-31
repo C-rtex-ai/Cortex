@@ -2,6 +2,7 @@ import type {
   AgentDto,
   ApprovalDto,
   BehavioursDto,
+  CollaborationDto,
   ConnectedClientDto,
   ConversationDto,
   CoreStatusDto,
@@ -138,6 +139,16 @@ export interface CortexClient {
    * or `skill.invalid_manifest`.
    */
   setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
+  /**
+   * The collaboration of a project (WIT-22): whether it is on, why it cannot work (`problem`), who takes part and how
+   * each stands, and the latest delegations and messages. Rejects with `project.not_found`.
+   */
+  getCollaboration(projectId: string): Promise<CollaborationDto>;
+  /**
+   * Turns the collaboration of a project on or off. Rejects with `collaboration.mcp_off` or `collaboration.cli_missing`
+   * when it cannot be turned on. Agents already running join after a restart.
+   */
+  setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto>;
   /** The hooks read from `hooks.json` at boot, valid or not, and their latest runs (newest first). */
   listHooks(): Promise<HooksDto>;
   /**
