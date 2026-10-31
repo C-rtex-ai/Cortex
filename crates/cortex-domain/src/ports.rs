@@ -395,8 +395,7 @@ pub struct InstalledSkill {
 pub trait CollaborationAssets: Send + Sync {
     /// Makes sure the skill's file is on disk byte for byte as Cortex ships
     /// it, writing it when it is missing or changed, and says where it is.
-    fn install_skill(&self, correlation_id: &CorrelationId)
-    -> Result<InstalledSkill, CortexError>;
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError>;
 
     /// The `PATH` variable that puts the folder of the `cortex` command first
     /// for a session; `collaboration.cli_missing` when the command is not

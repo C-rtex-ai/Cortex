@@ -42,6 +42,9 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // The MCP server is a Presentation surface too, but the composition root
     // starts it: it only knows the Cortex API.
     ("cortex-mcp", &["cortex-application"]),
+    // The `cortex` command an Agent runs (WIT-22) is a client of the MCP
+    // endpoint, not of the Core: it knows no other Cortex crate.
+    ("cortex-cli", &[]),
 ];
 
 /// The desktop framework is a Presentation concern.

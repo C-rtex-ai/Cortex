@@ -576,7 +576,7 @@ Annotations: not read-only, not destructive, idempotent.
 
 List the agents of your project you can reach, and what you can do with each (collaboration, WIT-22). An agent sees its own project only (`collaboration.out_of_scope` for another); your user credential names the project with `project_id`.
 
-`collaboration` is `true` when a person turned collaboration on for the project. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command) or `terminal` (a terminal-mode agent).
+`collaboration` is `true` when a person turned collaboration on for the project. While it is off, an agent gets `collaboration: false` and an empty `peers` (the agents of a project do not see each other); the user still gets the list. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command) or `terminal` (a terminal-mode agent).
 
 Annotations: read-only, not destructive.
 

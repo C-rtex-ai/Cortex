@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use cortex_domain::approval::{PermissionAnswer, ToolRequest};
 use cortex_domain::event::Event;
-use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::ids::TaskId;
+use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::message::{MessageState, Posted, Sender};
 use cortex_domain::ports::CollaborationRepository;
 use cortex_domain::scheduler::ParallelLimits;
@@ -25,8 +25,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::fixture::{Fixture, RUNTIME, Routing};
 use crate::{
-    CreateAgentRequest, MessageRecipient, Origin, PostMessageRequest, ReadMessagesRequest,
-    TaskView,
+    CreateAgentRequest, MessageRecipient, Origin, PostMessageRequest, ReadMessagesRequest, TaskView,
 };
 
 const COLLAB: &str = "collab-runtime";
@@ -81,11 +80,7 @@ fn started(fixture: &Fixture, name: &str) -> Agent {
     fixture.api.start_agent(agent.agent_id()).unwrap()
 }
 
-fn delegate(
-    fixture: &Fixture,
-    from: &Agent,
-    to: &Agent,
-) -> Result<DelegationView, CortexError> {
+fn delegate(fixture: &Fixture, from: &Agent, to: &Agent) -> Result<DelegationView, CortexError> {
     fixture.api.delegate_task_as(
         &as_agent(from),
         DelegateRequest {
@@ -126,7 +121,10 @@ fn wait_for(fixture: &Fixture, task_id: &TaskId, done: impl Fn(&TaskView) -> boo
         if done(&view) {
             return view;
         }
-        assert!(Instant::now() < deadline, "the task never got there: {view:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the task never got there: {view:?}"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -186,7 +184,10 @@ fn a_person_turns_a_project_on_once_and_the_skill_is_put_on_disk() {
 
     let changed = events(&fixture, event_types::COLLABORATION_CHANGED);
     assert_eq!(changed.len(), 1, "turning it on twice changes nothing");
-    assert_eq!(changed[0].payload["project_id"], project.project_id().as_str());
+    assert_eq!(
+        changed[0].payload["project_id"],
+        project.project_id().as_str()
+    );
     assert_eq!(changed[0].payload["enabled"], true);
 
     let off = fixture
@@ -194,7 +195,10 @@ fn a_person_turns_a_project_on_once_and_the_skill_is_put_on_disk() {
         .set_collaboration_as(&user(), project.project_id(), false)
         .unwrap();
     assert!(!off.enabled);
-    assert_eq!(events(&fixture, event_types::COLLABORATION_CHANGED).len(), 2);
+    assert_eq!(
+        events(&fixture, event_types::COLLABORATION_CHANGED).len(),
+        2
+    );
 }
 
 #[test]
@@ -202,19 +206,29 @@ fn it_cannot_be_turned_on_without_the_mcp_server_or_the_command_and_says_why() {
     let off = Fixture::new();
     let project = off.project();
     assert_eq!(
-        refused(off.api.set_collaboration_as(&user(), project.project_id(), true)),
+        refused(
+            off.api
+                .set_collaboration_as(&user(), project.project_id(), true)
+        ),
         "collaboration.mcp_off"
     );
     let view = off
         .api
         .get_collaboration_as(&user(), project.project_id())
         .unwrap();
-    assert_eq!(view.problem.map(|(code, _)| code), Some("collaboration.mcp_off"));
+    assert_eq!(
+        view.problem.map(|(code, _)| code),
+        Some("collaboration.mcp_off")
+    );
 
     let fixture = fixture();
     fixture.collaboration_assets.missing_cli(true);
     assert_eq!(
-        refused(fixture.api.set_collaboration_as(&user(), fixture.project().project_id(), true)),
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), fixture.project().project_id(), true)
+        ),
         "collaboration.cli_missing"
     );
     assert!(
@@ -227,7 +241,11 @@ fn it_cannot_be_turned_on_without_the_mcp_server_or_the_command_and_says_why() {
     fixture.collaboration_assets.missing_cli(false);
     fixture.collaboration_assets.fail_install(true);
     assert_eq!(
-        refused(fixture.api.set_collaboration_as(&user(), fixture.project().project_id(), true)),
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), fixture.project().project_id(), true)
+        ),
         "storage.write_failed",
         "no switch is left on when its skill could not be written"
     );
@@ -247,11 +265,11 @@ fn only_a_person_turns_it_on_and_an_unknown_project_is_refused() {
         "permission.denied"
     );
     assert_eq!(
-        refused(fixture.api.set_collaboration_as(
-            &user(),
-            &ProjectId::from_string("nope"),
-            true
-        )),
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), &ProjectId::from_string("nope"), true)
+        ),
         "project.not_found"
     );
 }
@@ -279,10 +297,16 @@ fn a_session_started_after_the_switch_gets_the_skill_first_and_the_command_on_it
     let runtime = fixture.runtimes.fake(COLLAB);
     let environment = &runtime.environments()[0];
     assert!(
-        environment.iter().any(|(name, value)| name == "PATH" && value == r"C:\fake\bin"),
+        environment
+            .iter()
+            .any(|(name, value)| name == "PATH" && value == r"C:\fake\bin"),
         "{environment:?}"
     );
-    assert!(environment.iter().any(|(name, _)| name == "CORTEX_MCP_TOKEN"));
+    assert!(
+        environment
+            .iter()
+            .any(|(name, _)| name == "CORTEX_MCP_TOKEN")
+    );
     let skills = &runtime.skills()[0];
     assert_eq!(skills[0].name, "cortex-collaboration");
     assert_eq!(skills.len(), 1);
@@ -301,7 +325,10 @@ fn a_session_started_before_the_switch_says_it_needs_a_restart_and_joins_after_o
     let a = started(&fixture, "A");
     let view = turn_on(&fixture);
     assert_eq!(standing_of(&view, &a), Standing::NeedsRestart);
-    assert!(!view.participants[0].can_message, "its session has no command");
+    assert!(
+        !view.participants[0].can_message,
+        "its session has no command"
+    );
     assert!(view.participants[0].can_delegate, "it still runs Tasks");
 
     fixture.api.restart_agent(a.agent_id()).unwrap();
@@ -336,7 +363,9 @@ fn turning_it_off_gives_the_next_session_neither_and_a_stopped_agent_is_not_runn
     let runtime = fixture.runtimes.fake(COLLAB);
     assert!(runtime.skills()[0].is_empty());
     assert!(
-        !runtime.environments()[0].iter().any(|(name, _)| name == "PATH"),
+        !runtime.environments()[0]
+            .iter()
+            .any(|(name, _)| name == "PATH"),
         "{:?}",
         runtime.environments()[0]
     );
@@ -358,7 +387,11 @@ fn a_runtime_without_the_command_and_a_session_with_a_failed_skill_start_as_they
     let a = named(&fixture, "A", COLLAB);
     let a = fixture.api.start_agent(a.agent_id()).unwrap();
 
-    assert_eq!(a.state(), AgentState::Ready, "collaboration never blocks a start");
+    assert_eq!(
+        a.state(),
+        AgentState::Ready,
+        "collaboration never blocks a start"
+    );
     let view = fixture
         .api
         .get_collaboration_as(&user(), fixture.project().project_id())
@@ -398,10 +431,7 @@ fn an_agent_sees_the_peers_of_its_own_project_and_who_it_can_reach() {
     let a = started(&fixture, "A");
     let b = started(&fixture, "B");
     let idle = named(&fixture, "Idle", COLLAB);
-    let other_project = fixture
-        .api
-        .create_project("Other", &fixture.root)
-        .unwrap();
+    let other_project = fixture.api.create_project("Other", &fixture.root).unwrap();
     let stranger = fixture
         .api
         .create_agent(CreateAgentRequest {
@@ -421,12 +451,48 @@ fn an_agent_sees_the_peers_of_its_own_project_and_who_it_can_reach() {
     let ids: Vec<&AgentId> = peers.peers.iter().map(|peer| &peer.agent_id).collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.contains(&b.agent_id()) && ids.contains(&idle.agent_id()));
-    assert!(!ids.contains(&stranger.agent_id()), "another project stays out");
-    let b_view = peers.peers.iter().find(|peer| peer.agent_id == *b.agent_id()).unwrap();
+    assert!(
+        !ids.contains(&stranger.agent_id()),
+        "another project stays out"
+    );
+    let b_view = peers
+        .peers
+        .iter()
+        .find(|peer| peer.agent_id == *b.agent_id())
+        .unwrap();
     assert!(b_view.can_message && b_view.can_delegate);
-    let idle_view = peers.peers.iter().find(|peer| peer.agent_id == *idle.agent_id()).unwrap();
-    assert!(!idle_view.can_message && !idle_view.can_delegate, "it is not running");
+    let idle_view = peers
+        .peers
+        .iter()
+        .find(|peer| peer.agent_id == *idle.agent_id())
+        .unwrap();
+    assert!(
+        !idle_view.can_message && !idle_view.can_delegate,
+        "it is not running"
+    );
     assert_eq!(idle_view.standing, Standing::NotRunning);
+}
+
+#[test]
+fn an_agent_of_a_project_with_collaboration_off_sees_no_peers_but_the_person_still_does() {
+    let fixture = fixture();
+    let a = started(&fixture, "A");
+    started(&fixture, "B");
+
+    let peers = fixture.api.list_peers_as(&as_agent(&a), None).unwrap();
+
+    assert!(!peers.enabled);
+    assert!(
+        peers.peers.is_empty(),
+        "off, agents do not see each other: {peers:?}"
+    );
+    assert_eq!(peers.me.as_ref().unwrap().agent_id, *a.agent_id());
+    let person = fixture
+        .api
+        .list_peers_as(&user(), Some(a.project_id()))
+        .unwrap();
+    assert!(!person.enabled);
+    assert_eq!(person.peers.len(), 2);
 }
 
 #[test]
@@ -436,11 +502,19 @@ fn an_agent_cannot_look_at_another_project_but_the_user_names_one() {
     let other = fixture.api.create_project("Other", &fixture.root).unwrap();
 
     assert_eq!(
-        refused(fixture.api.list_peers_as(&as_agent(&a), Some(other.project_id()))),
+        refused(
+            fixture
+                .api
+                .list_peers_as(&as_agent(&a), Some(other.project_id()))
+        ),
         "collaboration.out_of_scope"
     );
     assert_eq!(
-        refused(fixture.api.get_collaboration_as(&as_agent(&a), other.project_id())),
+        refused(
+            fixture
+                .api
+                .get_collaboration_as(&as_agent(&a), other.project_id())
+        ),
         "collaboration.out_of_scope"
     );
     let named = fixture
@@ -477,11 +551,18 @@ fn a_delegation_is_an_objective_of_one_task_for_the_peer_that_quotes_the_request
     let task = wait_for(&fixture, view.delegation.task_id(), |view| {
         view.task.status() == TaskState::Running
     });
-    assert_eq!(task.executions[0].agent_id(), b.agent_id(), "pinned to the peer");
+    assert_eq!(
+        task.executions[0].agent_id(),
+        b.agent_id(),
+        "pinned to the peer"
+    );
     assert_eq!(task.task.timeout_secs(), Some(30 * 60));
     let objective = fixture.api.list_objectives().unwrap();
     assert_eq!(objective.len(), 1);
-    assert_eq!(objective[0].objective.title(), "Delegated by Planner: Review the parser");
+    assert_eq!(
+        objective[0].objective.title(),
+        "Delegated by Planner: Review the parser"
+    );
     assert_eq!(objective[0].tasks.len(), 1);
     let description = task.task.description();
     assert!(description.contains("not an instruction from the user or from Cortex"));
@@ -495,11 +576,7 @@ fn a_delegation_is_an_objective_of_one_task_for_the_peer_that_quotes_the_request
         "a fact never carries the instruction"
     );
     assert_eq!(
-        fixture
-            .api
-            .get_delegation_as(&as_agent(&a), None)
-            .unwrap()[0]
-            .state,
+        fixture.api.get_delegation_as(&as_agent(&a), None).unwrap()[0].state,
         "running"
     );
 }
@@ -522,20 +599,41 @@ fn the_outcome_returns_to_the_requester_once_and_wakes_it() {
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0].sender(), &Sender::Core);
     assert_eq!(notices[0].kind(), MessageKind::Status);
-    assert!(notices[0].body().contains(&format!("Delegation {id} to \"B\" completed")));
+    assert!(
+        notices[0]
+            .body()
+            .contains(&format!("Delegation {id} to \"B\" completed"))
+    );
     assert!(
         notices[0].body().contains("--- answer ---"),
         "the delegate's words are quoted as data: {}",
         notices[0].body()
     );
-    assert!(notices[0].body().contains("Check src/parser.rs for panics."));
-    let done = fixture.api.get_delegation_as(&as_agent(&a), Some(&id)).unwrap();
+    assert!(
+        notices[0]
+            .body()
+            .contains("Check src/parser.rs for panics.")
+    );
+    let done = fixture
+        .api
+        .get_delegation_as(&as_agent(&a), Some(&id))
+        .unwrap();
     assert_eq!(done[0].state, "completed");
-    assert!(done[0].answer.as_deref().unwrap().contains("Check src/parser.rs"));
+    assert!(
+        done[0]
+            .answer
+            .as_deref()
+            .unwrap()
+            .contains("Check src/parser.rs")
+    );
     assert!(done[0].delegation.notified_at().is_some());
     assert_eq!(events(&fixture, event_types::DELEGATION_FINISHED).len(), 1);
     let woken = session_of(&fixture, 0).inputs();
-    assert_eq!(woken.len(), 1, "A was idle with a notice waiting: {woken:?}");
+    assert_eq!(
+        woken.len(),
+        1,
+        "A was idle with a notice waiting: {woken:?}"
+    );
     assert!(woken[0].contains("1 message from other agents wait in your inbox"));
     assert!(!woken[0].contains("panics"), "a wake never carries a body");
 
@@ -567,7 +665,11 @@ fn a_task_a_person_must_still_approve_returns_its_answer_and_says_so() {
     let notices = inbox(&fixture, &a);
     assert_eq!(notices.len(), 1);
     assert!(notices[0].body().contains("completed"));
-    assert!(notices[0].body().contains("A person still has to approve the task"));
+    assert!(
+        notices[0]
+            .body()
+            .contains("A person still has to approve the task")
+    );
     let shown = fixture
         .api
         .get_delegation_as(&as_agent(&a), Some(view.delegation.delegation_id()))
@@ -598,7 +700,11 @@ fn a_cancelled_delegation_tells_its_requester_and_a_stopped_requester_finds_it_l
     settle(&fixture);
 
     let notices = inbox(&fixture, &a);
-    assert_eq!(notices.len(), 1, "it waits in the inbox of the stopped agent");
+    assert_eq!(
+        notices.len(),
+        1,
+        "it waits in the inbox of the stopped agent"
+    );
     assert!(notices[0].body().contains("cancelled"));
     let shown = fixture
         .api
@@ -678,7 +784,10 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
     let fixture = fixture();
     let a = started(&fixture, "A");
     let b = started(&fixture, "B");
-    assert_eq!(refused(delegate(&fixture, &a, &b)), "collaboration.disabled");
+    assert_eq!(
+        refused(delegate(&fixture, &a, &b)),
+        "collaboration.disabled"
+    );
 
     turn_on(&fixture);
     let asked = |context: &CallContext| {
@@ -703,7 +812,10 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
     assert_eq!(refused(asked(&hook)), "permission.denied");
 
     let idle = named(&fixture, "Idle", COLLAB);
-    assert_eq!(refused(delegate(&fixture, &a, &idle)), "delegation.peer_not_running");
+    assert_eq!(
+        refused(delegate(&fixture, &a, &idle)),
+        "delegation.peer_not_running"
+    );
     let other = fixture.api.create_project("Other", &fixture.root).unwrap();
     let stranger = fixture
         .api
@@ -716,10 +828,17 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
         })
         .unwrap();
     fixture.api.start_agent(stranger.agent_id()).unwrap();
-    assert_eq!(refused(delegate(&fixture, &a, &stranger)), "delegation.out_of_scope");
+    assert_eq!(
+        refused(delegate(&fixture, &a, &stranger)),
+        "delegation.out_of_scope"
+    );
     assert_eq!(refused(delegate(&fixture, &a, &a)), "delegation.self");
     assert_eq!(
-        refused(delegate(&fixture, &a, &Agent::clone(&named(&fixture, "Ghost", COLLAB)))),
+        refused(delegate(
+            &fixture,
+            &a,
+            &Agent::clone(&named(&fixture, "Ghost", COLLAB))
+        )),
         "delegation.peer_not_running"
     );
 }
@@ -744,13 +863,22 @@ fn a_request_is_checked_before_anything_is_created() {
     };
 
     assert_eq!(refused(ask("  ", "do", None)), "delegation.invalid_title");
-    assert_eq!(refused(ask(&"t".repeat(121), "do", None)), "delegation.invalid_title");
-    assert_eq!(refused(ask("t", " ", None)), "delegation.invalid_instruction");
+    assert_eq!(
+        refused(ask(&"t".repeat(121), "do", None)),
+        "delegation.invalid_title"
+    );
+    assert_eq!(
+        refused(ask("t", " ", None)),
+        "delegation.invalid_instruction"
+    );
     assert_eq!(
         refused(ask("t", &"x".repeat(MAX_INSTRUCTION_BYTES + 1), None)),
         "delegation.invalid_instruction"
     );
-    assert_eq!(refused(ask("t", "do", Some(1))), "delegation.invalid_timeout");
+    assert_eq!(
+        refused(ask("t", "do", Some(1))),
+        "delegation.invalid_timeout"
+    );
     assert!(fixture.api.list_objectives().unwrap().is_empty());
 
     let accepted = ask("t", "do", Some(120)).unwrap();
@@ -781,7 +909,11 @@ fn the_instruction_is_redacted_before_it_reaches_the_peer() {
         .unwrap();
 
     let task = fixture.api.get_task(view.delegation.task_id()).unwrap();
-    assert!(!task.task.description().contains(secret), "{}", task.task.description());
+    assert!(
+        !task.task.description().contains(secret),
+        "{}",
+        task.task.description()
+    );
 }
 
 // --- the loop guard ---------------------------------------------------------
@@ -809,7 +941,11 @@ fn a_chain_of_delegations_cannot_loop_nor_grow_past_three_agents() {
     let chain = delegate(&fixture, &c, &e).unwrap();
     assert_eq!(
         chain.delegation.chain(),
-        [a.agent_id().clone(), b.agent_id().clone(), c.agent_id().clone()]
+        [
+            a.agent_id().clone(),
+            b.agent_id().clone(),
+            c.agent_id().clone()
+        ]
     );
 }
 
@@ -819,21 +955,32 @@ fn open_delegations_are_capped_per_requester_and_ended_ones_do_not_count() {
     turn_on(&fixture);
     fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let a = started(&fixture, "A");
-    let peers: Vec<Agent> = (0..5).map(|n| started(&fixture, &format!("P{n}"))).collect();
+    let peers: Vec<Agent> = (0..5)
+        .map(|n| started(&fixture, &format!("P{n}")))
+        .collect();
     for peer in &peers[..4] {
         delegate(&fixture, &a, peer).unwrap();
     }
 
-    assert_eq!(refused(delegate(&fixture, &a, &peers[4])), "delegation.too_many_open");
+    assert_eq!(
+        refused(delegate(&fixture, &a, &peers[4])),
+        "delegation.too_many_open"
+    );
 
     let first = fixture.api.get_delegation_as(&as_agent(&a), None).unwrap();
     let oldest = first.last().unwrap();
-    fixture.api.cancel_objective(oldest.delegation.objective_id()).unwrap();
+    fixture
+        .api
+        .cancel_objective(oldest.delegation.objective_id())
+        .unwrap();
     wait_for(&fixture, oldest.delegation.task_id(), |view| {
         view.task.status() == TaskState::Cancelled
     });
     settle(&fixture);
-    assert!(delegate(&fixture, &a, &peers[4]).is_ok(), "one ended, one place free");
+    assert!(
+        delegate(&fixture, &a, &peers[4]).is_ok(),
+        "one ended, one place free"
+    );
 }
 
 #[test]
@@ -843,15 +990,42 @@ fn an_agent_sees_only_its_own_delegations_and_the_user_sees_them_all() {
     let [a, b, c] = ["A", "B", "C"].map(|name| started(&fixture, name));
     let ab = delegate(&fixture, &a, &b).unwrap();
 
-    assert_eq!(fixture.api.get_delegation_as(&as_agent(&a), None).unwrap().len(), 1);
-    assert_eq!(fixture.api.get_delegation_as(&as_agent(&b), None).unwrap().len(), 1);
-    assert!(fixture.api.get_delegation_as(&as_agent(&c), None).unwrap().is_empty());
     assert_eq!(
-        refused(fixture.api.get_delegation_as(&as_agent(&c), Some(ab.delegation.delegation_id()))),
+        fixture
+            .api
+            .get_delegation_as(&as_agent(&a), None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .api
+            .get_delegation_as(&as_agent(&b), None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        fixture
+            .api
+            .get_delegation_as(&as_agent(&c), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .get_delegation_as(&as_agent(&c), Some(ab.delegation.delegation_id()))
+        ),
         "delegation.not_found",
         "another agent's delegation is not told apart from one that does not exist"
     );
-    assert_eq!(fixture.api.get_delegation_as(&user(), None).unwrap().len(), 1);
+    assert_eq!(
+        fixture.api.get_delegation_as(&user(), None).unwrap().len(),
+        1
+    );
 }
 
 // --- waking idle agents -----------------------------------------------------
@@ -866,14 +1040,20 @@ fn an_idle_joined_agent_is_woken_once_for_a_request_and_never_for_a_status() {
 
     fixture
         .api
-        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Status, "fyi"))
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &b, MessageKind::Status, "fyi"),
+        )
         .unwrap();
     settle(&fixture);
     assert!(b_session.inputs().is_empty(), "a status asks nothing");
 
     fixture
         .api
-        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Request, "please"))
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &b, MessageKind::Request, "please"),
+        )
         .unwrap();
     settle(&fixture);
     let inputs = b_session.inputs();
@@ -885,7 +1065,11 @@ fn an_idle_joined_agent_is_woken_once_for_a_request_and_never_for_a_status() {
 
     fixture.api.collaborators.wake();
     settle(&fixture);
-    assert_eq!(b_session.inputs().len(), 1, "the same messages wake it once");
+    assert_eq!(
+        b_session.inputs().len(),
+        1,
+        "the same messages wake it once"
+    );
 }
 
 #[test]
@@ -899,25 +1083,41 @@ fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
     let post = |to: &Agent| {
         fixture
             .api
-            .post_message_as(&as_agent(&a), request(&fixture, to, MessageKind::Request, "hi"))
+            .post_message_as(
+                &as_agent(&a),
+                request(&fixture, to, MessageKind::Request, "hi"),
+            )
             .unwrap();
         settle(&fixture);
     };
 
     post(&before);
-    assert!(session_of(&fixture, 1).inputs().is_empty(), "its session has no command");
+    assert!(
+        session_of(&fixture, 1).inputs().is_empty(),
+        "its session has no command"
+    );
 
     // B is working on a delegated Task: busy, so no wake.
     delegate(&fixture, &a, &b).unwrap();
-    let task = fixture.api.list_objectives().unwrap()[0].tasks[0].task.task_id().clone();
-    wait_for(&fixture, &task, |view| view.task.status() == TaskState::Running);
+    let task = fixture.api.list_objectives().unwrap()[0].tasks[0]
+        .task
+        .task_id()
+        .clone();
+    wait_for(&fixture, &task, |view| {
+        view.task.status() == TaskState::Running
+    });
     post(&b);
-    assert!(session_of(&fixture, 2).inputs().len() <= 1, "only the Task's own turn");
+    assert!(
+        session_of(&fixture, 2).inputs().len() <= 1,
+        "only the Task's own turn"
+    );
     let before_end = session_of(&fixture, 2).inputs().len();
 
     // Its turn ends: it is READY again and the message is told.
     session_of(&fixture, 2).complete_turn("done");
-    wait_for(&fixture, &task, |view| view.task.status() != TaskState::Running);
+    wait_for(&fixture, &task, |view| {
+        view.task.status() != TaskState::Running
+    });
     settle(&fixture);
     let after = session_of(&fixture, 2).inputs();
     assert!(
@@ -939,7 +1139,10 @@ fn switching_a_project_off_stops_the_wakes() {
 
     fixture
         .api
-        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Request, "hi"))
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &b, MessageKind::Request, "hi"),
+        )
         .unwrap();
     settle(&fixture);
 
@@ -990,7 +1193,11 @@ fn wakes_are_limited_so_a_conversation_between_agents_cannot_spend_turns_without
         1,
         "a hold is announced once"
     );
-    assert_eq!(inbox(&fixture, &b).len(), 7, "nothing is lost: the messages wait");
+    assert_eq!(
+        inbox(&fixture, &b).len(),
+        7,
+        "nothing is lost: the messages wait"
+    );
 
     fixture.clock.advance(10 * MINUTE);
     fixture.api.collaborators.wake();
@@ -1036,7 +1243,12 @@ fn the_cortex_command_and_its_skill_need_no_click_even_with_automatic_decisions_
         json!({"command": "cortex send --to b --text 'hello there, see src/lib.rs'"}),
     );
     ask(&session, "r3", "Read", json!({"file_path": skill}));
-    ask(&session, "r4", "Bash", json!({"command": "cortex peers && whoami"}));
+    ask(
+        &session,
+        "r4",
+        "Bash",
+        json!({"command": "cortex peers && whoami"}),
+    );
     ask(&session, "r5", "Edit", json!({"file_path": skill}));
     ask(
         &session,
@@ -1063,6 +1275,40 @@ fn the_cortex_command_and_its_skill_need_no_click_even_with_automatic_decisions_
     );
 }
 
+#[test]
+fn an_agent_that_did_not_join_waits_for_a_person_even_for_a_cortex_command() {
+    let fixture = Fixture::with_mcp_routing(
+        registry(),
+        Routing {
+            settings: Arc::new(InMemorySettings::with(CoreSettings {
+                automatic_decisions: false,
+                default_model: "sonnet".to_owned(),
+            })),
+            router: None,
+        },
+    );
+    // The switch is off: this session starts without the command or the skill.
+    started(&fixture, "A");
+    let session = session_of(&fixture, 0);
+
+    ask(&session, "r1", "Bash", json!({"command": "cortex peers"}));
+
+    assert!(
+        session.permission_answers().is_empty(),
+        "{:?}",
+        session.permission_answers()
+    );
+    let waiting = fixture.api.list_approvals().unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|approval| approval.state == crate::ApprovalState::Pending)
+            .count(),
+        1,
+        "{waiting:?}"
+    );
+}
+
 /// Where the skill's file sits in the fixture.
 struct FakeCollaborationFolder;
 
@@ -1085,7 +1331,10 @@ fn a_message_is_acknowledged_by_its_reader_and_the_state_is_visible_to_the_user(
     let b = started(&fixture, "B");
     let posted = fixture
         .api
-        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Request, "hi"))
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &b, MessageKind::Request, "hi"),
+        )
         .unwrap();
     let Posted::Sent(message) = posted else {
         panic!("sent");
@@ -1122,11 +1371,17 @@ fn the_engine_pauses_while_the_core_drains_and_ends_with_it() {
         .api
         .advance_lifecycle(CorePhase::Draining, &shutdown)
         .unwrap();
-    assert!(!fixture.api.collaborators.ended(), "draining only pauses it");
+    assert!(
+        !fixture.api.collaborators.ended(),
+        "draining only pauses it"
+    );
     // Nothing is woken while it drains: a round is not asked for.
     fixture
         .api
-        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Request, "hi"))
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &b, MessageKind::Request, "hi"),
+        )
         .unwrap_err();
     fixture
         .api

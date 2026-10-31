@@ -91,14 +91,18 @@ pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
 };
+pub use cortex_domain::collaboration::{
+    Delegation, MAX_DELEGATION_DEPTH, MAX_INSTRUCTION_BYTES as MAX_DELEGATION_INSTRUCTION_BYTES,
+    MAX_TITLE_CHARS as MAX_DELEGATION_TITLE_CHARS, SKILL_NAME as COLLABORATION_SKILL_NAME,
+};
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
-    TaskId,
+    AgentId, DelegationId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId,
+    SessionId, TaskId,
 };
 pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::lifecycle::AgentState;
@@ -109,12 +113,7 @@ pub use cortex_domain::message::{
     Recipient as MessageRecipient, Sender as MessageSender,
 };
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
-pub use cortex_domain::collaboration::{
-    Delegation, MAX_DELEGATION_DEPTH, MAX_INSTRUCTION_BYTES as MAX_DELEGATION_INSTRUCTION_BYTES,
-    MAX_TITLE_CHARS as MAX_DELEGATION_TITLE_CHARS, SKILL_NAME as COLLABORATION_SKILL_NAME,
-};
 pub use cortex_domain::conversation::Conversation;
-pub use cortex_domain::ids::DelegationId;
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::ports::RouterStatus;

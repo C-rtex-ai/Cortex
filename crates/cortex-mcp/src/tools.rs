@@ -7,19 +7,18 @@ use std::collections::BTreeMap;
 
 use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
-    DelegateRequest, DelegationId, DelegationView, MAX_DELEGATION_INSTRUCTION_BYTES,
-    MAX_DELEGATION_TITLE_CHARS, Participant, Peers,
     CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
-    DEFAULT_MESSAGE_TTL_SECONDS, Estimate, Execution, ExecutionId, FailureClass, Inbox,
-    InteractionMode, KNOWN_REQUIREMENTS, MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES,
-    MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_OUTPUTS_PER_TASK, MAX_PATHS_PER_TASK,
-    MAX_REASON_CHARS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId, MessageKind,
-    MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView, PausePolicy,
-    PlanInput, PostMessageRequest, Posted, Project, ProjectId, Proposal, ProposalFilter,
-    ProposalId, ProposalSource, ProposalState, ReadMessagesRequest, RoutingExclusion, RuntimeView,
-    SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource, SkillState, SkillsView,
-    TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority, TaskType, TaskView,
-    with_rfc3339_timestamps,
+    DEFAULT_MESSAGE_TTL_SECONDS, DelegateRequest, DelegationId, DelegationView, Estimate,
+    Execution, ExecutionId, FailureClass, Inbox, InteractionMode, KNOWN_REQUIREMENTS,
+    MAX_DEDUPE_KEY_CHARS, MAX_DELEGATION_INSTRUCTION_BYTES, MAX_DELEGATION_TITLE_CHARS,
+    MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_OUTPUTS_PER_TASK,
+    MAX_PATHS_PER_TASK, MAX_REASON_CHARS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId,
+    MessageKind, MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
+    Participant, PausePolicy, Peers, PlanInput, PostMessageRequest, Posted, Project, ProjectId,
+    Proposal, ProposalFilter, ProposalId, ProposalSource, ProposalState, ReadMessagesRequest,
+    RoutingExclusion, RuntimeView, SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource,
+    SkillState, SkillsView, TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority, TaskType,
+    TaskView, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -2426,13 +2425,19 @@ mod tests {
         .ok()
         .unwrap();
         assert_eq!(delegate.timeout_secs, Some(60));
-        assert_eq!(delegate.paths.as_deref(), Some(["src".to_owned()].as_slice()));
+        assert_eq!(
+            delegate.paths.as_deref(),
+            Some(["src".to_owned()].as_slice())
+        );
         // The chain and the requester come from the Core's records, never from the call.
         for forbidden in ["from_agent_id", "chain", "agent_id", "delegation_id"] {
             let mut arguments = json!({"to_agent_id": "b", "title": "t", "instruction": "i"});
             arguments[forbidden] = json!("x");
             let message = failure_message(parse::<DelegateArguments>("delegate_task", arguments));
-            assert!(message.contains(&format!("unknown field `{forbidden}`")), "{message}");
+            assert!(
+                message.contains(&format!("unknown field `{forbidden}`")),
+                "{message}"
+            );
         }
         let message = failure_message(parse::<DelegateArguments>(
             "delegate_task",
@@ -2441,11 +2446,16 @@ mod tests {
         assert!(message.contains("instruction"), "{message}");
         assert!(parse::<PeersArguments>("list_peers", json!({})).is_ok());
         assert!(parse::<PeersArguments>("list_peers", Value::Null).is_ok());
-        assert!(parse::<DelegationArguments>("get_delegation", json!({"delegation_id": "d"})).is_ok());
+        assert!(
+            parse::<DelegationArguments>("get_delegation", json!({"delegation_id": "d"})).is_ok()
+        );
         let post: PostArguments = parse("post_message", json!({"to_agent_id": "b", "body": "hi"}))
             .ok()
             .unwrap();
-        assert!(post.project_id.is_none(), "an agent's own project is the default");
+        assert!(
+            post.project_id.is_none(),
+            "an agent's own project is the default"
+        );
         // The schema offers the same fields as the arguments accept.
         let mut offered: Vec<String> = named("delegate_task")["inputSchema"]["properties"]
             .as_object()
@@ -2456,13 +2466,22 @@ mod tests {
         offered.sort();
         assert_eq!(
             offered,
-            ["instruction", "paths", "timeout_secs", "title", "to_agent_id"]
+            [
+                "instruction",
+                "paths",
+                "timeout_secs",
+                "title",
+                "to_agent_id"
+            ]
         );
         assert_eq!(
             named("delegate_task")["inputSchema"]["required"],
             json!(["to_agent_id", "title", "instruction"])
         );
-        assert_eq!(named("post_message")["inputSchema"]["required"], json!(["body"]));
+        assert_eq!(
+            named("post_message")["inputSchema"]["required"],
+            json!(["body"])
+        );
     }
 
     #[test]

@@ -56,16 +56,16 @@ The installer is `Cortex_0.2.0_x64-setup.exe`, an NSIS setup for 64-bit Windows.
 What the setup does:
 
 - Installs for the current Windows user only and needs no administrator rights. The default folder is `%LOCALAPPDATA%\Cortex`; the directory page lets you pick another one.
-- Copies two files there: `cortex-desktop.exe` and `uninstall.exe`. No configuration, credentials or sample data are installed; Cortex creates its data on first start.
+- Copies three files there: `cortex-desktop.exe`, `cortex.exe` and `uninstall.exe`. `cortex.exe` is the command the agents of a project run when collaboration is on (see the [user guide](user-guide.md#collaboration-between-agents)); you never run it yourself. No configuration, credentials or sample data are installed; Cortex creates its data on first start.
 - Adds a Start Menu shortcut "Cortex". The last page offers "Create desktop shortcut" and a box to run Cortex right away. A silent install (`/S`) always creates the desktop shortcut.
 - Registers "Cortex" (version 0.2.0, publisher Cortex) in Settings → Apps → Installed apps, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cortex`.
 - Installs the WebView2 runtime first if it is missing, by downloading Microsoft's bootstrapper.
 - Asks you to close Cortex if it is running from the install folder.
 
 > [!WARNING]
-> **Shared folder.** `%LOCALAPPDATA%\Cortex` is also the default Cortex data directory, so with the default choice the program files and your data sit in the same folder. The uninstaller deletes only its own two files and removes the folder only when it is empty, so your data stays. Do not delete that folder by hand to "uninstall" Cortex: that deletes your data too (see [Uninstall and cleanup](#uninstall-and-cleanup)).
+> **Shared folder.** `%LOCALAPPDATA%\Cortex` is also the default Cortex data directory, so with the default choice the program files and your data sit in the same folder. The uninstaller deletes only its own three files and removes the folder only when it is empty, so your data stays. Do not delete that folder by hand to "uninstall" Cortex: that deletes your data too (see [Uninstall and cleanup](#uninstall-and-cleanup)).
 
-**Upgrading.** Run the newer setup: it installs into the same folder and replaces `cortex-desktop.exe`. The data directory is not touched. If the same version is already installed, the setup first asks whether to reinstall or uninstall.
+**Upgrading.** Run the newer setup: it installs into the same folder and replaces `cortex-desktop.exe` and `cortex.exe`. The data directory is not touched. If the same version is already installed, the setup first asks whether to reinstall or uninstall.
 
 The setup's details pane lists every step it ran; leave the last page open and use "Show details" when a step fails. The setup does not write a log file.
 
@@ -105,7 +105,7 @@ Installing a CLI gives you no account, subscription, API credits or provider acc
 
 ## Launching
 
-After installing, start "Cortex" from the Start Menu (or the desktop shortcut). From a source build, start `Start.bat`, or run `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly. The executable takes no arguments. No `cortex` command-line tool exists (planned as Session 13 in `Planning\TODO.md`, not implemented).
+After installing, start "Cortex" from the Start Menu (or the desktop shortcut). From a source build, start `Start.bat`, or run `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly. The executable takes no arguments. `cortex.exe`, next to it, is not a tool for you: it is what the agents of a project with collaboration on run, and it works only with the credential Cortex gives their session. No command-line tool for people exists (planned as Session 13 in `Planning\TODO.md`, not implemented).
 
 On start the Core creates the data directory and a default `config.json`, then the splash screen waits until the Core is READY. The MCP server runs inside this process and only while the window is open. Closing the window shuts the Core down and stops running agents; on the next start they are STOPPED and must be started again. Agents that were still active when Cortex ended abruptly (crash, process killed, or a shutdown that did not finish) come back CRASHED with `recovery.cortex_restart`.
 
@@ -222,7 +222,7 @@ The window creates only Claude Code agents. Codex and OpenCode agents are create
 
 ## Uninstall and cleanup
 
-**Installed with the setup.** Close Cortex, then uninstall "Cortex" from Settings → Apps → Installed apps (or run `uninstall.exe` in the install folder). The uninstaller removes `cortex-desktop.exe`, `uninstall.exe`, the Start Menu and desktop shortcuts and the Settings entry. It keeps the Cortex data directory and everything in it. Its checkbox "Delete the application data" removes only `%APPDATA%\dev.cortex.desktop` and `%LOCALAPPDATA%\dev.cortex.desktop` (the WebView2 profile: browser cache), never `%LOCALAPPDATA%\Cortex`. To remove your Cortex data as well, delete the files in the table below after uninstalling.
+**Installed with the setup.** Close Cortex, then uninstall "Cortex" from Settings → Apps → Installed apps (or run `uninstall.exe` in the install folder). The uninstaller removes `cortex-desktop.exe`, `cortex.exe`, `uninstall.exe`, the Start Menu and desktop shortcuts and the Settings entry. It keeps the Cortex data directory and everything in it. Its checkbox "Delete the application data" removes only `%APPDATA%\dev.cortex.desktop` and `%LOCALAPPDATA%\dev.cortex.desktop` (the WebView2 profile: browser cache), never `%LOCALAPPDATA%\Cortex`. To remove your Cortex data as well, delete the files in the table below after uninstalling.
 
 **Source build.** A source build installs nothing: no registry entries, no services, no shortcuts. Cleanup means deleting folders. Close Cortex first (Task Manager should show no `cortex-desktop.exe`); closing the window stops running agents.
 
