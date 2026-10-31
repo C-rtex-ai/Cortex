@@ -11,7 +11,7 @@ Output is a production doc `../../../PRODUCTION-<name>.md` in the style of `../.
    | "One instruction becomes one task" | README "What it does today" | yes |
 
    A claim without a source is deleted, not softened.
-3. **Beat sheet.** Table: `# | time | frames @30fps | beat | on-screen copy | VO line`. Frames = seconds x 30.
+3. **Beat sheet.** Table: `# | time | frames @30fps | beat | on-screen copy | VO line`. Frames = seconds x 30. Audio comes last, so time caption cues at 2.5 words/s and keep them as data (one file) that can be re-timed to the measured VO.
 4. **Copy deck lock.** Every on-screen string listed exactly once. Check spelling and that no string implies an unsupported feature.
 5. **Read-aloud test.** Speak the VO at natural pace: about 2.5 words/second. If a beat's VO exceeds its seconds x 2.5 words, cut words, not speed.
 

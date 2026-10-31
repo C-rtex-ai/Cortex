@@ -2,6 +2,8 @@
 
 **ElevenLabs is the primary engine, reached by one of two routes: the API (an API key) or an ElevenLabs MCP connector (no key needed). Edge TTS is the last resort, used only when neither ElevenLabs route works.** Never start with Edge.
 
+**Run narration only after the user approves the silent cut** (`SKILL.md`, rule 7). Generation spends credits and fixes the timing, so it comes last.
+
 ## Choose the route
 
 | Situation | Route |
@@ -48,7 +50,7 @@ Tool contracts below come from the connector's own tool descriptions; read them 
 ## Workflow
 1. Final VO text comes from the locked copy deck.
 2. Generate per beat (not one long file) so timing can shift per scene.
-3. Measure each file's duration (`ffprobe`, or `npx remotion ffprobe`/bundled ffmpeg in `../../`). It must fit the beat with ~0.2 s tail room. Too long: shorten the line.
+3. Measure each file's duration (`ffprobe`, or `npx remotion ffprobe`/bundled ffmpeg in `../../`). It must fit the beat with ~0.2 s tail room. Too long: shorten the line. Then re-time the caption cues (they are data in the composition) to the measured speech and re-render; the approved silent cut used estimated timing.
 4. Mix: VO at the top of the mix, score ducked ~12-18 dB under VO. No clipping; target around -14 LUFS integrated for social.
 5. Always burn in captions that match VO exactly; the video must work muted.
 

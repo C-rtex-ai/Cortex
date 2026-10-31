@@ -15,6 +15,7 @@ Produce a Cortex AI commercial from brief to approved render. This skill is plai
 4. **Preserve existing assets and compositions.** Never edit or delete files in `public/`, `src/Commercial.tsx`, `src/v2/`, `src/v3/` etc. New work gets a new directory and a new composition id.
 5. **No secrets in files.** API keys come from environment variables only.
 6. **Approval gate: marketing QA score >= 85/100** (`references/quality-control.md`).
+7. **Audio last, after the user approves the silent cut.** Build and render a captioned film without audio first, show it, and wait for approval. Only then generate narration and score (it spends credits and fixes the timing). Do not generate audio earlier unless the user explicitly asks.
 
 ## Workflow
 
@@ -23,10 +24,11 @@ Produce a Cortex AI commercial from brief to approved render. This skill is plai
 | 1. Brief | Fix goal, format, length, audience, single message, CTA. Ask the user only if the message or CTA is ambiguous. | `references/viral-strategy.md`, `templates/` | `brief` block |
 | 2. Facts | List the product facts you may use; mark limitations you must not contradict. | `references/brand.md`, `references/asset-library.md` | claim table |
 | 3. Script | Hook in the first 2 s, one idea, locked copy deck. | `references/scriptwriting.md` | `PRODUCTION-<name>.md` |
-| 4. Narration | Generate per-beat audio, check timing. | `references/narration.md` | audio in `public/audio/` |
-| 5. Build | Pick the engine, build scenes with brand tokens. | `references/motion-design.md`, `references/hyperframes-workflow.md` | new composition |
-| 6. QA | Score, fix, re-score. Extract frames, check audio. | `references/quality-control.md` | QA report, score >= 85 |
-| 7. Deliver | Render, report path, specs, score, open issues. | - | mp4 in `out/` |
+| 4. Build | Pick the engine, build scenes with brand tokens. Caption cues are data, timed at 2.5 words/s until audio exists. Render a **silent captioned cut**. | `references/motion-design.md`, `references/hyperframes-workflow.md` | new composition, silent mp4 in `out/` |
+| 5. Review | Pass 1 of QA (no audio areas). Extract frames, show the cut and the weakest areas. **Wait for the user's approval.** | `references/quality-control.md` | approval, or a change list |
+| 6. Narration | Only after approval: generate per-beat audio and score, measure, re-time the cues, mix, re-render. | `references/narration.md` | audio in `public/audio/`, final render |
+| 7. QA | Pass 2: full score, fix, re-score. Check audio. | `references/quality-control.md` | QA report, score >= 85 |
+| 8. Deliver | Report path, specs, score, open issues. | - | mp4 in `out/` |
 
 Start from the closest template in `templates/` and copy it into the production doc rather than writing from blank.
 

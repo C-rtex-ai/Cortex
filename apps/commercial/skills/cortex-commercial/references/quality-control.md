@@ -2,6 +2,11 @@
 
 Score every candidate. **Approve only at >= 85/100 and with no blocker.** Record the table in the production doc.
 
+## Two passes
+Audio is made after the user approves the silent cut, so scoring happens twice:
+1. **Silent cut.** Run every blocker except the audio ones and the technical checks (the file has no audio stream). Score every area except Audio and report it out of 90, with the weakest areas, for the user's approval. State that it is your own assessment.
+2. **Final, after audio.** Full score out of 100, audio blockers included. Approve only at >= 85 and no blocker.
+
 ## Blockers (any = fail regardless of score)
 - Claim not in the claim table or contradicting README limitations.
 - UI shown that does not exist, stale UI region visible, unlabelled mock UI.
@@ -28,6 +33,11 @@ cd ../../.. && npm run lint            # eslint + tsc
 npx remotion render <CompId> out/<name>.mp4
 npx remotion ffprobe out/<name>.mp4    # 1080x1920, 30 fps, h264 + aac, duration as planned
 ```
+- Silent cut: expect a video stream only. After audio: video + aac.
+- `pix_fmt` must be `yuv420p`. The project config renders JPEG frames, which gives `yuvj420p`; pass `--image-format=png --pixel-format=yuv420p` to `remotion render` (a CLI flag, no config edit).
+- If `npm run lint` fails in files you did not touch, report it, then run `npx eslint <new-dir>` and check that `npx tsc --noEmit` reports nothing in your directory.
+- In a container with no downloadable browser, point Remotion at an installed Chromium with `--browser-executable=<path>`.
+- Inspect at least one frame at full size: thumbnails hide clipped edges and tight labels.
 Extract frames at each beat start and end (bundled ffmpeg `-ss <t> -frames:v 1`) and inspect: text clipping, safe zones, logo integrity, stale UI. Check loudness (ffmpeg `ebur128`) and clipping (`astats`).
 
 ## Portability check for this skill
