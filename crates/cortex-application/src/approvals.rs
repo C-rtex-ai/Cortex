@@ -14,7 +14,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::approval::{APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess};
+use cortex_domain::approval::{
+    APPROVAL_TIMEOUT_SECS, CORTEX_CLI_REASON, PermissionAnswer, Risk, ToolRequest, assess_reading,
+};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::Event;
 use cortex_domain::ids::{AgentId, CorrelationId, EventId, SessionId};
@@ -167,11 +169,19 @@ impl Approvals {
         request: ToolRequest,
         correlation_id: &CorrelationId,
     ) {
-        let assessment = assess(&request, &self.roots(agent_id, correlation_id));
+        let readable = self
+            .api
+            .upgrade()
+            .map(|api| api.readable_folders(agent_id))
+            .unwrap_or_default();
+        let assessment = assess_reading(&request, &self.roots(agent_id, correlation_id), &readable);
         let automatic = self.settings.current().automatic_decisions;
         let now = self.clock.now();
         let timeout = *lock(&self.timeout);
-        let allowed = automatic && assessment.risk == Risk::Low;
+        // The `cortex` command of collaboration needs no click, with Automatic
+        // Decisions on or off: it asks Cortex, which checks each call.
+        let allowed = assessment.reason == CORTEX_CLI_REASON
+            || (automatic && assessment.risk == Risk::Low);
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),
             agent_id: agent_id.clone(),

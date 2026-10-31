@@ -158,37 +158,54 @@ impl CortexApi {
                 )
                 .with_remediation("Write a non-empty message within the limit."));
             }
-            let agent = self.agents.get(agent_id, correlation_id)?;
-            if agent.interaction() == InteractionMode::Terminal {
-                return Err(unsupported_in_terminal_mode(correlation_id));
-            }
-            if agent.state() != AgentState::Ready {
-                return Err(CortexError::new(
-                    "agent.state_conflict",
-                    ErrorCategory::User,
-                    format!(
-                        "Agent \"{}\" ({}) is {} and cannot receive input",
-                        agent.display_name(),
-                        agent.agent_id(),
-                        agent.state().as_str()
-                    ),
-                    correlation_id,
-                )
-                .with_remediation(if agent.state() == AgentState::Busy {
-                    "The agent is working on a task: wait until it ends, or cancel the task."
-                } else {
-                    "Start the agent and wait until it is READY."
-                }));
-            }
-            // The Session counts the turn, so the Orchestrator never binds a
-            // Task to it while this input runs.
-            let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
-            let input = self.notifier.notify(agent_id, input, correlation_id);
-            turn.runtime.send(&input, correlation_id).inspect_err(|_| {
-                self.sessions.abandon_turn(agent_id, &turn.session_id);
-                // The Agent may be free for a Task again.
-                self.dispatcher.wake();
-            })
+            self.deliver_input(agent_id, input, true, correlation_id)
+        })
+    }
+
+    /// Starts a turn on a `READY` structured Agent with `input`, followed by
+    /// the notice of its inbox when `with_inbox_notice` (a turn that only
+    /// wakes the Agent for its inbox says that itself).
+    pub(crate) fn deliver_input(
+        &self,
+        agent_id: &AgentId,
+        input: &str,
+        with_inbox_notice: bool,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let agent = self.agents.get(agent_id, correlation_id)?;
+        if agent.interaction() == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
+        if agent.state() != AgentState::Ready {
+            return Err(CortexError::new(
+                "agent.state_conflict",
+                ErrorCategory::User,
+                format!(
+                    "Agent \"{}\" ({}) is {} and cannot receive input",
+                    agent.display_name(),
+                    agent.agent_id(),
+                    agent.state().as_str()
+                ),
+                correlation_id,
+            )
+            .with_remediation(if agent.state() == AgentState::Busy {
+                "The agent is working on a task: wait until it ends, or cancel the task."
+            } else {
+                "Start the agent and wait until it is READY."
+            }));
+        }
+        // The Session counts the turn, so the Orchestrator never binds a
+        // Task to it while this input runs.
+        let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
+        let input = if with_inbox_notice {
+            self.notifier.notify(agent_id, input, correlation_id)
+        } else {
+            input.to_owned()
+        };
+        turn.runtime.send(&input, correlation_id).inspect_err(|_| {
+            self.sessions.abandon_turn(agent_id, &turn.session_id);
+            // The Agent may be free for a Task again.
+            self.dispatcher.wake();
         })
     }
 
@@ -478,7 +495,13 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
-        let skills = self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?;
+        let mut skills = self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?;
+        // A project that collaborates (WIT-22): the skill first, and the
+        // `cortex` command on the `PATH` of the session.
+        let joining = self.joining(&agent, runtime.as_ref(), correlation_id);
+        if let Some(joining) = &joining {
+            skills.insert(0, joining.skill.clone());
+        }
         // Admission and `STARTING` are one step: the session, which takes the
         // process slot, opens under the Agent's lock, so a duplicate start
         // never reaches it and a refused one changes nothing.
@@ -505,7 +528,11 @@ impl CortexApi {
             }
         }
         let session_id = opened.expect("an admitted start opened its session");
-        let environment = self.session_environment(agent_id, &session_id);
+        let mut environment = self.session_environment(agent_id, &session_id);
+        if let Some(joining) = joining {
+            environment.push(joining.path);
+            self.note_joined(agent_id, &session_id);
+        }
         let events = Arc::new(SessionEvents {
             agent_id: agent_id.clone(),
             session_id: session_id.clone(),
