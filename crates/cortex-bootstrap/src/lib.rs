@@ -421,7 +421,9 @@ pub fn start_with(
         jitter: Arc::new(SystemJitter),
         settings: Arc::new(FileSettings::new(storage.clone())),
         router: Arc::clone(&router),
-        collaboration: Arc::new(repositories::FileCollaborationRepository::new(storage.clone())),
+        collaboration: Arc::new(repositories::FileCollaborationRepository::new(
+            storage.clone(),
+        )),
         collaboration_assets: Arc::new(collaboration_files),
         transcripts: Arc::new(FileTranscripts::new(
             dirs.data_dir().join("transcripts"),
@@ -946,5 +948,9 @@ fn command_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     let in_deps = dir.file_name().is_some_and(|name| name == "deps");
-    Some(if in_deps { dir.parent()?.to_path_buf() } else { dir.to_path_buf() })
+    Some(if in_deps {
+        dir.parent()?.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    })
 }

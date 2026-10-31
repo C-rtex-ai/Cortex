@@ -18,7 +18,11 @@ use sha2::{Digest, Sha256};
 
 const SKILL_FILE: &str = "SKILL.md";
 /// The command Agents run.
-const COMMAND: &str = if cfg!(windows) { "cortex.exe" } else { "cortex" };
+const COMMAND: &str = if cfg!(windows) {
+    "cortex.exe"
+} else {
+    "cortex"
+};
 
 /// The skill under `<data dir>/collaboration/cortex-collaboration`, which holds
 /// nothing else (the Agent's CLI is given the whole folder to read), and the
@@ -46,10 +50,7 @@ impl CollaborationFiles {
 }
 
 impl CollaborationAssets for CollaborationFiles {
-    fn install_skill(
-        &self,
-        correlation_id: &CorrelationId,
-    ) -> Result<InstalledSkill, CortexError> {
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError> {
         let shipped = SKILL_TEXT.as_bytes();
         let path = self.folder.join(SKILL_FILE);
         let current = self.filesystem.read_file(&path, correlation_id)?;
@@ -216,7 +217,9 @@ mod tests {
         let empty = TempDir::new().unwrap();
 
         for command_dir in [None, Some(empty.path().to_path_buf())] {
-            let error = files(data.path(), command_dir).cli_path(&cid()).unwrap_err();
+            let error = files(data.path(), command_dir)
+                .cli_path(&cid())
+                .unwrap_err();
 
             assert_eq!(error.code(), "collaboration.cli_missing");
             assert!(error.remediation().is_some());

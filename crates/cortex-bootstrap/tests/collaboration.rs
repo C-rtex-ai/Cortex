@@ -180,18 +180,29 @@ fn the_core_puts_the_command_first_on_the_path_and_the_skill_in_the_session() {
 
     let path = &a.environment["PATH"];
     let first = std::env::split_paths(path).next().unwrap();
-    assert_eq!(first, command().parent().unwrap(), "the command's folder first");
+    assert_eq!(
+        first,
+        command().parent().unwrap(),
+        "the command's folder first"
+    );
     // Resolved the way a shell does, with the session's PATH only.
     let found = Command::new("where.exe")
         .arg("cortex")
         .env_clear()
         .env("PATH", path)
-        .env("SystemRoot", std::env::var("SystemRoot").unwrap_or_default())
+        .env(
+            "SystemRoot",
+            std::env::var("SystemRoot").unwrap_or_default(),
+        )
         .output();
     if let Ok(found) = found
         && found.status.success()
     {
-        let line = String::from_utf8_lossy(&found.stdout).lines().next().unwrap().to_owned();
+        let line = String::from_utf8_lossy(&found.stdout)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
         assert_eq!(PathBuf::from(line), command());
     }
     let skills = harness.runtime.skills();
@@ -217,13 +228,27 @@ fn two_agents_see_each_other_message_and_hand_work_over_with_the_real_command() 
     assert!(peers.contains("Collaboration is ON for project"), "{peers}");
     assert!(peers.contains("You are \"Planner\""), "{peers}");
     assert!(
-        peers.contains(&format!("- Reviewer | id {} | collab-runtime | READY | message: yes | delegate: yes", b.id())),
+        peers.contains(&format!(
+            "- Reviewer | id {} | collab-runtime | READY | message: yes | delegate: yes",
+            b.id()
+        )),
         "{peers}"
     );
-    assert!(a.says(&["status"]).contains("1 peers: 1 can be messaged, 1 can take a task."));
+    assert!(
+        a.says(&["status"])
+            .contains("1 peers: 1 can be messaged, 1 can take a task.")
+    );
 
     // A message to a peer, read as data, acknowledged once.
-    let sent = a.says(&["send", "--to", "reviewer", "--kind", "request", "--text", "Please review src/lib.rs"]);
+    let sent = a.says(&[
+        "send",
+        "--to",
+        "reviewer",
+        "--kind",
+        "request",
+        "--text",
+        "Please review src/lib.rs",
+    ]);
     assert!(sent.starts_with("Sent "), "{sent}");
     let inbox = b.says(&["inbox"]);
     assert!(inbox.contains("from \"Planner\""), "{inbox}");
@@ -245,17 +270,37 @@ fn two_agents_see_each_other_message_and_hand_work_over_with_the_real_command() 
     assert!(!woken[0].contains("src/lib.rs"));
 
     // A delegation, and its outcome in the requester's inbox.
-    let asked = a.says(&["delegate", "--to", "Reviewer", "--title", "Review the parser", "--text", "Check_it_for_panics"]);
+    let asked = a.says(&[
+        "delegate",
+        "--to",
+        "Reviewer",
+        "--title",
+        "Review the parser",
+        "--text",
+        "Check_it_for_panics",
+    ]);
     assert!(asked.starts_with("Delegation "), "{asked}");
     let outcome = eventually("the outcome in the inbox of the requester", || {
         let inbox = a.says(&["inbox"]);
         inbox.contains("from Cortex").then_some(inbox)
     });
-    assert!(outcome.contains("completed: Review the parser"), "{outcome}");
-    assert!(outcome.contains("Check_it_for_panics"), "the delegate's echo, quoted: {outcome}");
+    assert!(
+        outcome.contains("completed: Review the parser"),
+        "{outcome}"
+    );
+    assert!(
+        outcome.contains("Check_it_for_panics"),
+        "the delegate's echo, quoted: {outcome}"
+    );
     let delegations = a.says(&["delegations"]);
-    assert!(delegations.contains("| completed | from \"Planner\" to \"Reviewer\" | Review the parser"), "{delegations}");
-    assert!(b.says(&["delegations"]).contains("Review the parser"), "the delegate sees it too");
+    assert!(
+        delegations.contains("| completed | from \"Planner\" to \"Reviewer\" | Review the parser"),
+        "{delegations}"
+    );
+    assert!(
+        b.says(&["delegations"]).contains("Review the parser"),
+        "the delegate sees it too"
+    );
 }
 
 #[test]
@@ -280,7 +325,10 @@ fn a_refusal_of_the_core_is_printed_with_its_code_and_a_dead_session_cannot_call
     harness.core.api().stop_agent(b.agent.agent_id()).unwrap();
     let (code, error) = b.refused(&["peers"]);
     assert_eq!(code, 3, "{error}");
-    assert!(error.contains("refused the credential of this session"), "{error}");
+    assert!(
+        error.contains("refused the credential of this session"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -296,7 +344,11 @@ fn turning_a_project_off_is_obeyed_at_once_and_the_switch_survives_a_restart() {
         .unwrap();
 
     let (code, error) = a.refused(&["delegate", "--to", b.id(), "--title", "t", "--text", "x"]);
-    assert_eq!((code, error.contains("collaboration.disabled")), (1, true), "{error}");
+    assert_eq!(
+        (code, error.contains("collaboration.disabled")),
+        (1, true),
+        "{error}"
+    );
 
     harness.turn_on();
     let harness = harness.restart();
@@ -322,13 +374,29 @@ fn the_agent_that_holds_a_task_is_not_woken_and_a_held_turn_keeps_its_peer_busy(
     let a = harness.session("Planner");
     let b = harness.session("Reviewer");
 
-    a.says(&["delegate", "--to", "Reviewer", "--title", "Long job", "--text", "Take_your_time"]);
+    a.says(&[
+        "delegate",
+        "--to",
+        "Reviewer",
+        "--title",
+        "Long job",
+        "--text",
+        "Take_your_time",
+    ]);
     eventually("the Reviewer takes the task", || {
         let peers = a.says(&["peers"]);
         peers.contains("| BUSY |").then_some(())
     });
     // A message to a busy agent waits; it is told of it with its next turn.
-    a.says(&["send", "--to", b.id(), "--kind", "request", "--text", "Second_thing"]);
+    a.says(&[
+        "send",
+        "--to",
+        b.id(),
+        "--kind",
+        "request",
+        "--text",
+        "Second_thing",
+    ]);
     thread::sleep(Duration::from_millis(300));
     assert_eq!(
         harness.runtime.sessions()[1].inputs().len(),

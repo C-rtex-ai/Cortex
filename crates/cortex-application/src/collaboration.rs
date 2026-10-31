@@ -494,7 +494,10 @@ impl CortexApi {
             let mut repaired = false;
             if enabled {
                 self.collaboration_ready(correlation_id)?;
-                repaired = self.collaboration_assets.install_skill(correlation_id)?.repaired;
+                repaired = self
+                    .collaboration_assets
+                    .install_skill(correlation_id)?
+                    .repaired;
             }
             let changed = self.change_collaboration(correlation_id, |log| {
                 let changed = log.set_enabled(project_id, enabled);
@@ -538,7 +541,11 @@ impl CortexApi {
     ) -> Result<Peers, CortexError> {
         self.run_use_case_as(context, Action::ListPeers, |correlation_id| {
             let (project_id, me) = self.peers_scope(context, project_id, correlation_id)?;
-            let log = self.collaboration.load(correlation_id)?;
+            let enabled = self
+                .collaboration
+                .load(correlation_id)?
+                .is_enabled(&project_id);
+            let is_agent = me.is_some();
             let mut participants = self.participants(&project_id, correlation_id)?;
             let mine = me.and_then(|me| {
                 participants
@@ -546,8 +553,12 @@ impl CortexApi {
                     .position(|participant| participant.agent_id == me)
                     .map(|at| participants.remove(at))
             });
+            if is_agent && !enabled {
+                // Off, the Agents of a project do not see each other; a person still does.
+                participants.clear();
+            }
             Ok(Peers {
-                enabled: log.is_enabled(&project_id),
+                enabled,
                 project_id,
                 me: mine,
                 peers: participants,
@@ -574,7 +585,9 @@ impl CortexApi {
                     "Only an Agent delegates a Task to a peer",
                     correlation_id,
                 )
-                .with_remediation("Create an objective (create_objective) to give work to an Agent."));
+                .with_remediation(
+                    "Create an objective (create_objective) to give work to an Agent.",
+                ));
             };
             self.delegate_task(agent_id, request, correlation_id)
         })
@@ -630,7 +643,10 @@ impl CortexApi {
         };
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
         Ok(Some(
-            self.agents.get(agent_id, &correlation_id)?.project_id().clone(),
+            self.agents
+                .get(agent_id, &correlation_id)?
+                .project_id()
+                .clone(),
         ))
     }
 
@@ -942,9 +958,10 @@ impl CortexApi {
         correlation_id: &CorrelationId,
     ) -> DelegationView {
         let name = |agent_id: &AgentId| {
-            self.agents
-                .get(agent_id, correlation_id)
-                .map_or_else(|_| agent_id.to_string(), |agent| agent.display_name().to_string())
+            self.agents.get(agent_id, correlation_id).map_or_else(
+                |_| agent_id.to_string(),
+                |agent| agent.display_name().to_string(),
+            )
         };
         let settled = objectives
             .iter()
@@ -997,7 +1014,8 @@ impl CortexApi {
             )
             .with_remediation("Give the work a short title."));
         }
-        if request.instruction.trim().is_empty() || request.instruction.len() > MAX_INSTRUCTION_BYTES
+        if request.instruction.trim().is_empty()
+            || request.instruction.len() > MAX_INSTRUCTION_BYTES
         {
             return Err(invalid(
                 "delegation.invalid_instruction",
@@ -1127,7 +1145,11 @@ impl CortexApi {
                 "task_id": delegation.task_id().as_str(),
             }),
         );
-        Ok(self.delegation_view(&delegation, &self.orchestrator.list(correlation_id)?, correlation_id))
+        Ok(self.delegation_view(
+            &delegation,
+            &self.orchestrator.list(correlation_id)?,
+            correlation_id,
+        ))
     }
 
     /// Puts the outcome of each settled delegation in its requester's inbox,
@@ -1232,7 +1254,11 @@ impl CortexApi {
             let Some(newest) = messages.newest_waking_for(agent.agent_id(), now) else {
                 continue;
             };
-            let decision = self.collaborators.roster().wakes.decide(agent.agent_id(), newest, now);
+            let decision = self
+                .collaborators
+                .roster()
+                .wakes
+                .decide(agent.agent_id(), newest, now);
             match decision {
                 Wake::Covered => {}
                 Wake::Held { until, reason } => {
@@ -1282,13 +1308,18 @@ impl CortexApi {
                         // finds it idle again, and its end wakes the engine.
                         Err(error) if error.code() == "agent.state_conflict" => {}
                         Err(error) => {
-                            self.log_collaboration_problem("collaboration.wake_failed", &agent, &error);
+                            self.log_collaboration_problem(
+                                "collaboration.wake_failed",
+                                &agent,
+                                &error,
+                            );
                         }
                     }
                 }
             }
         }
-        Ok(next.map(|millis| Duration::from_millis(u64::try_from(millis.max(1_000)).unwrap_or(1_000))))
+        Ok(next
+            .map(|millis| Duration::from_millis(u64::try_from(millis.max(1_000)).unwrap_or(1_000))))
     }
 }
 
@@ -1299,7 +1330,11 @@ fn wake_text(waiting: usize) -> String {
 
 /// The chain of the delegation `agent` is carrying out, empty when it works
 /// for a person or on a Task nobody delegated.
-fn chain_carried_by(agent: &Agent, objectives: &[Objective], log: &CollaborationLog) -> Vec<AgentId> {
+fn chain_carried_by(
+    agent: &Agent,
+    objectives: &[Objective],
+    log: &CollaborationLog,
+) -> Vec<AgentId> {
     let Some(execution_id) = agent.current_execution_id() else {
         return Vec::new();
     };
@@ -1320,7 +1355,10 @@ struct Settled {
 
 /// Where a delegation stands, from its Task and the attempts of the Task.
 fn settle(objective: &Objective, task: &Task) -> Settled {
-    let latest = objective.executions_of(task.task_id()).into_iter().next_back();
+    let latest = objective
+        .executions_of(task.task_id())
+        .into_iter()
+        .next_back();
     let answer = latest
         .and_then(|execution| execution.result())
         .and_then(|result| result.text.clone())

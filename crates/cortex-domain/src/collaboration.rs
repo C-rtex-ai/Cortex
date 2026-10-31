@@ -252,19 +252,32 @@ impl CollaborationLog {
                 "Do this part yourself and answer.",
             ));
         }
-        let open = || self.delegations.iter().filter(|delegation| is_open(delegation));
-        if open().filter(|delegation| &delegation.from == ask.from).count() >= MAX_OPEN_PER_REQUESTER
+        let open = || {
+            self.delegations
+                .iter()
+                .filter(|delegation| is_open(delegation))
+        };
+        if open()
+            .filter(|delegation| &delegation.from == ask.from)
+            .count()
+            >= MAX_OPEN_PER_REQUESTER
         {
             return Err(refuse(
                 "delegation.too_many_open",
-                format!("Agent {} already has {MAX_OPEN_PER_REQUESTER} delegations open", ask.from),
+                format!(
+                    "Agent {} already has {MAX_OPEN_PER_REQUESTER} delegations open",
+                    ask.from
+                ),
                 "Wait for an outcome (`cortex delegations`) before delegating more.",
             ));
         }
         if open().filter(|delegation| &delegation.to == ask.to).count() >= MAX_OPEN_PER_PEER {
             return Err(refuse(
                 "delegation.peer_overloaded",
-                format!("Agent {} already has {MAX_OPEN_PER_PEER} delegations waiting or running", ask.to),
+                format!(
+                    "Agent {} already has {MAX_OPEN_PER_PEER} delegations waiting or running",
+                    ask.to
+                ),
                 "Choose another peer, or wait for it to finish.",
             ));
         }
@@ -319,7 +332,11 @@ impl CollaborationLog {
     /// problem otherwise.
     pub fn check(&self) -> Result<(), String> {
         let mut projects = HashSet::new();
-        if let Some(project) = self.enabled.iter().find(|project| !projects.insert(*project)) {
+        if let Some(project) = self
+            .enabled
+            .iter()
+            .find(|project| !projects.insert(*project))
+        {
             return Err(format!("project \"{project}\" appears more than once"));
         }
         let mut ids = HashSet::new();
@@ -390,7 +407,9 @@ impl WakeLedger {
             .filter(|at| now.as_unix_millis() - at.as_unix_millis() < window_ms)
             .collect();
         if recent.len() >= WAKES_PER_WINDOW {
-            let oldest = recent.first().map_or(now.as_unix_millis(), |at| at.as_unix_millis());
+            let oldest = recent
+                .first()
+                .map_or(now.as_unix_millis(), |at| at.as_unix_millis());
             return Wake::Held {
                 until: Timestamp::from_unix_millis(oldest + window_ms),
                 reason: "wake_limit",
@@ -459,7 +478,11 @@ impl Outcome<'_> {
 /// The text of the Task a delegation creates: the request, quoted as data
 /// between Cortex's own sentences. It grants the delegate nothing: the Task
 /// runs under the delegate's own permissions and approvals.
-pub fn delegated_task_text(requester: &str, delegation_id: &DelegationId, instruction: &str) -> String {
+pub fn delegated_task_text(
+    requester: &str,
+    delegation_id: &DelegationId,
+    instruction: &str,
+) -> String {
     format!(
         "[Cortex] Delegated task {delegation_id}: the agent \"{requester}\" asks you to do the \
          work below.\n\
@@ -527,6 +550,9 @@ pub fn cut(text: &str, max: usize) -> String {
 /// a second command, a pipe, a redirection, an expansion, a path to another
 /// program. A word is plain characters (`a-z0-9_-./:=,+`) or a single-quoted
 /// literal with no quote, no line break and none of `" & | < > ^ %` inside.
+/// PowerShell reads the typographic quotes (U+2018 to U+201E) as quotes and
+/// U+2028/U+2029 as line ends, so a literal holding one could end early and
+/// run what follows: those are refused too.
 /// The command it names can only ask Cortex for what an Agent may ask, so a
 /// call that parses is safe to run without asking the person.
 pub fn parse_cli_call(command: &str) -> Option<Vec<String>> {
@@ -544,6 +570,7 @@ pub fn parse_cli_call(command: &str) -> Option<Vec<String>> {
                 match chars.next()? {
                     '\'' => break,
                     '"' | '&' | '|' | '<' | '>' | '^' | '%' => return None,
+                    '\u{2018}'..='\u{201e}' | '\u{2028}' | '\u{2029}' => return None,
                     character if character.is_control() => return None,
                     character => word.push(character),
                 }

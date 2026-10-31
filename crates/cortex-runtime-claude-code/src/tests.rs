@@ -1025,6 +1025,8 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             // its permission prompts to Cortex (S13.1, ADR 0030).
             model_switching: true,
             permission_prompts: true,
+            // Its Bash tool runs the `cortex` command (WIT-22).
+            cortex_cli: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );

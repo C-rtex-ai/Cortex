@@ -785,10 +785,7 @@ impl FakeCollaborationAssets {
 }
 
 impl CollaborationAssets for FakeCollaborationAssets {
-    fn install_skill(
-        &self,
-        correlation_id: &CorrelationId,
-    ) -> Result<InstalledSkill, CortexError> {
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         if self.fail_install.load(Ordering::SeqCst) {
             return Err(write_failed(correlation_id));
