@@ -6,6 +6,7 @@ import { useAgents } from "../state/AgentsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { agentName, lastAttempt, taskDetail } from "../taskView";
 import { Button } from "./Button";
+import { CollaborationSection } from "./CollaborationSection";
 import { Composer } from "./Composer";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./OrchestratorPanel.module.css";
@@ -249,6 +250,7 @@ export function OrchestratorPanel({ draft, setDraft }: { draft: string; setDraft
           New conversation
         </Button>
       </div>
+      <CollaborationSection />
       <div ref={list} className={styles.list} role="log" aria-label="Orchestrator messages" aria-live="off">
         {history ? (
           <ConversationHistory

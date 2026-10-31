@@ -9,6 +9,7 @@ import type {
   AgentSkillsDto,
   AgentWorkDto,
   BehavioursDto,
+  CollaborationDto,
   HooksDto,
   AgentState,
   ConnectedClientDto,
@@ -438,6 +439,10 @@ export class FakeCore implements CortexClient {
   skillConflicts: SkillConflictDto[] = [];
   /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
   effectiveSkills = new Map<string, AgentSkillsDto>();
+  /** What the Core says about the collaboration of a project, by project id; a project without one is off. */
+  collaboration = new Map<string, Partial<CollaborationDto>>();
+  /** Why turning the collaboration on is refused, when it is (`collaboration.mcp_off`, `collaboration.cli_missing`). */
+  collaborationProblem: { code: string; message: string } | null = null;
   /** What the Core read from `hooks.json` at boot, with its latest runs (newest first). */
   hooks: HooksDto = { hooks: [], invalid: [], runs: [] };
   /** What the Core read from `behaviors.json`; `effectiveBehaviours` holds what it decides for each Agent, by id. */
@@ -1119,6 +1124,55 @@ export class FakeCore implements CortexClient {
     }
     skill.state = enabled ? "enabled" : "disabled";
     skill.approved_version = null;
+  }
+
+  /** The collaboration of a project as the Core lists it: the Agents of the project, running ones needing a restart. */
+  private collaborationOf(projectId: string): CollaborationDto {
+    if (!this.projects.some((project) => project.project_id === projectId)) {
+      throw errorDto("project.not_found", `No project ${projectId}`);
+    }
+    const held = this.collaboration.get(projectId) ?? {};
+    const running = (state: AgentState) => state === "READY" || state === "BUSY";
+    return {
+      project_id: projectId,
+      enabled: false,
+      problem: this.collaborationProblem,
+      skill_name: "cortex-collaboration",
+      skill_version: "1.0.0",
+      participants: this.agents
+        .filter((agent) => agent.project_id === projectId)
+        .map((agent) => ({
+          agent_id: agent.agent_id,
+          display_name: agent.display_name,
+          runtime_id: agent.runtime_id,
+          state: agent.state,
+          standing: running(agent.state) ? ("needs_restart" as const) : ("not_running" as const),
+          can_message: false,
+          can_delegate: running(agent.state),
+        })),
+      delegations: [],
+      messages: [],
+      ...held,
+    };
+  }
+
+  async getCollaboration(projectId: string): Promise<CollaborationDto> {
+    this.record("getCollaboration", projectId);
+    return structuredClone(this.collaborationOf(projectId));
+  }
+
+  /** Like the Core: turning it on is refused while it cannot work; a change is announced once. */
+  async setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto> {
+    this.record("setCollaboration", projectId, enabled);
+    const current = this.collaborationOf(projectId);
+    if (enabled && this.collaborationProblem) {
+      throw errorDto(this.collaborationProblem.code, this.collaborationProblem.message);
+    }
+    if (current.enabled !== enabled) {
+      this.collaboration.set(projectId, { ...this.collaboration.get(projectId), enabled });
+      this.emit("collaboration.changed", { project_id: projectId, enabled });
+    }
+    return structuredClone(this.collaborationOf(projectId));
   }
 
   async runtimeSetup(): Promise<RuntimeSetupDto> {
