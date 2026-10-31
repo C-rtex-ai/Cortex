@@ -35,6 +35,13 @@ import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
 import styles from "./Shell.module.css";
 
+/** The screen each one-click fix of an error notice opens. */
+const FIX_SCREEN: Record<FixId, Screen> = {
+  "open-runtimes": "runtimes",
+  "open-processes": "processes",
+  "open-mcp": "mcp",
+};
+
 function count(total: number | null, singular: string, plural: string): string {
   return total === null ? "—" : `${total} ${total === 1 ? singular : plural}`;
 }
@@ -94,7 +101,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   };
 
   /** The one-click fixes an error notice offers: they take the person to the screen that solves it. */
-  const runFix = (fix: FixId) => navigate(fix === "open-runtimes" ? "runtimes" : "processes");
+  const runFix = (fix: FixId) => navigate(FIX_SCREEN[fix]);
 
   return (
     <ErrorFixesContext.Provider value={runFix}>

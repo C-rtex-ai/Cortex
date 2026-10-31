@@ -49,6 +49,27 @@ describe("Approvals", () => {
     expect(decided.getAllByText(/by you/)).toHaveLength(2);
   });
 
+  it("says the collaboration command was allowed for collaboration, not by Automatic Decisions", async () => {
+    const core = new FakeCore();
+    core.approvals.push(
+      makeApproval({
+        state: "allowed",
+        decided_by: "automatic",
+        tool: "Bash",
+        summary: "cortex peers",
+        risk: "low",
+        reason: "approval.cortex_cli",
+      }),
+    );
+    const { user } = await renderApp(core);
+    await user.click(screen.getByRole("button", { name: /^Approvals/ }));
+
+    const decided = within(await screen.findByRole("region", { name: "Decided" }));
+    expect(decided.getByText(/allowed for collaboration/)).toBeInTheDocument();
+    expect(decided.queryByText(/Automatic Decisions/)).toBeNull();
+    expect(decided.getByText(/Runs the cortex command of collaboration/)).toBeInTheDocument();
+  });
+
   it("shows an in-app notice for a request, and Review opens the screen", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);

@@ -19,6 +19,14 @@ const DECIDED_BY: Record<string, string> = {
   withdrawn: "the agent stopped waiting",
 };
 
+/** Who decided, in words. The collaboration command is allowed with Automatic Decisions on or off, so it says so. */
+function decidedBy(approval: ApprovalDto): string {
+  if (approval.decided_by === "automatic" && approval.reason.startsWith("approval.cortex_")) {
+    return "allowed for collaboration";
+  }
+  return approval.decided_by ? (DECIDED_BY[approval.decided_by] ?? approval.decided_by) : "";
+}
+
 function Row({ approval, children }: { approval: ApprovalDto; children?: ReactNode }) {
   const { state } = useAgents();
   return (
@@ -122,7 +130,7 @@ export function ApprovalsView() {
               <Row key={approval.approval_id} approval={approval}>
                 <span className={styles.outcome}>
                   {approval.state}
-                  {approval.decided_by ? ` · ${DECIDED_BY[approval.decided_by] ?? approval.decided_by}` : ""}
+                  {approval.decided_by ? ` · ${decidedBy(approval)}` : ""}
                 </span>
               </Row>
             ))}

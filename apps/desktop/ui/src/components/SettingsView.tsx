@@ -141,6 +141,8 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
               <li>
                 Low-risk permission requests are allowed without asking: reading and editing files inside the
                 project. Shell commands, web, MCP tools and anything outside the project always wait for you.
+                The one exception, on or off: the cortex command that agents of a collaborating project use to message
+                each other, and only when it is a plain call.
               </li>
               <li>High-risk actions always need your approval. No model&apos;s answer approves anything.</li>
               <li>Turning this on or off does not decide requests that already wait.</li>

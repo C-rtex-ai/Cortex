@@ -10,6 +10,7 @@ import type {
   ErrorDto,
   ParticipantDto,
 } from "../api/types";
+import { plainError } from "../plainError";
 import { useAgents } from "../state/AgentsProvider";
 import { useCollaboration } from "../state/CollaborationProvider";
 import { Button } from "./Button";
@@ -37,6 +38,8 @@ const DELEGATION: Record<DelegationState, string> = {
 /** One line of what the switch is doing now, from the Core's answer. */
 function summary(collaboration: CollaborationDto): string {
   if (!collaboration.enabled) return "Off for this project";
+  // On, but something is missing now (for example the MCP server is off): a restart cannot fix it, so none is offered.
+  if (collaboration.problem) return "On · not working now";
   const total = collaboration.participants.length;
   if (total === 0) return "On · no agents in this project";
   const joined = collaboration.participants.filter((participant) => participant.standing === "joined").length;
@@ -52,7 +55,17 @@ function oneLine(text: string, max = 120): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-function Participant({ participant, onRestart }: { participant: ParticipantDto; onRestart: () => void }) {
+function Participant({
+  participant,
+  blocked,
+  onRestart,
+}: {
+  participant: ParticipantDto;
+  /** Collaboration cannot work now, so a restart would not make the agent join. */
+  blocked: boolean;
+  onRestart: () => void;
+}) {
+  const waitingToJoin = participant.standing === "needs_restart";
   return (
     <li className={styles.row}>
       <span className={styles.name} title={participant.agent_id}>
@@ -60,9 +73,9 @@ function Participant({ participant, onRestart }: { participant: ParticipantDto; 
       </span>
       <span className={styles.meta}>{participant.runtime_id}</span>
       <span className={participant.standing === "joined" ? styles.joined : styles.standing}>
-        {STANDING[participant.standing]}
+        {waitingToJoin && blocked ? "Cannot join yet" : STANDING[participant.standing]}
       </span>
-      {participant.standing === "needs_restart" ? (
+      {waitingToJoin && !blocked ? (
         <Button
           size="sm"
           aria-label={`Restart ${participant.display_name} to join`}
@@ -170,7 +183,7 @@ export function CollaborationSection() {
           disabled={!collaboration || changing || blocked}
           title={
             blocked && collaboration?.problem
-              ? collaboration.problem.message
+              ? plainError({ ...collaboration.problem, category: "user" }).title
               : "Lets the agents of this project message each other and hand work over"
           }
           onClick={() => void toggle()}
@@ -200,8 +213,10 @@ export function CollaborationSection() {
           {collaboration ? summary(collaboration) : error ? "Unavailable" : "Loading…"}
         </span>
       </div>
-      {collaboration && collaboration.problem && !collaboration.enabled ? (
-        <p className={`${styles.note} ${styles.failure}`}>{collaboration.problem.message}</p>
+      {collaboration?.problem ? (
+        <div className={styles.notice}>
+          <ErrorNotice error={{ ...collaboration.problem, category: "user" }} />
+        </div>
       ) : null}
       {failure || error ? (
         <div className={styles.notice}>
@@ -228,6 +243,7 @@ export function CollaborationSection() {
                     <Participant
                       key={participant.agent_id}
                       participant={participant}
+                      blocked={collaboration.problem !== null}
                       onRestart={() => void restart(participant.agent_id)}
                     />
                   ))}

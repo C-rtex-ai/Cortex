@@ -218,8 +218,57 @@ describe("Collaboration section of the Orchestrator panel", () => {
 
     await user.click(section().getByRole("switch", { name: "Collaboration" }));
 
-    expect(await section().findByRole("alert")).toHaveTextContent("The cortex.exe command is not next to the app");
+    // In plain words, with what to do; the Core's own sentence (a file name) stays behind Show details.
+    expect((await section().findAllByText("The cortex command is missing from this install.")).length).toBeGreaterThan(0);
+    expect(section().getAllByText("Reinstall Cortex, then turn collaboration on again.").length).toBeGreaterThan(0);
+    expect(section().queryByText("The cortex.exe command is not next to the app")).toBeNull();
     expect(section().getByRole("switch", { name: "Collaboration" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("says in plain words that the MCP server is off, and one click opens the page that explains it", async () => {
+    const { core } = twoAgents();
+    core.collaborationProblem = {
+      code: "collaboration.mcp_off",
+      message: "Collaboration needs the Cortex MCP server, which is off",
+    };
+    const { user } = await renderApp(core);
+    await waitFor(() => expect(section().getByRole("switch", { name: "Collaboration" })).toBeDisabled());
+
+    // What to do, without the config key; the key is behind Show details.
+    expect(section().getByText(/Turn the MCP server on in the config file, then restart Cortex/)).toBeInTheDocument();
+    expect(section().queryByText(/mcp\.enabled/)).toBeNull();
+
+    await user.click(section().getByRole("button", { name: "Open the MCP page" }));
+
+    expect(
+      within(screen.getByRole("navigation", { name: "Configuration" })).getByRole("button", { name: "MCP" }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("when it was on and the MCP server is off now, says so and offers no restart that could not help", async () => {
+    const { core, planner, reviewer } = twoAgents();
+    core.collaborationProblem = {
+      code: "collaboration.mcp_off",
+      message: "Collaboration needs the Cortex MCP server, which is off",
+    };
+    // The agents are running, but a session started now gets neither the skill nor the command.
+    core.collaboration.set("project-1", {
+      enabled: true,
+      participants: [
+        participant(planner.agent_id, "Planner", { standing: "needs_restart", can_message: false }),
+        participant(reviewer.agent_id, "Reviewer", { standing: "needs_restart", can_message: false }),
+      ],
+    });
+    await renderApp(core);
+
+    await waitFor(() => expect(status()).toHaveTextContent(/^On · not working now$/));
+    expect(section().getAllByText("Collaboration needs the Cortex MCP server, which is off").length).toBeGreaterThan(0);
+    const agents = within(section().getByLabelText("Agents of the collaboration"));
+    expect(agents.getAllByText("Cannot join yet")).toHaveLength(2);
+    expect(agents.queryByText("Restart to join")).toBeNull();
+    expect(agents.queryByRole("button", { name: /Restart/ })).toBeNull();
+    // Turning it off is still possible.
+    expect(section().getByRole("switch", { name: "Collaboration" })).toBeEnabled();
   });
 
   it("follows the events: a delegation that ends shows without a reload", async () => {
