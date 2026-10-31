@@ -30,7 +30,7 @@ Workspace members are listed in the root `Cargo.toml` (edition 2024, `rust-versi
 | UI | `apps/desktop/ui` | React 19, TypeScript, Vite, Vitest. Talks to the host only through `src/api/tauriClient.ts`. Frameless window with its own title bar (`WindowControls.tsx`, `DesktopWindowProvider.tsx`). |
 
 Not part of the app or the Cargo workspace: `apps/landing` (public static site, separate `npm`
-project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a Remotion video project) and
+project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a HyperFrames video project) and
 `Cortex-layout/` (the visual reference the UI was built from).
 
 ### Layering rules

@@ -8,7 +8,7 @@
 //          ticks + a full hush at 22.5-23.4 before "The beta is open." +
 //          ascending resolve motif under the endcard CTA.
 // The bed is ducked under every narration window (times below match
-// src/beta/voiceover.ts exactly) so the voice always sits on top.
+// the narration timeline exactly) so the voice always sits on top.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

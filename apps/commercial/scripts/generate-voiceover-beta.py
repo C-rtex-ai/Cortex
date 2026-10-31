@@ -7,7 +7,7 @@
 # by the workspace account (Free Tier access disabled — "unusual activity").
 # When the account is available, regenerate the lines below through ElevenLabs,
 # save them into public/audio/voiceover/beta/ under the SAME filenames, and the
-# composition (src/beta/voiceover.ts) picks them up without any timeline changes.
+# composition picks them up without any timeline changes.
 #
 # A reference ElevenLabs take of the hook line is preserved at
 # public/audio/voiceover/beta/elevenlabs-eric-hook-take1.mp3.

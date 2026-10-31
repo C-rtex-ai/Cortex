@@ -1,0 +1,22 @@
+{
+  "A": [
+    { "id": "A-01", "inicio": 0, "fim": 3, "texto": "Três agentes. Três direções.", "narracao": "Agentes trabalham sozinhos.", "fala": "Agentes trabalham sozinhos.", "fatos": [] },
+    { "id": "A-02", "inicio": 3, "fim": 6, "texto": "O difícil é andar na mesma direção.", "narracao": "Cada um segue o seu caminho.", "fala": "Cada um segue o seu caminho.", "fatos": [] },
+    { "id": "A-03", "inicio": 6, "fim": 13, "texto": "Cortex: app desktop para Windows", "narracao": "Cortex, app desktop para Windows, roda Claude Code, Codex e OpenCode.", "fala": "Córtex, app desktop para Windows, roda Clód Cód, Códex e Ópen Cód.", "fatos": ["F1", "F2"] },
+    { "id": "A-04", "inicio": 13, "fim": 18, "texto": "Processos controlados pelo Cortex", "narracao": "O Cortex inicia cada agente e controla o processo.", "fala": "O Córtex inicia cada agente e controla o processo.", "fatos": ["F3"] },
+    { "id": "A-05", "inicio": 18, "fim": 24, "texto": "READY · BUSY · CRASHED", "narracao": "Você vê cada agente: Ready, Busy ou Crashed.", "fala": "Você vê cada agente: rédi, bízi ou crésht.", "fatos": ["F5"] },
+    { "id": "A-06", "inicio": 24, "fim": 32, "texto": "fix e tests dependem de trace", "narracao": "Um objetivo tem entre uma e dez tarefas. O resultado de uma tarefa alimenta a próxima.", "fala": "Um objetivo tem entre uma e dez tarefas. O resultado de uma tarefa alimenta a próxima.", "fatos": ["F6", "F7", "F14"] },
+    { "id": "A-07", "inicio": 32, "fim": 37, "texto": "Qualquer cliente MCP", "narracao": "Qualquer cliente MCP configurado pode enviar objetivos.", "fala": "Qualquer cliente ême cê pê configurado pode enviar objetivos.", "fatos": ["F13"] },
+    { "id": "A-08", "inicio": 37, "fim": 41, "texto": "cortex-ai.pntr.dev", "narracao": "Cortex: cortex-ai.pntr.dev.", "fala": "Córtex ai ponto pê ene tê erre ponto dev.", "fatos": [] }
+  ],
+  "B": [
+    { "id": "B-01", "inicio": 0, "fim": 4, "texto": "Resultado de um agente alimenta o próximo", "narracao": "O resultado de um agente alimenta o próximo.", "fala": "O resultado de um agente alimenta o próximo.", "fatos": ["F5", "F6"] },
+    { "id": "B-02", "inicio": 4, "fim": 9, "texto": "READY · BUSY · CRASHED", "narracao": "Cada agente mostra se está Ready, Busy ou Crashed.", "fala": "Cada agente mostra se está rédi, bízi ou crésht.", "fatos": ["F5"] },
+    { "id": "B-03", "inicio": 9, "fim": 14, "texto": "Processes: PID, Owner, Command, Started", "narracao": "O Cortex inicia cada agente como processo que ele controla.", "fala": "O Córtex inicia cada agente como processo que ele controla.", "fatos": ["F3", "F12"] },
+    { "id": "B-04", "inicio": 14, "fim": 20, "texto": "Serviço de exemplo com dois bugs plantados", "narracao": "Um objetivo com três tarefas: trace, fix e tests.", "fala": "Um objetivo com três tarefas: trêiss, fíks e tésts.", "fatos": ["F7", "F14"] },
+    { "id": "B-05", "inicio": 20, "fim": 26, "texto": "trace → fix e tests", "narracao": "Fix e tests dependem do trace. O resultado dele alimenta os dois.", "fala": "Fíks e tésts dependem do trêiss. O resultado dele alimenta os dois.", "fatos": ["F6", "F14"] },
+    { "id": "B-06", "inicio": 26, "fim": 31, "texto": "App desktop para Windows", "narracao": "Cortex é um app desktop para Windows.", "fala": "Córtex é um app desktop para Windows.", "fatos": ["F1"] },
+    { "id": "B-07", "inicio": 31, "fim": 37, "texto": "Claude Code · Codex · OpenCode", "narracao": "Roda Claude Code, Codex e OpenCode, com as CLIs já instaladas.", "fala": "Roda Clód Cód, Códex e Ópen Cód, com as cê éle ís já instaladas.", "fatos": ["F2", "F4"] },
+    { "id": "B-08", "inicio": 37, "fim": 41, "texto": "cortex-ai.pntr.dev", "narracao": "Cortex: cortex-ai.pntr.dev.", "fala": "Córtex ai ponto pê ene tê erre ponto dev.", "fatos": [] }
+  ]
+}

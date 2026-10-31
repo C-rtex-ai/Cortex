@@ -45,7 +45,7 @@ A Rust workspace with strict layering, plus a React/TypeScript UI:
 | `crates/cortex-bootstrap` | Composition root: builds the Core and drives startup, ready, drain, stop |
 | `apps/desktop/src-tauri` | `cortex-desktop`: Tauri 2 host and IPC commands |
 | `apps/desktop/ui` | React UI; reaches the Core only through Tauri IPC |
-| `apps/landing`, `apps/commercial` | Public landing page (ADR 0007) and a Remotion video project; not part of the app |
+| `apps/landing`, `apps/commercial` | Public landing page (ADR 0007) and a HyperFrames video project; not part of the app |
 | `apps/docs` | Documentation site generated from this README and `docs/*.md` (ADR 0013); not part of the app |
 
 Details, lifecycle and the layering rules (checked by `crates/cortex-bootstrap/tests/architecture.rs`) are in [docs/development.md](docs/development.md).
