@@ -1,3 +1,4 @@
 # apps/desktop/ui/src/api/tauriClient.ts
 
-- call · function · L11-L17 — async function call<T>(command: string, args?: Record<string, unknown>): Promise<T>
+- inDesktopApp · function · L12-L14 — function inDesktopApp(): boolean
+- call · function · L16-L33 — async function call<T>(command: string, args?: Record<string, unknown>): Promise<T>

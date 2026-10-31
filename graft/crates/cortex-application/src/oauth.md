@@ -8,77 +8,78 @@
 - DECISION_TTL_MILLIS · constant · L39-L39 — const DECISION_TTL_MILLIS: i64 = 120_000;
 - ACCESS_TTL_SECS · constant · L40-L40 — const ACCESS_TTL_SECS: u64 = 3600;
 - REFRESH_TTL_MILLIS · constant · L41-L41 — const REFRESH_TTL_MILLIS: i64 = 30 * 24 * 3600 * 1000;
-- MAX_REGISTERED_CLIENTS · constant · L44-L44 — const MAX_REGISTERED_CLIENTS: usize = 32;
-- MAX_REQUESTS · constant · L47-L47 — const MAX_REQUESTS: usize = 16;
-- MAX_ACCESS_TOKENS · constant · L48-L48 — const MAX_ACCESS_TOKENS: usize = 256;
-- MAX_SPENT_REFRESH_TOKENS · constant · L51-L51 — const MAX_SPENT_REFRESH_TOKENS: usize = 256;
-- MAX_REDIRECT_URIS · constant · L53-L53 — const MAX_REDIRECT_URIS: usize = 5;
-- MAX_REDIRECT_URI_CHARS · constant · L54-L54 — const MAX_REDIRECT_URI_CHARS: usize = 512;
-- MAX_CLIENT_NAME_CHARS · constant · L55-L55 — const MAX_CLIENT_NAME_CHARS: usize = 100;
-- MAX_STATE_CHARS · constant · L56-L56 — const MAX_STATE_CHARS: usize = 2048;
-- USER_CODE_ALPHABET · constant · L60-L60 — const USER_CODE_ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-- USER_CODE_CHARS · constant · L61-L61 — const USER_CODE_CHARS: usize = 8;
-- ClientRegistration · struct · L67-L71 — pub struct ClientRegistration
-- RegisteredClient · struct · L76-L84 — pub struct RegisteredClient
-- AuthorizationRequest · struct · L88-L97 — pub struct AuthorizationRequest
-- ClientRedirect · struct · L101-L107 — pub struct ClientRedirect
-- RedirectOutcome · enum · L110-L115 — pub enum RedirectOutcome
-- AuthorizationStart · enum · L120-L126 — pub enum AuthorizationStart
-- WaitingAuthorization · struct · L130-L137 — pub struct WaitingAuthorization
-- AuthorizationOutcome · enum · L140-L146 — pub enum AuthorizationOutcome
-- ClientAuth · struct · L152-L156 — pub struct ClientAuth
-- CodeExchange · struct · L160-L165 — pub struct CodeExchange
-- RefreshExchange · struct · L169-L173 — pub struct RefreshExchange
-- IssuedTokens · struct · L177-L182 — pub struct IssuedTokens
-- AuthorizationDecision · enum · L188-L198 — pub enum AuthorizationDecision
-- PendingAuthorization · struct · L203-L213 — pub struct PendingAuthorization
-- ConnectedClient · struct · L217-L223 — pub struct ConnectedClient
-- OAuthState · struct · L231-L231 — pub(crate) struct OAuthState(Mutex<Inner>);
-- lock · function · L234-L236 — fn lock(&self) -> MutexGuard<'_, Inner>
-- Inner · struct · L240-L247 — struct Inner
-- purge · function · L251-L254 — fn purge(&mut self, now: Timestamp)
-- request_index · function · L258-L269 — fn request_index(&self, request_id: &str) -> Option<usize>
-- ClientData · struct · L273-L279 — struct ClientData
-- from_approved · function · L282-L290 — fn from_approved(client: &ApprovedClient) -> Self
-- approved · function · L292-L301 — fn approved(&self, authorized_at: Timestamp) -> ApprovedClient
-- Request · struct · L307-L320 — struct Request
-- Stage · enum · L322-L326 — enum Stage
-- AccessGrant · struct · L328-L332 — struct AccessGrant
-- SpentToken · struct · L334-L337 — struct SpentToken
-- register_oauth_client · function · L346-L407 — pub fn register_oauth_client(
-- begin_oauth_authorization · function · L415-L523 — pub fn begin_oauth_authorization(
-- oauth_authorization_outcome · function · L528-L561 — pub fn oauth_authorization_outcome(
-- exchange_oauth_code · function · L568-L622 — pub fn exchange_oauth_code(&self, exchange: CodeExchange) -> Result<IssuedTokens, CortexError>
-- refresh_oauth_token · function · L628-L720 — pub fn refresh_oauth_token(
-- pending_oauth_authorizations · function · L726-L737 — pub fn pending_oauth_authorizations(&self) -> Result<Vec<PendingAuthorization>, CortexError>
-- decide_oauth_authorization · function · L745-L816 — pub fn decide_oauth_authorization(
-- oauth_clients · function · L820-L839 — pub fn oauth_clients(&self) -> Result<Vec<ConnectedClient>, CortexError>
-- revoke_oauth_client · function · L844-L893 — pub fn revoke_oauth_client(&self, client_id: &str) -> Result<(), CortexError>
-- oauth_client_for · function · L900-L930 — pub(crate) fn oauth_client_for(&self, credential: &str) -> Option<String>
-- run_oauth · function · L934-L943 — fn run_oauth<T>(
-- durable · function · L948-L957 — fn durable<'a>(
-- update_durable · function · L960-L971 — fn update_durable<R>(
-- find_client · function · L975-L1003 — fn find_client(
-- authenticate_client · function · L1009-L1075 — fn authenticate_client(
-- approve_client · function · L1078-L1096 — fn approve_client(
-- issue_tokens · function · L1101-L1144 — fn issue_tokens(
-- revoke_tokens_of · function · L1148-L1162 — fn revoke_tokens_of(
-- new_user_code · function · L1166-L1184 — fn new_user_code(&self) -> String
-- pending_view · function · L1189-L1198 — fn pending_view(request: &Request) -> PendingAuthorization
-- is_invisible_format · function · L1204-L1216 — fn is_invisible_format(character: char) -> bool
-- user_code_matches · function · L1220-L1228 — fn user_code_matches(expected: &str, typed: &str) -> bool
-- validate_registration · function · L1230-L1297 — fn validate_registration(
-- redirect_uri_problem · function · L1301-L1342 — fn redirect_uri_problem(uri: &str) -> Option<&'static str>
-- redirect_host · function · L1345-L1348 — fn redirect_host(uri: &str) -> String
-- choose_redirect_uri · function · L1352-L1376 — fn choose_redirect_uri(
-- authorization_problem · function · L1380-L1418 — fn authorization_problem(
-- is_code_challenge · function · L1423-L1428 — fn is_code_challenge(value: &str) -> bool
-- is_code_verifier · function · L1431-L1436 — fn is_code_verifier(value: &str) -> bool
-- code_challenge_s256 · function · L1439-L1441 — fn code_challenge_s256(verifier: &str) -> String
-- pkce_matches · function · L1443-L1445 — fn pkce_matches(challenge: &str, verifier: &str) -> bool
-- base64url · function · L1449-L1466 — fn base64url(bytes: &[u8]) -> String
-- ALPHABET · constant · L1450-L1450 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-- user_error · function · L1470-L1478 — fn user_error(
-- invalid_request · function · L1480-L1487 — fn invalid_request(message: &str, correlation_id: &CorrelationId) -> CortexError
-- invalid_grant · function · L1489-L1496 — fn invalid_grant(message: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L1499-L1499 — mod tests;
+- MAX_REGISTERED_CLIENTS · constant · L46-L46 — const MAX_REGISTERED_CLIENTS: usize = 32;
+- REGISTRATION_TTL_MILLIS · constant · L49-L49 — const REGISTRATION_TTL_MILLIS: i64 = 10 * 60 * 1000;
+- MAX_REQUESTS · constant · L52-L52 — const MAX_REQUESTS: usize = 16;
+- MAX_ACCESS_TOKENS · constant · L53-L53 — const MAX_ACCESS_TOKENS: usize = 256;
+- MAX_SPENT_REFRESH_TOKENS · constant · L56-L56 — const MAX_SPENT_REFRESH_TOKENS: usize = 256;
+- MAX_REDIRECT_URIS · constant · L58-L58 — const MAX_REDIRECT_URIS: usize = 5;
+- MAX_REDIRECT_URI_CHARS · constant · L59-L59 — const MAX_REDIRECT_URI_CHARS: usize = 512;
+- MAX_CLIENT_NAME_CHARS · constant · L60-L60 — const MAX_CLIENT_NAME_CHARS: usize = 100;
+- MAX_STATE_CHARS · constant · L61-L61 — const MAX_STATE_CHARS: usize = 2048;
+- USER_CODE_ALPHABET · constant · L65-L65 — const USER_CODE_ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+- USER_CODE_CHARS · constant · L66-L66 — const USER_CODE_CHARS: usize = 8;
+- ClientRegistration · struct · L72-L76 — pub struct ClientRegistration
+- RegisteredClient · struct · L81-L89 — pub struct RegisteredClient
+- AuthorizationRequest · struct · L93-L102 — pub struct AuthorizationRequest
+- ClientRedirect · struct · L106-L112 — pub struct ClientRedirect
+- RedirectOutcome · enum · L115-L120 — pub enum RedirectOutcome
+- AuthorizationStart · enum · L125-L131 — pub enum AuthorizationStart
+- WaitingAuthorization · struct · L135-L142 — pub struct WaitingAuthorization
+- AuthorizationOutcome · enum · L145-L151 — pub enum AuthorizationOutcome
+- ClientAuth · struct · L157-L161 — pub struct ClientAuth
+- CodeExchange · struct · L165-L170 — pub struct CodeExchange
+- RefreshExchange · struct · L174-L178 — pub struct RefreshExchange
+- IssuedTokens · struct · L182-L187 — pub struct IssuedTokens
+- AuthorizationDecision · enum · L193-L203 — pub enum AuthorizationDecision
+- PendingAuthorization · struct · L208-L218 — pub struct PendingAuthorization
+- ConnectedClient · struct · L222-L228 — pub struct ConnectedClient
+- OAuthState · struct · L236-L236 — pub(crate) struct OAuthState(Mutex<Inner>);
+- lock · function · L239-L241 — fn lock(&self) -> MutexGuard<'_, Inner>
+- Inner · struct · L245-L252 — struct Inner
+- purge · function · L256-L259 — fn purge(&mut self, now: Timestamp)
+- request_index · function · L263-L274 — fn request_index(&self, request_id: &str) -> Option<usize>
+- ClientData · struct · L278-L287 — struct ClientData
+- from_approved · function · L290-L299 — fn from_approved(client: &ApprovedClient) -> Self
+- approved · function · L301-L310 — fn approved(&self, authorized_at: Timestamp) -> ApprovedClient
+- Request · struct · L316-L329 — struct Request
+- Stage · enum · L331-L335 — enum Stage
+- AccessGrant · struct · L337-L341 — struct AccessGrant
+- SpentToken · struct · L343-L346 — struct SpentToken
+- register_oauth_client · function · L355-L421 — pub fn register_oauth_client(
+- begin_oauth_authorization · function · L429-L537 — pub fn begin_oauth_authorization(
+- oauth_authorization_outcome · function · L542-L575 — pub fn oauth_authorization_outcome(
+- exchange_oauth_code · function · L582-L636 — pub fn exchange_oauth_code(&self, exchange: CodeExchange) -> Result<IssuedTokens, CortexError>
+- refresh_oauth_token · function · L642-L734 — pub fn refresh_oauth_token(
+- pending_oauth_authorizations · function · L740-L751 — pub fn pending_oauth_authorizations(&self) -> Result<Vec<PendingAuthorization>, CortexError>
+- decide_oauth_authorization · function · L759-L830 — pub fn decide_oauth_authorization(
+- oauth_clients · function · L834-L853 — pub fn oauth_clients(&self) -> Result<Vec<ConnectedClient>, CortexError>
+- revoke_oauth_client · function · L858-L907 — pub fn revoke_oauth_client(&self, client_id: &str) -> Result<(), CortexError>
+- oauth_client_for · function · L914-L944 — pub(crate) fn oauth_client_for(&self, credential: &str) -> Option<String>
+- run_oauth · function · L948-L957 — fn run_oauth<T>(
+- durable · function · L962-L971 — fn durable<'a>(
+- update_durable · function · L974-L985 — fn update_durable<R>(
+- find_client · function · L989-L1017 — fn find_client(
+- authenticate_client · function · L1023-L1089 — fn authenticate_client(
+- approve_client · function · L1092-L1110 — fn approve_client(
+- issue_tokens · function · L1115-L1158 — fn issue_tokens(
+- revoke_tokens_of · function · L1162-L1176 — fn revoke_tokens_of(
+- new_user_code · function · L1180-L1198 — fn new_user_code(&self) -> String
+- pending_view · function · L1203-L1212 — fn pending_view(request: &Request) -> PendingAuthorization
+- is_invisible_format · function · L1218-L1230 — fn is_invisible_format(character: char) -> bool
+- user_code_matches · function · L1234-L1242 — fn user_code_matches(expected: &str, typed: &str) -> bool
+- validate_registration · function · L1244-L1311 — fn validate_registration(
+- redirect_uri_problem · function · L1315-L1356 — fn redirect_uri_problem(uri: &str) -> Option<&'static str>
+- redirect_host · function · L1359-L1362 — fn redirect_host(uri: &str) -> String
+- choose_redirect_uri · function · L1366-L1390 — fn choose_redirect_uri(
+- authorization_problem · function · L1394-L1432 — fn authorization_problem(
+- is_code_challenge · function · L1437-L1442 — fn is_code_challenge(value: &str) -> bool
+- is_code_verifier · function · L1445-L1450 — fn is_code_verifier(value: &str) -> bool
+- code_challenge_s256 · function · L1453-L1455 — fn code_challenge_s256(verifier: &str) -> String
+- pkce_matches · function · L1457-L1459 — fn pkce_matches(challenge: &str, verifier: &str) -> bool
+- base64url · function · L1463-L1480 — fn base64url(bytes: &[u8]) -> String
+- ALPHABET · constant · L1464-L1464 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+- user_error · function · L1484-L1492 — fn user_error(
+- invalid_request · function · L1494-L1501 — fn invalid_request(message: &str, correlation_id: &CorrelationId) -> CortexError
+- invalid_grant · function · L1503-L1510 — fn invalid_grant(message: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L1513-L1513 — mod tests;

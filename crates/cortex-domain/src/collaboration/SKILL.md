@@ -22,9 +22,9 @@ cortex delegation <delegation_id>  one delegation
 `send` also takes `--kind status|request|response` (default `status`), `--reply-to <message_id>`,
 `--ttl <seconds>` and `--dedupe <key>`. `delegate` also takes `--file <path>` and `--timeout <seconds>`.
 
-Put text in single quotes. A text with an apostrophe, a double quote, `& | < > ^ %` or a line
-break goes in a file inside the project instead (`--file notes/ask.md`, relative path, forward
-slashes). Anything else makes the shell, not Cortex, read your text.
+Put text in single quotes. A text with an apostrophe, a double quote, a curly quote (‘ ’ “ ”),
+`& | < > ^ %` or a line break goes in a file inside the project instead (`--file notes/ask.md`,
+relative path, forward slashes). Anything else makes the shell, not Cortex, read your text.
 
 ## How to work with peers
 

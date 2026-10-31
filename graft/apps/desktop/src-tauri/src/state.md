@@ -14,22 +14,24 @@
 - workspaces · function · L152-L173 — pub fn workspaces(&self) -> Result<WorkspacesDto, ErrorDto>
 - preferences · function · L177-L183 — pub fn preferences(&self) -> Result<PreferencesDto, ErrorDto>
 - update_preferences · function · L188-L219 — pub fn update_preferences(
-- preferences_dto · function · L221-L240 — fn preferences_dto(&self, preferences: AppPreferences) -> PreferencesDto
-- logs_dir · function · L243-L245 — pub fn logs_dir(&self) -> Option<PathBuf>
-- switch_workspace · function · L253-L262 — pub async fn switch_workspace<R: Runtime>(
-- switch_blocking · function · L264-L297 — fn switch_blocking<R: Runtime>(
-- shutdown · function · L303-L311 — pub fn shutdown(&self) -> Result<(), CortexError>
-- window_unavailable · function · L315-L319 — pub fn window_unavailable(&self)
-- window_step · function · L322-L326 — pub fn window_step(&self, step: WindowStep, window: Option<&str>)
-- window_close_stalled · function · L330-L334 — pub fn window_close_stalled(&self, waited_secs: u32)
-- forward_events · function · L337-L341 — pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>)
-- release_events · function · L345-L347 — pub fn release_events(&self)
-- subscription · function · L349-L354 — fn subscription(&self) -> MutexGuard<'_, Option<Subscription>>
-- closed · function · L356-L361 — fn closed(&self) -> MutexGuard<'_, bool>
-- home · function · L364-L368 — fn home() -> Option<String>
-- abbreviate_home · function · L373-L394 — fn abbreviate_home(path: &str, home: Option<&str>) -> String
-- lock · function · L396-L398 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L401-L444 — mod tests
-- the_home_directory_becomes_a_tilde · function · L405-L421 — fn the_home_directory_becomes_a_tilde()
-- a_path_outside_the_home_or_without_a_home_is_unchanged · function · L424-L434 — fn a_path_outside_the_home_or_without_a_home_is_unchanged()
-- windows_paths_match_the_home_without_regard_to_case · function · L438-L443 — fn windows_paths_match_the_home_without_regard_to_case()
+- preferences_dto · function · L221-L244 — fn preferences_dto(&self, preferences: AppPreferences) -> PreferencesDto
+- logs_dir · function · L247-L249 — pub fn logs_dir(&self) -> Option<PathBuf>
+- switch_workspace · function · L257-L266 — pub async fn switch_workspace<R: Runtime>(
+- switch_blocking · function · L268-L301 — fn switch_blocking<R: Runtime>(
+- reset_configuration · function · L308-L317 — pub async fn reset_configuration<R: Runtime>(
+- reset_blocking · function · L319-L350 — fn reset_blocking<R: Runtime>(
+- shutdown · function · L356-L364 — pub fn shutdown(&self) -> Result<(), CortexError>
+- window_unavailable · function · L368-L372 — pub fn window_unavailable(&self)
+- window_step · function · L375-L379 — pub fn window_step(&self, step: WindowStep, window: Option<&str>)
+- window_close_stalled · function · L383-L387 — pub fn window_close_stalled(&self, waited_secs: u32)
+- forward_events · function · L390-L394 — pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>)
+- release_events · function · L398-L400 — pub fn release_events(&self)
+- subscription · function · L402-L407 — fn subscription(&self) -> MutexGuard<'_, Option<Subscription>>
+- closed · function · L409-L414 — fn closed(&self) -> MutexGuard<'_, bool>
+- home · function · L417-L421 — fn home() -> Option<String>
+- abbreviate_home · function · L426-L447 — fn abbreviate_home(path: &str, home: Option<&str>) -> String
+- lock · function · L449-L451 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L454-L497 — mod tests
+- the_home_directory_becomes_a_tilde · function · L458-L474 — fn the_home_directory_becomes_a_tilde()
+- a_path_outside_the_home_or_without_a_home_is_unchanged · function · L477-L487 — fn a_path_outside_the_home_or_without_a_home_is_unchanged()
+- windows_paths_match_the_home_without_regard_to_case · function · L491-L496 — fn windows_paths_match_the_home_without_regard_to_case()

@@ -1,22 +1,37 @@
 # crates/cortex-infrastructure/src/secrets.rs
 
-- MCP_RECORD · constant · L17-L17 — pub const MCP_RECORD: &str = "mcp";
-- MCP_SCHEMA_VERSION · constant · L18-L18 — const MCP_SCHEMA_VERSION: u32 = 1;
-- SECRET_CHARS · constant · L20-L20 — const SECRET_CHARS: usize = 64;
-- RandomSecrets · struct · L25-L25 — pub struct RandomSecrets;
-- new_secret · function · L28-L34 — fn new_secret(&self) -> Secret
-- McpRecord · struct · L40-L42 — struct McpRecord
-- load_or_create_user_token · function · L51-L98 — pub fn load_or_create_user_token(
-- invalid · function · L100-L112 — fn invalid(mcp_file: &Path, reason: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L115-L241 — mod tests
-- TOKEN · constant · L128-L128 — const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-- FixedId · struct · L130-L130 — struct FixedId;
-- new_id · function · L133-L135 — fn new_id(&self) -> String
-- FixedSecret · struct · L138-L138 — struct FixedSecret;
-- new_secret · function · L141-L143 — fn new_secret(&self) -> Secret
-- load · function · L146-L155 — fn load(dir: &Path) -> Result<Secret, CortexError>
-- write_record · function · L157-L159 — fn write_record(dir: &Path, contents: &Value)
-- a_secret_is_64_lowercase_hex_characters_and_never_repeats · function · L162-L177 — fn a_secret_is_64_lowercase_hex_characters_and_never_repeats()
-- the_first_load_creates_and_persists_the_token_and_later_loads_return_it · function · L180-L198 — fn the_first_load_creates_and_persists_the_token_and_later_loads_return_it()
-- a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value · function · L201-L225 — fn a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value()
-- a_malformed_file_is_the_same_error_with_the_storage_cause · function · L228-L240 — fn a_malformed_file_is_the_same_error_with_the_storage_cause()
+- MCP_RECORD · constant · L20-L20 — pub const MCP_RECORD: &str = "mcp";
+- MCP_SCHEMA_VERSION · constant · L23-L23 — const MCP_SCHEMA_VERSION: u32 = 2;
+- LEGACY_SCHEMA_VERSION · constant · L24-L24 — const LEGACY_SCHEMA_VERSION: u32 = 1;
+- SECRET_CHARS · constant · L26-L26 — const SECRET_CHARS: usize = 64;
+- RandomSecrets · struct · L31-L31 — pub struct RandomSecrets;
+- new_secret · function · L34-L40 — fn new_secret(&self) -> Secret
+- McpRecord · struct · L46-L49 — struct McpRecord
+- LegacyMcpRecord · struct · L54-L56 — struct LegacyMcpRecord
+- load_or_create_user_token · function · L66-L104 — pub fn load_or_create_user_token(
+- migrate · function · L109-L120 — fn migrate(storage: &dyn StoragePort, correlation_id: &CorrelationId) -> Result<UserToken, String>
+- parse · function · L123-L130 — fn parse<T: serde::de::DeserializeOwned>(fields: serde_json::Value) -> Result<T, String>
+- well_formed · function · L132-L143 — fn well_formed(value: String) -> Result<Secret, String>
+- save · function · L145-L165 — fn save(
+- FileUserTokenStore · struct · L169-L171 — pub struct FileUserTokenStore
+- new · function · L174-L176 — pub fn new(storage: Arc<FileStorage>) -> Self
+- file · function · L178-L180 — pub fn file(&self) -> PathBuf
+- save · function · L184-L186 — fn save(&self, token: &UserToken, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- invalid · function · L189-L201 — fn invalid(mcp_file: &Path, reason: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L204-L383 — mod tests
+- TOKEN · constant · L216-L216 — const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+- FixedId · struct · L218-L218 — struct FixedId;
+- new_id · function · L221-L223 — fn new_id(&self) -> String
+- FixedSecret · struct · L226-L226 — struct FixedSecret;
+- new_secret · function · L229-L231 — fn new_secret(&self) -> Secret
+- cid · function · L234-L236 — fn cid() -> CorrelationId
+- storage · function · L238-L243 — fn storage(dir: &Path) -> Arc<FileStorage>
+- load · function · L245-L249 — fn load(dir: &Path) -> Result<UserToken, CortexError>
+- write_record · function · L251-L253 — fn write_record(dir: &Path, contents: &Value)
+- on_disk · function · L255-L257 — fn on_disk(dir: &Path) -> Value
+- a_secret_is_64_lowercase_hex_characters_and_never_repeats · function · L260-L275 — fn a_secret_is_64_lowercase_hex_characters_and_never_repeats()
+- the_first_load_creates_the_token_off_and_sealed_and_later_loads_return_it · function · L278-L295 — fn the_first_load_creates_the_token_off_and_sealed_and_later_loads_return_it()
+- the_store_saves_a_switch_and_a_new_token_that_the_next_load_reads · function · L298-L317 — fn the_store_saves_a_switch_and_a_new_token_that_the_next_load_reads()
+- a_record_of_schema_1_is_sealed_and_turned_off_keeping_its_value · function · L323-L338 — fn a_record_of_schema_1_is_sealed_and_turned_off_keeping_its_value()
+- a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value · function · L341-L367 — fn a_record_that_is_not_a_valid_token_names_the_file_to_delete_and_hides_the_value()
+- a_malformed_file_is_the_same_error_with_the_storage_cause · function · L370-L382 — fn a_malformed_file_is_the_same_error_with_the_storage_cause()

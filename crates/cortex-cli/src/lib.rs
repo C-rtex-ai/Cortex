@@ -50,7 +50,7 @@ The cortex command: talk to the other agents of your project.
   cortex delegation <delegation_id>   one delegation
 
 <agent> is an agent id or its exact name, as `cortex peers` shows them.
-Text goes in single quotes; text with an apostrophe, a double quote, & | < > ^ %
+Text goes in single quotes; text with an apostrophe, a double or curly quote, & | < > ^ %
 or a line break goes in a file inside the project (--file notes/ask.md).
 ";
 
@@ -199,7 +199,9 @@ impl Flags {
         match (self.take("text"), self.take("file")) {
             (Some(text), None) => Ok(Body::Text(text)),
             (None, Some(path)) => Ok(Body::File(path)),
-            (None, None) => Err("give the text with `--text '<one line>'` or `--file <path>`".to_owned()),
+            (None, None) => {
+                Err("give the text with `--text '<one line>'` or `--file <path>`".to_owned())
+            }
             (Some(_), Some(_)) => Err("give `--text` or `--file`, not both".to_owned()),
         }
     }
@@ -417,7 +419,9 @@ impl Endpoint {
         if status != 200 {
             return Err(unreachable(format!(
                 "Cortex answered HTTP {status}: {}",
-                parsed["error"]["message"].as_str().unwrap_or("no reason given")
+                parsed["error"]["message"]
+                    .as_str()
+                    .unwrap_or("no reason given")
             )));
         }
         Ok(parsed)
@@ -479,7 +483,9 @@ fn execute(endpoint: &Endpoint, command: Command) -> Result<String, Failure> {
             let acked = endpoint.call("ack_message", json!({ "message_id": message_id }))?;
             Ok(format!(
                 "Acknowledged {}.\n",
-                acked["message"]["message_id"].as_str().unwrap_or(&message_id)
+                acked["message"]["message_id"]
+                    .as_str()
+                    .unwrap_or(&message_id)
             ))
         }
         Command::Delegate {
@@ -538,13 +544,24 @@ fn read_body(body: &Body) -> Result<String, Failure> {
             "`{path}` has {size} bytes; the most is {MAX_FILE_BYTES}"
         )));
     }
-    fs::read_to_string(path).map_err(|error| Failure::Usage(format!("cannot read `{path}`: {error}")))
+    fs::read_to_string(path)
+        .map_err(|error| Failure::Usage(format!("cannot read `{path}`: {error}")))
 }
 
 /// The id and the name of the peer `wanted` names: an agent id, or a name that
 /// matches exactly one peer (ignoring case).
 fn resolve(endpoint: &Endpoint, wanted: &str) -> Result<(String, String), Failure> {
     let found = endpoint.call("list_peers", json!({}))?;
+    // Off, Cortex shows an Agent no peers: say why instead of "no such peer".
+    if found["collaboration"] == false {
+        return Err(Failure::Refused {
+            code: "collaboration.disabled".to_owned(),
+            message: "Collaboration is off for your project".to_owned(),
+            remediation: Some(
+                "A person turns it on for the project in the Cortex window.".to_owned(),
+            ),
+        });
+    }
     let peers = found["peers"].as_array().cloned().unwrap_or_default();
     let pair = |peer: &Value| {
         (
@@ -662,10 +679,10 @@ fn sender(message: &Value, names: &[(String, String)]) -> String {
         Some("user") => "the user".to_owned(),
         _ => {
             let id = message["from"]["agent_id"].as_str().unwrap_or("?");
-            names
-                .iter()
-                .find(|(known, _)| known == id)
-                .map_or_else(|| format!("agent {id}"), |(_, name)| format!("\"{name}\" (agent {id})"))
+            names.iter().find(|(known, _)| known == id).map_or_else(
+                || format!("agent {id}"),
+                |(_, name)| format!("\"{name}\" (agent {id})"),
+            )
         }
     }
 }
@@ -700,7 +717,9 @@ fn inbox(found: &Value, names: &[(String, String)]) -> Result<String, Failure> {
         let last = messages
             .last()
             .map_or(0, |message| message["sequence"].as_u64().unwrap_or(0));
-        text.push_str(&format!("More messages wait: cortex inbox --after {last}\n"));
+        text.push_str(&format!(
+            "More messages wait: cortex inbox --after {last}\n"
+        ));
     }
     Ok(text)
 }

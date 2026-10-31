@@ -43,7 +43,11 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
     .unwrap();
     let project_dir = root.path().join("Demo Project");
     fs::create_dir_all(&project_dir).unwrap();
-    fs::write(project_dir.join("notes.txt"), "The magic word is PINEAPPLE.\n").unwrap();
+    fs::write(
+        project_dir.join("notes.txt"),
+        "The magic word is PINEAPPLE.\n",
+    )
+    .unwrap();
     common::seed_verified_project(&data_dir, &project_dir);
     // The command must sit where the Core looks for it before the Core boots.
     let command = common::cortex_command();
@@ -94,10 +98,7 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
     // Planner's inbox and the Core wakes the Planner for it.
     let deadline = Instant::now() + PATIENCE;
     let finished = loop {
-        let delegations = core
-            .api()
-            .list_delegations()
-            .unwrap();
+        let delegations = core.api().list_delegations().unwrap();
         if let Some(done) = delegations.first()
             && done.delegation.notified_at().is_some()
         {
@@ -137,6 +138,112 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
         thread::sleep(Duration::from_secs(2));
     }
     println!("command used: {}", command.display());
+    core.api().stop_agent(planner.agent_id()).unwrap();
+    core.api().stop_agent(reviewer.agent_id()).unwrap();
+    core.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "drives the installed Claude Code and OpenCode CLIs and needs an OpenCode model with quota left (the free one runs out); run with --ignored"]
+fn real_claude_code_delegates_to_a_real_opencode_agent_which_needs_no_command_to_do_the_task() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("Cortex Data");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        data_dir.join("config.json"),
+        json!({"schema_version": 1, "mcp": {"port": 0}}).to_string(),
+    )
+    .unwrap();
+    let project_dir = root.path().join("Demo Project");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::write(
+        project_dir.join("notes.txt"),
+        "The magic word is PINEAPPLE.\n",
+    )
+    .unwrap();
+    common::seed_verified_project(&data_dir, &project_dir);
+    common::cortex_command();
+
+    let core = cortex_bootstrap::start(BootOptions {
+        data_dir: Some(data_dir.clone()),
+    })
+    .unwrap();
+    let project = core.api().list_projects().unwrap().remove(0);
+    core.api()
+        .set_collaboration(project.project_id(), true)
+        .unwrap();
+    let create = |name: &str, runtime: &str, model: &str| {
+        core.api()
+            .create_agent(CreateAgentRequest {
+                display_name: name.to_owned(),
+                project_id: project.project_id().clone(),
+                runtime_id: runtime.to_owned(),
+                config: BTreeMap::from([("model".to_owned(), model.to_owned())]),
+                interaction: InteractionMode::Structured,
+            })
+            .unwrap()
+    };
+    let planner = create("Planner", "claude-code", "haiku");
+    let reviewer = create("Reviewer", "opencode", "opencode/big-pickle");
+    core.api().start_agent(planner.agent_id()).unwrap();
+    core.api().start_agent(reviewer.agent_id()).unwrap();
+    let view = core.api().get_collaboration(project.project_id()).unwrap();
+    let standing = |name: &str| {
+        view.participants
+            .iter()
+            .find(|participant| participant.display_name == name)
+            .map(|participant| participant.standing)
+            .unwrap()
+    };
+    assert_eq!(standing("Planner"), cortex_application::Standing::Joined);
+    assert_eq!(
+        standing("Reviewer"),
+        cortex_application::Standing::Unsupported,
+        "OpenCode denies shell commands by design, so it joins no messaging"
+    );
+    assert!(
+        view.participants
+            .iter()
+            .all(|participant| participant.can_delegate),
+        "but a task can be delegated to it: {view:?}"
+    );
+
+    core.api()
+        .send_to_agent(
+            planner.agent_id(),
+            "Use the cortex command (see the cortex-collaboration skill). Delegate to the agent \
+             named Reviewer the task titled 'Read notes' with the instruction: Read the file \
+             notes.txt and answer with the magic word only. Then say DELEGATED and stop. \
+             The answer will reach your inbox later.",
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    let finished = loop {
+        let delegations = core.api().list_delegations().unwrap();
+        if let Some(done) = delegations.first()
+            && done.delegation.notified_at().is_some()
+        {
+            break done.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no delegation finished.\nPlanner:\n{}\nReviewer:\n{}",
+            output_of(&core, planner.agent_id()),
+            output_of(&core, reviewer.agent_id())
+        );
+        thread::sleep(Duration::from_secs(2));
+    };
+    println!("delegation: {finished:?}");
+    assert_eq!(finished.to_name, "Reviewer");
+    assert!(
+        finished
+            .answer
+            .as_deref()
+            .is_some_and(|answer| answer.to_uppercase().contains("PINEAPPLE")),
+        "OpenCode read the file: {finished:?}\nReviewer:\n{}",
+        output_of(&core, reviewer.agent_id())
+    );
     core.api().stop_agent(planner.agent_id()).unwrap();
     core.api().stop_agent(reviewer.agent_id()).unwrap();
     core.shutdown().unwrap();

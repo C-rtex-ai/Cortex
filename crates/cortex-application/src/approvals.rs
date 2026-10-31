@@ -181,8 +181,8 @@ impl Approvals {
         // The `cortex` command of collaboration and its skill need no click,
         // with Automatic Decisions on or off: the command asks Cortex, which
         // checks each call, and the skill is text Cortex wrote.
-        let allowed = is_cortex_bridge(assessment.reason)
-            || (automatic && assessment.risk == Risk::Low);
+        let allowed =
+            is_cortex_bridge(assessment.reason) || (automatic && assessment.risk == Risk::Low);
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),
             agent_id: agent_id.clone(),

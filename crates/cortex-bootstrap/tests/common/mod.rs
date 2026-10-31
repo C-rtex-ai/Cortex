@@ -63,7 +63,11 @@ pub fn cortex_command() -> &'static Path {
         assert!(status.success(), "the cortex command builds");
         let deps = std::env::current_exe().unwrap();
         let folder = deps.parent().unwrap().parent().unwrap().to_path_buf();
-        let name = if cfg!(windows) { "cortex.exe" } else { "cortex" };
+        let name = if cfg!(windows) {
+            "cortex.exe"
+        } else {
+            "cortex"
+        };
         let path = folder.join(name);
         assert!(path.is_file(), "{} was built", path.display());
         path
