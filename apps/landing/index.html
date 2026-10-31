@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,6 +26,8 @@ html,body{margin:0;background:#0D0F0E;color:#F2F3F2;font-family:'Inter',system-u
 a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
 ::selection{background:#315C46;color:#F2F3F2}
 :focus-visible{outline:2px solid #5E9E7A;outline-offset:2px}
+/* inline all:unset on the mock buttons removes their outline; keep the focus ring */
+button:focus-visible{outline:2px solid #5E9E7A!important;outline-offset:2px}
 @keyframes cxblink{50%{opacity:0}}
 @keyframes cxpop{from{opacity:0;transform:scale(0.2)}to{opacity:1;transform:scale(1)}}
 @keyframes cxfill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
@@ -95,7 +97,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
           <sc-for list="{{ w.tabs }}" as="t" hint-placeholder-count="3">
             <button type="button" role="tab" aria-selected="{{ t.sel }}" onClick="{{ t.click }}" style="all:unset;cursor:pointer;padding:4px 8px;border-radius:4px;white-space:nowrap;color:{{ t.c }};background:{{ t.bg }}" style-hover="color:#F2F3F2">{{ t.label }}</button>
           </sc-for>
-          <span style="margin-left:auto;padding-right:6px;color:#686D69;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.foot }}</span>
+          <span style="margin-left:auto;padding-right:6px;color:#7E837F;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.foot }}</span>
         </div>
       </div>
     </sc-for>
@@ -194,7 +196,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
     <p style="margin:28px 0 0;max-width:1240px;font-family:'Archivo',sans-serif;font-weight:500;font-stretch:88%;font-size:clamp(28px,3.9vw,60px);line-height:1.08;letter-spacing:-0.02em;color:#868B87;text-wrap:pretty">Cortex is a <span style="color:#F2F3F2">Windows desktop app</span> that <span style="color:#F2F3F2">starts Claude Code, Codex and OpenCode as processes it owns</span>, <span style="color:#F2F3F2">shows whether each agent is ready, busy or crashed</span>, and <span style="color:#F2F3F2">runs tasks across them</span> where one agent's result feeds the next.</p>
     <div style="margin-top:clamp(40px,5vw,72px);margin-left:auto;max-width:860px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px 48px;font-size:16px;line-height:1.6;color:#A5AAA6">
       <p style="margin:0;text-wrap:pretty">Any MCP client you configure can drive the same core. The run above was submitted that way: one <span style="font-family:'JetBrains Mono',monospace;font-size:14px;color:#E6E8E6">create_objective</span> call with three tasks and their dependencies.</p>
-      <p style="margin:0;text-wrap:pretty">Cortex has no cloud service, account or telemetry of its own; the agent CLIs talk to their own providers. Agents, tasks and the MCP server stop when you close the window.</p>
+      <p style="margin:0;text-wrap:pretty">The Cortex app has no cloud service, account or telemetry of its own; the agent CLIs talk to their own providers. Agents, tasks and the MCP server stop when you close the window.</p>
     </div>
   </div>
 </section>
@@ -256,12 +258,12 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
             <span style="margin-left:auto;flex:none;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.06em;text-transform:uppercase;color:#9FC7AF;white-space:nowrap">read · 7</span>
           </div>
           <div style="flex:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 12px;border-bottom:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.4;color:#868B87">
-            <span style="color:#686D69">list_projects</span>
-            <span style="color:#686D69">list_runtimes</span>
+            <span style="color:#7E837F">list_projects</span>
+            <span style="color:#7E837F">list_runtimes</span>
             <span style="color:#C9CCC9">list_agents</span>
-            <span style="color:#686D69">get_agent_status</span>
+            <span style="color:#7E837F">get_agent_status</span>
             <span style="color:#C9CCC9">poll_agent_events</span>
-            <span style="color:#686D69">list_tasks</span>
+            <span style="color:#7E837F">list_tasks</span>
             <span style="color:#C9CCC9">get_task_status</span>
           </div>
           <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
@@ -319,7 +321,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
             <span style="color:#C9CCC9">start_agent</span>
             <span style="color:#C9CCC9">stop_agent</span>
             <span style="color:#C9CCC9">interrupt_agent</span>
-            <span style="color:#686D69">cancel_task</span>
+            <span style="color:#7E837F">cancel_task</span>
           </div>
           <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
             <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">&gt; </span><span style="color:#C9CCC9">Stop retry-debug and restart test-plan.</span></div>
