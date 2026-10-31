@@ -31,30 +31,32 @@
 - ConfigSource · enum · L236-L239 — pub enum ConfigSource
 - as_str · function · L242-L247 — pub fn as_str(self) -> &'static str
 - LoadedConfig · struct · L251-L254 — pub struct LoadedConfig
-- load_or_create · function · L259-L308 — pub fn load_or_create(
-- validate · function · L310-L468 — fn validate(
-- parse_public_url · function · L473-L515 — fn parse_public_url(value: &str) -> Result<String, String>
-- check_range · function · L517-L529 — fn check_range<T: PartialOrd + std::fmt::Display>(
-- invalid · function · L531-L557 — fn invalid(
-- tests · module · L560-L1088 — mod tests
-- FixedId · struct · L572-L572 — struct FixedId;
-- new_id · function · L575-L577 — fn new_id(&self) -> String
-- load · function · L580-L584 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
-- write_config · function · L586-L588 — fn write_config(dir: &Path, contents: Value)
-- missing_config_uses_and_persists_the_defaults · function · L591-L611 — fn missing_config_uses_and_persists_the_defaults()
-- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L614-L658 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
-- valid_config_is_loaded_and_missing_fields_take_defaults · function · L661-L673 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
-- invalid_value_names_the_field_and_the_fix · function · L676-L695 — fn invalid_value_names_the_field_and_the_fix()
-- out_of_range_value_names_the_field_and_the_limits · function · L698-L710 — fn out_of_range_value_names_the_field_and_the_limits()
-- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L713-L751 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
-- the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32 · function · L754-L794 — fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32()
-- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L797-L823 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
-- the_mcp_port_is_0_or_between_1024_and_65535 · function · L826-L865 — fn the_mcp_port_is_0_or_between_1024_and_65535()
-- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L868-L907 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
-- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L910-L962 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
-- a_public_url_is_not_written_into_the_default_config · function · L965-L973 — fn a_public_url_is_not_written_into_the_default_config()
-- the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults · function · L976-L991 — fn the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults()
-- a_bad_router_entry_names_its_field · function · L994-L1017 — fn a_bad_router_entry_names_its_field()
-- unknown_field_is_reported_instead_of_ignored · function · L1020-L1031 — fn unknown_field_is_reported_instead_of_ignored()
-- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L1034-L1071 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
-- malformed_file_is_a_config_error_with_the_storage_cause · function · L1074-L1087 — fn malformed_file_is_a_config_error_with_the_storage_cause()
+- load_or_create · function · L259-L313 — pub fn load_or_create(
+- validate · function · L315-L473 — fn validate(
+- parse_public_url · function · L478-L520 — fn parse_public_url(value: &str) -> Result<String, String>
+- check_range · function · L522-L534 — fn check_range<T: PartialOrd + std::fmt::Display>(
+- plain_reason · function · L538-L549 — fn plain_reason(reason: &str) -> String
+- invalid · function · L551-L578 — fn invalid(
+- tests · module · L581-L1150 — mod tests
+- FixedId · struct · L593-L593 — struct FixedId;
+- new_id · function · L596-L598 — fn new_id(&self) -> String
+- load · function · L601-L605 — fn load(dir: &Path) -> Result<LoadedConfig, CortexError>
+- write_config · function · L607-L609 — fn write_config(dir: &Path, contents: Value)
+- missing_config_uses_and_persists_the_defaults · function · L612-L632 — fn missing_config_uses_and_persists_the_defaults()
+- a_project_verification_takes_defaults_and_a_bad_one_names_its_field · function · L635-L679 — fn a_project_verification_takes_defaults_and_a_bad_one_names_its_field()
+- valid_config_is_loaded_and_missing_fields_take_defaults · function · L682-L694 — fn valid_config_is_loaded_and_missing_fields_take_defaults()
+- invalid_value_names_the_field_and_the_fix · function · L697-L716 — fn invalid_value_names_the_field_and_the_fix()
+- out_of_range_value_names_the_field_and_the_limits · function · L719-L731 — fn out_of_range_value_names_the_field_and_the_limits()
+- the_process_limit_is_read_and_must_be_between_1_and_32 · function · L734-L772 — fn the_process_limit_is_read_and_must_be_between_1_and_32()
+- the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32 · function · L775-L815 — fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32()
+- the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise · function · L818-L844 — fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise()
+- the_mcp_port_is_0_or_between_1024_and_65535 · function · L847-L886 — fn the_mcp_port_is_0_or_between_1024_and_65535()
+- the_public_url_is_an_https_origin_kept_in_its_canonical_form · function · L889-L928 — fn the_public_url_is_an_https_origin_kept_in_its_canonical_form()
+- anything_but_an_https_origin_is_a_config_error_naming_the_field · function · L931-L983 — fn anything_but_an_https_origin_is_a_config_error_naming_the_field()
+- a_public_url_is_not_written_into_the_default_config · function · L986-L994 — fn a_public_url_is_not_written_into_the_default_config()
+- the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults · function · L997-L1012 — fn the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults()
+- a_bad_router_entry_names_its_field · function · L1015-L1038 — fn a_bad_router_entry_names_its_field()
+- unknown_field_is_reported_instead_of_ignored · function · L1041-L1052 — fn unknown_field_is_reported_instead_of_ignored()
+- a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute · function · L1055-L1092 — fn a_runtime_executable_is_read_by_runtime_id_and_must_be_absolute()
+- an_unknown_setting_is_named_with_the_settings_cortex_reads · function · L1096-L1118 — fn an_unknown_setting_is_named_with_the_settings_cortex_reads()
+- malformed_file_is_a_config_error_with_the_storage_cause · function · L1121-L1149 — fn malformed_file_is_a_config_error_with_the_storage_cause()
