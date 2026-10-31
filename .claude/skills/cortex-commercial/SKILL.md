@@ -5,7 +5,7 @@ description: Create short, viral, brand-accurate commercial videos for Cortex AI
 
 # Cortex Commercial
 
-Produce a Cortex AI commercial from brief to approved render. This skill is plain Markdown plus one stdlib script; any agent that can read files and run shell commands can follow it. All paths are relative to this directory (`apps/commercial/skills/cortex-commercial/`); the video project is `../../` (`apps/commercial`).
+Produce a Cortex AI commercial from brief to approved render. This skill is plain Markdown plus one stdlib script; any agent that can read files and run shell commands can follow it. Path convention: `references/`, `templates/` and `scripts/` are relative to this skill directory (`.claude/skills/cortex-commercial/`); every path starting with `apps/`, `docs/` or `README.md` is relative to the repository root. The video project is `apps/commercial/`. Run commands from the repository root unless a command starts with `cd`.
 
 ## Non-negotiable rules
 
@@ -36,6 +36,7 @@ Start from the closest template in `templates/` and copy it into the production 
 SKILL.md
 references/   brand, viral-strategy, scriptwriting, narration, motion-design,
               hyperframes-workflow, asset-library, quality-control
-templates/    vertical-commercial, product-demo, feature-announcement
+templates/    vertical-commercial, product-demo, feature-announcement,
+              cloud-agent-prompt (copy-paste prompt for a cloud session)
 scripts/      narrate.py   (ElevenLabs -> Edge TTS fallback, stdlib only)
 ```

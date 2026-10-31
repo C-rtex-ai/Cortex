@@ -1,6 +1,6 @@
 # Scriptwriting
 
-Output is a production doc `../../../PRODUCTION-<name>.md` in the style of `../../../PRODUCTION-V3.md`: deliverable table, audit facts, locked copy deck.
+Output is a production doc `apps/commercial/PRODUCTION-<name>.md` in the style of `apps/commercial/PRODUCTION-V3.md`: deliverable table, audit facts, locked copy deck.
 
 ## Steps
 1. **Brief** (5 lines): goal, audience, one message, CTA, format/length.

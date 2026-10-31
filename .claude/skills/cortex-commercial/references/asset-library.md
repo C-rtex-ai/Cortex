@@ -1,6 +1,6 @@
 # Asset Library
 
-All paths relative to `../../../` (`apps/commercial`). **Read-only: never overwrite or delete.** New assets get new filenames.
+All paths below are relative to `apps/commercial/`. **Read-only: never overwrite or delete.** New assets get new filenames.
 
 ## Images (`public/img/`)
 | File | Spec | Use |

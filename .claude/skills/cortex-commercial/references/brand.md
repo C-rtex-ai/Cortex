@@ -1,6 +1,6 @@
 # Brand
 
-Source of truth for tokens: `../../../src/theme.ts` and `../../../src/v3/theme.ts`. Copy values from there; do not re-guess them.
+Source of truth for tokens: `apps/commercial/src/theme.ts` and `apps/commercial/src/v3/theme.ts`. Copy values from there; do not re-guess them.
 
 ## Identity
 - Name: **Cortex** (product), **Cortex AI** (brand lockup). Tagline used in prior films: **NOT ANOTHER AI.** / **INTELLIGENCE, ORCHESTRATED.**

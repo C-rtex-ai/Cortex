@@ -9,8 +9,8 @@
 
 ## Script
 ```
-python scripts/narrate.py --text "One instruction." --out ../../public/audio/voiceover/<name>/01-hook.mp3
-python scripts/narrate.py --beats beats.json --outdir ../../public/audio/voiceover/<name>
+python .claude/skills/cortex-commercial/scripts/narrate.py --text "One instruction." --out apps/commercial/public/audio/voiceover/<name>/01-hook.mp3
+python .claude/skills/cortex-commercial/scripts/narrate.py --beats beats.json --outdir apps/commercial/public/audio/voiceover/<name>
 ```
 `beats.json`: `[{"id":"01-hook","text":"..."}, ...]`. Output is mp3 per beat; stdout reports which engine produced each file (`elevenlabs` or `edge-tts`). Use `--dry-run` to see the plan without network calls.
 
@@ -19,7 +19,7 @@ Never regenerate a beat just to retry: it spends credits. Reuse existing files (
 ## Workflow
 1. Final VO text comes from the locked copy deck.
 2. Generate per beat (not one long file) so timing can shift per scene.
-3. Measure each file's duration (`ffprobe`, or `npx remotion ffprobe`/bundled ffmpeg in `../../`). It must fit the beat with ~0.2 s tail room. Too long: shorten the line.
+3. Measure each file's duration (`ffprobe`, or `npx remotion ffprobe`/bundled ffmpeg in `apps/commercial/`). It must fit the beat with ~0.2 s tail room. Too long: shorten the line.
 4. Mix: VO at the top of the mix, score ducked ~12-18 dB under VO. No clipping; target around -14 LUFS integrated for social.
 5. Always burn in captions that match VO exactly; the video must work muted.
 

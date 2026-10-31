@@ -24,7 +24,7 @@ Score every candidate. **Approve only at >= 85/100 and with no blocker.** Record
 
 ## Technical checks (run, don't assume)
 ```
-cd ../../.. && npm run lint            # eslint + tsc
+cd apps/commercial && npm run lint            # eslint + tsc
 npx remotion render <CompId> out/<name>.mp4
 npx remotion ffprobe out/<name>.mp4    # 1080x1920, 30 fps, h264 + aac, duration as planned
 ```
