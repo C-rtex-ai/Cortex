@@ -148,6 +148,8 @@ fn main() -> ExitCode {
                 commands::reveal_local_token,
                 commands::list_skills,
                 commands::set_skill_enabled,
+                commands::get_collaboration,
+                commands::set_collaboration,
                 commands::list_hooks,
                 commands::list_behaviors,
                 commands::runtime_setup,

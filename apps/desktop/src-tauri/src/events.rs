@@ -46,6 +46,14 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "mcp.client_revoked"
             | "hook.executed"
             | "hook.failed"
+            | "collaboration.changed"
+            | "collaboration.woke"
+            | "collaboration.wake_held"
+            | "delegation.created"
+            | "delegation.finished"
+            | "message.sent"
+            | "message.acked"
+            | "message.expired"
     )
 }
 
@@ -110,6 +118,14 @@ mod tests {
             "mcp.authorization_requested",
             "mcp.authorization_decided",
             "mcp.client_revoked",
+            "collaboration.changed",
+            "collaboration.woke",
+            "collaboration.wake_held",
+            "delegation.created",
+            "delegation.finished",
+            "message.sent",
+            "message.acked",
+            "message.expired",
         ] {
             assert!(is_forwarded(forwarded), "{forwarded}");
         }
