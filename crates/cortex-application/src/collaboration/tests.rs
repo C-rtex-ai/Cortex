@@ -9,11 +9,16 @@ use std::time::{Duration, Instant};
 
 use cortex_domain::approval::{PermissionAnswer, ToolRequest};
 use cortex_domain::event::Event;
-use cortex_domain::message::{MessageState, Sender};
+use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::ids::TaskId;
+use cortex_domain::message::{MessageState, Posted, Sender};
+use cortex_domain::ports::CollaborationRepository;
+use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::settings::CoreSettings;
 use cortex_domain::task::TaskState;
 use cortex_domain::testing::{
     FakeRuntime, FakeRuntimeRegistry, FakeRuntimeSession, FakeTurns, InMemorySettings,
+    SequentialIds,
 };
 use serde_json::{Value, json};
 
@@ -258,7 +263,7 @@ fn the_switch_survives_in_the_repository_not_in_the_api() {
 
     let stored = fixture
         .collaboration
-        .load(&CorrelationId::from_string("t"))
+        .load(&CorrelationId::generate(&SequentialIds::new("t")))
         .unwrap();
     assert!(stored.is_enabled(fixture.project().project_id()));
 }
@@ -460,9 +465,9 @@ fn an_agent_cannot_look_at_another_project_but_the_user_names_one() {
 fn a_delegation_is_an_objective_of_one_task_for_the_peer_that_quotes_the_request() {
     let fixture = fixture();
     turn_on(&fixture);
+    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let a = started(&fixture, "Planner");
     let b = started(&fixture, "Reviewer");
-    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
 
     let view = delegate(&fixture, &a, &b).unwrap();
 
@@ -574,9 +579,9 @@ fn a_task_a_person_must_still_approve_returns_its_answer_and_says_so() {
 fn a_cancelled_delegation_tells_its_requester_and_a_stopped_requester_finds_it_later() {
     let fixture = fixture();
     turn_on(&fixture);
+    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let a = started(&fixture, "A");
     let b = started(&fixture, "B");
-    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let view = delegate(&fixture, &a, &b).unwrap();
     wait_for(&fixture, view.delegation.task_id(), |view| {
         view.task.status() == TaskState::Running
@@ -783,7 +788,8 @@ fn the_instruction_is_redacted_before_it_reaches_the_peer() {
 
 #[test]
 fn a_chain_of_delegations_cannot_loop_nor_grow_past_three_agents() {
-    let fixture = fixture();
+    // Three Tasks run at once, one on each Agent of the chain.
+    let fixture = Fixture::with_mcp_limits(registry(), ParallelLimits::tasks(4));
     turn_on(&fixture);
     fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let [a, b, c, d, e] = ["A", "B", "C", "D", "E"].map(|name| started(&fixture, name));
@@ -885,11 +891,11 @@ fn an_idle_joined_agent_is_woken_once_for_a_request_and_never_for_a_status() {
 #[test]
 fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
     let fixture = fixture();
+    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let a = started(&fixture, "A");
     let before = started(&fixture, "Before");
     turn_on(&fixture);
     let b = started(&fixture, "B");
-    fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
     let post = |to: &Agent| {
         fixture
             .api
@@ -1102,4 +1108,31 @@ fn a_message_is_acknowledged_by_its_reader_and_the_state_is_visible_to_the_user(
         .get_collaboration_as(&user(), fixture.project().project_id())
         .unwrap();
     assert_eq!(seen.messages[0].state(), MessageState::Acked);
+}
+
+#[test]
+fn the_engine_pauses_while_the_core_drains_and_ends_with_it() {
+    let fixture = fixture();
+    turn_on(&fixture);
+    let a = started(&fixture, "A");
+    let b = started(&fixture, "B");
+    let shutdown = CorrelationId::generate(&SequentialIds::new("shutdown"));
+
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Draining, &shutdown)
+        .unwrap();
+    assert!(!fixture.api.collaborators.ended(), "draining only pauses it");
+    // Nothing is woken while it drains: a round is not asked for.
+    fixture
+        .api
+        .post_message_as(&as_agent(&a), request(&fixture, &b, MessageKind::Request, "hi"))
+        .unwrap_err();
+    fixture
+        .api
+        .advance_lifecycle(CorePhase::Stopped, &shutdown)
+        .unwrap();
+
+    assert!(fixture.api.collaborators.ended(), "stopped, and joined");
+    fixture.api.collaborators.stop();
 }

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::approval::{
-    APPROVAL_TIMEOUT_SECS, CORTEX_CLI_REASON, PermissionAnswer, Risk, ToolRequest, assess_reading,
+    APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess_reading, is_cortex_bridge,
 };
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::Event;
@@ -178,9 +178,10 @@ impl Approvals {
         let automatic = self.settings.current().automatic_decisions;
         let now = self.clock.now();
         let timeout = *lock(&self.timeout);
-        // The `cortex` command of collaboration needs no click, with Automatic
-        // Decisions on or off: it asks Cortex, which checks each call.
-        let allowed = assessment.reason == CORTEX_CLI_REASON
+        // The `cortex` command of collaboration and its skill need no click,
+        // with Automatic Decisions on or off: the command asks Cortex, which
+        // checks each call, and the skill is text Cortex wrote.
+        let allowed = is_cortex_bridge(assessment.reason)
             || (automatic && assessment.risk == Risk::Low);
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),
