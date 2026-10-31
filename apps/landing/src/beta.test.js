@@ -336,7 +336,7 @@ describe("register and verify", () => {
     expect(btn(h.root, "Resend code in").disabled).toBe(true);
   });
 
-  it("goes to the success state after the code is accepted and keeps only the token", async () => {
+  it("goes to the success state with nothing kept in the browser until the visitor chooses", async () => {
     const h = await boot({ handlers: baseHandlers() });
     await toVerify(h);
     await confirm(h.root);
@@ -345,9 +345,11 @@ describe("register and verify", () => {
     expect(t).toContain("Email confirmed");
     expect(t).toContain("You hold place 4 of 15");
     expect(btn(h.root, "Download for Windows").disabled).toBe(false);
-    expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
+    expect(h.storage.getItem("cortex.beta.access")).toBeNull();
     expect(h.session.getItem("cortex.beta.flow")).toBeNull();
     expect(h.api.count("GET /status")).toBeGreaterThanOrEqual(2);
+    await click(h.root, "Keep in this browser");
+    expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
   });
 
   it("downloads through the stored token and navigates only to https URLs", async () => {
@@ -395,6 +397,7 @@ describe("register and verify", () => {
     await confirm(h.root);
     expect(btn(h.root, "Download for Windows").disabled).toBe(true);
     expect(text(h.root)).toContain("installer is not published yet");
+    await click(h.root, "Keep in this browser");
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
   });
 
@@ -402,6 +405,7 @@ describe("register and verify", () => {
     const h = await boot({ handlers: baseHandlers({ "POST /download": failure(503, "installer_not_available") }) });
     await toVerify(h);
     await confirm(h.root);
+    await click(h.root, "Keep in this browser");
     await click(h.root, "Download for Windows");
     expect(text(h.root)).toContain("installer is not published yet");
     expect(btn(h.root, "Download for Windows").disabled).toBe(true);
@@ -415,6 +419,7 @@ describe("register and verify", () => {
     });
     await toVerify(h);
     await confirm(h.root);
+    await click(h.root, "Keep in this browser");
     for (let i = 0; i < 2; i += 1) {
       await click(h.root, "Download for Windows");
       expect(h.root.querySelector(".beta-error").textContent).toContain("service returned an error");
@@ -665,7 +670,53 @@ describe("races while a request is in flight", () => {
     release(verified());
     await settle();
     expect(text(h.root)).toContain("Email confirmed");
+    expect(h.storage.getItem("cortex.beta.access")).toBeNull();
+    await click(h.root, "Keep in this browser");
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
+  });
+});
+
+describe("keeping access in this browser", () => {
+  it("does not keep access when the visitor says not now, and the download still works", async () => {
+    const h = await boot({
+      handlers: baseHandlers({
+        "POST /download": json(200, { ok: true, url: "https://files.test/cortex.exe?sig=abc", expires_in: 60 }),
+      }),
+    });
+    await toVerify(h);
+    await confirm(h.root);
+    await click(h.root, "Not now");
+    expect(h.storage.getItem("cortex.beta.access")).toBeNull();
+    expect(text(h.root)).toContain("This browser does not keep your access");
+    await click(h.root, "Download for Windows");
+    expect(h.api.last("POST /download").body).toEqual({ token: "tok-123" });
+    expect(h.navigate).toHaveBeenCalledWith("https://files.test/cortex.exe?sig=abc");
+  });
+
+  it("forgets the access kept in this browser when the visitor asks", async () => {
+    const h = await boot({ handlers: baseHandlers(), storage: memoryStore({ "cortex.beta.access": "tok-abc" }) });
+    expect(text(h.root)).toContain("This browser keeps your access");
+    await click(h.root, "Forget this browser");
+    expect(h.storage.getItem("cortex.beta.access")).toBeNull();
+    expect(text(h.root)).toContain("This browser does not keep your access");
+  });
+
+  it("removes a token kept for an earlier visit when a new verification completes", async () => {
+    const storage = memoryStore();
+    const h = await boot({ handlers: baseHandlers(), storage });
+    storage.setItem("cortex.beta.access", "tok-old");
+    await toVerify(h);
+    await confirm(h.root);
+    expect(storage.getItem("cortex.beta.access")).toBeNull();
+  });
+
+  it("says so when this browser cannot keep access", async () => {
+    const h = await boot({ handlers: baseHandlers(), storage: brokenStore });
+    await toVerify(h);
+    await confirm(h.root);
+    await click(h.root, "Keep in this browser");
+    expect(text(h.root)).toContain("Your browser did not save your access");
+    expect(btn(h.root, "Download for Windows").disabled).toBe(false);
   });
 });
 
@@ -734,6 +785,7 @@ describe("full capacity", () => {
 
     await confirm(h.root);
     expect(text(h.root)).toContain("Access restored");
+    await click(h.root, "Keep in this browser");
     expect(h.storage.getItem("cortex.beta.access")).toBe("tok-123");
   });
 
@@ -1162,6 +1214,7 @@ describe("without storage", () => {
     await toVerify(h);
     await confirm(h.root);
     expect(text(h.root)).toContain("You hold place 4 of 15");
+    await click(h.root, "Keep in this browser");
     expect(text(h.root)).toContain("lasts only until you leave this page");
     await click(h.root, "Download for Windows");
     expect(h.navigate).toHaveBeenCalledWith("https://files.test/cortex.exe");

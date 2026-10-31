@@ -552,6 +552,7 @@ export function createBeta(opts = {}) {
     ui.installerStatus = h("p", { class: "beta-muted" });
     ui.facts = h("dl", { class: "beta-facts" });
     ui.hashCommand = h("code", { class: "mono beta-command" });
+    ui.keep = h("div", { class: "beta-keep" });
     const who = p.name || p.email
       ? h("p", { class: "beta-muted" }, "Registered as ", h("span", { class: "beta-email" }, [p.name, p.email ? `(${p.email})` : ""].filter(Boolean).join(" ")), ".")
       : null;
@@ -570,6 +571,7 @@ export function createBeta(opts = {}) {
         ui.installerStatus,
         ui.facts,
       ),
+      ui.keep,
       h(
         "p",
         {},
@@ -585,7 +587,62 @@ export function createBeta(opts = {}) {
       h("p", {}, h("a", { href: INSTALL_DOCS, class: "beta-doc-link" }, "Installation and troubleshooting")),
     );
     renderInstaller();
+    renderKeep();
     return view;
+  }
+
+  // The visitor's choice about keeping access in this browser. Nothing is stored until "Keep in this browser" is chosen.
+  function renderKeep() {
+    const a = state.access;
+    if (!a || !ui.keep) return;
+    const keep = actionButton("Keep in this browser", { onclick: keepAccess });
+    if (a.decision === "kept") {
+      ui.keep.replaceChildren(
+        h("p", { class: "beta-muted" }, "This browser keeps your access, so you can come back without a new code."),
+        h("p", { class: "beta-aside" }, linkButton("Forget this browser", forgetAccess)),
+      );
+    } else if (a.decision === "declined") {
+      ui.keep.replaceChildren(
+        h("p", { class: "beta-muted" }, "This browser does not keep your access."),
+        h("div", { class: "beta-actions" }, keep),
+      );
+    } else {
+      ui.keep.replaceChildren(
+        h("p", { class: "beta-muted" }, "Keep your access in this browser? It lets you come back to the download without a new code. Nothing is stored unless you choose to keep it."),
+        h("div", { class: "beta-actions" }, keep, actionButton("Not now", { onclick: declineAccess })),
+      );
+    }
+  }
+
+  function keepAccess() {
+    const a = state.access;
+    if (!a || state.token == null) return;
+    a.saved = local.set(TOKEN_KEY, state.token);
+    a.decision = a.saved ? "kept" : "declined";
+    afterChoice();
+  }
+
+  function declineAccess() {
+    if (!state.access) return;
+    state.access.saved = false;
+    state.access.decision = "declined";
+    afterChoice();
+  }
+
+  // Removes only this tab's token from the browser; the access stays usable on this page until it is left.
+  function forgetAccess() {
+    const a = state.access;
+    if (!a) return;
+    if (state.token != null && local.get(TOKEN_KEY) === state.token) local.remove(TOKEN_KEY);
+    a.saved = false;
+    a.decision = "declined";
+    afterChoice();
+  }
+
+  function afterChoice() {
+    renderKeep();
+    renderInstaller();
+    ui.title?.focus();
   }
 
   // Fills the installer part of the success view from state.access, in place, so focus and the button stay put.
@@ -598,9 +655,10 @@ export function createBeta(opts = {}) {
     const canDownload = installer != null || (failed && a.installerAvailable);
     if (!ui.download.hasAttribute("aria-busy")) ui.download.disabled = !canDownload;
 
+    const declined = a.decision === "declined";
     const note = a.installerState === "ok" && !installer
-      ? a.saved ? MSG.notPublished : MSG.notPublishedUnsaved
-      : a.saved ? "" : MSG.notSaved;
+      ? declined ? MSG.notPublishedUnsaved : MSG.notPublished
+      : declined ? MSG.notSaved : "";
     ui.installNote.textContent = note;
     ui.installNote.hidden = !note;
 
@@ -857,7 +915,8 @@ export function createBeta(opts = {}) {
 
   function completeVerified(data) {
     state.token = data.access_token;
-    const saved = local.set(TOKEN_KEY, data.access_token);
+    // Access is kept in this browser only when the visitor chooses so; a token kept for an earlier visit is removed here.
+    local.remove(TOKEN_KEY);
     dropFlow();
     state.access = {
       participant: data.participant,
@@ -867,7 +926,8 @@ export function createBeta(opts = {}) {
       installerState: "loading",
       alreadyRegistered: data.already_registered === true,
       restored: false,
-      saved,
+      saved: false,
+      decision: "pending", // pending | kept | declined: the visitor's choice about keeping access in this browser
     };
     show("success");
     refreshStatus();
@@ -975,7 +1035,7 @@ export function createBeta(opts = {}) {
         state.access.installerAvailable = false;
         state.access.installer = null;
         state.access.installerState = "ok";
-        show("success", { notice: state.access.saved ? MSG.notPublished : MSG.notPublishedUnsaved });
+        show("success", { notice: state.access.decision === "declined" ? MSG.notPublishedUnsaved : MSG.notPublished });
       } else {
         reportError(res, "download");
       }
@@ -1054,6 +1114,7 @@ export function createBeta(opts = {}) {
           alreadyRegistered: false,
           restored: true,
           saved: true,
+          decision: "kept",
         };
         show("success", { focus: false });
         return;
