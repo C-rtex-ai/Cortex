@@ -17,7 +17,7 @@ Design record: `docs/adr/0001` to `0011` (Portuguese). Roadmap: [Plan.md](../Pla
 2. If the Core cannot start (bad `config.json`, another instance, unwritable data directory) the splash shows "Cortex Core could not start" with the error message, a remediation line, the error code, a correlation ID and a collapsible list of causes. The window stays open so you can read it. See section 12.
 3. When the Core is ready the workspace appears, on the Agents screen with the Orchestrator panel open on the right. On the first launch Cortex creates `%LOCALAPPDATA%\Cortex` and writes a default `config.json` there.
 4. On the first start of an installation with no agents, the window opens on the Runtimes screen in setup mode ("Set up agent CLIs"), described in section 7. **Skip for now**, or **Continue** after an install, leads to the Agents screen, and the setup is not offered on its own again.
-5. A new install shows "No agents yet." and a New agent button. The sidebar footer shows WORKSPACE with the Core phase (`ready`), the version (`v0.2.0`) and the data directory, with your home folder abbreviated to `~` (hover for the full path).
+5. A new install shows "No agents yet." with a three-step checklist: install and sign in to an agent CLI (with an **Install** button for the first one Cortex can install, or the sign-in command to copy), add your first agent, then start it and give it a task. Installing from the checklist runs the same official installer as the Runtimes screen and shows the same notice beside the button. The sidebar footer shows WORKSPACE with the Core phase (`ready`), the version (`v0.2.0`) and the data directory, with your home folder abbreviated to `~` (hover for the full path).
 
 Closing the window shuts the Core down: running agents are stopped and their process trees are ended.
 
@@ -29,13 +29,13 @@ The window is frameless on Windows (minimum size 800x500). The UI draws its own 
 - Minimize, maximize/restore and close buttons are at the right end of the rightmost header: the right panel's header when the panel is open, otherwise the screen header. The splash has its own set.
 - Resize from any edge or corner (native invisible borders).
 
-Zones: the sidebar (screens), the main screen, and the right panel with two tabs, Orchestrator and Console. The header button "Hide orchestrator" / "Show console" (named after the active tab) toggles the panel. Drafts typed in either tab survive tab switches.
+Zones: the sidebar, the main screen, and the right panel with two tabs, Orchestrator and Console. The sidebar has five sections: Agents, Tasks, Approvals, Processes and Runtimes. The gear in its footer opens **Settings**, which has its own Configuration sidebar beside the screen: General, MCP, Skills, Hooks and Behaviours. A badge on the gear (and on MCP) counts remote authorization requests waiting for you. The header button "Hide orchestrator" / "Show console" (named after the active tab) toggles the panel. Drafts typed in either tab survive tab switches.
 
 ## 4. Agents
 
 ### 4.1 Add an agent
 
-Click New agent (header, or the empty state). The button is disabled until the agents and projects have loaded. The dialog "Add agent" has:
+Click New agent (header, or the empty state). The button is disabled until the agents and projects have loaded. The dialog "Add agent" asks for a name, a project and a runtime. **Interaction** and **Model** are under "Advanced options", which start closed: while closed, a line beside them says what they are set to (for example "Terminal · default model"). The dialog has:
 
 | Field | Behavior |
 | --- | --- |
@@ -91,7 +91,7 @@ Card back, Edit button (the tooltip says "Stop the agent to edit it." when disab
 
 Cards are in a grid. Click a card (or focus it and press Enter/Space) to select it; the Console tab follows the selection. The search field filters by name, ID or runtime.
 
-Front: state dot, name, last 8 characters of the agent ID, Stats button, a line `STATE · runtime · project · interaction`, the last failure if any, and the output area. For structured agents the output area is a read-only mini terminal with the last 9 lines (stderr lines carry a `stderr` tag); live cards refresh about once per second. For terminal agents it is the live terminal.
+Front: state dot, name, last 8 characters of the agent ID, a **Start** button while the agent can be started (Created, Stopped, Failed or Crashed), the Stats button, a line `STATE · runtime · project · interaction`, the last failure if any, and the output area. For structured agents the output area is a read-only mini terminal with the last 9 lines (stderr lines carry a `stderr` tag); live cards refresh about once per second. For terminal agents it is the live terminal.
 
 Back (Stats button; the button on the back is labelled Terminal and flips back): state, pid, runtime, interaction, project, workdir, model, created, updated, last failure; plus Start, Stop, Restart and Edit. Command errors show here as well.
 
@@ -129,6 +129,8 @@ Tasks screen: a table with Objective, Task, Status, Attempts (`count · last out
 There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
 
 ## 7. Processes, Runtimes, MCP and Skills screens
+
+Processes and Runtimes are in the sidebar. MCP, Skills, Hooks and Behaviours are in Settings: press the gear, then pick the section in the Configuration sidebar.
 
 ### Processes
 
@@ -181,7 +183,7 @@ Claude Code, Codex and OpenCode take skills. An agent receives an index of its d
 
 ## 8. Configuration
 
-There is no settings screen. The only configuration is `config.json` in the data directory. Edit it while Cortex is closed; it is read once at startup. If the file does not exist, Cortex writes one with the defaults on startup. Unknown keys, out-of-range values or invalid JSON stop the Core with `config.invalid`, naming the field.
+Preferences (Automatic Decisions, default model, card size, notifications, startup, default workspace) are on the Settings screen. Everything else is `config.json` in the data directory. Edit it while Cortex is closed; it is read once at startup. If the file does not exist, Cortex writes one with the defaults on startup. Unknown keys, out-of-range values or invalid JSON stop the Core with `config.invalid`, naming the field.
 
 Data directory: `%LOCALAPPDATA%\Cortex`, or the absolute path in the `CORTEX_DATA_DIR` environment variable (this lets you run a separate instance; `Start.bat` has a commented line for it).
 
@@ -223,7 +225,7 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
-- Sidebar items: Context, Resources, Events, Tools (disabled). Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
+- The sidebar no longer lists Context, Resources, Events and Tools: they did nothing and are on the roadmap only. Agents, Tasks, Approvals, Processes and Runtimes are in the sidebar; General, MCP, Skills, Hooks and Behaviours are in Settings. The Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
 - Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
 - Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 
@@ -241,6 +243,8 @@ Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)),
 - One instruction in the Orchestrator panel always makes one task.
 
 ## 12. Troubleshooting
+
+An error shows a plain sentence, what to do next and, where one click helps, a button (for example "Set up agent CLIs"). The code, the Core's own wording, the reference and the causes are behind **Show details**, which starts closed; the codes in the table below are what you find there. Nothing is deleted: `logs\cortex.log` keeps everything.
 
 | Symptom | Check | Fix |
 | --- | --- | --- |

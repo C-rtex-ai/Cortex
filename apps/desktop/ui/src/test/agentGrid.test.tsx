@@ -52,7 +52,7 @@ describe("Agents grid", () => {
     const failed = makeAgent({
       display_name: "alpha",
       state: "FAILED",
-      last_failure: { code: "agent.start_failed", message: "claude exited with code 1" },
+      last_failure: { code: "runtime.exited_unexpectedly", message: "claude exited with code 1" },
     });
     const orphan = makeAgent({ display_name: "beta", project_id: "gone", runtime_id: "codex" });
     const core = new FakeCore({ projects: [makeProject({ name: "cortex" })], agents: [failed, orphan] });
@@ -61,10 +61,11 @@ describe("Agents grid", () => {
     const alpha = within(card("alpha"));
     expect(alpha.getByText("FAILED · Claude Code · cortex · structured")).toBeInTheDocument();
     expect(alpha.getByTitle(failed.agent_id)).toHaveTextContent(failed.agent_id.slice(-8));
-    expect(alpha.getByText("claude exited with code 1")).toBeInTheDocument();
-    // QA-006: the code is for a report, in the tooltip, not on the card.
-    expect(alpha.queryByText("agent.start_failed")).toBeNull();
-    expect(alpha.getByTitle("claude exited with code 1 (agent.start_failed)")).toBeInTheDocument();
+    // QA-006: the card says what happened in plain words; the code and the Core's wording are not on its front.
+    expect(alpha.getByText("The agent stopped unexpectedly.")).toBeInTheDocument();
+    expect(alpha.queryByText("claude exited with code 1")).toBeNull();
+    expect(alpha.queryByText("runtime.exited_unexpectedly")).toBeNull();
+    expect(alpha.queryByTitle(/runtime\.exited_unexpectedly/)).toBeNull();
 
     const beta = within(card("beta"));
     expect(beta.getByText("CREATED · codex · — · structured")).toBeInTheDocument();

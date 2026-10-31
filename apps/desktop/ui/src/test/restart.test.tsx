@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentDto, AgentState } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -108,6 +108,11 @@ describe("Restart from the console", () => {
 
     const notice = await consolePanel().findByRole("alert");
     expect(notice).toHaveTextContent("6 of 6 process slots are in use");
+    // The config key is for a report: a plain next step stands in for it, and the details hold the Core's own words.
+    expect(notice).toHaveTextContent("Stop one, then start this agent again.");
+    expect(notice).not.toHaveTextContent("resources.max_active_processes");
+    expect(notice).not.toHaveTextContent("resource.limit_reached");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("Stop another agent, or raise resources.max_active_processes in config.json.");
     expect(notice).toHaveTextContent("resource.limit_reached");
     expect(notice).toHaveTextContent("corr-limit");
@@ -205,6 +210,9 @@ describe("Actions on the back of the card", () => {
 
     const notice = await back.findByRole("alert");
     expect(notice).toHaveTextContent("6 of 6 process slots are in use");
+    expect(notice).toHaveTextContent("Stop one, then start this agent again.");
+    expect(notice).not.toHaveTextContent("resource.limit_reached");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("Stop another agent, or raise resources.max_active_processes in config.json.");
     expect(notice).toHaveTextContent("resource.limit_reached");
     expect(back.getByText("state").nextSibling).toHaveTextContent("STOPPED");

@@ -96,6 +96,12 @@
   color: var(--text-disabled);
 }
 
+/* Under a failed run: the link that opens its code. */
+.detailRow {
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--surface);
+}
+
 .data {
   min-height: 32px;
   padding: 4px 0;

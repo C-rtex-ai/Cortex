@@ -9,6 +9,7 @@ import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
 import { AgentCard } from "./AgentCard";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
+import { FirstRunChecklist } from "./FirstRunChecklist";
 import styles from "./AgentGrid.module.css";
 
 function matches(agent: AgentDto, query: string, runtimes: RuntimeDto[]): boolean {
@@ -54,16 +55,7 @@ export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }
   } else if (!state.loaded) {
     content = <p className={styles.empty}>Loading agents…</p>;
   } else if (state.agents.length === 0) {
-    content = (
-      <div className={styles.message}>
-        <p className={styles.empty}>No agents yet.</p>
-        <div>
-          <Button variant="primary" onClick={onAdd}>
-            New agent
-          </Button>
-        </div>
-      </div>
-    );
+    content = <FirstRunChecklist onAdd={onAdd} />;
   } else if (visible.length === 0) {
     content = <p className={styles.empty}>No agents match the filter.</p>;
   } else {

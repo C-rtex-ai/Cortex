@@ -5,6 +5,7 @@ import type { CoreStatusDto, ErrorDto } from "../api/types";
 import { CARD_HEIGHT, CARD_WIDTH, DEFAULT_CARD_SIZE, cardSizeOf, readCardSize, type CardSize } from "../cardSize";
 import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
 import { Button } from "./Button";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./SettingsView.module.css";
 
@@ -150,13 +151,22 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
                 <span className={styles.value}>{settings.router.name ?? "none"}</span>
                 {" · "}
                 <span>{ROUTER_STATES[settings.router.state] ?? settings.router.state}</span>
-                {settings.router.detail ? <p className={styles.hint}>{settings.router.detail}</p> : null}
+                {settings.router.detail ? (
+                  <Details>
+                    <Fact label="Router">{settings.router.detail}</Fact>
+                  </Details>
+                ) : null}
               </dd>
             </dl>
             {settings.problem ? (
-              <p className={styles.warning} role="status">
-                The saved settings could not be read, so the defaults apply: {settings.problem}
-              </p>
+              <>
+                <p className={styles.warning} role="status">
+                  The saved settings could not be read, so Cortex is using the defaults.
+                </p>
+                <Details>
+                  <Fact label="Problem">{settings.problem}</Fact>
+                </Details>
+              </>
             ) : null}
           </>
         ) : (

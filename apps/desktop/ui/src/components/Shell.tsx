@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
+import type { FixId } from "../plainError";
 import { PANEL_TAB_KEY, recall, remember } from "../windowMemory";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
+import { ErrorFixesContext } from "../state/ErrorFixes";
 import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
@@ -24,8 +26,9 @@ import { Notices } from "./Notices";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
 import { SearchBar } from "./SearchBar";
+import { SettingsNav } from "./SettingsNav";
 import { SettingsView } from "./SettingsView";
-import { Sidebar, type Screen } from "./Sidebar";
+import { Sidebar, isConfigScreen, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
 import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
@@ -90,199 +93,207 @@ export function Shell({ core }: { core: CoreStatusDto }) {
     navigate("agents");
   };
 
+  /** The one-click fixes an error notice offers: they take the person to the screen that solves it. */
+  const runFix = (fix: FixId) => navigate(fix === "open-runtimes" ? "runtimes" : "processes");
+
   return (
-    <div className={styles.shell}>
-      <Sidebar
-        core={core}
-        screen={screen}
-        onNavigate={navigate}
-        pendingAuthorizations={mcp.pending?.length ?? 0}
-        pendingApprovals={pendingApprovals}
-        onSwitchWorkspace={() => setSwitchingWorkspace(true)}
-      />
-      <main className={styles.main}>
-        {screen === "agents" ? (
-          <>
-            <Header
-              title="Agents"
-              count={count(state.loaded ? state.agents.length : null, "agent", "agents")}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button
-                variant="primary"
-                onClick={() => setAdding(true)}
-                disabled={!state.loaded}
-                title={state.loaded ? undefined : "Waiting for the agents and projects from the Core"}
+    <ErrorFixesContext.Provider value={runFix}>
+      <div className={styles.shell}>
+        <Sidebar
+          core={core}
+          screen={screen}
+          onNavigate={navigate}
+          pendingAuthorizations={mcp.pending?.length ?? 0}
+          pendingApprovals={pendingApprovals}
+          onSwitchWorkspace={() => setSwitchingWorkspace(true)}
+        />
+        {isConfigScreen(screen) ? (
+          <SettingsNav screen={screen} onNavigate={navigate} pendingAuthorizations={mcp.pending?.length ?? 0} />
+        ) : null}
+        <main className={styles.main}>
+          {screen === "agents" ? (
+            <>
+              <Header
+                title="Agents"
+                count={count(state.loaded ? state.agents.length : null, "agent", "agents")}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
               >
-                New agent
-              </Button>
-            </Header>
-            <SearchBar
-              value={query}
-              onChange={setQuery}
-              label="Search agents"
-              placeholder="Search agents by name, ID or runtime"
-              overallProgress
-            />
-            <AgentGrid query={query} onAdd={() => setAdding(true)} />
-          </>
-        ) : screen === "tasks" ? (
-          <>
-            <Header
-              title="Tasks"
-              count={count(
-                tasks.objectives === null
-                  ? null
-                  : tasks.objectives.reduce((total, objective) => total + objective.tasks.length, 0),
-                "task",
-                "tasks",
-              )}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void tasks.refresh()}>
-                Refresh
-              </Button>
-            </Header>
-            <TaskTable />
-          </>
-        ) : screen === "approvals" ? (
-          <>
-            <Header
-              title="Approvals"
-              count={approvals === null ? "—" : `${pendingApprovals} waiting`}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              {null}
-            </Header>
-            <ApprovalsView />
-          </>
-        ) : screen === "settings" ? (
-          <>
-            <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
-              {null}
-            </Header>
-            <SettingsView core={core} />
-          </>
-        ) : screen === "processes" ? (
-          <>
-            <Header
-              title="Processes"
-              count={count(processes === null ? null : processes.length, "process", "processes")}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void refresh()}>
-                Refresh
-              </Button>
-            </Header>
-            <SearchBar
-              value={query}
-              onChange={setQuery}
-              label="Search processes"
-              placeholder="Search processes by PID, command or owner"
-            />
-            <ProcessTable query={query} />
-          </>
-        ) : screen === "runtimes" ? (
-          <>
-            <Header
-              title="Runtimes"
-              count={count(runtimeSetup.setup ? runtimeSetup.setup.runtimes.length : null, "CLI", "CLIs")}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button
-                onClick={() => void runtimeSetup.check()}
-                disabled={runtimeSetup.installing || runtimeSetup.checking || runtimeSetup.pending !== null}
-                title={runtimeSetup.installing ? "Waiting for the install to end" : undefined}
+                <Button
+                  variant="primary"
+                  onClick={() => setAdding(true)}
+                  disabled={!state.loaded}
+                  title={state.loaded ? undefined : "Waiting for the agents and projects from the Core"}
+                >
+                  New agent
+                </Button>
+              </Header>
+              <SearchBar
+                value={query}
+                onChange={setQuery}
+                label="Search agents"
+                placeholder="Search agents by name, ID or runtime"
+                overallProgress
+              />
+              <AgentGrid query={query} onAdd={() => setAdding(true)} />
+            </>
+          ) : screen === "tasks" ? (
+            <>
+              <Header
+                title="Tasks"
+                count={count(
+                  tasks.objectives === null
+                    ? null
+                    : tasks.objectives.reduce((total, objective) => total + objective.tasks.length, 0),
+                  "task",
+                  "tasks",
+                )}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
               >
-                Check again
-              </Button>
-            </Header>
-            <RuntimesView firstRun={firstRun} onFirstRunDone={endFirstRun} />
-          </>
-        ) : screen === "skills" ? (
-          <>
-            <Header
-              title="Skills"
-              count={count(skills.skills ? skills.skills.skills.length : null, "skill", "skills")}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void skills.refresh()}>
-                Rescan
-              </Button>
-            </Header>
-            <SkillsView dataDir={core.data_dir_display} />
-          </>
-        ) : screen === "hooks" ? (
-          <>
-            <Header
-              title="Hooks"
-              count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void hooks.refresh()}>
-                Refresh
-              </Button>
-            </Header>
-            <HooksView dataDir={core.data_dir_display} />
-          </>
-        ) : screen === "behaviours" ? (
-          <>
-            <Header
-              title="Behaviours"
-              count={count(
-                behaviours.behaviours ? behaviours.behaviours.behaviors.length : null,
-                "behaviour",
-                "behaviours",
-              )}
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void behaviours.refresh()}>
-                Refresh
-              </Button>
-            </Header>
-            <BehavioursView dataDir={core.data_dir_display} />
-          </>
-        ) : (
-          <>
-            <Header
-              title="MCP"
-              count={
-                mcp.pending && mcp.clients
-                  ? `${mcp.pending.length} pending · ${mcp.clients.length} ${mcp.clients.length === 1 ? "client" : "clients"}`
-                  : "—"
-              }
-              panelName={tab}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-            >
-              <Button variant="primary" onClick={() => void mcp.refresh()}>
-                Refresh
-              </Button>
-            </Header>
-            <McpView mcp={core.mcp} />
-          </>
-        )}
-      </main>
-      {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
-      {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
-      {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
-      <Notices onReviewApprovals={() => navigate("approvals")} />
-    </div>
+                <Button onClick={() => void tasks.refresh()}>
+                  Refresh
+                </Button>
+              </Header>
+              <TaskTable />
+            </>
+          ) : screen === "approvals" ? (
+            <>
+              <Header
+                title="Approvals"
+                count={approvals === null ? "—" : `${pendingApprovals} waiting`}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                {null}
+              </Header>
+              <ApprovalsView />
+            </>
+          ) : screen === "settings" ? (
+            <>
+              <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+                {null}
+              </Header>
+              <SettingsView core={core} />
+            </>
+          ) : screen === "processes" ? (
+            <>
+              <Header
+                title="Processes"
+                count={count(processes === null ? null : processes.length, "process", "processes")}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void refresh()}>
+                  Refresh
+                </Button>
+              </Header>
+              <SearchBar
+                value={query}
+                onChange={setQuery}
+                label="Search processes"
+                placeholder="Search processes by PID, command or owner"
+              />
+              <ProcessTable query={query} />
+            </>
+          ) : screen === "runtimes" ? (
+            <>
+              <Header
+                title="Runtimes"
+                count={count(runtimeSetup.setup ? runtimeSetup.setup.runtimes.length : null, "CLI", "CLIs")}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button
+                  onClick={() => void runtimeSetup.check()}
+                  disabled={runtimeSetup.installing || runtimeSetup.checking || runtimeSetup.pending !== null}
+                  title={runtimeSetup.installing ? "Waiting for the install to end" : undefined}
+                >
+                  Check again
+                </Button>
+              </Header>
+              <RuntimesView firstRun={firstRun} onFirstRunDone={endFirstRun} />
+            </>
+          ) : screen === "skills" ? (
+            <>
+              <Header
+                title="Skills"
+                count={count(skills.skills ? skills.skills.skills.length : null, "skill", "skills")}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void skills.refresh()}>
+                  Rescan
+                </Button>
+              </Header>
+              <SkillsView dataDir={core.data_dir_display} />
+            </>
+          ) : screen === "hooks" ? (
+            <>
+              <Header
+                title="Hooks"
+                count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void hooks.refresh()}>
+                  Refresh
+                </Button>
+              </Header>
+              <HooksView dataDir={core.data_dir_display} />
+            </>
+          ) : screen === "behaviours" ? (
+            <>
+              <Header
+                title="Behaviours"
+                count={count(
+                  behaviours.behaviours ? behaviours.behaviours.behaviors.length : null,
+                  "behaviour",
+                  "behaviours",
+                )}
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void behaviours.refresh()}>
+                  Refresh
+                </Button>
+              </Header>
+              <BehavioursView dataDir={core.data_dir_display} />
+            </>
+          ) : (
+            <>
+              <Header
+                title="MCP"
+                count={
+                  mcp.pending && mcp.clients
+                    ? `${mcp.pending.length} pending · ${mcp.clients.length} ${mcp.clients.length === 1 ? "client" : "clients"}`
+                    : "—"
+                }
+                panelName={tab}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void mcp.refresh()}>
+                  Refresh
+                </Button>
+              </Header>
+              <McpView mcp={core.mcp} />
+            </>
+          )}
+        </main>
+        {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
+        {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
+        {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
+        <Notices onReviewApprovals={() => navigate("approvals")} />
+      </div>
+    </ErrorFixesContext.Provider>
   );
 }

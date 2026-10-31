@@ -2,8 +2,12 @@ import { useState, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { ApprovalDto, ErrorDto } from "../api/types";
+import { plainApprovalReason } from "../plainError";
+import { useAgents } from "../state/AgentsProvider";
 import { useSettings } from "../state/SettingsProvider";
+import { agentName } from "../taskView";
 import { Button } from "./Button";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./ApprovalsView.module.css";
 
@@ -16,6 +20,7 @@ const DECIDED_BY: Record<string, string> = {
 };
 
 function Row({ approval, children }: { approval: ApprovalDto; children?: ReactNode }) {
+  const { state } = useAgents();
   return (
     <li className={styles.row} aria-label={`${approval.tool} ${approval.summary}`}>
       <div className={styles.info}>
@@ -27,8 +32,12 @@ function Row({ approval, children }: { approval: ApprovalDto; children?: ReactNo
           {approval.summary || "—"}
         </span>
         <span className={styles.meta}>
-          agent {approval.agent_id} · <span className={styles.code}>{approval.reason}</span>
+          {agentName(approval.agent_id, state.agents, state.loaded)} · {plainApprovalReason(approval.reason)}
         </span>
+        <Details>
+          <Fact label="Agent ID">{approval.agent_id}</Fact>
+          <Fact label="Rule">{approval.reason}</Fact>
+        </Details>
       </div>
       {children}
     </li>

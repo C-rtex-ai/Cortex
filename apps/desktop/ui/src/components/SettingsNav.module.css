@@ -1,0 +1,83 @@
+.nav {
+  width: 176px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* 40px like the headers beside it. */
+.head {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 6px;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.item:focus-visible {
+  outline: 1px solid var(--primary-hover);
+  outline-offset: -1px;
+}
+
+.selected,
+.selected:hover {
+  background: var(--elevated);
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* A count of things waiting for the user; it disappears at zero. */
+.badge {
+  min-width: 16px;
+  height: 16px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+}

@@ -4,6 +4,7 @@ import { toErrorDto } from "../api/errors";
 import type { ConnectedClientDto, ErrorDto, McpStatusDto, PendingAuthorizationDto } from "../api/types";
 import { useMcp } from "../state/McpProvider";
 import { Button } from "./Button";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./McpView.module.css";
 
@@ -60,12 +61,22 @@ function Server({ mcp }: { mcp: McpStatusDto | null }) {
             {mcp.public_url ? (
               <dd className={styles.value}>{mcp.public_url}</dd>
             ) : (
-              <dd title="Set mcp.public_url in config.json to reach Cortex from the internet">Local only</dd>
+              <dd title="Only programs on this computer can connect">Local only</dd>
             )}
           </>
         ) : null}
       </dl>
-      {mcp ? null : <p className={styles.hint}>Enable it with mcp.enabled in config.json, then restart Cortex.</p>}
+      {mcp ? null : (
+        <>
+          <p className={styles.hint}>
+            The MCP server is off, so other tools cannot connect to Cortex. Turn it on in Cortex&apos;s config file,
+            then restart Cortex.
+          </p>
+          <Details>
+            <Fact label="Setting">mcp.enabled = true in config.json</Fact>
+          </Details>
+        </>
+      )}
     </section>
   );
 }

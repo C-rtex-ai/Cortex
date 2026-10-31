@@ -1,0 +1,84 @@
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 560px;
+}
+
+.heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.lead {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+}
+
+.steps {
+  margin: 0;
+  padding: 0 0 0 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.step {
+  padding: 10px 0 12px 4px;
+  border-top: 1px solid var(--border);
+}
+
+.step::marker {
+  color: var(--text-disabled);
+  font-size: 12px;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* Said in words, not only by color. */
+.state {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.text {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-disabled);
+}
+
+.problem {
+  margin: 0;
+  color: var(--failure);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
