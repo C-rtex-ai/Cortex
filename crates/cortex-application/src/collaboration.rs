@@ -438,6 +438,24 @@ fn run(signal: &Signal, api: &Weak<CortexApi>, log: &dyn LogPort, ids: &dyn IdPo
 }
 
 impl CortexApi {
+    /// `get_collaboration_as` for the desktop window.
+    pub fn get_collaboration(
+        &self,
+        project_id: &ProjectId,
+    ) -> Result<CollaborationView, CortexError> {
+        self.get_collaboration_as(&CallContext::DESKTOP, project_id)
+    }
+
+    /// `set_collaboration_as` for the desktop window: the one place a person
+    /// turns collaboration on or off (no MCP tool does).
+    pub fn set_collaboration(
+        &self,
+        project_id: &ProjectId,
+        enabled: bool,
+    ) -> Result<CollaborationView, CortexError> {
+        self.set_collaboration_as(&CallContext::DESKTOP, project_id, enabled)
+    }
+
     /// The collaboration of `project_id` for the window or a client of the
     /// user: whether it is on, why it cannot work, who takes part and the
     /// latest delegations and messages. An Agent sees its own project only.
