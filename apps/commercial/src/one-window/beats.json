@@ -1,0 +1,8 @@
+[
+  { "id": "01-hook", "text": "Every agent CLI is its own terminal." },
+  { "id": "02-problem", "text": "Each one has its own process, state and lifecycle." },
+  { "id": "03-mechanism", "text": "Cortex runs Claude Code, Codex and OpenCode as managed agents, from one window." },
+  { "id": "04a-proof-states", "text": "See every agent and its state on one screen." },
+  { "id": "04b-proof-controls", "text": "Start, stop, restart. Read the output. Send an instruction." },
+  { "id": "05-cta", "text": "Cortex AI. Join the beta." }
+]
