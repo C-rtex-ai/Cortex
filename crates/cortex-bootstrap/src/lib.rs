@@ -26,6 +26,7 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
 use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::clock::SystemClock;
+use cortex_infrastructure::collaboration::CollaborationFiles;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
@@ -418,6 +419,14 @@ pub fn start_with(
         jitter: Arc::new(SystemJitter),
         settings: Arc::new(FileSettings::new(storage.clone())),
         router: Arc::clone(&router),
+        collaboration: Arc::new(repositories::FileCollaborationRepository::new(storage.clone())),
+        collaboration_assets: Arc::new(CollaborationFiles::new(
+            Arc::clone(&filesystem),
+            dirs.data_dir(),
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+        )),
         transcripts: Arc::new(FileTranscripts::new(
             dirs.data_dir().join("transcripts"),
             log.clone(),

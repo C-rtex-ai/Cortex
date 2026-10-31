@@ -4,6 +4,7 @@
 
 pub mod artifacts;
 pub mod clock;
+pub mod collaboration;
 pub mod commands;
 pub mod config;
 pub mod dirs;

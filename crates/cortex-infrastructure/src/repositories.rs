@@ -4,14 +4,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::Agent;
+use cortex_domain::collaboration::CollaborationLog;
 use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
-    AgentRepository, ConversationRepository, FilesystemPort, MessageRepository,
-    ObjectiveRepository, ProjectRepository, ProposalRepository, SettingsRepository,
-    SetupRecordRepository, SkillApprovalRepository, StoragePort,
+    AgentRepository, CollaborationRepository, ConversationRepository, FilesystemPort,
+    MessageRepository, ObjectiveRepository, ProjectRepository, ProposalRepository,
+    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, StoragePort,
 };
 use cortex_domain::project::Project;
 use cortex_domain::proposal::ProposalLog;
@@ -33,6 +34,7 @@ const SKILLS_RECORD: &str = "skills";
 const SETUP_RECORD: &str = "setup";
 const MESSAGES_RECORD: &str = "messages";
 const PROPOSALS_RECORD: &str = "proposals";
+const COLLABORATION_RECORD: &str = "collaboration";
 const SCHEMA_VERSION: u32 = 1;
 /// `objectives.json` since sprint S06: the Executions of the Tasks are the
 /// Objective's `executions`, beside its `tasks`. Every other record stays 1.
@@ -742,6 +744,75 @@ impl ProposalRepository for FileProposalRepository {
         })?;
         self.storage
             .write_record(PROPOSALS_RECORD, SCHEMA_VERSION, &fields, correlation_id)
+    }
+}
+
+/// The collaboration (WIT-22, ADR 0035), stored as the `collaboration` record
+/// `{"enabled": [project ids], "delegations": [...]}` with `schema_version` 1.
+/// Its size is bounded by the log: the open delegations and the newest ones
+/// whose outcome was delivered.
+pub struct FileCollaborationRepository {
+    storage: Arc<dyn StoragePort>,
+}
+
+impl FileCollaborationRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self { storage }
+    }
+
+    fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            CORRUPT_RECORD,
+            ErrorCategory::Integration,
+            format!("Record \"{COLLABORATION_RECORD}\" is not valid: {problem}"),
+            correlation_id,
+        )
+        .with_remediation(
+            "Fix collaboration.json by hand or delete it: collaboration turns off for every project and the delegations are forgotten.",
+        )
+    }
+}
+
+impl CollaborationRepository for FileCollaborationRepository {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(COLLABORATION_RECORD, SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(CollaborationLog::default());
+        };
+        let log: CollaborationLog = serde_path_to_error::deserialize(fields).map_err(|error| {
+            Self::corrupt(
+                &format!("{}: {}", error.path(), error.inner()),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        log.check()
+            .map_err(|problem| Self::corrupt(&problem, correlation_id))?;
+        Ok(log)
+    }
+
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let fields = serde_json::to_value(log).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{COLLABORATION_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage.write_record(
+            COLLABORATION_RECORD,
+            SCHEMA_VERSION,
+            &fields,
+            correlation_id,
+        )
     }
 }
 
@@ -2260,6 +2331,67 @@ line two"
 
         let mut repeated = stored.clone();
         repeated["messages"][1]["message_id"] = json!("m1");
+        fs::write(&path, repeated.to_string()).unwrap();
+        assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
+        let mut newer = stored;
+        newer["schema_version"] = json!(2);
+        fs::write(&path, newer.to_string()).unwrap();
+        assert_eq!(
+            repository.load(&cid()).unwrap_err().code(),
+            UNSUPPORTED_SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn the_collaboration_survives_a_reload_and_a_broken_or_newer_file_is_refused() {
+        use cortex_domain::collaboration::{Delegation, NewDelegation};
+        use cortex_domain::ids::{DelegationId, TaskId};
+
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let repository = FileCollaborationRepository::new(storage());
+        assert_eq!(
+            repository.load(&cid()).unwrap(),
+            CollaborationLog::default(),
+            "nothing stored: every project is off"
+        );
+
+        let mut log = CollaborationLog::default();
+        log.set_enabled(&ProjectId::from_string("p1"), true);
+        log.record(Delegation::new(NewDelegation {
+            delegation_id: DelegationId::from_string("d1"),
+            project_id: ProjectId::from_string("p1"),
+            from: AgentId::from_string("a"),
+            to: AgentId::from_string("b"),
+            chain: vec![AgentId::from_string("a")],
+            objective_id: ObjectiveId::from_string("o1"),
+            task_id: TaskId::from_string("t1"),
+            title: "Review".to_owned(),
+            correlation_id: cid(),
+            created_at: Timestamp::from_unix_millis(5),
+        }));
+        repository.save(&log, &cid()).unwrap();
+
+        let reloaded = FileCollaborationRepository::new(storage())
+            .load(&cid())
+            .unwrap();
+        assert_eq!(reloaded, log);
+        let path = dir.path().join("collaboration.json");
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["enabled"], json!(["p1"]));
+        assert_eq!(stored["delegations"][0]["delegation_id"], "d1");
+
+        let mut repeated = stored.clone();
+        repeated["delegations"] = json!([
+            stored["delegations"][0].clone(),
+            stored["delegations"][0].clone()
+        ]);
         fs::write(&path, repeated.to_string()).unwrap();
         assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
         let mut newer = stored;
