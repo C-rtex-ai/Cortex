@@ -16,8 +16,8 @@ use cortex_domain::event::event_types;
 use cortex_domain::execution::ExecutionState;
 use cortex_domain::ids::{AgentId, CorrelationId, MessageId, ObjectiveId, ProjectId};
 use cortex_domain::message::{
-    Acked, Channel, Draft, Inbox, Message, MessageKind, MessageLog, Posted, Reader, Recipient,
-    Sender, inbox_notice,
+    Acked, Channel, Draft, Inbox, MAX_TTL_SECONDS, Message, MessageKind, MessageLog, Posted,
+    Reader, Recipient, Sender, inbox_notice,
 };
 use cortex_domain::permission::{Action, CallerKind, Decision};
 use cortex_domain::ports::{ClockPort, LogLevel, LogPort, LogRecord, MessageRepository};
@@ -288,24 +288,75 @@ impl CortexApi {
         self.publish_expired(&expired);
         let posted = posted?;
         if let Posted::Sent(message) = &posted {
-            self.publish(
-                event_types::MESSAGE_SENT,
-                MESSAGE_SOURCE,
-                message.correlation_id(),
-                json!({
-                    "message_id": message.message_id().as_str(),
-                    "sequence": message.sequence(),
-                    "channel": serde_json::to_value(message.channel()).unwrap_or(Value::Null),
-                    "sender": sender_value(context.caller()),
-                    "recipient": serde_json::to_value(message.recipient()).unwrap_or(Value::Null),
-                    "reader_agent_id": message.reader().as_str(),
-                    "kind": message.kind().as_str(),
-                    "action": message.action(),
-                    "expires_at": message.expires_at().to_rfc3339(),
-                }),
-            );
+            self.publish_sent(message, sender_value(context.caller()));
         }
         Ok(posted)
+    }
+
+    /// Posts a notice from Cortex itself to `reader`: the outcome of a
+    /// delegation (WIT-22, ADR 0035), which Cortex holds as a fact and its
+    /// reader weighs as data. Not a use case: no caller to authorize. A repeat
+    /// of `dedupe_key` returns the first notice, so a notice that was posted
+    /// and not recorded is never posted twice.
+    pub(crate) fn post_core_message(
+        &self,
+        project_id: &ProjectId,
+        reader: &AgentId,
+        kind: MessageKind,
+        body: String,
+        dedupe_key: Option<String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Posted, CortexError> {
+        let draft = Draft {
+            message_id: MessageId::generate(self.ids.as_ref()),
+            channel: Channel::Project {
+                project_id: project_id.clone(),
+            },
+            sender: Sender::Core,
+            recipient: Recipient::Agent {
+                agent_id: reader.clone(),
+            },
+            reader: reader.clone(),
+            kind,
+            action: None,
+            body,
+            reply_to: None,
+            dedupe_key,
+            ttl_seconds: Some(MAX_TTL_SECONDS),
+        };
+        let redactor = self.redactor();
+        let now = self.clock.now();
+        let (posted, expired) = self.change_messages(correlation_id, |log| {
+            let posted = log.post(draft, &redactor, now, correlation_id);
+            let changed = matches!(posted, Ok(Posted::Sent(_)));
+            (posted, changed)
+        })?;
+        self.publish_expired(&expired);
+        let posted = posted?;
+        if let Posted::Sent(message) = &posted {
+            self.publish_sent(message, json!({"kind": "core"}));
+        }
+        Ok(posted)
+    }
+
+    /// The fact that the bus stored `message`, from `sender`.
+    fn publish_sent(&self, message: &Message, sender: Value) {
+        self.publish(
+            event_types::MESSAGE_SENT,
+            MESSAGE_SOURCE,
+            message.correlation_id(),
+            json!({
+                "message_id": message.message_id().as_str(),
+                "sequence": message.sequence(),
+                "channel": serde_json::to_value(message.channel()).unwrap_or(Value::Null),
+                "sender": sender,
+                "recipient": serde_json::to_value(message.recipient()).unwrap_or(Value::Null),
+                "reader_agent_id": message.reader().as_str(),
+                "kind": message.kind().as_str(),
+                "action": message.action(),
+                "expires_at": message.expires_at().to_rfc3339(),
+            }),
+        );
     }
 
     /// Runs `change` on the stored log under the bus's lock, after recording

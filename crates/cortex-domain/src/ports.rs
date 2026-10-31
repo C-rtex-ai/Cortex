@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::collaboration::CollaborationLog;
 use crate::conversation::Conversation;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
@@ -22,7 +23,7 @@ use crate::proposal::ProposalLog;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
 use crate::settings::CoreSettings;
-use crate::skill::{SkillApproval, SkillCatalog};
+use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
@@ -363,6 +364,48 @@ pub trait ProposalRepository: Send + Sync {
     /// The stored log; an empty one when nothing was stored yet.
     fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>;
     fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Persistence of the collaboration (WIT-22, ADR 0035): which projects
+/// collaborate and the delegations between their Agents, read and replaced
+/// whole. Only the collaboration use cases write, one change at a time.
+pub trait CollaborationRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError>;
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// The skill of collaboration as it sits on disk for the Agents to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledSkill {
+    pub skill: SkillRef,
+    /// SHA-256, in hex, of the file: the digest the text Cortex ships has.
+    pub digest: String,
+    /// The file was missing or differed from the text Cortex ships, and was
+    /// written again.
+    pub repaired: bool,
+}
+
+/// What collaboration needs outside the Core: the skill on disk and the
+/// `cortex` command on a session's `PATH` (WIT-22, ADR 0035).
+pub trait CollaborationAssets: Send + Sync {
+    /// Makes sure the skill's file is on disk byte for byte as Cortex ships
+    /// it, writing it when it is missing or changed, and says where it is.
+    fn install_skill(&self, correlation_id: &CorrelationId)
+    -> Result<InstalledSkill, CortexError>;
+
+    /// The `PATH` variable that puts the folder of the `cortex` command first
+    /// for a session; `collaboration.cli_missing` when the command is not
+    /// next to the app.
+    fn cli_path(&self, correlation_id: &CorrelationId) -> Result<EnvVar, CortexError>;
+
+    /// The folder the skill's file sits in: the one folder besides its
+    /// project an Agent's turn may read.
+    fn skill_folder(&self) -> PathBuf;
 }
 
 /// Where a planner's answers come from, as far as it can tell (ADR 0031):

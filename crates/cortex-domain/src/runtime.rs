@@ -199,6 +199,11 @@ pub struct RuntimeCapabilities {
     /// ([`RuntimeEvent::PermissionRequested`]) and waits for
     /// [`RuntimeSession::answer_permission`] (S13.1, ADR 0030).
     pub permission_prompts: bool,
+    /// The session's CLI runs shell commands that find the `cortex` command
+    /// on the `PATH` Cortex gives the session and reach the Cortex endpoint
+    /// with the session's credential: the route of collaboration (WIT-22, ADR
+    /// 0035). Declared only for a CLI whose shell tool was seen to do it.
+    pub cortex_cli: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -217,6 +222,7 @@ impl RuntimeCapabilities {
             (self.heartbeat, "heartbeat"),
             (self.model_switching, model_routing::MODEL_SWITCHING),
             (self.permission_prompts, approval::PERMISSION_PROMPTS),
+            (self.cortex_cli, crate::collaboration::CORTEX_CLI),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -631,5 +637,10 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(host.declared(), ["model_switching", "permission_prompts"]);
+        let collaborating = RuntimeCapabilities {
+            cortex_cli: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(collaborating.declared(), ["cortex_cli"]);
     }
 }

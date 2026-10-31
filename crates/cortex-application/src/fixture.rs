@@ -30,9 +30,11 @@ use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
-    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
+    FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeProcessPort,
+    FakeRouter, FakeRuntime,
     FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
-    InMemoryAgentRepository, InMemoryConversationRepository, InMemoryMessageRepository,
+    InMemoryAgentRepository, InMemoryCollaborationRepository, InMemoryConversationRepository,
+    InMemoryMessageRepository,
     InMemoryOAuthStore,
     InMemoryObjectiveRepository, InMemoryProjectRepository, InMemoryProposalRepository,
     InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
@@ -439,6 +441,10 @@ pub(crate) struct Fixture {
     pub(crate) token_store: Arc<RecordingTokenStore>,
     /// The console transcripts kept between runs (QA-002).
     pub(crate) transcripts: Arc<MemoryTranscripts>,
+    /// Which projects collaborate and the delegations (WIT-22).
+    pub(crate) collaboration: Arc<InMemoryCollaborationRepository>,
+    /// The skill and the `cortex` command of collaboration, without a disk.
+    pub(crate) collaboration_assets: Arc<FakeCollaborationAssets>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -517,6 +523,26 @@ impl Fixture {
         ))
     }
 
+    /// Like `with_runtimes`, with the MCP server on: collaboration needs it
+    /// (WIT-22).
+    pub(crate) fn with_mcp_runtimes(runtimes: FakeRuntimeRegistry) -> Self {
+        Self::with_mcp_routing(runtimes, Routing::default())
+    }
+
+    /// Like `with_mcp_runtimes`, with these settings and router.
+    pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Local,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            DEFAULT_LIMITS,
+            routing,
+        ))
+    }
+
     /// Like `new`, over `runtimes`, with these settings and router (S13.1).
     pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
         Self::ready_over(Self::build_over(
@@ -575,6 +601,7 @@ impl Fixture {
         fixture.api.dispatcher.wait_quiet();
         fixture.api.idle_monitor.wait_quiet();
         fixture.api.supervisor.wait_quiet();
+        fixture.api.collaborators.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
@@ -689,6 +716,8 @@ impl Fixture {
         let jitter = Arc::new(FixedJitter::new(0));
         let token_store = Arc::new(RecordingTokenStore::default());
         let transcripts = Arc::new(MemoryTranscripts::default());
+        let collaboration = Arc::new(InMemoryCollaborationRepository::default());
+        let collaboration_assets = Arc::new(FakeCollaborationAssets::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -744,6 +773,8 @@ impl Fixture {
                 None => Arc::new(NoRouter) as Arc<dyn ModelRouterPort>,
             },
             transcripts: transcripts.clone(),
+            collaboration: collaboration.clone(),
+            collaboration_assets: collaboration_assets.clone(),
         });
         Self {
             api,
@@ -772,6 +803,8 @@ impl Fixture {
             jitter,
             token_store,
             transcripts,
+            collaboration,
+            collaboration_assets,
         }
     }
 }

@@ -6,6 +6,7 @@ pub mod agent;
 pub mod agent_manager;
 pub mod approval;
 pub mod behavior;
+pub mod collaboration;
 pub mod conversation;
 pub mod error;
 pub mod event;
