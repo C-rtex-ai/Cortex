@@ -33,6 +33,8 @@ pub const APPROVAL_TIMEOUT_SECS: u64 = 600;
 /// it does not depend on Automatic Decisions, since collaboration is useless
 /// if every message needs a click.
 pub const CORTEX_CLI_REASON: &str = "approval.cortex_cli";
+/// The same for a read of the collaboration skill the Agent was told to read.
+pub const CORTEX_SKILL_REASON: &str = "approval.cortex_skill";
 
 /// Tools that only read, and the input fields that name their paths.
 const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
@@ -196,20 +198,33 @@ pub fn assess_reading(
         return uncertain("approval.no_path");
     }
     let reads = READ_TOOLS.contains(&tool);
-    if paths.chain(pattern).any(|path| {
-        let path = Path::new(path);
-        !inside(path, roots) && !(reads && inside(path, readable))
-    }) {
+    let mut in_skill_folder = false;
+    for path in paths.chain(pattern).map(Path::new) {
+        if inside(path, roots) {
+            continue;
+        }
+        if reads && inside(path, readable) {
+            in_skill_folder = true;
+            continue;
+        }
         return high("approval.outside_workspace");
     }
     Assessment {
         risk: Risk::Low,
-        reason: if READ_TOOLS.contains(&tool) {
+        reason: if in_skill_folder {
+            CORTEX_SKILL_REASON
+        } else if reads {
             "approval.read_inside_workspace"
         } else {
             "approval.edit_inside_workspace"
         },
     }
+}
+
+/// Whether `reason` is one of the rules of the collaboration bridge, which
+/// allow without a person whatever Automatic Decisions says.
+pub fn is_cortex_bridge(reason: &str) -> bool {
+    reason == CORTEX_CLI_REASON || reason == CORTEX_SKILL_REASON
 }
 
 fn high(reason: &'static str) -> Assessment {
@@ -490,9 +505,14 @@ mod tests {
         };
 
         assert_eq!(
-            assess("Read", r"C:\data\collaboration\SKILL.md").risk,
-            Risk::Low
+            assess("Read", r"C:\data\collaboration\SKILL.md"),
+            Assessment {
+                risk: Risk::Low,
+                reason: CORTEX_SKILL_REASON
+            }
         );
+        assert!(is_cortex_bridge(CORTEX_SKILL_REASON) && is_cortex_bridge(CORTEX_CLI_REASON));
+        assert!(!is_cortex_bridge("approval.read_inside_workspace"));
         assert_eq!(
             assess("Edit", r"C:\data\collaboration\SKILL.md"),
             Assessment {

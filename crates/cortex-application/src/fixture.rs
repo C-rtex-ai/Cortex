@@ -529,6 +529,20 @@ impl Fixture {
         Self::with_mcp_routing(runtimes, Routing::default())
     }
 
+    /// Like `with_mcp_runtimes`, with these ceilings of running Tasks.
+    pub(crate) fn with_mcp_limits(runtimes: FakeRuntimeRegistry, limits: ParallelLimits) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Local,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            limits,
+            Routing::default(),
+        ))
+    }
+
     /// Like `with_mcp_runtimes`, with these settings and router.
     pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
         Self::ready_over(Self::build_over(
