@@ -41,3 +41,31 @@ pub fn seed_project(data_dir: &Path, project_dir: &Path, verification: Value) {
         fs::write(projects, record.to_string()).unwrap();
     }
 }
+
+/// The `cortex` command of collaboration (WIT-22), built once for the run, in
+/// the folder the Core looks for it in: the one above this test binary's
+/// `deps`.
+#[allow(dead_code)]
+pub fn cortex_command() -> &'static Path {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::OnceLock;
+
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let mut build = Command::new(cargo);
+        build.args(["build", "--quiet", "-p", "cortex-cli"]);
+        if !cfg!(debug_assertions) {
+            build.arg("--release");
+        }
+        let status = build.status().expect("cargo runs");
+        assert!(status.success(), "the cortex command builds");
+        let deps = std::env::current_exe().unwrap();
+        let folder = deps.parent().unwrap().parent().unwrap().to_path_buf();
+        let name = if cfg!(windows) { "cortex.exe" } else { "cortex" };
+        let path = folder.join(name);
+        assert!(path.is_file(), "{} was built", path.display());
+        path
+    })
+}

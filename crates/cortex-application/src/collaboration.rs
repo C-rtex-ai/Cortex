@@ -446,6 +446,12 @@ impl CortexApi {
         self.get_collaboration_as(&CallContext::DESKTOP, project_id)
     }
 
+    /// `get_delegation_as` for the desktop window: every delegation, newest
+    /// first.
+    pub fn list_delegations(&self) -> Result<Vec<DelegationView>, CortexError> {
+        self.get_delegation_as(&CallContext::DESKTOP, None)
+    }
+
     /// `set_collaboration_as` for the desktop window: the one place a person
     /// turns collaboration on or off (no MCP tool does).
     pub fn set_collaboration(

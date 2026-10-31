@@ -17,7 +17,8 @@ use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto,
+    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, CollaborationDto, ConnectedClientDto,
+    CoreStatusDto,
     ConversationDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
     PendingAuthorizationDto,
     PreferencesDto,
@@ -828,6 +829,43 @@ pub async fn set_skill_enabled(
     });
     state
         .call(move |api| api.set_skill_enabled(&skill_id, decision))
+        .await
+}
+
+/// The collaboration of a project (WIT-22, ADR 0035): whether it is on, why it
+/// cannot work (`problem`), who takes part and how each stands, and the latest
+/// delegations and messages. `project.not_found` for an unknown project.
+#[tauri::command]
+pub async fn get_collaboration(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<CollaborationDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.get_collaboration(&project_id)
+                .map(|view| CollaborationDto::from(&view))
+        })
+        .await
+}
+
+/// Turns the collaboration of a project on or off: the one place a person
+/// decides it. Turning it on checks that the MCP server runs
+/// (`collaboration.mcp_off`) and that the `cortex` command is next to the app
+/// (`collaboration.cli_missing`), and puts the skill on disk. Agents already
+/// running join after a restart; their `standing` says so.
+#[tauri::command]
+pub async fn set_collaboration(
+    state: State<'_, CoreState>,
+    project_id: String,
+    enabled: bool,
+) -> Result<CollaborationDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.set_collaboration(&project_id, enabled)
+                .map(|view| CollaborationDto::from(&view))
+        })
         .await
 }
 

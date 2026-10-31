@@ -288,6 +288,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
             context_handoff: true,
             model_switching: true,
             permission_prompts: true,
+            // Its Bash tool runs the `cortex` command (WIT-22), checked with
+            // the real CLI in `cortex-bootstrap/tests/collaboration_real.rs`.
+            cortex_cli: true,
             ..RuntimeCapabilities::default()
         }
     }
