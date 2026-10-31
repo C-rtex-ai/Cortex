@@ -13,11 +13,11 @@
 - eq · function · L129-L131 — fn eq(&self, other: &Self) -> bool
 - ProcessSpec · struct · L141-L154 — pub struct ProcessSpec
 - SpawnOptions · struct · L160-L169 — pub struct SpawnOptions
-- ProcessSnapshot · struct · L174-L184 — pub struct ProcessSnapshot
-- OrphanReconciliation · struct · L189-L195 — pub struct OrphanReconciliation
-- tests · module · L198-L285 — mod tests
-- ALL · constant · L201-L210 — const ALL: [ProcessState; 8] = [
-- VALID · constant · L212-L228 — const VALID: [(ProcessState, ProcessState); 15] = [
-- accepts_exactly_the_documented_transitions · function · L231-L250 — fn accepts_exactly_the_documented_transitions()
-- an_environment_variable_never_shows_its_value · function · L253-L271 — fn an_environment_variable_never_shows_its_value()
-- an_ended_process_never_runs_again · function · L274-L284 — fn an_ended_process_never_runs_again()
+- ProcessSnapshot · struct · L174-L187 — pub struct ProcessSnapshot
+- OrphanReconciliation · struct · L192-L198 — pub struct OrphanReconciliation
+- tests · module · L201-L288 — mod tests
+- ALL · constant · L204-L213 — const ALL: [ProcessState; 8] = [
+- VALID · constant · L215-L231 — const VALID: [(ProcessState, ProcessState); 15] = [
+- accepts_exactly_the_documented_transitions · function · L234-L253 — fn accepts_exactly_the_documented_transitions()
+- an_environment_variable_never_shows_its_value · function · L256-L274 — fn an_environment_variable_never_shows_its_value()
+- an_ended_process_never_runs_again · function · L277-L287 — fn an_ended_process_never_runs_again()

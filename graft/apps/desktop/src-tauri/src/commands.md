@@ -1,131 +1,138 @@
 # apps/desktop/src-tauri/src/commands.rs
 
-- NewProject · struct · L29-L32 — pub struct NewProject
-- NewAgent · struct · L35-L43 — pub struct NewAgent
-- AgentUpdate · struct · L47-L49 — pub struct AgentUpdate
-- NewObjective · struct · L52-L56 — pub struct NewObjective
-- NewTask · struct · L60-L75 — pub struct NewTask
-- from · function · L78-L94 — fn from(task: NewTask) -> Self
-- core_status · function · L100-L102 — pub async fn core_status(state: State<'_, CoreState>) -> Result<CoreStatusDto, ErrorDto>
-- list_workspaces · function · L105-L107 — pub async fn list_workspaces(state: State<'_, CoreState>) -> Result<WorkspacesDto, ErrorDto>
-- switch_workspace · function · L111-L118 — pub async fn switch_workspace<R: Runtime>(
-- list_projects · function · L121-L128 — pub async fn list_projects(state: State<'_, CoreState>) -> Result<Vec<ProjectDto>, ErrorDto>
-- create_project · function · L131-L141 — pub async fn create_project(
-- list_runtimes · function · L145-L152 — pub async fn list_runtimes(state: State<'_, CoreState>) -> Result<Vec<RuntimeDto>, ErrorDto>
-- list_agents · function · L155-L162 — pub async fn list_agents(state: State<'_, CoreState>) -> Result<Vec<AgentDto>, ErrorDto>
-- get_agent · function · L165-L170 — pub async fn get_agent(
-- create_agent · function · L173-L189 — pub async fn create_agent(
-- update_agent_config · function · L195-L214 — pub async fn update_agent_config(
-- start_agent · function · L218-L223 — pub async fn start_agent(
-- stop_agent · function · L226-L231 — pub async fn stop_agent(
-- restart_agent · function · L236-L241 — pub async fn restart_agent(
-- remove_agent · function · L247-L250 — pub async fn remove_agent(state: State<'_, CoreState>, agent_id: String) -> Result<(), ErrorDto>
-- list_runtime_models · function · L256-L263 — pub async fn list_runtime_models(
-- list_processes · function · L267-L274 — pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDto>, ErrorDto>
-- list_conversations · function · L279-L288 — pub async fn list_conversations(
-- create_conversation · function · L292-L299 — pub async fn create_conversation(state: State<'_, CoreState>) -> Result<ConversationDto, ErrorDto>
-- list_objectives · function · L303-L310 — pub async fn list_objectives(state: State<'_, CoreState>) -> Result<Vec<ObjectiveDto>, ErrorDto>
-- create_objective · function · L315-L329 — pub async fn create_objective(
-- propose_objective · function · L335-L347 — pub async fn propose_objective(
-- list_proposals · function · L351-L365 — pub async fn list_proposals(
-- edit_proposal · function · L369-L381 — pub async fn edit_proposal(
-- approve_proposal · function · L386-L397 — pub async fn approve_proposal(
-- reject_proposal · function · L400-L412 — pub async fn reject_proposal(
-- cancel_task · function · L417-L425 — pub async fn cancel_task(
-- approve_task · function · L430-L444 — pub async fn approve_task(
-- retry_task · function · L448-L462 — pub async fn retry_task(
-- cancel_objective · function · L466-L477 — pub async fn cancel_objective(
-- pause_objective · function · L482-L495 — pub async fn pause_objective(
-- resume_objective · function · L499-L511 — pub async fn resume_objective(
-- reassign_task · function · L515-L531 — pub async fn reassign_task(
-- send_to_agent · function · L534-L543 — pub async fn send_to_agent(
-- agent_output · function · L546-L558 — pub async fn agent_output(
-- agent_terminal · function · L563-L574 — pub async fn agent_terminal(
-- read_terminal · function · L580-L594 — pub async fn read_terminal(
-- write_terminal · function · L597-L608 — pub async fn write_terminal(
-- resize_terminal · function · L611-L623 — pub async fn resize_terminal(
-- list_pending_authorizations · function · L628-L637 — pub async fn list_pending_authorizations(
-- decide_authorization · function · L644-L660 — pub async fn decide_authorization(
-- list_mcp_clients · function · L664-L673 — pub async fn list_mcp_clients(
-- revoke_mcp_client · function · L677-L684 — pub async fn revoke_mcp_client(
-- list_skills · function · L691-L702 — pub async fn list_skills(
-- list_hooks · function · L707-L711 — pub async fn list_hooks(state: State<'_, CoreState>) -> Result<HooksDto, ErrorDto>
-- list_behaviors · function · L717-L728 — pub async fn list_behaviors(
-- set_skill_enabled · function · L737-L749 — pub async fn set_skill_enabled(
-- runtime_setup · function · L756-L760 — pub async fn runtime_setup(state: State<'_, CoreState>) -> Result<RuntimeSetupDto, ErrorDto>
-- check_runtime_setup · function · L764-L766 — pub async fn check_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto>
-- install_runtimes · function · L773-L780 — pub async fn install_runtimes(
-- cancel_runtime_install · function · L784-L786 — pub async fn cancel_runtime_install(state: State<'_, CoreState>) -> Result<(), ErrorDto>
-- finish_runtime_setup · function · L790-L792 — pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto>
-- get_settings · function · L796-L800 — pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto>
-- update_settings · function · L805-L819 — pub async fn update_settings(
-- list_approvals · function · L824-L831 — pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalDto>, ErrorDto>
-- decide_approval · function · L835-L846 — pub async fn decide_approval(
-- get_preferences · function · L850-L852 — pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto>
-- PreferencesUpdate · struct · L855-L864 — pub struct PreferencesUpdate
-- update_preferences · function · L867-L888 — pub async fn update_preferences(
-- open_logs_folder · function · L892-L908 — pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDto>
-- agent_call · function · L911-L920 — async fn agent_call(
-- agent_dto · function · L923-L925 — fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto
-- tests · module · L928-L3232 — mod tests
-- without_claude_code · function · L942-L950 — fn without_claude_code() -> Harness
-- new_project · function · L952-L958 — fn new_project(harness: &Harness) -> ProjectDto
-- new_agent · function · L960-L973 — fn new_agent(
-- new_agent_in · function · L975-L993 — fn new_agent_in(
-- is_rfc3339 · function · L996-L1007 — fn is_rfc3339(text: &str) -> bool
-- project_and_agent_serialize_as_the_adr_contract · function · L1012-L1058 — fn project_and_agent_serialize_as_the_adr_contract()
-- a_project_root_that_does_not_exist_is_a_user_error_with_a_remediation · function · L1061-L1089 — fn a_project_root_that_does_not_exist_is_a_user_error_with_a_remediation()
-- without_any_cli · function · L1094-L1106 — fn without_any_cli() -> Harness
-- runtime_setup_lists_each_cli_with_its_official_install_and_the_first_run · function · L1109-L1195 — fn runtime_setup_lists_each_cli_with_its_official_install_and_the_first_run()
-- install_runtimes_refuses_what_it_cannot_install_and_cancel_is_harmless · function · L1198-L1212 — fn install_runtimes_refuses_what_it_cannot_install_and_cancel_is_harmless()
-- list_runtimes_names_every_production_runtime_as_its_adapter_declares · function · L1215-L1246 — fn list_runtimes_names_every_production_runtime_as_its_adapter_declares()
-- an_unregistered_runtime_is_refused_and_creates_no_agent · function · L1249-L1258 — fn an_unregistered_runtime_is_refused_and_creates_no_agent()
-- a_claude_code_that_is_not_installed_fails_the_start_and_the_agent_shows_why · function · L1261-L1276 — fn a_claude_code_that_is_not_installed_fails_the_start_and_the_agent_shows_why()
-- restart_agent_runs_the_core_restart_and_reports_its_error · function · L1281-L1294 — fn restart_agent_runs_the_core_restart_and_reports_its_error()
-- remove_agent_drops_a_failed_agent_for_good · function · L1300-L1312 — fn remove_agent_drops_a_failed_agent_for_good()
-- new_task · function · L1314-L1327 — fn new_task(key: &str) -> NewTask
-- seeded_proposals · function · L1329-L1354 — fn seeded_proposals(project_id: &str) -> Value
-- a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person · function · L1359-L1424 — fn a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person()
-- deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes · function · L1427-L1464 — fn deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes()
-- a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective · function · L1469-L1502 — fn a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective()
-- an_objective_is_created_listed_and_cancelled_as_the_dto_contract · function · L1505-L1605 — fn an_objective_is_created_listed_and_cancelled_as_the_dto_contract()
-- a_cancelled_task_ends_only_that_task_and_unknown_ids_are_user_errors · function · L1608-L1644 — fn a_cancelled_task_ends_only_that_task_and_unknown_ids_are_user_errors()
-- mcp_call · function · L1648-L1675 — fn mcp_call(port: u16, token: &str, tool: &str, arguments: Value) -> (bool, Value)
-- full_task · function · L1677-L1693 — fn full_task(key: &str, depends_on: &[&str]) -> CreateTaskRequest
-- window_objectives · function · L1697-L1704 — fn window_objectives(harness: &Harness) -> Value
-- mcp_objectives · function · L1706-L1710 — fn mcp_objectives(port: u16, token: &str) -> Value
-- the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided · function · L1716-L1825 — fn the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided()
-- the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract · function · L1828-L1968 — fn the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract()
-- a_core_without_runtime_processes_lists_none · function · L1971-L1977 — fn a_core_without_runtime_processes_lists_none()
-- an_agent_without_a_session_has_no_output · function · L1980-L1995 — fn an_agent_without_a_session_has_no_output()
-- create_agent_takes_the_interaction_mode_and_defaults_to_structured · function · L1999-L2041 — fn create_agent_takes_the_interaction_mode_and_defaults_to_structured()
-- update_agent_config_switches_the_mode_of_a_created_agent_and_back · function · L2045-L2088 — fn update_agent_config_switches_the_mode_of_a_created_agent_and_back()
-- every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update · function · L2095-L2119 — fn every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update()
-- the_terminal_commands_refuse_an_agent_without_a_live_terminal_session · function · L2124-L2192 — fn the_terminal_commands_refuse_an_agent_without_a_live_terminal_session()
-- a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers · function · L2199-L2279 — fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers()
-- core_status_reports_the_phase_and_the_data_dir_of_a_running_core · function · L2282-L2308 — fn core_status_reports_the_phase_and_the_data_dir_of_a_running_core()
-- core_status_reports_the_mcp_endpoint_and_the_public_url · function · L2314-L2341 — fn core_status_reports_the_mcp_endpoint_and_the_public_url()
-- request_authorization · function · L2345-L2368 — fn request_authorization(harness: &Harness, client_name: &str) -> String
-- wait_page_code · function · L2372-L2381 — fn wait_page_code(harness: &Harness, request_id: &str) -> String
-- only_pending_request_id · function · L2384-L2391 — fn only_pending_request_id(harness: &Harness) -> String
-- a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients · function · L2394-L2407 — fn a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients()
-- deciding_or_revoking_an_unknown_id_returns_the_structured_error · function · L2410-L2433 — fn deciding_or_revoking_an_unknown_id_returns_the_structured_error()
-- an_authorization_request_is_listed_decided_and_its_client_revoked · function · L2439-L2523 — fn an_authorization_request_is_listed_decided_and_its_client_revoked()
-- approving_with_a_wrong_or_missing_code_changes_nothing · function · L2529-L2578 — fn approving_with_a_wrong_or_missing_code_changes_nothing()
-- denying_a_request_connects_nobody · function · L2581-L2604 — fn denying_a_request_connects_nobody()
-- the_bridge_forwards_the_three_mcp_events · function · L2609-L2647 — fn the_bridge_forwards_the_three_mcp_events()
-- hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent · function · L2650-L2738 — fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent()
-- write_global_skill · function · L2741-L2746 — fn write_global_skill(harness: &Harness, folder: &str, manifest: &Value)
-- skills_are_listed_enabled_and_resolved_for_an_agent · function · L2749-L2809 — fn skills_are_listed_enabled_and_resolved_for_an_agent()
-- skill_commands_reject_unknown_ids_with_the_core_error · function · L2812-L2840 — fn skill_commands_reject_unknown_ids_with_the_core_error()
-- without_a_core_every_command_but_core_status_rejects_with_the_startup_error · function · L2845-L2928 — fn without_a_core_every_command_but_core_status_rejects_with_the_startup_error()
-- the_bridge_emits_only_the_agent_events_of_the_adr · function · L2934-L2979 — fn the_bridge_emits_only_the_agent_events_of_the_adr()
-- switch · function · L2981-L2987 — fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto>
-- agent_ids · function · L2989-L2995 — fn agent_ids(harness: &Harness) -> Vec<String>
-- a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents · function · L2998-L3044 — fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents()
-- a_refused_switch_leaves_the_core_as_it_was · function · L3047-L3059 — fn a_refused_switch_leaves_the_core_as_it_was()
-- the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it · function · L3062-L3078 — fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it()
-- settings_serialize_as_the_screen_reads_them_and_a_change_is_kept · function · L3083-L3119 — fn settings_serialize_as_the_screen_reads_them_and_a_change_is_kept()
-- approvals_start_empty_and_an_unknown_one_is_a_user_error · function · L3122-L3137 — fn approvals_start_empty_and_an_unknown_one_is_a_user_error()
-- preferences · function · L3139-L3149 — fn preferences(default_workspace: Option<String>) -> PreferencesUpdate
-- preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing · function · L3155-L3231 — fn preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing()
+- NewProject · struct · L30-L33 — pub struct NewProject
+- NewAgent · struct · L36-L44 — pub struct NewAgent
+- AgentUpdate · struct · L50-L54 — pub struct AgentUpdate
+- NewObjective · struct · L57-L61 — pub struct NewObjective
+- NewTask · struct · L65-L80 — pub struct NewTask
+- from · function · L83-L99 — fn from(task: NewTask) -> Self
+- core_status · function · L105-L107 — pub async fn core_status(state: State<'_, CoreState>) -> Result<CoreStatusDto, ErrorDto>
+- list_workspaces · function · L110-L112 — pub async fn list_workspaces(state: State<'_, CoreState>) -> Result<WorkspacesDto, ErrorDto>
+- switch_workspace · function · L116-L123 — pub async fn switch_workspace<R: Runtime>(
+- reset_configuration · function · L130-L137 — pub async fn reset_configuration<R: Runtime>(
+- list_projects · function · L140-L147 — pub async fn list_projects(state: State<'_, CoreState>) -> Result<Vec<ProjectDto>, ErrorDto>
+- create_project · function · L150-L160 — pub async fn create_project(
+- list_runtimes · function · L164-L171 — pub async fn list_runtimes(state: State<'_, CoreState>) -> Result<Vec<RuntimeDto>, ErrorDto>
+- list_agents · function · L174-L181 — pub async fn list_agents(state: State<'_, CoreState>) -> Result<Vec<AgentDto>, ErrorDto>
+- get_agent · function · L184-L189 — pub async fn get_agent(
+- create_agent · function · L192-L208 — pub async fn create_agent(
+- update_agent_config · function · L215-L252 — pub async fn update_agent_config(
+- start_agent · function · L256-L261 — pub async fn start_agent(
+- stop_agent · function · L264-L269 — pub async fn stop_agent(
+- restart_agent · function · L274-L279 — pub async fn restart_agent(
+- remove_agent · function · L285-L288 — pub async fn remove_agent(state: State<'_, CoreState>, agent_id: String) -> Result<(), ErrorDto>
+- list_runtime_models · function · L294-L301 — pub async fn list_runtime_models(
+- list_processes · function · L305-L312 — pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDto>, ErrorDto>
+- list_conversations · function · L317-L326 — pub async fn list_conversations(
+- create_conversation · function · L330-L337 — pub async fn create_conversation(state: State<'_, CoreState>) -> Result<ConversationDto, ErrorDto>
+- list_objectives · function · L341-L348 — pub async fn list_objectives(state: State<'_, CoreState>) -> Result<Vec<ObjectiveDto>, ErrorDto>
+- create_objective · function · L353-L367 — pub async fn create_objective(
+- propose_objective · function · L373-L385 — pub async fn propose_objective(
+- list_proposals · function · L389-L403 — pub async fn list_proposals(
+- edit_proposal · function · L407-L419 — pub async fn edit_proposal(
+- approve_proposal · function · L424-L435 — pub async fn approve_proposal(
+- reject_proposal · function · L438-L450 — pub async fn reject_proposal(
+- cancel_task · function · L455-L463 — pub async fn cancel_task(
+- approve_task · function · L468-L482 — pub async fn approve_task(
+- retry_task · function · L486-L500 — pub async fn retry_task(
+- cancel_objective · function · L504-L515 — pub async fn cancel_objective(
+- pause_objective · function · L520-L533 — pub async fn pause_objective(
+- resume_objective · function · L537-L549 — pub async fn resume_objective(
+- reassign_task · function · L553-L569 — pub async fn reassign_task(
+- send_to_agent · function · L572-L581 — pub async fn send_to_agent(
+- agent_output · function · L584-L596 — pub async fn agent_output(
+- agent_terminal · function · L601-L612 — pub async fn agent_terminal(
+- read_terminal · function · L618-L632 — pub async fn read_terminal(
+- write_terminal · function · L635-L646 — pub async fn write_terminal(
+- resize_terminal · function · L649-L661 — pub async fn resize_terminal(
+- list_pending_authorizations · function · L666-L675 — pub async fn list_pending_authorizations(
+- decide_authorization · function · L682-L698 — pub async fn decide_authorization(
+- list_mcp_clients · function · L702-L711 — pub async fn list_mcp_clients(
+- revoke_mcp_client · function · L715-L722 — pub async fn revoke_mcp_client(
+- local_token_status · function · L727-L731 — pub async fn local_token_status(state: State<'_, CoreState>) -> Result<LocalTokenDto, ErrorDto>
+- set_local_token_enabled · function · L735-L745 — pub async fn set_local_token_enabled(
+- regenerate_local_token · function · L749-L755 — pub async fn regenerate_local_token(
+- reveal_local_token · function · L760-L767 — pub async fn reveal_local_token(state: State<'_, CoreState>) -> Result<String, ErrorDto>
+- list_skills · function · L774-L785 — pub async fn list_skills(
+- list_hooks · function · L790-L794 — pub async fn list_hooks(state: State<'_, CoreState>) -> Result<HooksDto, ErrorDto>
+- list_behaviors · function · L800-L811 — pub async fn list_behaviors(
+- set_skill_enabled · function · L820-L832 — pub async fn set_skill_enabled(
+- runtime_setup · function · L839-L843 — pub async fn runtime_setup(state: State<'_, CoreState>) -> Result<RuntimeSetupDto, ErrorDto>
+- check_runtime_setup · function · L847-L849 — pub async fn check_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto>
+- install_runtimes · function · L856-L863 — pub async fn install_runtimes(
+- cancel_runtime_install · function · L867-L869 — pub async fn cancel_runtime_install(state: State<'_, CoreState>) -> Result<(), ErrorDto>
+- finish_runtime_setup · function · L873-L875 — pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), ErrorDto>
+- get_settings · function · L879-L883 — pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto>
+- update_settings · function · L888-L902 — pub async fn update_settings(
+- list_approvals · function · L907-L914 — pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalDto>, ErrorDto>
+- decide_approval · function · L918-L929 — pub async fn decide_approval(
+- get_preferences · function · L933-L935 — pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto>
+- PreferencesUpdate · struct · L938-L947 — pub struct PreferencesUpdate
+- update_preferences · function · L950-L971 — pub async fn update_preferences(
+- open_logs_folder · function · L975-L991 — pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDto>
+- agent_call · function · L994-L1003 — async fn agent_call(
+- agent_dto · function · L1006-L1012 — fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto
+- tests · module · L1015-L3396 — mod tests
+- without_claude_code · function · L1029-L1037 — fn without_claude_code() -> Harness
+- new_project · function · L1039-L1045 — fn new_project(harness: &Harness) -> ProjectDto
+- new_agent · function · L1047-L1060 — fn new_agent(
+- new_agent_in · function · L1062-L1080 — fn new_agent_in(
+- is_rfc3339 · function · L1083-L1094 — fn is_rfc3339(text: &str) -> bool
+- project_and_agent_serialize_as_the_adr_contract · function · L1099-L1147 — fn project_and_agent_serialize_as_the_adr_contract()
+- a_project_root_that_does_not_exist_is_a_user_error_with_a_remediation · function · L1150-L1178 — fn a_project_root_that_does_not_exist_is_a_user_error_with_a_remediation()
+- without_any_cli · function · L1183-L1195 — fn without_any_cli() -> Harness
+- runtime_setup_lists_each_cli_with_its_official_install_and_the_first_run · function · L1198-L1284 — fn runtime_setup_lists_each_cli_with_its_official_install_and_the_first_run()
+- install_runtimes_refuses_what_it_cannot_install_and_cancel_is_harmless · function · L1287-L1301 — fn install_runtimes_refuses_what_it_cannot_install_and_cancel_is_harmless()
+- list_runtimes_names_every_production_runtime_as_its_adapter_declares · function · L1304-L1335 — fn list_runtimes_names_every_production_runtime_as_its_adapter_declares()
+- an_unregistered_runtime_is_refused_and_creates_no_agent · function · L1338-L1347 — fn an_unregistered_runtime_is_refused_and_creates_no_agent()
+- a_claude_code_that_is_not_installed_fails_the_start_and_the_agent_shows_why · function · L1350-L1365 — fn a_claude_code_that_is_not_installed_fails_the_start_and_the_agent_shows_why()
+- restart_agent_runs_the_core_restart_and_reports_its_error · function · L1370-L1383 — fn restart_agent_runs_the_core_restart_and_reports_its_error()
+- remove_agent_drops_a_failed_agent_for_good · function · L1389-L1401 — fn remove_agent_drops_a_failed_agent_for_good()
+- new_task · function · L1403-L1416 — fn new_task(key: &str) -> NewTask
+- seeded_proposals · function · L1418-L1443 — fn seeded_proposals(project_id: &str) -> Value
+- a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person · function · L1448-L1513 — fn a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person()
+- deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes · function · L1516-L1553 — fn deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes()
+- a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective · function · L1558-L1591 — fn a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective()
+- an_objective_is_created_listed_and_cancelled_as_the_dto_contract · function · L1594-L1694 — fn an_objective_is_created_listed_and_cancelled_as_the_dto_contract()
+- a_cancelled_task_ends_only_that_task_and_unknown_ids_are_user_errors · function · L1697-L1733 — fn a_cancelled_task_ends_only_that_task_and_unknown_ids_are_user_errors()
+- mcp_call · function · L1737-L1764 — fn mcp_call(port: u16, token: &str, tool: &str, arguments: Value) -> (bool, Value)
+- full_task · function · L1766-L1782 — fn full_task(key: &str, depends_on: &[&str]) -> CreateTaskRequest
+- window_objectives · function · L1786-L1793 — fn window_objectives(harness: &Harness) -> Value
+- mcp_objectives · function · L1795-L1799 — fn mcp_objectives(port: u16, token: &str) -> Value
+- the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided · function · L1805-L1914 — fn the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided()
+- the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract · function · L1917-L2057 — fn the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract()
+- a_core_without_runtime_processes_lists_none · function · L2060-L2066 — fn a_core_without_runtime_processes_lists_none()
+- an_agent_without_a_session_has_no_output · function · L2069-L2084 — fn an_agent_without_a_session_has_no_output()
+- create_agent_takes_the_interaction_mode_and_defaults_to_structured · function · L2088-L2130 — fn create_agent_takes_the_interaction_mode_and_defaults_to_structured()
+- update_agent_config_switches_the_mode_of_a_created_agent_and_back · function · L2134-L2199 — fn update_agent_config_switches_the_mode_of_a_created_agent_and_back()
+- every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update · function · L2206-L2231 — fn every_shipped_runtime_takes_the_terminal_mode_at_creation_and_on_update()
+- the_terminal_commands_refuse_an_agent_without_a_live_terminal_session · function · L2236-L2304 — fn the_terminal_commands_refuse_an_agent_without_a_live_terminal_session()
+- a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers · function · L2311-L2391 — fn a_terminal_agent_takes_input_and_resize_and_stops_without_leftovers()
+- core_status_reports_the_phase_and_the_data_dir_of_a_running_core · function · L2394-L2420 — fn core_status_reports_the_phase_and_the_data_dir_of_a_running_core()
+- core_status_reports_the_mcp_endpoint_and_the_public_url · function · L2426-L2453 — fn core_status_reports_the_mcp_endpoint_and_the_public_url()
+- request_authorization · function · L2457-L2480 — fn request_authorization(harness: &Harness, client_name: &str) -> String
+- wait_page_code · function · L2484-L2493 — fn wait_page_code(harness: &Harness, request_id: &str) -> String
+- only_pending_request_id · function · L2496-L2503 — fn only_pending_request_id(harness: &Harness) -> String
+- a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients · function · L2506-L2519 — fn a_fresh_core_has_no_pending_authorizations_and_no_mcp_clients()
+- deciding_or_revoking_an_unknown_id_returns_the_structured_error · function · L2522-L2545 — fn deciding_or_revoking_an_unknown_id_returns_the_structured_error()
+- reset_configuration_is_refused_while_the_core_runs · function · L2549-L2561 — fn reset_configuration_is_refused_while_the_core_runs()
+- the_local_token_is_off_turns_on_and_regenerates_from_the_window · function · L2566-L2590 — fn the_local_token_is_off_turns_on_and_regenerates_from_the_window()
+- an_authorization_request_is_listed_decided_and_its_client_revoked · function · L2596-L2680 — fn an_authorization_request_is_listed_decided_and_its_client_revoked()
+- approving_with_a_wrong_or_missing_code_changes_nothing · function · L2686-L2735 — fn approving_with_a_wrong_or_missing_code_changes_nothing()
+- denying_a_request_connects_nobody · function · L2738-L2761 — fn denying_a_request_connects_nobody()
+- the_bridge_forwards_the_three_mcp_events · function · L2766-L2804 — fn the_bridge_forwards_the_three_mcp_events()
+- hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent · function · L2807-L2895 — fn hooks_and_behaviours_are_listed_with_what_they_decide_for_an_agent()
+- write_global_skill · function · L2898-L2903 — fn write_global_skill(harness: &Harness, folder: &str, manifest: &Value)
+- skills_are_listed_enabled_and_resolved_for_an_agent · function · L2906-L2966 — fn skills_are_listed_enabled_and_resolved_for_an_agent()
+- skill_commands_reject_unknown_ids_with_the_core_error · function · L2969-L2997 — fn skill_commands_reject_unknown_ids_with_the_core_error()
+- without_a_core_every_command_but_core_status_rejects_with_the_startup_error · function · L3002-L3090 — fn without_a_core_every_command_but_core_status_rejects_with_the_startup_error()
+- the_bridge_emits_only_the_agent_events_of_the_adr · function · L3096-L3141 — fn the_bridge_emits_only_the_agent_events_of_the_adr()
+- switch · function · L3143-L3149 — fn switch(harness: &Harness, path: &Path) -> Result<WorkspaceSwitchDto, ErrorDto>
+- agent_ids · function · L3151-L3157 — fn agent_ids(harness: &Harness) -> Vec<String>
+- a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents · function · L3160-L3206 — fn a_workspace_switch_moves_the_core_and_each_workspace_keeps_its_agents()
+- a_refused_switch_leaves_the_core_as_it_was · function · L3209-L3221 — fn a_refused_switch_leaves_the_core_as_it_was()
+- the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it · function · L3224-L3240 — fn the_exit_shuts_down_the_core_a_switch_started_and_no_switch_follows_it()
+- settings_serialize_as_the_screen_reads_them_and_a_change_is_kept · function · L3245-L3281 — fn settings_serialize_as_the_screen_reads_them_and_a_change_is_kept()
+- approvals_start_empty_and_an_unknown_one_is_a_user_error · function · L3284-L3299 — fn approvals_start_empty_and_an_unknown_one_is_a_user_error()
+- preferences · function · L3301-L3311 — fn preferences(default_workspace: Option<String>) -> PreferencesUpdate
+- preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing · function · L3317-L3395 — fn preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing()

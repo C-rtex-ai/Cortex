@@ -1,109 +1,110 @@
 # crates/cortex-runtime-opencode/src/lib.rs
 
-- RUNTIME_ID · constant · L114-L114 — pub const RUNTIME_ID: &str = "opencode";
-- EXECUTABLE · constant · L115-L115 — const EXECUTABLE: &str = "opencode.exe";
-- NPM_SHIM · constant · L117-L117 — const NPM_SHIM: &str = "opencode.cmd";
-- NPM_NATIVE · constant · L119-L119 — const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
-- NPM_V2_NATIVE · constant · L122-L122 — const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
-- NPM_PACKAGE · constant · L126-L126 — const NPM_PACKAGE: &str = "opencode-ai";
-- STOP_GRACE · constant · L128-L128 — const STOP_GRACE: Duration = Duration::from_secs(5);
-- MODEL_KEY · constant · L130-L130 — const MODEL_KEY: &str = "model";
-- STANDALONE_FLAG · constant · L133-L133 — const STANDALONE_FLAG: &str = "--standalone";
-- START_REMEDIATION · constant · L134-L134 — const START_REMEDIATION: &str = "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.";
-- TERMINAL_CLI · constant · L136-L139 — const TERMINAL_CLI: TerminalCli = TerminalCli
-- PROTOCOL_VERSION · constant · L141-L141 — const PROTOCOL_VERSION: u64 = 1;
-- INVALID_PARAMS · constant · L143-L143 — const INVALID_PARAMS: i64 = -32602;
-- METHOD_NOT_FOUND · constant · L145-L145 — const METHOD_NOT_FOUND: i64 = -32601;
-- MAX_EXECUTE_CALLS · constant · L147-L147 — const MAX_EXECUTE_CALLS: usize = 256;
-- PERMISSION_VARIABLE · constant · L149-L149 — const PERMISSION_VARIABLE: &str = "OPENCODE_PERMISSION";
-- PERMISSION_POLICY · constant · L152-L152 — const PERMISSION_POLICY: &str = r#"{"edit":"ask","bash":"ask","webfetch":"ask"}"#;
-- CONFIG_VARIABLE · constant · L154-L154 — const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
-- TRUNCATED_HEAD_CHARS · constant · L158-L158 — const TRUNCATED_HEAD_CHARS: usize = 512;
-- MAX_STDERR_CHARS · constant · L159-L159 — const MAX_STDERR_CHARS: usize = 300;
-- OpenCodeRuntime · struct · L161-L168 — pub struct OpenCodeRuntime
-- new · function · L174-L183 — pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self
-- with_locator · function · L187-L190 — pub fn with_locator(mut self, locator: Arc<dyn ExecutableLocator>) -> Self
-- resolve_executable · function · L192-L206 — fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError>
-- runtime_id · function · L210-L212 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L214-L216 — fn contract_version(&self) -> u32
-- identity · function · L218-L225 — fn identity(&self) -> RuntimeIdentity
-- capabilities · function · L230-L240 — fn capabilities(&self) -> RuntimeCapabilities
-- models · function · L242-L254 — fn models(&self) -> ModelSupport
-- health · function · L256-L262 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- setup · function · L264-L291 — fn setup(&self) -> Option<RuntimeSetup>
-- start · function · L293-L370 — fn start(
-- start_terminal · function · L376-L431 — fn start_terminal(
-- config_not_an_object · function · L435-L447 — fn config_not_an_object(correlation_id: &CorrelationId) -> CortexError
-- with_model · function · L452-L462 — fn with_model(mut environment: Vec<EnvVar>, model: &str) -> Vec<EnvVar>
-- model_setting · function · L466-L487 — fn model_setting(
-- with_skill_instructions · function · L494-L513 — fn with_skill_instructions(
-- with_permission_config · function · L521-L539 — fn with_permission_config(
-- extended_config · function · L545-L574 — fn extended_config(base: Option<&str>, skills: &[SkillRef], permissions: bool) -> Option<Value>
-- Generation · enum · L580-L583 — enum Generation
-- of · function · L586-L596 — fn of(executable: &Path) -> Self
-- name · function · L598-L603 — fn name(self) -> &'static str
-- of_version · function · L607-L613 — fn of_version(version: &str) -> Option<Self>
-- with_permission_policy · function · L618-L629 — fn with_permission_policy(mut environment: Vec<EnvVar>) -> Vec<EnvVar>
-- locate · function · L633-L661 — fn locate(configured: Option<&Path>, locator: &dyn ExecutableLocator) -> Result<PathBuf, String>
-- npm_natives · function · L665-L674 — fn npm_natives(prefix: &Path) -> impl Iterator<Item = PathBuf> + '_
-- read_v2_sign_in · function · L681-L697 — fn read_v2_sign_in(outcome: &CommandOutcome) -> SignIn
-- read_models · function · L704-L711 — fn read_models(outcome: &CommandOutcome) -> Vec<String>
-- is_model_name · function · L713-L718 — fn is_model_name(line: &str) -> bool
-- read_sign_in · function · L720-L741 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
-- find_in_path · function · L745-L755 — fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf>
-- json_line · function · L757-L761 — fn json_line(value: &Value) -> Vec<u8>
-- Call · enum · L765-L770 — enum Call
-- RpcError · struct · L774-L777 — struct RpcError
-- Incoming · enum · L781-L810 — enum Incoming
-- parse · function · L812-L849 — fn parse(line: &str) -> Incoming
-- truncated_request · function · L856-L879 — fn truncated_request(line: &str) -> Option<Incoming>
-- value_after · function · L882-L884 — fn value_after<'a>(text: &'a str, key: &str) -> Option<&'a str>
-- session_update · function · L888-L911 — fn session_update(params: &Value) -> Incoming
-- tool_call · function · L917-L939 — fn tool_call(update: &Value) -> Vec<RuntimeActivity>
-- tool_call_update · function · L943-L949 — fn tool_call_update(update: &Value) -> Vec<RuntimeActivity>
-- tool_finished · function · L951-L961 — fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity>
-- plan · function · L965-L981 — fn plan(update: &Value) -> Vec<RuntimeActivity>
-- agent_text · function · L984-L997 — fn agent_text(params: &Value) -> Incoming
-- turn_outcome · function · L1001-L1045 — fn turn_outcome(
-- answer_request · function · L1051-L1078 — fn answer_request(
-- reject_option · function · L1080-L1091 — fn reject_option(options: &Value) -> Option<String>
-- denied_line · function · L1093-L1104 — fn denied_line(tool_call: &Value) -> String
-- take_lines · function · L1108-L1120 — fn take_lines(buffer: &mut String, fragment: &str) -> Vec<String>
-- Readiness · enum · L1124-L1132 — enum Readiness
-- Turn · struct · L1135-L1144 — struct Turn
-- State · struct · L1146-L1155 — struct State
-- Protocol · struct · L1160-L1175 — struct Protocol
-- new · function · L1178-L1205 — fn new(
-- attach · function · L1207-L1209 — fn attach(&self, process: &Arc<dyn ProcessHandle>)
-- write · function · L1211-L1221 — fn write(&self, message: &Value, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- call · function · L1224-L1236 — fn call(
-- advance · function · L1240-L1242 — fn advance(&self, call: Call, method: &str, params: Value)
-- settle · function · L1245-L1251 — fn settle(&self, outcome: Readiness)
-- output · function · L1253-L1255 — fn output(&self, stream: OutputStream, text: String)
-- exit_reason · function · L1258-L1266 — fn exit_reason(&self, exit: &ProcessExit) -> String
-- begin_turn · function · L1270-L1291 — fn begin_turn(&self, correlation_id: &CorrelationId) -> Result<(u64, String), CortexError>
-- abort_turn · function · L1294-L1304 — fn abort_turn(&self, id: u64)
-- begin_interrupt · function · L1307-L1317 — fn begin_interrupt(&self) -> Result<Option<String>, &'static str>
-- on_response · function · L1319-L1328 — fn on_response(&self, id: u64, outcome: Result<Value, RpcError>)
-- initialized · function · L1330-L1360 — fn initialized(&self, outcome: Result<Value, RpcError>)
-- session_opened · function · L1362-L1386 — fn session_opened(&self, outcome: Result<Value, RpcError>)
-- model_set · function · L1388-L1403 — fn model_set(&self, outcome: Result<Value, RpcError>)
-- turn_finished · function · L1407-L1426 — fn turn_finished(&self, id: u64, outcome: Result<Value, RpcError>)
-- on_agent_text · function · L1428-L1446 — fn on_agent_text(&self, session_id: Option<&str>, text: &str)
-- on_activity · function · L1452-L1497 — fn on_activity(
-- on_agent_request · function · L1499-L1517 — fn on_agent_request(&self, id: &Value, method: &str, params: &Value)
-- register · function · L1521-L1526 — fn register(&mut self, call: Call) -> u64
-- on_output · function · L1530-L1554 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L1557-L1557 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L1561-L1576 — fn on_exit(&self, exit: &ProcessExit)
-- OpenCodeSession · struct · L1579-L1587 — struct OpenCodeSession
-- process_id · function · L1590-L1592 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1594-L1631 — fn wait_ready(
-- send · function · L1633-L1650 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- interrupt · function · L1656-L1674 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L1676-L1678 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- start_failed · function · L1681-L1689 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
-- send_failed · function · L1691-L1699 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- interrupt_failed · function · L1701-L1709 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- lock · function · L1711-L1713 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L1716-L1716 — mod tests;
+- RUNTIME_ID · constant · L115-L115 — pub const RUNTIME_ID: &str = "opencode";
+- EXECUTABLE · constant · L116-L116 — const EXECUTABLE: &str = "opencode.exe";
+- NPM_SHIM · constant · L118-L118 — const NPM_SHIM: &str = "opencode.cmd";
+- NPM_NATIVE · constant · L120-L120 — const NPM_NATIVE: [&str; 3] = ["node_modules", "opencode-ai", "bin"];
+- NPM_V2_NATIVE · constant · L123-L123 — const NPM_V2_NATIVE: [&str; 4] = ["node_modules", "@opencode", "cli", "bin"];
+- NPM_PACKAGE · constant · L127-L127 — const NPM_PACKAGE: &str = "opencode-ai";
+- STOP_GRACE · constant · L129-L129 — const STOP_GRACE: Duration = Duration::from_secs(5);
+- MODEL_KEY · constant · L131-L131 — const MODEL_KEY: &str = "model";
+- STANDALONE_FLAG · constant · L134-L134 — const STANDALONE_FLAG: &str = "--standalone";
+- START_REMEDIATION · constant · L135-L135 — const START_REMEDIATION: &str = "Run `opencode` in a terminal in the project directory to check that it starts and can reach its model.";
+- TERMINAL_CLI · constant · L137-L140 — const TERMINAL_CLI: TerminalCli = TerminalCli
+- PROTOCOL_VERSION · constant · L142-L142 — const PROTOCOL_VERSION: u64 = 1;
+- INVALID_PARAMS · constant · L144-L144 — const INVALID_PARAMS: i64 = -32602;
+- METHOD_NOT_FOUND · constant · L146-L146 — const METHOD_NOT_FOUND: i64 = -32601;
+- MAX_EXECUTE_CALLS · constant · L148-L148 — const MAX_EXECUTE_CALLS: usize = 256;
+- PERMISSION_VARIABLE · constant · L150-L150 — const PERMISSION_VARIABLE: &str = "OPENCODE_PERMISSION";
+- PERMISSION_POLICY · constant · L153-L153 — const PERMISSION_POLICY: &str = r#"{"edit":"ask","bash":"ask","webfetch":"ask"}"#;
+- CONFIG_VARIABLE · constant · L155-L155 — const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
+- TRUNCATED_HEAD_CHARS · constant · L159-L159 — const TRUNCATED_HEAD_CHARS: usize = 512;
+- MAX_STDERR_CHARS · constant · L160-L160 — const MAX_STDERR_CHARS: usize = 300;
+- OpenCodeRuntime · struct · L162-L169 — pub struct OpenCodeRuntime
+- new · function · L175-L184 — pub fn new(processes: Arc<dyn ProcessPort>, executable: Option<PathBuf>) -> Self
+- with_locator · function · L188-L191 — pub fn with_locator(mut self, locator: Arc<dyn ExecutableLocator>) -> Self
+- resolve_executable · function · L193-L207 — fn resolve_executable(&self, correlation_id: &CorrelationId) -> Result<PathBuf, CortexError>
+- runtime_id · function · L211-L213 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L215-L217 — fn contract_version(&self) -> u32
+- identity · function · L219-L226 — fn identity(&self) -> RuntimeIdentity
+- capabilities · function · L231-L241 — fn capabilities(&self) -> RuntimeCapabilities
+- models · function · L243-L255 — fn models(&self) -> ModelSupport
+- health · function · L257-L263 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- setup · function · L265-L292 — fn setup(&self) -> Option<RuntimeSetup>
+- start · function · L294-L371 — fn start(
+- start_terminal · function · L377-L432 — fn start_terminal(
+- config_not_an_object · function · L436-L448 — fn config_not_an_object(correlation_id: &CorrelationId) -> CortexError
+- with_model · function · L453-L463 — fn with_model(mut environment: Vec<EnvVar>, model: &str) -> Vec<EnvVar>
+- model_setting · function · L467-L488 — fn model_setting(
+- with_skill_instructions · function · L495-L514 — fn with_skill_instructions(
+- with_permission_config · function · L522-L540 — fn with_permission_config(
+- extended_config · function · L546-L575 — fn extended_config(base: Option<&str>, skills: &[SkillRef], permissions: bool) -> Option<Value>
+- Generation · enum · L581-L584 — enum Generation
+- of · function · L587-L597 — fn of(executable: &Path) -> Self
+- name · function · L599-L604 — fn name(self) -> &'static str
+- of_version · function · L608-L614 — fn of_version(version: &str) -> Option<Self>
+- with_permission_policy · function · L619-L630 — fn with_permission_policy(mut environment: Vec<EnvVar>) -> Vec<EnvVar>
+- locate · function · L634-L662 — fn locate(configured: Option<&Path>, locator: &dyn ExecutableLocator) -> Result<PathBuf, String>
+- npm_natives · function · L666-L675 — fn npm_natives(prefix: &Path) -> impl Iterator<Item = PathBuf> + '_
+- read_v2_sign_in · function · L682-L698 — fn read_v2_sign_in(outcome: &CommandOutcome) -> SignIn
+- read_models · function · L705-L712 — fn read_models(outcome: &CommandOutcome) -> Vec<String>
+- is_model_name · function · L714-L719 — fn is_model_name(line: &str) -> bool
+- read_sign_in · function · L721-L742 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
+- find_in_path · function · L746-L756 — fn find_in_path(dirs: &[PathBuf]) -> Option<PathBuf>
+- json_line · function · L758-L762 — fn json_line(value: &Value) -> Vec<u8>
+- Call · enum · L766-L771 — enum Call
+- RpcError · struct · L775-L778 — struct RpcError
+- Incoming · enum · L782-L811 — enum Incoming
+- parse · function · L813-L850 — fn parse(line: &str) -> Incoming
+- truncated_request · function · L857-L880 — fn truncated_request(line: &str) -> Option<Incoming>
+- value_after · function · L883-L885 — fn value_after<'a>(text: &'a str, key: &str) -> Option<&'a str>
+- session_update · function · L889-L912 — fn session_update(params: &Value) -> Incoming
+- tool_call · function · L918-L940 — fn tool_call(update: &Value) -> Vec<RuntimeActivity>
+- tool_call_update · function · L944-L950 — fn tool_call_update(update: &Value) -> Vec<RuntimeActivity>
+- tool_finished · function · L952-L962 — fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity>
+- plan · function · L966-L982 — fn plan(update: &Value) -> Vec<RuntimeActivity>
+- agent_text · function · L985-L998 — fn agent_text(params: &Value) -> Incoming
+- turn_outcome · function · L1002-L1046 — fn turn_outcome(
+- answer_request · function · L1052-L1079 — fn answer_request(
+- reject_option · function · L1081-L1092 — fn reject_option(options: &Value) -> Option<String>
+- denied_line · function · L1094-L1105 — fn denied_line(tool_call: &Value) -> String
+- take_lines · function · L1109-L1121 — fn take_lines(buffer: &mut String, fragment: &str) -> Vec<String>
+- Readiness · enum · L1125-L1133 — enum Readiness
+- Turn · struct · L1136-L1145 — struct Turn
+- State · struct · L1147-L1156 — struct State
+- Protocol · struct · L1161-L1176 — struct Protocol
+- new · function · L1179-L1206 — fn new(
+- attach · function · L1208-L1210 — fn attach(&self, process: &Arc<dyn ProcessHandle>)
+- write · function · L1212-L1222 — fn write(&self, message: &Value, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- call · function · L1225-L1237 — fn call(
+- advance · function · L1241-L1243 — fn advance(&self, call: Call, method: &str, params: Value)
+- settle · function · L1246-L1252 — fn settle(&self, outcome: Readiness)
+- output · function · L1254-L1256 — fn output(&self, stream: OutputStream, text: String)
+- exit_reason · function · L1259-L1267 — fn exit_reason(&self, exit: &ProcessExit) -> String
+- begin_turn · function · L1271-L1292 — fn begin_turn(&self, correlation_id: &CorrelationId) -> Result<(u64, String), CortexError>
+- abort_turn · function · L1295-L1305 — fn abort_turn(&self, id: u64)
+- begin_interrupt · function · L1308-L1318 — fn begin_interrupt(&self) -> Result<Option<String>, &'static str>
+- on_response · function · L1320-L1329 — fn on_response(&self, id: u64, outcome: Result<Value, RpcError>)
+- initialized · function · L1331-L1361 — fn initialized(&self, outcome: Result<Value, RpcError>)
+- session_opened · function · L1363-L1387 — fn session_opened(&self, outcome: Result<Value, RpcError>)
+- model_set · function · L1389-L1404 — fn model_set(&self, outcome: Result<Value, RpcError>)
+- turn_finished · function · L1408-L1427 — fn turn_finished(&self, id: u64, outcome: Result<Value, RpcError>)
+- on_agent_text · function · L1429-L1447 — fn on_agent_text(&self, session_id: Option<&str>, text: &str)
+- on_activity · function · L1453-L1498 — fn on_activity(
+- on_agent_request · function · L1500-L1518 — fn on_agent_request(&self, id: &Value, method: &str, params: &Value)
+- register · function · L1522-L1527 — fn register(&mut self, call: Call) -> u64
+- on_output · function · L1531-L1555 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L1558-L1558 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L1562-L1577 — fn on_exit(&self, exit: &ProcessExit)
+- OpenCodeSession · struct · L1580-L1588 — struct OpenCodeSession
+- process_id · function · L1591-L1593 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1595-L1632 — fn wait_ready(
+- send · function · L1634-L1651 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- interrupt · function · L1657-L1675 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L1677-L1679 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- abort · function · L1681-L1683 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- start_failed · function · L1686-L1694 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
+- send_failed · function · L1696-L1704 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- interrupt_failed · function · L1706-L1714 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- lock · function · L1716-L1718 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L1721-L1721 — mod tests;

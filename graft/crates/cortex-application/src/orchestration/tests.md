@@ -48,71 +48,72 @@
 - a_per_turn_runtime_runs_a_task_and_records_the_turn_process · function · L1111-L1119 — fn a_per_turn_runtime_runs_a_task_and_records_the_turn_process()
 - an_assigned_agent_must_be_able_to_run_tasks_and_the_project_must_exist · function · L1122-L1157 — fn an_assigned_agent_must_be_able_to_run_tasks_and_the_project_must_exist()
 - an_agent_may_read_tasks_but_not_create_or_cancel_them · function · L1160-L1178 — fn an_agent_may_read_tasks_but_not_create_or_cancel_them()
-- the_shutdown_cancels_running_attempts_and_dispatches_nothing_more · function · L1181-L1217 — fn the_shutdown_cancels_running_attempts_and_dispatches_nothing_more()
-- the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once · function · L1220-L1307 — fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once()
-- a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_again · function · L1310-L1345 — fn a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_again()
-- a_store_that_keeps_failing_does_not_make_the_dispatcher_spin · function · L1348-L1369 — fn a_store_that_keeps_failing_does_not_make_the_dispatcher_spin()
-- with_behaviors · function · L1375-L1381 — fn with_behaviors(behaviors: serde_json::Value) -> Fixture
-- first_ids · function · L1385-L1387 — fn first_ids() -> (String, String)
-- first_ids_like · function · L1391-L1398 — fn first_ids_like(behaviors: serde_json::Value) -> (String, String)
-- the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_applies_it · function · L1401-L1448 — fn the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_applies_it()
-- a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry · function · L1451-L1466 — fn a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry()
-- the_behavior_of_the_assigned_agent_wins_over_the_project_one · function · L1469-L1484 — fn the_behavior_of_the_assigned_agent_wins_over_the_project_one()
-- the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_others · function · L1487-L1509 — fn the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_others()
-- the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_start · function · L1512-L1578 — fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_start()
-- a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_is_explained · function · L1581-L1619 — fn a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_is_explained()
-- a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule · function · L1622-L1645 — fn a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule()
-- a_failed_attempt_is_retried_on_the_configured_fallback_runtime · function · L1648-L1677 — fn a_failed_attempt_is_retried_on_the_configured_fallback_runtime()
-- behaviors_grant_no_permission_and_every_ignored_or_invalid_entry_is_recorded · function · L1680-L1734 — fn behaviors_grant_no_permission_and_every_ignored_or_invalid_entry_is_recorded()
-- the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent · function · L1737-L1781 — fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent()
-- verification · module · L1783-L2619 — mod verification
-- attempt_verification · function · L1795-L1800 — fn attempt_verification(view: &TaskView, index: usize) -> Option<VerificationStatus>
-- releases · function · L1804-L1810 — fn releases(fixture: &Fixture, agent: &Agent) -> usize
-- published_releases · function · L1812-L1824 — fn published_releases(fixture: &Fixture, agent: &Agent) -> usize
-- unverified · function · L1826-L1832 — fn unverified(fixture: &Fixture)
-- verified_within · function · L1836-L1841 — fn verified_within(fixture: &Fixture, timeout_secs: u32)
-- releases_reaching · function · L1845-L1851 — fn releases_reaching(fixture: &Fixture, agent: &Agent, count: usize) -> usize
-- wait_verifier_done · function · L1855-L1864 — fn wait_verifier_done(fixture: &Fixture, task_id: &TaskId)
-- logged_codes · function · L1867-L1881 — fn logged_codes(fixture: &Fixture, event: &str) -> Vec<LogValue>
-- a_passing_verification_completes_the_task_with_its_evidence · function · L1884-L1920 — fn a_passing_verification_completes_the_task_with_its_evidence()
-- a_failing_verification_is_retried_with_its_output_then_blocks · function · L1923-L1971 — fn a_failing_verification_is_retried_with_its_output_then_blocks()
-- without_a_verification_the_task_waits_for_a_person · function · L1974-L1992 — fn without_a_verification_the_task_waits_for_a_person()
-- a_dependent_of_a_blocked_task_says_so_and_runs_only_once_a_person_approves · function · L1995-L2016 — fn a_dependent_of_a_blocked_task_says_so_and_runs_only_once_a_person_approves()
-- cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once · function · L2019-L2046 — fn cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once()
-- stopping_the_agent_during_the_verification_ends_its_tree_and_the_task_waits_again · function · L2049-L2072 — fn stopping_the_agent_during_the_verification_ends_its_tree_and_the_task_waits_again()
-- a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree · function · L2078-L2114 — fn a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree()
-- a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time · function · L2120-L2162 — fn a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time()
-- LIMIT_MS · constant · L2121-L2121 — const LIMIT_MS: i64 = 600_000;
-- a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing · function · L2165-L2221 — fn a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing()
-- a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once · function · L2224-L2254 — fn a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once()
-- a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again · function · L2257-L2298 — fn a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again()
-- a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands · function · L2301-L2330 — fn a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands()
-- a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once · function · L2333-L2369 — fn a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once()
-- a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on · function · L2376-L2441 — fn a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on()
-- approving_follows_the_permissions_of_the_caller_and_is_recorded · function · L2444-L2511 — fn approving_follows_the_permissions_of_the_caller_and_is_recorded()
-- approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log · function · L2514-L2546 — fn approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log()
-- a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice · function · L2549-L2618 — fn a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice()
-- PLAN · constant · L2621-L2627 — const PLAN: &str = r#"
-- request_of · function · L2630-L2654 — fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest
-- a_planned_draft_stores_nothing_until_create_objective_gets_it · function · L2657-L2685 — fn a_planned_draft_stores_nothing_until_create_objective_gets_it()
-- a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing · function · L2688-L2720 — fn a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing()
-- only_the_user_may_plan_and_the_shutdown_stops_the_planner · function · L2723-L2758 — fn only_the_user_may_plan_and_the_shutdown_stops_the_planner()
-- isolation · module · L2761-L3113 — mod isolation
-- ISOLATING_RUNTIME · constant · L2767-L2767 — const ISOLATING_RUNTIME: &str = "isolating-runtime";
-- fixture · function · L2771-L2777 — fn fixture() -> Fixture
-- writing · function · L2779-L2784 — fn writing(key: &str, paths: &[&str]) -> CreateTaskRequest
-- isolated · function · L2786-L2791 — fn isolated(key: &str, paths: &[&str]) -> CreateTaskRequest
-- worktree_of · function · L2793-L2799 — fn worktree_of(fixture: &Fixture, task_id: &TaskId) -> Workspace
-- session_running · function · L2802-L2820 — fn session_running(
-- an_isolated_task_runs_and_is_verified_in_its_worktree_and_only_a_person_integrates_it · function · L2823-L2912 — fn an_isolated_task_runs_and_is_verified_in_its_worktree_and_only_a_person_integrates_it()
-- an_isolated_task_never_goes_to_a_runtime_that_cannot_run_a_turn_elsewhere · function · L2915-L2937 — fn an_isolated_task_never_goes_to_a_runtime_that_cannot_run_a_turn_elsewhere()
-- a_task_writing_paths_a_running_task_holds_waits_and_starts_when_the_lease_ends · function · L2940-L2969 — fn a_task_writing_paths_a_running_task_holds_waits_and_starts_when_the_lease_ends()
-- concurrent_rounds_never_run_two_tasks_whose_paths_overlap · function · L2972-L3003 — fn concurrent_rounds_never_run_two_tasks_whose_paths_overlap()
-- ROUNDS · constant · L2973-L2973 — const ROUNDS: usize = 8;
-- an_interrupted_attempt_releases_its_lease_and_its_retry_reuses_the_worktree · function · L3006-L3046 — fn an_interrupted_attempt_releases_its_lease_and_its_retry_reuses_the_worktree()
-- a_workspace_that_cannot_be_prepared_blocks_the_task_before_anything_is_sent · function · L3049-L3073 — fn a_workspace_that_cannot_be_prepared_blocks_the_task_before_anything_is_sent()
-- a_dependent_checks_the_artifacts_of_an_isolated_task_in_its_worktree · function · L3076-L3112 — fn a_dependent_checks_the_artifacts_of_an_isolated_task_in_its_worktree()
-- set_health · function · L3118-L3135 — fn set_health(fixture: &Fixture, runtime_id: &str, unavailable: Option<&str>)
-- a_per_turn_runtime_whose_check_fails_after_its_agent_started_gets_no_task_until_it_passes · function · L3138-L3172 — fn a_per_turn_runtime_whose_check_fails_after_its_agent_started_gets_no_task_until_it_passes()
-- an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_reserved · function · L3175-L3258 — fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_reserved()
-- a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_decides_again · function · L3261-L3330 — fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_decides_again()
+- an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project · function · L1184-L1266 — fn an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project()
+- the_shutdown_cancels_running_attempts_and_dispatches_nothing_more · function · L1269-L1305 — fn the_shutdown_cancels_running_attempts_and_dispatches_nothing_more()
+- the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once · function · L1308-L1395 — fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once()
+- a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_again · function · L1398-L1433 — fn a_turn_end_that_could_not_be_recorded_is_reconciled_once_the_store_works_again()
+- a_store_that_keeps_failing_does_not_make_the_dispatcher_spin · function · L1436-L1457 — fn a_store_that_keeps_failing_does_not_make_the_dispatcher_spin()
+- with_behaviors · function · L1463-L1469 — fn with_behaviors(behaviors: serde_json::Value) -> Fixture
+- first_ids · function · L1473-L1475 — fn first_ids() -> (String, String)
+- first_ids_like · function · L1479-L1486 — fn first_ids_like(behaviors: serde_json::Value) -> (String, String)
+- the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_applies_it · function · L1489-L1536 — fn the_retry_behavior_sets_the_retry_policy_of_new_tasks_field_by_field_and_s8_applies_it()
+- a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry · function · L1539-L1554 — fn a_class_the_retry_behavior_leaves_out_fails_the_task_without_a_retry()
+- the_behavior_of_the_assigned_agent_wins_over_the_project_one · function · L1557-L1572 — fn the_behavior_of_the_assigned_agent_wins_over_the_project_one()
+- the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_others · function · L1575-L1597 — fn the_routing_behavior_prefers_a_runtime_for_a_task_type_without_excluding_others()
+- the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_start · function · L1600-L1666 — fn the_router_records_its_decision_in_the_attempt_and_publishes_it_before_the_start()
+- a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_is_explained · function · L1669-L1707 — fn a_live_agent_is_routed_whatever_an_older_health_check_said_and_a_stopped_one_is_explained()
+- a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule · function · L1710-L1733 — fn a_deny_rule_keeps_a_task_from_an_agent_and_its_reason_says_which_rule()
+- a_failed_attempt_is_retried_on_the_configured_fallback_runtime · function · L1736-L1765 — fn a_failed_attempt_is_retried_on_the_configured_fallback_runtime()
+- behaviors_grant_no_permission_and_every_ignored_or_invalid_entry_is_recorded · function · L1768-L1822 — fn behaviors_grant_no_permission_and_every_ignored_or_invalid_entry_is_recorded()
+- the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent · function · L1825-L1869 — fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent()
+- verification · module · L1871-L2707 — mod verification
+- attempt_verification · function · L1883-L1888 — fn attempt_verification(view: &TaskView, index: usize) -> Option<VerificationStatus>
+- releases · function · L1892-L1898 — fn releases(fixture: &Fixture, agent: &Agent) -> usize
+- published_releases · function · L1900-L1912 — fn published_releases(fixture: &Fixture, agent: &Agent) -> usize
+- unverified · function · L1914-L1920 — fn unverified(fixture: &Fixture)
+- verified_within · function · L1924-L1929 — fn verified_within(fixture: &Fixture, timeout_secs: u32)
+- releases_reaching · function · L1933-L1939 — fn releases_reaching(fixture: &Fixture, agent: &Agent, count: usize) -> usize
+- wait_verifier_done · function · L1943-L1952 — fn wait_verifier_done(fixture: &Fixture, task_id: &TaskId)
+- logged_codes · function · L1955-L1969 — fn logged_codes(fixture: &Fixture, event: &str) -> Vec<LogValue>
+- a_passing_verification_completes_the_task_with_its_evidence · function · L1972-L2008 — fn a_passing_verification_completes_the_task_with_its_evidence()
+- a_failing_verification_is_retried_with_its_output_then_blocks · function · L2011-L2059 — fn a_failing_verification_is_retried_with_its_output_then_blocks()
+- without_a_verification_the_task_waits_for_a_person · function · L2062-L2080 — fn without_a_verification_the_task_waits_for_a_person()
+- a_dependent_of_a_blocked_task_says_so_and_runs_only_once_a_person_approves · function · L2083-L2104 — fn a_dependent_of_a_blocked_task_says_so_and_runs_only_once_a_person_approves()
+- cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once · function · L2107-L2134 — fn cancelling_during_the_verification_leaves_no_process_and_releases_the_agent_once()
+- stopping_the_agent_during_the_verification_ends_its_tree_and_the_task_waits_again · function · L2137-L2160 — fn stopping_the_agent_during_the_verification_ends_its_tree_and_the_task_waits_again()
+- a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree · function · L2166-L2202 — fn a_crash_of_the_agent_during_the_verification_aborts_it_and_ends_its_tree()
+- a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time · function · L2208-L2250 — fn a_verification_longer_than_the_idle_limit_keeps_the_agent_busy_and_restarts_its_idle_time()
+- LIMIT_MS · constant · L2209-L2209 — const LIMIT_MS: i64 = 600_000;
+- a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing · function · L2253-L2309 — fn a_verification_that_times_out_ends_its_tree_and_is_retried_then_blocks_never_completing()
+- a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once · function · L2312-L2342 — fn a_verification_that_cannot_run_blocks_the_task_at_once_and_releases_the_agent_once()
+- a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again · function · L2345-L2386 — fn a_tree_that_outlives_the_timeout_stops_the_agent_and_the_task_is_not_run_again()
+- a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands · function · L2389-L2418 — fn a_tree_that_outlives_a_cancellation_stops_the_agent_and_the_cancellation_stands()
+- a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once · function · L2421-L2457 — fn a_cancellation_before_the_spawn_creates_no_process_and_releases_the_agent_once()
+- a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on · function · L2464-L2529 — fn a_process_ref_that_cannot_be_recorded_is_logged_and_the_verification_goes_on()
+- approving_follows_the_permissions_of_the_caller_and_is_recorded · function · L2532-L2599 — fn approving_follows_the_permissions_of_the_caller_and_is_recorded()
+- approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log · function · L2602-L2634 — fn approving_a_failed_verification_keeps_the_secret_out_of_the_decision_and_the_log()
+- a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice · function · L2637-L2706 — fn a_decision_repeated_or_aimed_at_another_attempt_is_not_recorded_twice()
+- PLAN · constant · L2709-L2715 — const PLAN: &str = r#"
+- request_of · function · L2718-L2742 — fn request_of(draft: ObjectiveDraft) -> CreateObjectiveRequest
+- a_planned_draft_stores_nothing_until_create_objective_gets_it · function · L2745-L2773 — fn a_planned_draft_stores_nothing_until_create_objective_gets_it()
+- a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing · function · L2776-L2808 — fn a_plan_that_fails_or_breaks_a_creation_rule_creates_nothing()
+- only_the_user_may_plan_and_the_shutdown_stops_the_planner · function · L2811-L2846 — fn only_the_user_may_plan_and_the_shutdown_stops_the_planner()
+- isolation · module · L2849-L3201 — mod isolation
+- ISOLATING_RUNTIME · constant · L2855-L2855 — const ISOLATING_RUNTIME: &str = "isolating-runtime";
+- fixture · function · L2859-L2865 — fn fixture() -> Fixture
+- writing · function · L2867-L2872 — fn writing(key: &str, paths: &[&str]) -> CreateTaskRequest
+- isolated · function · L2874-L2879 — fn isolated(key: &str, paths: &[&str]) -> CreateTaskRequest
+- worktree_of · function · L2881-L2887 — fn worktree_of(fixture: &Fixture, task_id: &TaskId) -> Workspace
+- session_running · function · L2890-L2908 — fn session_running(
+- an_isolated_task_runs_and_is_verified_in_its_worktree_and_only_a_person_integrates_it · function · L2911-L3000 — fn an_isolated_task_runs_and_is_verified_in_its_worktree_and_only_a_person_integrates_it()
+- an_isolated_task_never_goes_to_a_runtime_that_cannot_run_a_turn_elsewhere · function · L3003-L3025 — fn an_isolated_task_never_goes_to_a_runtime_that_cannot_run_a_turn_elsewhere()
+- a_task_writing_paths_a_running_task_holds_waits_and_starts_when_the_lease_ends · function · L3028-L3057 — fn a_task_writing_paths_a_running_task_holds_waits_and_starts_when_the_lease_ends()
+- concurrent_rounds_never_run_two_tasks_whose_paths_overlap · function · L3060-L3091 — fn concurrent_rounds_never_run_two_tasks_whose_paths_overlap()
+- ROUNDS · constant · L3061-L3061 — const ROUNDS: usize = 8;
+- an_interrupted_attempt_releases_its_lease_and_its_retry_reuses_the_worktree · function · L3094-L3134 — fn an_interrupted_attempt_releases_its_lease_and_its_retry_reuses_the_worktree()
+- a_workspace_that_cannot_be_prepared_blocks_the_task_before_anything_is_sent · function · L3137-L3161 — fn a_workspace_that_cannot_be_prepared_blocks_the_task_before_anything_is_sent()
+- a_dependent_checks_the_artifacts_of_an_isolated_task_in_its_worktree · function · L3164-L3200 — fn a_dependent_checks_the_artifacts_of_an_isolated_task_in_its_worktree()
+- set_health · function · L3206-L3223 — fn set_health(fixture: &Fixture, runtime_id: &str, unavailable: Option<&str>)
+- a_per_turn_runtime_whose_check_fails_after_its_agent_started_gets_no_task_until_it_passes · function · L3226-L3260 — fn a_per_turn_runtime_whose_check_fails_after_its_agent_started_gets_no_task_until_it_passes()
+- an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_reserved · function · L3263-L3346 — fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_reserved()
+- a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_decides_again · function · L3349-L3418 — fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_decides_again()

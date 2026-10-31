@@ -58,30 +58,30 @@
 - identity · function · L734-L752 — fn identity(&self) -> (u64, String)
 - drop · function · L756-L759 — fn drop(&mut self)
 - record · function · L762-L772 — fn record(name: &str, pid: u32, os_created: u64, executable: &str) -> Value
-- a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends · function · L775-L814 — fn a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends()
-- the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported · function · L817-L824 — fn the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported()
-- a_process_whose_record_cannot_be_written_never_runs · function · L827-L850 — fn a_process_whose_record_cannot_be_written_never_runs()
-- a_console_process_whose_record_cannot_be_written_never_runs · function · L855-L875 — fn a_console_process_whose_record_cannot_be_written_never_runs()
-- recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing · function · L878-L928 — fn recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing()
-- recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid · function · L931-L973 — fn recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid()
-- a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten · function · L976-L987 — fn a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten()
-- size · function · L991-L993 — fn size(cols: u16, rows: u16) -> TerminalSize
-- spawn_in_console · function · L997-L1011 — fn spawn_in_console(
-- wait_for_text · function · L1016-L1026 — fn wait_for_text(recorder: &Recorder, what: &str, holds: impl Fn(&str) -> bool)
-- plain · function · L1029-L1058 — fn plain(raw: &str) -> String
-- console_geometry · function · L1063-L1072 — fn console_geometry(raw: &str) -> Option<(u32, u32)>
-- an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized · function · L1075-L1133 — fn an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized()
-- a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit · function · L1136-L1159 — fn a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit()
-- PROBE_VALUE · constant · L1163-L1163 — const PROBE_VALUE: &str = "probe value 42";
-- probe · function · L1165-L1170 — fn probe() -> Vec<EnvVar>
-- a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1175-L1212 — fn a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones()
-- a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1215-L1236 — fn a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones()
-- a_variable_the_os_cannot_represent_is_refused_before_anything_starts · function · L1239-L1264 — fn a_variable_the_os_cannot_represent_is_refused_before_anything_starts()
-- a_terminal_process_that_exits_normally_is_exited · function · L1267-L1276 — fn a_terminal_process_that_exits_normally_is_exited()
-- stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record · function · L1279-L1312 — fn stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record()
-- stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte · function · L1318-L1367 — fn stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte()
-- dropping_the_handle_of_a_running_terminal_ends_its_tree · function · L1370-L1383 — fn dropping_the_handle_of_a_running_terminal_ends_its_tree()
-- a_pipes_process_is_not_a_terminal_and_cannot_be_resized · function · L1386-L1394 — fn a_pipes_process_is_not_a_terminal_and_cannot_be_resized()
-- the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working · function · L1397-L1406 — fn the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working()
-- a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing · function · L1409-L1432 — fn a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing()
-- a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces · function · L1435-L1452 — fn a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces()
+- a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends · function · L775-L820 — fn a_running_process_is_recorded_with_its_identity_and_listed_until_it_ends()
+- the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported · function · L823-L830 — fn the_record_of_a_process_that_exited_is_gone_when_its_exit_is_reported()
+- a_process_whose_record_cannot_be_written_never_runs · function · L833-L856 — fn a_process_whose_record_cannot_be_written_never_runs()
+- a_console_process_whose_record_cannot_be_written_never_runs · function · L861-L881 — fn a_console_process_whose_record_cannot_be_written_never_runs()
+- recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing · function · L884-L934 — fn recovery_ends_a_live_orphan_and_what_it_started_and_a_second_run_finds_nothing()
+- recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid · function · L937-L979 — fn recovery_drops_a_record_of_a_gone_process_and_never_touches_a_reused_pid()
+- a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten · function · L982-L993 — fn a_record_that_cannot_be_read_stops_the_recovery_and_is_not_rewritten()
+- size · function · L997-L999 — fn size(cols: u16, rows: u16) -> TerminalSize
+- spawn_in_console · function · L1003-L1017 — fn spawn_in_console(
+- wait_for_text · function · L1022-L1032 — fn wait_for_text(recorder: &Recorder, what: &str, holds: impl Fn(&str) -> bool)
+- plain · function · L1035-L1064 — fn plain(raw: &str) -> String
+- console_geometry · function · L1069-L1078 — fn console_geometry(raw: &str) -> Option<(u32, u32)>
+- an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized · function · L1081-L1139 — fn an_interactive_process_in_a_pseudoconsole_streams_its_terminal_takes_input_and_is_resized()
+- a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit · function · L1142-L1165 — fn a_terminal_process_that_ends_by_itself_reports_its_last_bytes_and_then_its_exit()
+- PROBE_VALUE · constant · L1169-L1169 — const PROBE_VALUE: &str = "probe value 42";
+- probe · function · L1171-L1176 — fn probe() -> Vec<EnvVar>
+- a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1181-L1218 — fn a_pipes_process_gets_the_added_variables_on_top_of_the_inherited_ones()
+- a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones · function · L1221-L1242 — fn a_terminal_process_gets_the_added_variables_on_top_of_the_inherited_ones()
+- a_variable_the_os_cannot_represent_is_refused_before_anything_starts · function · L1245-L1270 — fn a_variable_the_os_cannot_represent_is_refused_before_anything_starts()
+- a_terminal_process_that_exits_normally_is_exited · function · L1273-L1282 — fn a_terminal_process_that_exits_normally_is_exited()
+- stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record · function · L1285-L1318 — fn stopping_a_terminal_ends_its_whole_tree_gracefully_or_by_force_and_leaves_no_record()
+- stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte · function · L1324-L1373 — fn stopping_a_terminal_that_floods_its_output_returns_and_reports_one_exit_after_the_last_byte()
+- dropping_the_handle_of_a_running_terminal_ends_its_tree · function · L1376-L1389 — fn dropping_the_handle_of_a_running_terminal_ends_its_tree()
+- a_pipes_process_is_not_a_terminal_and_cannot_be_resized · function · L1392-L1400 — fn a_pipes_process_is_not_a_terminal_and_cannot_be_resized()
+- the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working · function · L1403-L1412 — fn the_input_of_a_pseudoconsole_cannot_be_closed_and_the_terminal_keeps_working()
+- a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing · function · L1415-L1438 — fn a_terminal_launch_that_fails_is_a_structured_error_and_leaves_nothing()
+- a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces · function · L1441-L1458 — fn a_terminal_process_is_launched_from_a_path_with_spaces_with_an_argument_with_spaces()
