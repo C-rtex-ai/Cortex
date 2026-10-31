@@ -749,7 +749,12 @@ pub struct FakeCollaborationAssets {
 impl Default for FakeCollaborationAssets {
     fn default() -> Self {
         Self {
-            folder: PathBuf::from(r"C:\fake\cortex-collaboration"),
+            // Absolute where the test runs: a drive path is only absolute on Windows.
+            folder: PathBuf::from(if cfg!(windows) {
+                r"C:\fake\cortex-collaboration"
+            } else {
+                "/fake/cortex-collaboration"
+            }),
             missing_cli: AtomicBool::new(false),
             fail_install: AtomicBool::new(false),
             repaired: AtomicBool::new(false),

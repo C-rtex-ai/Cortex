@@ -640,14 +640,17 @@ fn delegations_list_one_line_each_and_the_one_asked_for_shows_its_answer_as_data
 
 #[test]
 fn a_file_is_read_only_from_inside_the_current_folder() {
-    for path in [
-        "../secret.txt",
-        "a/../../b.txt",
-        "/etc/passwd",
-        "C:/Windows/win.ini",
-        "C:\\x.txt",
-        "",
-    ] {
+    // A drive path is a way out of the folder only where Windows reads it so;
+    // elsewhere `C:/Windows/win.ini` is a relative name inside it.
+    let drive_paths: &[&str] = if cfg!(windows) {
+        &["C:/Windows/win.ini", "C:\\x.txt"]
+    } else {
+        &[]
+    };
+    for path in ["../secret.txt", "a/../../b.txt", "/etc/passwd", ""]
+        .into_iter()
+        .chain(drive_paths.iter().copied())
+    {
         let Err(Failure::Usage(problem)) = read_body(&Body::File(path.to_owned())) else {
             panic!("{path:?} was read");
         };
