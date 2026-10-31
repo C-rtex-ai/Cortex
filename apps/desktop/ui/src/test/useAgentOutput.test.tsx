@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputSliceDto } from "../api/types";
 import { AgentsProvider, useAgents } from "../state/AgentsProvider";
 import { useAgentOutput } from "../state/useAgentOutput";
-import { FakeCore, deferred, makeAgent } from "./fakeCore";
+import { FakeCore, deferred, makeAgent, makeWork } from "./fakeCore";
+
+/** A structured Agent in the middle of a reply: READY, its turn running. */
+function replying() {
+  return makeAgent({ state: "READY", work: makeWork({ revision: 1, turn: "running", phase: "unclassified" }) });
+}
 
 let visibility: DocumentVisibilityState = "visible";
 
@@ -50,8 +55,8 @@ describe("useAgentOutput", () => {
     Reflect.deleteProperty(document, "visibilityState");
   });
 
-  it("reads everything on selection, then continues from the cursor every 500 ms while READY", async () => {
-    const agent = makeAgent({ state: "READY" });
+  it("reads everything on selection, then continues from the cursor every 500 ms while a reply runs", async () => {
+    const agent = replying();
     const core = new FakeCore({ agents: [agent] });
     core.output.set(agent.agent_id, lines("one", "two"));
     await mount(core, agent.agent_id);
@@ -80,8 +85,29 @@ describe("useAgentOutput", () => {
     expect(screen.getByTestId("output")).toHaveTextContent("last words");
   });
 
-  it("does not poll while the window is hidden and reads again when it becomes visible", async () => {
+  // QUAL-013: an idle READY Agent writes nothing, so it is read once and not polled; a reply is polled to its end.
+  it("does not poll an idle READY Agent, polls while it replies, and reads once more when the reply ends", async () => {
     const agent = makeAgent({ state: "READY" });
+    const core = new FakeCore({ agents: [agent] });
+    await mount(core, agent.agent_id);
+    await advance(5000);
+    expect(core.callsTo("agentOutput")).toHaveLength(1);
+
+    await act(async () => core.reportWork(agent.agent_id, "agent.phase_changed", { turn: "running", phase: "unclassified" }));
+    await advance(1000);
+    expect(core.callsTo("agentOutput").length).toBeGreaterThanOrEqual(3);
+
+    core.output.set(agent.agent_id, lines("PONG"));
+    await act(async () => core.reportWork(agent.agent_id, "agent.phase_changed", { turn: "completed", phase: "finished" }));
+    await advance(0);
+    expect(screen.getByTestId("output")).toHaveTextContent("PONG");
+    const after = core.callsTo("agentOutput").length;
+    await advance(5000);
+    expect(core.callsTo("agentOutput")).toHaveLength(after);
+  });
+
+  it("does not poll while the window is hidden and reads again when it becomes visible", async () => {
+    const agent = replying();
     const core = new FakeCore({ agents: [agent] });
     await mount(core, agent.agent_id);
 
@@ -117,7 +143,7 @@ describe("useAgentOutput", () => {
   });
 
   it("reads at the interval it is given", async () => {
-    const agent = makeAgent({ state: "READY" });
+    const agent = replying();
     const core = new FakeCore({ agents: [agent] });
     await mount(core, agent.agent_id, { intervalMs: 1000 });
     expect(core.callsTo("agentOutput")).toHaveLength(1);
@@ -155,9 +181,13 @@ describe("useAgentOutput", () => {
       await act(async () => core.transition(agent.agent_id, "STARTING"));
       await advance(0);
       expect(core.callsTo("agentOutput")).toHaveLength(1);
+      // READY and idle: the read when starting ends, then nothing until a reply runs.
       await act(async () => core.transition(agent.agent_id, "READY"));
       await advance(2000);
-      expect(core.callsTo("agentOutput")).toHaveLength(3);
+      expect(core.callsTo("agentOutput")).toHaveLength(2);
+      await act(async () => core.reportWork(agent.agent_id, "agent.phase_changed", { turn: "running", phase: "unclassified" }));
+      await advance(2000);
+      expect(core.callsTo("agentOutput").length).toBeGreaterThanOrEqual(4);
 
       core.output.set(agent.agent_id, lines("goodbye"));
       await act(async () => core.transition(agent.agent_id, "STOPPING"));
@@ -172,7 +202,7 @@ describe("useAgentOutput", () => {
   });
 
   it("never overlaps reads of the same Agent", async () => {
-    const agent = makeAgent({ state: "READY" });
+    const agent = replying();
     const core = new FakeCore({ agents: [agent] });
     const pending: ReturnType<typeof deferred<OutputSliceDto>>[] = [];
     let running = 0;

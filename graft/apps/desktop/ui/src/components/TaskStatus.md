@@ -1,3 +1,3 @@
 # apps/desktop/ui/src/components/TaskStatus.tsx
 
-- TaskStatus · function · L16-L23 — function TaskStatus({ status }: { status: TaskStatusValue | ObjectiveStatus })
+- TaskStatus · function · L18-L25 — function TaskStatus({ status }: { status: TaskStatusValue | ObjectiveStatus })

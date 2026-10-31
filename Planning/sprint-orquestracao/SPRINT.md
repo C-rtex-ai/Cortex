@@ -71,3 +71,26 @@ O `Planning/TODO.md` autoriza até dez execuções reais simples, alternando Cla
 - Sessão 16 integra superfícies e completa o fluxo visível.
 - Cada sessão pode corrigir defeito de segurança ou integridade encontrado no próprio escopo. Não incluir redesign visual amplo, marketplace, cloud, Linux/macOS, novos runtimes sem necessidade ou refatorações sem relação com a entrega.
 - Se uma decisão irreversível ou incompatibilidade importante não puder ser resolvida pelo Plan/ADR e evidência do código, pare antes de implementá-la, registre a menor pergunta necessária e não marque a sessão como concluída.
+
+## Registro da sessão 16 (2026-10-29)
+
+**Entregue.** O operador inspeciona e controla uma execução multiagente do Objective até os resultados, pela tela e pelo MCP, sobre a mesma API de aplicação (ADR 0034, issue Linear WIT-17):
+- **Ações.** Pausar (`drain` ou `interrupt`), retomar, cancelar o Objective e reatribuir uma Task existem agora nas duas superfícies (quatro tools novas no MCP, 31 no total; três comandos novos no Tauri); aprovar o plano e iniciar são `approve_proposal` e `create_objective`; resolver uma Task bloqueada é `approve_task`, `retry_task` e `reassign_task`. Nenhuma regra nasceu fora do Core.
+- **Mesmo estado.** O DTO da janela alcançou o JSON do MCP (saídas, caminhos, prazo, modelo, integração, movimentos, fluxo, e por tentativa handoff e worktree) e um teste de paridade com Core real compara os dois campo a campo depois de decisões tomadas por um lado e pelo outro. Ele achou duas diferenças reais, já corrigidas (as exclusões do roteador e o tipo do erro `objective.state_conflict`).
+- **Telas.** Pause, Interrupt, Resume e a linha do que a pausa fez; o grafo de dependências como linha por Task (passo, depois de, destrava); Move; evidência estendida (por que concluiu, o que entregou, onde rodou, decisões e movimentos). Os eventos de decisão e de handoff atualizam a tela, e uma leitura depois da assinatura fecha a brecha do evento que veio antes de alguém ouvir.
+- **Testes.** Fan-out em paralelo, pausa que interrompe, retomada na tentativa seguinte e evidência de toda Task; falha, reatribuição, retentativa e aprovação; cancelar o Objective e agente negado; 16 testes de tela. Resultados, contagens e mutações em `Planning/baseline.md`, "Execução da sessão 16".
+- **Execução real (D-09).** Quatro execuções, registradas em `Planning/wp06-run.md`: o OpenCode não pôde rodar (limite gratuito do provedor); o Claude Code fez um fan-out de quatro Tasks com duas em paralelo, pausa e retomada pela tela, e uma interrupção e um cancelamento reais em 0,7 s, sem processo órfão. Nada disso foi alegado além do que se viu: o clique foi disparado por script, e o planner real, o movimento e a recuperação de queda com runtime real não foram exercitados.
+
+**Limites que ficam.**
+- A paridade automática vai até a Task; as tentativas (`routing`, `verification`, `handoff`, `workspace`, `model`) usam as mesmas expressões nas duas projeções, mas não são comparadas campo a campo (o crate desktop não pode criar uma `Execution`). `routing` tem duas formas, com os mesmos fatos.
+- O MCP não tem feed incremental de Objective e Task: o cliente lê o snapshot e compara `flow.generation`.
+- O grafo é uma linha de texto, não um desenho; a tela não cria Objectives com várias Tasks, saídas ou caminhos (só o MCP); propor e aprovar um plano continua pelo MCP.
+- D-09 está esgotado se a unidade for o turno de modelo (10 de 10) e em 6 de 10 se for o cenário (convenção de `wp06-run.md`).
+- Cada pausa é do Objective inteiro e o prazo de encerramento é a constante de 30 s (ADR 0033).
+
+**Próximos itens, condicionados a evidência.**
+- Se um cliente MCP precisar reagir sem pesquisar, medir quanto ele pesquisa e só então desenhar um feed com cursor reaproveitando `generation`.
+- Se um plano com muitas Tasks ficar difícil de ler na linha de grafo, desenhar o grafo; a linha dá o passo e as ligações, que são o que o desenho precisaria.
+- Se alguém precisar propor e aprovar sem o MCP, a tela de revisão e edição do DAG de uma proposta (ADR 0031) é o item.
+- Decidir a unidade do limite de D-09 antes de qualquer nova execução real; só então tentar mover uma Task e recuperar uma queda com runtime real, e repetir a pausa no OpenCode quando houver cota.
+- Se a paridade de tentativas importar, dar ao crate desktop uma fixture de `Execution` vinda de `cortex-application` (só para testes), sem abrir o domínio à apresentação.

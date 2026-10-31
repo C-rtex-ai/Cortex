@@ -550,7 +550,7 @@ mod tests {
         let turns = &views[3];
         assert_eq!(
             turns.capabilities,
-            ["interrupt", "streaming", "turn_completion"]
+            ["interrupt", "streaming", "turn_completion", "context_handoff"]
         );
         assert!(turns.model_selectable);
     }

@@ -11,13 +11,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::approval::PermissionAnswer;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, RuntimeId, SessionId};
-use cortex_domain::ports::{IdPort, PlannerPort, RuntimeRegistryPort};
+use cortex_domain::ports::{IdPort, PlannerOrigin, PlannerPort, RuntimeRegistryPort};
 use cortex_domain::project::Project;
+use cortex_domain::proposal::Estimate;
 use cortex_domain::runtime::{RuntimeEvent, RuntimeEventSink, RuntimeStartRequest, TurnOutcome};
 use cortex_domain::task::{KNOWN_REQUIREMENTS, MAX_TASKS_PER_OBJECTIVE, TaskPriority, TaskType};
 use cortex_domain::terminal::TerminalSize;
+use cortex_domain::workspace::WORKSPACE_ISOLATION;
 
 /// How long a planning turn may take, from the start of its session.
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -93,10 +96,31 @@ impl PlannerPort for RuntimePlanner {
                 correlation_id,
             )
             .and_then(|()| session.send(&instruction(goal), correlation_id))
-            .and_then(|()| answer.wait(deadline, &self.stopped, self.timeout, correlation_id));
+            .and_then(|()| {
+                // Nobody is there to approve a tool: every request is denied,
+                // as the runtime itself did before S13.1.
+                let deny = |request_id: &str| {
+                    let answer = PermissionAnswer::Deny {
+                        message:
+                            "The Cortex planner only reads; it runs nothing that needs approval."
+                                .to_owned(),
+                    };
+                    let _ = session.answer_permission(request_id, &answer, correlation_id);
+                };
+                answer.wait(deadline, &self.stopped, self.timeout, &deny, correlation_id)
+            });
         // Dropping the session would end its tree too; stopping lets it exit.
         let _ = session.stop(correlation_id);
         result
+    }
+
+    fn origin(&self) -> PlannerOrigin {
+        // The session sets no model, so the runtime's default answers and the
+        // adapter does not know which it is.
+        PlannerOrigin {
+            runtime: Some(self.runtime_id.as_str().to_owned()),
+            model: None,
+        }
     }
 
     fn stop(&self) {
@@ -116,7 +140,15 @@ fn instruction(goal: &str) -> String {
     };
     let types = names(&TaskType::ALL.map(TaskType::as_str));
     let priorities = names(&TaskPriority::ALL.map(TaskPriority::as_str));
-    let requirements = names(&KNOWN_REQUIREMENTS);
+    // Where a task writes is a person's decision, not the planner's.
+    let requirements = names(
+        &KNOWN_REQUIREMENTS
+            .iter()
+            .copied()
+            .filter(|name| *name != WORKSPACE_ISOLATION)
+            .collect::<Vec<_>>(),
+    );
+    let estimates = names(&Estimate::ALL.map(Estimate::as_str));
     format!(
         "You are the planner of Cortex. Split the goal at the end into 1 to \
          {MAX_TASKS_PER_OBJECTIVE} tasks, each one turn of a coding agent working in this \
@@ -135,7 +167,9 @@ fn instruction(goal: &str) -> String {
          - \"depends_on\": the keys of the tasks that must complete before this one starts, \
          without cycles ([] for none);\n\
          - \"requirements\": capabilities the agent's runtime must have, from {requirements} \
-         ([] for none).\n\
+         ([] for none);\n\
+         - \"estimate\": your own guess of the task's size, one of {estimates}; it only informs \
+         the person who reviews the plan.\n\
          \n\
          Goal:\n\
          {goal}"
@@ -147,6 +181,8 @@ fn instruction(goal: &str) -> String {
 struct Answer {
     /// The final text, or why there is none.
     end: Mutex<Option<Result<String, String>>>,
+    /// Permission requests not yet denied.
+    asked: Mutex<Vec<String>>,
     changed: Condvar,
 }
 
@@ -157,10 +193,17 @@ impl Answer {
         deadline: Instant,
         stopped: &AtomicBool,
         timeout: Duration,
+        deny: &dyn Fn(&str),
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
         let mut end = lock(&self.end);
         loop {
+            let asked = std::mem::take(&mut *lock(&self.asked));
+            if !asked.is_empty() {
+                drop(end);
+                asked.iter().for_each(|request_id| deny(request_id));
+                end = lock(&self.end);
+            }
             if let Some(end) = end.take() {
                 return end.map_err(|reason| failed(reason, correlation_id));
             }
@@ -188,6 +231,12 @@ impl RuntimeEventSink for Answer {
             }
             RuntimeEvent::TurnEnded(TurnOutcome::Failed { cause }) => Err(cause.message),
             RuntimeEvent::Exited(_) => Err("its process ended before it answered".to_owned()),
+            RuntimeEvent::PermissionRequested(request) => {
+                lock(&self.asked).push(request.request_id);
+                let _end = lock(&self.end);
+                self.changed.notify_all();
+                return;
+            }
             _ => return,
         };
         let mut end = lock(&self.end);
@@ -304,6 +353,18 @@ mod tests {
         assert!(inputs[0].starts_with("You are the planner of Cortex."));
         assert!(inputs[0].ends_with("Goal:\nAdd a login page."));
         assert!(inputs[0].contains("\"implementation\", \"review\""));
+        assert!(inputs[0].contains("\"small\", \"medium\", \"large\""));
+        assert!(
+            !inputs[0].contains("workspace_isolation"),
+            "where a task writes is not the planner's to choose"
+        );
+        assert_eq!(
+            planner.origin(),
+            PlannerOrigin {
+                runtime: Some("claude-code".to_owned()),
+                model: None
+            }
+        );
         assert_eq!(fake.environments(), vec![Vec::new()], "no credential");
         assert_eq!(sessions[0].stops(), 1);
         assert_eq!(fake.running(), 0);

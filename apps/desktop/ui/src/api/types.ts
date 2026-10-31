@@ -69,6 +69,11 @@ export interface PendingAuthorizationDto {
   expires_at: string;
 }
 
+/** Whether local MCP clients may use the user token (SEC-002); the value is read only by `revealLocalToken`. */
+export interface LocalTokenDto {
+  enabled: boolean;
+}
+
 /** A remote client the user approved. */
 export interface ConnectedClientDto {
   client_id: string;
@@ -173,6 +178,8 @@ export interface AgentDto {
   last_failure: FailureDto | null;
   /** Always the Core's latest at the time of the snapshot; the UI keeps the greatest `revision` apart from it. */
   work: AgentWorkDto;
+  /** The question its terminal asks before the CLI takes input (QA-001); `null` when none. */
+  terminal_prompt: "trust_folder" | null;
 }
 
 export interface ProcessOwnerDto {
@@ -198,7 +205,7 @@ export interface ProcessDto {
 
 export type TaskStatus = "CREATED" | "READY" | "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
-export type ObjectiveStatus = "RUNNING" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type ObjectiveStatus = "RUNNING" | "PAUSED" | "BLOCKED" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type AttemptOutcome = "COMPLETED" | "FAILED" | "CRASHED" | "CANCELLED";
 
@@ -223,6 +230,8 @@ export interface RouteExclusionDto {
   code: string;
   message: string;
   rule: string | null;
+  /** What the Task requires that the runtime does not declare (`routing.capability_missing`). */
+  missing: string[];
 }
 
 /** How the Router chose the Agent of an attempt; `selected` is `null` when it found none. */
@@ -234,6 +243,8 @@ export interface RoutingDecisionDto {
   considered: RouteChoiceDto[];
   excluded: RouteExclusionDto[];
   selected: RouteChoiceDto | null;
+  /** Why `selected` went first (`routing.*`); `null` with no selection or for an older decision. */
+  selected_by: string | null;
   fallbacks: RouteChoiceDto[];
   rule_applied: string | null;
   reasons: string[];
@@ -258,6 +269,39 @@ export interface AttemptDto {
   routing: RoutingDecisionDto | null;
   /** The verification of its turn's result (ADR 0020); `null` when its turn did not end well. */
   verification: VerificationDto | null;
+  /** The model its turn ran on and who chose it (S13.1); `null` on a runtime that does not switch models. */
+  model: ModelDecisionDto | null;
+  /** What it handed over to the Tasks that depend on it (S10); `null` until its Task is approved. */
+  handoff: HandoffDto | null;
+  /** The worktree it ran in (S11); `null` when it ran in the project folder. */
+  workspace: AttemptWorkspaceDto | null;
+}
+
+/** The worktree of an attempt: where it is, the branch the Core made for it and the commit it forked from. */
+export interface AttemptWorkspaceDto {
+  path: string;
+  branch: string | null;
+  base: string | null;
+}
+
+/** What an attempt published for the Tasks that depend on it (ADR 0026), as the Core stores it. */
+export interface HandoffDto {
+  version: number;
+  source: { execution_id: string; task_id: string; objective_id: string; project_id: string; attempt_number: number };
+  outcome:
+    | {
+        status: "completed";
+        /** The first line of the result. */
+        summary: string;
+        truncated: boolean;
+        /** The declared outputs that were sealed; absent when there are none. */
+        artifacts?: { path: string; bytes: number; sha256: string }[];
+        /** The declared outputs that were not handed over, and why; absent when there are none. */
+        refused?: { path: string; reason: string }[];
+        evidence: EvidenceDto;
+      }
+    | { status: "failed" | "crashed" | "cancelled"; cause: CauseDto | null };
+  [field: string]: unknown;
 }
 
 /** The end of one output stream of a verification, redacted and bounded. */
@@ -330,6 +374,8 @@ export interface DecisionDto {
 export interface WaitingDto {
   code: string;
   message: string;
+  /** The Agents the Router excluded for it, and why; empty when the wait is not the Router's. */
+  excluded: RouteExclusionDto[];
 }
 
 export interface TaskDto {
@@ -356,14 +402,61 @@ export interface TaskDto {
   started_at: string | null;
   finished_at: string | null;
   decisions: DecisionDto[];
+  /** The files it declared it produces and writes (project-relative), and the longest one attempt may run. */
+  outputs: string[];
+  paths: string[];
+  timeout_secs: number | null;
+  model: string | null;
+  /** Its moves to another Agent, oldest first (S15). */
+  reassignments: ReassignmentDto[];
+  /** Who brought its worktree into the project folder (S11); `null` until someone does. */
+  integration: { execution_id: string; commit: string; files: number; integrated_at: string; note: string | null } | null;
+}
+
+/** A person's move of a Task to another Agent; `null` is "any eligible Agent". */
+export interface ReassignmentDto {
+  from: string | null;
+  to: string | null;
+  /** The attempt that came before; `null` if the Task never ran. */
+  execution_id: string | null;
+  reason: string | null;
+  decided_by: { origin: string; caller: string };
+  /** RFC 3339 */
+  decided_at: string;
+}
+
+/** `drain`: the attempts that run end by themselves; `interrupt`: their turns are interrupted. */
+export type PausePolicy = "drain" | "interrupt";
+
+/** The flow of an Objective (S15): paused or running, and the generation of the last decision. */
+export interface FlowDto {
+  state: "RUNNING" | "PAUSED";
+  /** Counts the pauses, resumes and cancellations; only grows. */
+  generation: number;
+  /** While paused: what became of the attempts that ran. */
+  policy: PausePolicy | null;
+  reason: string | null;
+  decided_by: { origin: string; caller: string } | null;
+  /** RFC 3339 */
+  changed_at: string | null;
+}
+
+/** A conversation with the orchestrator, one chat of its history; the last one listed is the current chat. */
+export interface ConversationDto {
+  conversation_id: string;
+  /** RFC 3339 */
+  created_at: string;
 }
 
 /** An Objective with its Tasks (oldest first in a listing); `status` is derived from the Tasks. */
 export interface ObjectiveDto {
   objective_id: string;
   project_id: string;
+  /** The conversation it was given in; `null` only before the boot gives one. */
+  conversation_id: string | null;
   title: string;
   status: ObjectiveStatus;
+  flow: FlowDto;
   /** RFC 3339 */
   created_at: string;
   tasks: TaskDto[];
@@ -420,6 +513,8 @@ export interface CreateAgentRequest {
 /** What the Edit dialog changes of an existing Agent; the Core refuses it while the Agent has a live session. */
 export interface UpdateAgentRequest {
   interaction: InteractionMode;
+  /** Only when it changes (QUAL-004): `""` goes back to the runtime's default, a name replaces it. */
+  model?: string;
 }
 
 /** One Task of a `CreateObjectiveRequest`; `key` names it for `depends_on`, absent options take the Core's defaults. */
@@ -707,3 +802,81 @@ export interface BehavioursDto {
   conflicts: BehaviourConflictDto[];
   effective: AgentBehavioursDto | null;
 }
+
+/** Who chose the model of an attempt (S13.1, ADR 0030). */
+export type ModelSource = "task" | "router" | "default" | "fallback";
+
+/** The model an attempt's turn ran on, as the Core records it. */
+export interface ModelDecisionDto {
+  model: string;
+  source: ModelSource;
+  /** Why the router's choice was not used (`router.*`), for `fallback`. */
+  fallback?: string;
+  router_answer?: string;
+  router_latency_ms?: number;
+  /** The earlier attempt whose automatic decision a retry reuses. */
+  reused_from?: string;
+  /** The id the runtime switched to, e.g. `claude-opus-5-5`. */
+  resolved?: string;
+  /** RFC 3339 */
+  decided_at: string;
+}
+
+export type RouterState = "not_configured" | "starting" | "ready" | "unavailable";
+
+/** The settings the Core reads (S13.1): Automatic Decisions and the Default Model. */
+export interface SettingsDto {
+  automatic_decisions: boolean;
+  default_model: string;
+  /** The models the Default Model may be: those the runtimes that switch models declare. */
+  models: string[];
+  router: { name: string | null; state: RouterState; detail: string | null };
+  /** Why the saved settings could not be read; the defaults apply. */
+  problem: string | null;
+}
+
+export type ApprovalRisk = "low" | "uncertain" | "high";
+export type ApprovalState = "pending" | "allowed" | "denied";
+export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+
+/** A tool permission request of a running turn (S13.1). */
+export interface ApprovalDto {
+  approval_id: string;
+  agent_id: string;
+  session_id: string;
+  tool: string;
+  /** What the tool would do (command, path or URL), redacted. */
+  summary: string;
+  risk: ApprovalRisk;
+  /** The stable code of the rule that set the risk (`approval.*`). */
+  reason: string;
+  state: ApprovalState;
+  decided_by: ApprovalDecidedBy | null;
+  /** RFC 3339 */
+  requested_at: string;
+  /** RFC 3339 */
+  expires_at: string;
+  /** RFC 3339 */
+  decided_at: string | null;
+}
+
+/** The desktop's per-user preferences (S13.1). */
+export interface PreferencesDto {
+  notify_task_completed: boolean;
+  notify_task_failed: boolean;
+  notify_approval_required: boolean;
+  /** The workspace the app opens at start; `null`: the default one. */
+  default_workspace: string | null;
+  /** The default workspace does not exist yet: the next start creates it. */
+  default_workspace_missing: boolean;
+  /** The size of every Agent card, in CSS pixels. */
+  card_width: number;
+  card_height: number;
+  /** Whether Windows starts Cortex at sign-in. */
+  launch_at_sign_in: boolean;
+  /** `false` while `CORTEX_DATA_DIR` pins the workspace: the preferences then last until the app closes. */
+  remembered: boolean;
+  logs_dir: string | null;
+}
+
+export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;

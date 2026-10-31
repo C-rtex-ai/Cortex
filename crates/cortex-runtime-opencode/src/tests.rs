@@ -2317,6 +2317,18 @@ fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
     assert_eq!(live.session.process_id().unwrap().as_str(), "process-1");
 }
 
+/// QA-005: a start cut short ends the process after the short grace.
+#[test]
+fn aborting_a_start_ends_the_process_after_the_short_grace() {
+    let fixture = Fixture::new();
+    let live = fixture.ready(&[]);
+
+    let exit = live.session.abort(&cid()).unwrap();
+
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
+    assert_eq!(*lock(&live.process.stops), [ABORT_GRACE]);
+}
+
 #[test]
 fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last() {
     let fixture = Fixture::new();
@@ -2736,7 +2748,8 @@ fn the_adapter_declares_only_what_the_integration_provides() {
             "interrupt",
             "streaming",
             "turn_completion",
-            "skills"
+            "skills",
+            "context_handoff"
         ]
     );
     assert_eq!(

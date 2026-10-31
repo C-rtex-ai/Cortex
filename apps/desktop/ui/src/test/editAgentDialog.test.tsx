@@ -81,6 +81,37 @@ describe("Edit agent dialog", () => {
     expect(core.callsTo("updateAgentConfig")).toEqual([]);
   });
 
+  // QUAL-004: the model of an existing agent can be changed, and back to the default.
+  it("changes the model and sends it only when it changed", async () => {
+    const alpha = makeAgent({ display_name: "alpha", state: "STOPPED", config: { model: "sonnet" } });
+    const core = new FakeCore({ agents: [alpha] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user, "alpha");
+    const model = dialog.getByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(model).toBeEnabled());
+    expect(model).toHaveValue("sonnet");
+
+    await user.selectOptions(model, "haiku");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(core.callsTo("updateAgentConfig")).toEqual([
+        [alpha.agent_id, { interaction: "structured", model: "haiku" }],
+      ]),
+    );
+    expect(core.agents[0].config.model).toBe("haiku");
+
+    // The card is still turned to its back after a save.
+    const back = within(screen.getByRole("group", { name: "alpha details" }));
+    await user.click(back.getByRole("button", { name: "Edit" }));
+    const again = within(screen.getByRole("dialog", { name: "Edit agent" }));
+    const reopened = again.getByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(reopened).toBeEnabled());
+    await user.selectOptions(reopened, "Default");
+    await user.click(again.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(core.agents[0].config.model).toBeUndefined());
+  });
+
   it("offers Terminal only when the agent's runtime has an interactive terminal", async () => {
     const plain = makeAgent({ display_name: "beta", runtime_id: "plain", state: "CREATED" });
     const core = new FakeCore({ agents: [agentIn("CREATED"), plain] });
@@ -289,7 +320,10 @@ describe("Edit agent dialog", () => {
     const { user } = await renderApp(core);
     const dialog = await openDialog(user, "alpha");
     await user.selectOptions(dialog.getByRole("combobox", { name: "Interaction" }), "Terminal");
+    await waitFor(() => expect(dialog.getByRole("combobox", { name: "Model" })).toBeEnabled());
 
+    await user.tab();
+    expect(dialog.getByRole("combobox", { name: "Model" })).toHaveFocus();
     await user.tab();
     expect(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.tab();

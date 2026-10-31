@@ -16,17 +16,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::execution::Execution;
+use crate::flow::{Flow, Reassignment};
+use crate::handoff::{MAX_OUTPUT_PATH_CHARS, MAX_OUTPUTS_PER_TASK, check_output_path};
 use crate::hook::HookOrigin;
 use crate::ids::{
-    AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId, RuntimeId, SessionId,
-    TaskId,
+    AgentId, ConversationId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, ProjectId,
+    RuntimeId, SessionId, TaskId,
 };
+use crate::model_routing;
 use crate::ports::IdPort;
+use crate::proposal::Plan;
 use crate::routing::RoutingDecision;
+use crate::supervision::TIMEOUT_SECS_RANGE;
 use crate::time::Timestamp;
 use crate::verification::{
     DecisionKind, Evidence, HumanDecision, MAX_FEEDBACK_TAIL_BYTES, OutputTail, VerificationStatus,
 };
+use crate::workspace::{Integration, MAX_PATHS_PER_TASK, WORKSPACE_ISOLATION};
 
 /// The most Tasks one Objective may have.
 pub const MAX_TASKS_PER_OBJECTIVE: usize = 10;
@@ -37,11 +43,16 @@ pub(crate) const MAX_DESCRIPTION_CHARS: usize = 20_000;
 const MAX_KEY_CHARS: usize = 64;
 /// The capabilities a Task may require of its Agent's runtime: the declared
 /// ones that make sense for a structured turn (Plan §15.1 `requirements`).
-pub const KNOWN_REQUIREMENTS: [&str; 4] = [
+/// Matched by name against what the runtime declares: a name it does not
+/// declare is missing, never assumed (ADR 0029). `heartbeat` asks for a
+/// runtime whose liveness the supervisor can watch (ADR 0028).
+pub const KNOWN_REQUIREMENTS: [&str; 6] = [
     "interactive_input",
     "interrupt",
     "streaming",
     "turn_completion",
+    WORKSPACE_ISOLATION,
+    "heartbeat",
 ];
 /// What every attempt needs: a turn's end is the only completion signal.
 pub const REQUIRED_CAPABILITY: &str = "turn_completion";
@@ -203,9 +214,10 @@ pub enum TaskOwner {
 
 /// How the Orchestrator retries a failed attempt (Plan §15.4, §45.3): at most
 /// `max_retries` new attempts after failures, the n-th one no earlier than
-/// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure.
-/// Only a retryable failure of a class in `retry_on` is retried. A behavior
-/// may set every field (TODO 11.3).
+/// `backoff_ms × 2^(n-1)`, capped at `max_backoff_ms`, after the failure; a
+/// jitter (S12, ADR 0028) takes up to half of that wait off, so Tasks that
+/// failed together do not retry together. Only a retryable failure of a class
+/// in `retry_on` is retried. A behavior may set every field (TODO 11.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
     pub max_retries: u32,
@@ -255,7 +267,21 @@ impl RetryPolicy {
             .saturating_mul(1_u64 << doublings)
             .min(self.max_backoff_ms)
     }
+
+    /// [`Self::delay_after`] less its jitter: `permille` (0 to 1000, from the
+    /// `JitterPort`) of the most the jitter may take off, which is half. Never
+    /// more than `delay_after`, so `max_backoff_ms` still holds.
+    pub fn jittered_delay_after(&self, failures: u32, permille: u32) -> u64 {
+        let delay = self.delay_after(failures);
+        let cut = delay.saturating_mul(JITTER_SPREAD_PERMILLE) / 1_000
+            * u64::from(permille.min(1_000))
+            / 1_000;
+        delay - cut
+    }
 }
+
+/// The share of a backoff its jitter may take off, in thousandths.
+pub const JITTER_SPREAD_PERMILLE: u64 = 500;
 
 /// Why something ended or changed, for people and for the stable `code`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,8 +378,9 @@ pub struct TaskResult {
     pub evidence: Option<Evidence>,
 }
 
-/// Immutable snapshot of a Task (Plan §15.1). `timeout` and `isolation` come
-/// with the Supervisor and the Isolation Policy (V2).
+/// Immutable snapshot of a Task (Plan §15.1). Its `timeout_secs` came with the
+/// Supervisor (S12) and its isolation is the `workspace_isolation` requirement
+/// (S11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     task_id: TaskId,
@@ -367,6 +394,26 @@ pub struct Task {
     priority: TaskPriority,
     dependencies: Vec<TaskId>,
     requirements: Vec<String>,
+    /// The project-relative files the Task declares it produces (S10, ADR
+    /// 0026): the only paths its handoff may seal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<String>,
+    /// The project-relative paths the Task writes (S11, ADR 0027): a running
+    /// attempt holds a lease on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<String>,
+    /// The longest one attempt may run, counted from its start (S12, ADR
+    /// 0028); `None` declares none, and an attempt of a runtime that sends no
+    /// heartbeat is then not supervised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_secs: Option<u32>,
+    /// The model its turns run on (S13.1, ADR 0030): it beats every automatic
+    /// choice, and only an Agent whose runtime switches models may run it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// Who brought the result of its workspace into the project folder, once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integration: Option<Integration>,
     owner: TaskOwner,
     parent_task_id: Option<TaskId>,
     /// Affinity: only this Agent may run the Task. `None` lets the dispatch
@@ -387,6 +434,10 @@ pub struct Task {
     /// first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decisions: Vec<HumanDecision>,
+    /// Who moved it to another Agent, from whom to whom and why (S15, ADR
+    /// 0033), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reassignments: Vec<Reassignment>,
     created_at: Timestamp,
     updated_at: Timestamp,
     started_at: Option<Timestamp>,
@@ -445,6 +496,40 @@ impl Task {
         &self.requirements
     }
 
+    pub fn outputs(&self) -> &[String] {
+        &self.outputs
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    pub fn timeout_secs(&self) -> Option<u32> {
+        self.timeout_secs
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Its attempts run in a worktree of their own (S11).
+    pub fn requires_isolation(&self) -> bool {
+        self.requirements
+            .iter()
+            .any(|name| name == WORKSPACE_ISOLATION)
+    }
+
+    /// It declares paths it writes and runs in the project folder: what an
+    /// attempt did there before it stopped is in nobody's worktree, so the
+    /// Supervisor does not retry it unseen (S12, ADR 0028).
+    pub fn writes_shared_folder(&self) -> bool {
+        !self.paths.is_empty() && !self.requires_isolation()
+    }
+
+    pub fn integration(&self) -> Option<&Integration> {
+        self.integration.as_ref()
+    }
+
     pub fn owner(&self) -> TaskOwner {
         self.owner
     }
@@ -479,6 +564,10 @@ impl Task {
 
     pub fn decisions(&self) -> &[HumanDecision] {
         &self.decisions
+    }
+
+    pub fn reassignments(&self) -> &[Reassignment] {
+        &self.reassignments
     }
 
     /// A person asked for a new attempt after it was `BLOCKED`: its retry
@@ -550,6 +639,18 @@ impl Task {
     pub(crate) fn push_decision(&mut self, decision: HumanDecision) {
         self.decisions.push(decision);
     }
+
+    /// Keeps the move and takes its target as the Agent of the Task. Its
+    /// place in the queue (`updated_at`) does not change: moving it is not
+    /// making it ready.
+    pub(crate) fn reassign(&mut self, reassignment: Reassignment) {
+        self.assigned_agent_id = reassignment.to.clone();
+        self.reassignments.push(reassignment);
+    }
+
+    pub(crate) fn set_integration(&mut self, integration: Integration) {
+        self.integration = Some(integration);
+    }
 }
 
 /// What the user asks for one Task of an Objective. `key` names it inside the
@@ -564,6 +665,14 @@ pub struct TaskDraft {
     pub depends_on: Vec<String>,
     pub assigned_agent_id: Option<AgentId>,
     pub requirements: Vec<String>,
+    /// Project-relative files the Task produces (S10); see [`Task::outputs`].
+    pub outputs: Vec<String>,
+    /// Project-relative paths the Task writes (S11); see [`Task::paths`].
+    pub paths: Vec<String>,
+    /// See [`Task::timeout_secs`].
+    pub timeout_secs: Option<u32>,
+    /// See [`Task::model`].
+    pub model: Option<String>,
     pub retry_policy: RetryPolicy,
 }
 
@@ -577,83 +686,18 @@ pub struct ObjectiveDraft {
     pub origin: Option<HookOrigin>,
 }
 
-/// The answer a planner must give (ADR 0021): the fields of
-/// `create_objective` a planner may choose, and nothing else.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlannedObjective {
-    title: String,
-    tasks: Vec<PlannedTask>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlannedTask {
-    key: String,
-    title: String,
-    #[serde(default)]
-    description: String,
-    #[serde(rename = "type")]
-    task_type: Option<String>,
-    priority: Option<String>,
-    #[serde(default)]
-    depends_on: Vec<String>,
-    #[serde(default)]
-    requirements: Vec<String>,
-}
-
 impl ObjectiveDraft {
     /// Reads a planner's raw answer (F14, ADR 0021) as a draft of
     /// `project_id`, checked by every rule of [`Objective::plan`]. The answer
-    /// must be one JSON object and nothing else, whitespace aside: text
-    /// around it, a field it does not know or a wrong type is
-    /// `planner.invalid_plan`. The draft names no Agent and no hook, and has
-    /// the default retry policy; `create_objective` applies the behaviors when
-    /// the draft is created.
+    /// is read by [`Plan::parse`]. The draft names no Agent and no hook, and
+    /// has the default retry policy; `create_objective` applies the behaviors
+    /// when the draft is created.
     pub fn from_plan(
         raw: &str,
         project_id: ProjectId,
         correlation_id: &CorrelationId,
     ) -> Result<Self, CortexError> {
-        let planned: PlannedObjective = serde_json::from_str(raw).map_err(|error| {
-            CortexError::new(
-                "planner.invalid_plan",
-                ErrorCategory::Integration,
-                format!("The planner's answer is not a plan: {error}"),
-                correlation_id,
-            )
-            .with_remediation("Plan again, or list the tasks yourself in create_objective.")
-        })?;
-        let mut tasks = Vec::with_capacity(planned.tasks.len());
-        for task in planned.tasks {
-            tasks.push(TaskDraft {
-                task_type: task
-                    .task_type
-                    .as_deref()
-                    .map(|raw| TaskType::parse(raw, correlation_id))
-                    .transpose()?
-                    .unwrap_or_default(),
-                priority: task
-                    .priority
-                    .as_deref()
-                    .map(|raw| TaskPriority::parse(raw, correlation_id))
-                    .transpose()?
-                    .unwrap_or_default(),
-                key: task.key,
-                title: task.title,
-                description: task.description,
-                depends_on: task.depends_on,
-                assigned_agent_id: None,
-                requirements: task.requirements,
-                retry_policy: RetryPolicy::default(),
-            });
-        }
-        let draft = Self {
-            project_id,
-            title: planned.title,
-            tasks,
-            origin: None,
-        };
+        let draft = Plan::parse(raw, correlation_id)?.draft(project_id);
         draft.validate(correlation_id)?;
         Ok(draft)
     }
@@ -698,12 +742,26 @@ pub fn parse_goal<'a>(
     Ok(goal)
 }
 
-/// Derived state of an Objective; it is not a state machine of its own.
+/// Derived state of an Objective; it is not a state machine of its own. It
+/// comes from the states of its Tasks, in this order (ADR 0033):
+///
+/// 1. some Task has not ended: `PAUSED` if a person paused the Objective
+///    (its [`Flow`]), else `BLOCKED` if one is blocked and none can move,
+///    else `RUNNING`;
+/// 2. every Task ended: `FAILED` if one failed, else `CANCELLED` if one was
+///    cancelled, else `COMPLETED`.
+///
+/// `COMPLETED` is therefore never declared while a Task is incomplete,
+/// blocked or paused, and a Task enters `COMPLETED` only with evidence (ADR
+/// 0020), except those a build before it concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ObjectiveStatus {
     /// Some Task has not ended yet.
     Running,
+    /// A person paused it and some Task has not ended: nothing new starts
+    /// until it is resumed; the attempts that ran may still be ending.
+    Paused,
     /// Some Task is `BLOCKED` and none runs or is ready to: nothing moves
     /// until a person decides (ADR 0020).
     Blocked,
@@ -719,6 +777,7 @@ impl ObjectiveStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "RUNNING",
+            Self::Paused => "PAUSED",
             Self::Blocked => "BLOCKED",
             Self::Completed => "COMPLETED",
             Self::Failed => "FAILED",
@@ -741,6 +800,14 @@ pub struct Objective {
     tasks: Vec<Task>,
     /// Every attempt of its Tasks, in the order they started (schema 3).
     executions: Vec<Execution>,
+    /// Whether its Tasks may start, and the last control decision (S15, ADR
+    /// 0033). An Objective nobody controlled keeps its record as it was.
+    #[serde(default, skip_serializing_if = "Flow::is_default")]
+    flow: Flow,
+    /// The conversation it was given in. Only an Objective written before
+    /// conversations has none, until the boot gives it one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<ConversationId>,
 }
 
 impl Objective {
@@ -810,6 +877,42 @@ impl Objective {
                     correlation_id,
                 ));
             }
+            if let Some(secs) = task.timeout_secs
+                && !(TIMEOUT_SECS_RANGE.0..=TIMEOUT_SECS_RANGE.1).contains(&secs)
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} timeout_secs must be {} to {} seconds",
+                        TIMEOUT_SECS_RANGE.0, TIMEOUT_SECS_RANGE.1
+                    ),
+                    correlation_id,
+                ));
+            }
+            if let Some(model) = &task.model
+                && !model_routing::is_model_name(model)
+            {
+                return Err(invalid_objective(
+                    format!(
+                        "{label} model must be 1 to {} lower-case letters, digits, '-', '.' or '_'",
+                        model_routing::MAX_MODEL_CHARS
+                    ),
+                    correlation_id,
+                ));
+            }
+            let outputs = declared_paths(
+                &label,
+                "output",
+                &task.outputs,
+                MAX_OUTPUTS_PER_TASK,
+                correlation_id,
+            )?;
+            let paths = declared_paths(
+                &label,
+                "path",
+                &task.paths,
+                MAX_PATHS_PER_TASK,
+                correlation_id,
+            )?;
             let mut requirements = task.requirements.clone();
             requirements.sort();
             requirements.dedup();
@@ -828,6 +931,11 @@ impl Objective {
                     .map(|key| task_ids[key.as_str()].clone())
                     .collect(),
                 requirements,
+                outputs,
+                paths,
+                timeout_secs: task.timeout_secs,
+                model: task.model.clone(),
+                integration: None,
                 owner: TaskOwner::User,
                 parent_task_id: None,
                 assigned_agent_id: task.assigned_agent_id.clone(),
@@ -837,6 +945,7 @@ impl Objective {
                 origin: draft.origin.clone(),
                 cause: None,
                 decisions: Vec::new(),
+                reassignments: Vec::new(),
                 created_at: now,
                 updated_at: now,
                 started_at: None,
@@ -852,6 +961,8 @@ impl Objective {
             correlation_id: correlation_id.clone(),
             tasks,
             executions: Vec::new(),
+            flow: Flow::default(),
+            conversation_id: None,
         })
     }
 
@@ -940,11 +1051,31 @@ impl Objective {
         u32::try_from(failures).unwrap_or(u32::MAX)
     }
 
-    /// Never `COMPLETED` while a Task has not completed: a `BLOCKED` one
-    /// keeps it `BLOCKED` (when nothing else moves) or `RUNNING`.
+    pub fn flow(&self) -> &Flow {
+        &self.flow
+    }
+
+    pub(crate) fn flow_mut(&mut self) -> &mut Flow {
+        &mut self.flow
+    }
+
+    pub fn conversation_id(&self) -> Option<&ConversationId> {
+        self.conversation_id.as_ref()
+    }
+
+    pub fn assign_conversation(&mut self, conversation_id: ConversationId) {
+        self.conversation_id = Some(conversation_id);
+    }
+
+    /// See [`ObjectiveStatus`] for the order. Never `COMPLETED` while a Task
+    /// has not completed: a `BLOCKED` one keeps it `BLOCKED` (when nothing
+    /// else moves) or `RUNNING`, and a pause keeps it `PAUSED`.
     pub fn status(&self) -> ObjectiveStatus {
         let states: Vec<TaskState> = self.tasks.iter().map(Task::status).collect();
         if states.iter().any(|state| !state.is_terminal()) {
+            if self.flow.is_paused() {
+                return ObjectiveStatus::Paused;
+            }
             let moving = states
                 .iter()
                 .any(|state| matches!(state, TaskState::Running | TaskState::Ready));
@@ -977,8 +1108,9 @@ impl Objective {
     }
 
     /// The input the Agent of `task_id` receives: the Task, the Objective it
-    /// belongs to and the results of the Tasks it depends on.
-    pub fn instruction_for(&self, task_id: &TaskId) -> Option<String> {
+    /// belongs to and `handoffs`, the rendered handoffs of the Tasks it
+    /// depends on (S10; empty when it depends on none).
+    pub fn instruction_for(&self, task_id: &TaskId, handoffs: &str) -> Option<String> {
         let task = self.task(task_id)?;
         let mut text = format!(
             "Cortex task \"{}\" ({}) of the objective \"{}\".\n",
@@ -989,23 +1121,9 @@ impl Objective {
             text.push_str(&task.description);
             text.push('\n');
         }
-        let results: Vec<String> = task
-            .dependencies
-            .iter()
-            .filter_map(|dependency| self.task(dependency))
-            .map(|dependency| {
-                let answer = dependency
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.text.as_deref())
-                    .unwrap_or("(no final message)");
-                format!("- \"{}\": {answer}", dependency.title)
-            })
-            .collect();
-        if !results.is_empty() {
-            text.push_str("\nResults of the tasks it depends on:\n");
-            text.push_str(&results.join("\n"));
+        if !handoffs.is_empty() {
             text.push('\n');
+            text.push_str(handoffs);
         }
         // The attempt being instructed already runs: the feedback is that of
         // the last one that ended.
@@ -1080,6 +1198,14 @@ impl Objective {
         self.executions
             .iter_mut()
             .find(|execution| execution.execution_id() == execution_id && execution.is_running())
+    }
+
+    /// Any Execution of this Objective, for the one write a terminal one
+    /// takes: its handoff.
+    pub(crate) fn execution_mut(&mut self, execution_id: &ExecutionId) -> Option<&mut Execution> {
+        self.executions
+            .iter_mut()
+            .find(|execution| execution.execution_id() == execution_id)
     }
 
     pub(crate) fn tasks_mut(&mut self) -> &mut [Task] {
@@ -1289,6 +1415,44 @@ fn parse_title(
     Ok(title.to_owned())
 }
 
+/// The project-relative paths a Task declares as `kind`s (`outputs`, S10;
+/// `paths`, S11): at most `max`, each by [`check_output_path`], repeats
+/// counted once in the order given.
+fn declared_paths(
+    label: &str,
+    kind: &str,
+    declared: &[String],
+    max: usize,
+    correlation_id: &CorrelationId,
+) -> Result<Vec<String>, CortexError> {
+    if declared.len() > max {
+        return Err(invalid_objective(
+            format!("{label} declares at most {max} {kind}s"),
+            correlation_id,
+        ));
+    }
+    if let Some(bad) = declared
+        .iter()
+        .find(|path| check_output_path(path).is_err())
+    {
+        return Err(invalid_objective(
+            format!(
+                "{label} {kind} \"{bad}\" must be a path inside the project, relative \
+                 and `/` separated (no `..`, no drive, at most {MAX_OUTPUT_PATH_CHARS} \
+                 characters)"
+            ),
+            correlation_id,
+        ));
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for path in declared {
+        if !kept.contains(path) {
+            kept.push(path.clone());
+        }
+    }
+    Ok(kept)
+}
+
 pub(crate) fn has_control(text: &str, allow_breaks: bool) -> bool {
     text.chars().any(|character| {
         character.is_control() && !(allow_breaks && matches!(character, '\n' | '\r' | '\t'))
@@ -1325,6 +1489,10 @@ mod tests {
             depends_on: depends_on.iter().map(|d| (*d).to_owned()).collect(),
             assigned_agent_id: None,
             requirements: Vec::new(),
+            outputs: Vec::new(),
+            paths: Vec::new(),
+            timeout_secs: None,
+            model: None,
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -1657,29 +1825,103 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_names_the_task_and_carries_the_results_it_depends_on() {
-        let mut objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
+    fn the_instruction_names_the_task_and_carries_the_handoffs_it_is_given() {
+        let objective = plan(vec![task_draft("a", &[]), task_draft("b", &["a"])]).unwrap();
         let a = objective.tasks()[0].task_id().clone();
         let b = objective.tasks()[1].task_id().clone();
-        objective.task_mut(&a).unwrap().set_result(TaskResult {
-            execution_id: ExecutionId::from_string("exec-1"),
-            text: Some("the API has 3 endpoints".to_owned()),
-            truncated: false,
-            evidence: None,
-        });
 
-        let text = objective.instruction_for(&b).unwrap();
+        let text = objective
+            .instruction_for(&b, "Handoffs from the tasks it depends on:\n- task a\n")
+            .unwrap();
 
         assert!(text.contains("Cortex task \"Task b\""));
         assert!(text.contains("objective \"Ship the feature\""));
         assert!(text.contains("Do b."));
-        assert!(text.contains("- \"Task a\": the API has 3 endpoints"));
+        assert!(text.contains("Handoffs from the tasks it depends on:\n- task a\n"));
         assert!(
             !objective
-                .instruction_for(&a)
+                .instruction_for(&a, "")
                 .unwrap()
-                .contains("Results of the tasks")
+                .contains("Handoffs"),
+            "a Task that depends on none gets no block"
         );
+    }
+
+    #[test]
+    fn the_outputs_a_task_declares_are_checked_deduplicated_and_kept_in_order() {
+        let mut draft = task_draft("a", &[]);
+        draft.outputs = vec![
+            "out/b.txt".to_owned(),
+            "a.txt".to_owned(),
+            "out/b.txt".to_owned(),
+        ];
+        let objective = plan(vec![draft]).unwrap();
+        assert_eq!(objective.tasks()[0].outputs(), ["out/b.txt", "a.txt"]);
+
+        for bad in ["../x", "/abs", r"C:\x", "a/../b", ""] {
+            let mut draft = task_draft("a", &[]);
+            draft.outputs = vec![bad.to_owned()];
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{bad:?}");
+            assert!(
+                error.message().contains("inside the project"),
+                "{}",
+                error.message()
+            );
+        }
+        let mut draft = task_draft("a", &[]);
+        draft.outputs = (0..=MAX_OUTPUTS_PER_TASK)
+            .map(|n| format!("f{n}"))
+            .collect();
+        assert!(
+            plan(vec![draft])
+                .unwrap_err()
+                .message()
+                .contains("at most 8 outputs")
+        );
+    }
+
+    #[test]
+    fn the_paths_a_task_writes_are_checked_like_its_outputs_and_ask_for_no_isolation() {
+        let mut draft = task_draft("a", &[]);
+        draft.paths = vec!["src".to_owned(), "docs/a.md".to_owned(), "src".to_owned()];
+        let objective = plan(vec![draft]).unwrap();
+        let task = &objective.tasks()[0];
+        assert_eq!(task.paths(), ["src", "docs/a.md"]);
+        assert!(
+            !task.requires_isolation(),
+            "a write scope is a lease, not a worktree"
+        );
+
+        for bad in [
+            "../x",
+            "/abs",
+            r"C:\x",
+            r"src\a.rs",
+            "a/../b",
+            "./a",
+            "a//b",
+            "src:stream",
+            "",
+        ] {
+            let mut draft = task_draft("a", &[]);
+            draft.paths = vec![bad.to_owned()];
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{bad:?}");
+            assert!(error.message().contains("path"), "{}", error.message());
+        }
+        let mut draft = task_draft("a", &[]);
+        draft.paths = (0..=MAX_PATHS_PER_TASK).map(|n| format!("f{n}")).collect();
+        assert!(
+            plan(vec![draft])
+                .unwrap_err()
+                .message()
+                .contains("at most 8 paths")
+        );
+
+        let mut draft = task_draft("a", &[]);
+        draft.requirements = vec![WORKSPACE_ISOLATION.to_owned()];
+        assert!(plan(vec![draft]).unwrap().tasks()[0].requires_isolation());
     }
 
     #[test]
@@ -1689,6 +1931,91 @@ mod tests {
         assert_eq!(policy.delay_after(2), 10_000);
         assert_eq!(policy.delay_after(5), 60_000);
         assert_eq!(policy.delay_after(u32::MAX), 60_000);
+    }
+
+    #[test]
+    fn the_jitter_takes_at_most_half_off_a_backoff_and_never_adds_to_it() {
+        let policy = RetryPolicy::default();
+        for failures in [1, 2, 3, 5, u32::MAX] {
+            let full = policy.delay_after(failures);
+            assert_eq!(policy.jittered_delay_after(failures, 0), full, "no jitter");
+            assert_eq!(policy.jittered_delay_after(failures, 500), full - full / 4);
+            assert_eq!(policy.jittered_delay_after(failures, 1_000), full / 2);
+            assert_eq!(
+                policy.jittered_delay_after(failures, u32::MAX),
+                full / 2,
+                "a value past the scale is the most the jitter takes"
+            );
+        }
+        let capped = RetryPolicy {
+            max_backoff_ms: 8_000,
+            ..policy
+        };
+        assert_eq!(capped.jittered_delay_after(9, 0), 8_000, "the cap holds");
+        let none = RetryPolicy {
+            backoff_ms: 0,
+            ..policy
+        };
+        assert_eq!(none.jittered_delay_after(3, 1_000), 0);
+    }
+
+    #[test]
+    fn a_declared_timeout_is_kept_and_must_be_within_its_bounds() {
+        let mut draft = task_draft("a", &[]);
+        draft.timeout_secs = Some(600);
+        let objective = plan(vec![draft]).unwrap();
+        assert_eq!(objective.tasks()[0].timeout_secs(), Some(600));
+        let json = serde_json::to_value(&objective).unwrap();
+        assert_eq!(json["tasks"][0]["timeout_secs"], 600);
+        assert_eq!(
+            serde_json::from_value::<Objective>(json).unwrap(),
+            objective
+        );
+
+        let undeclared = plan(vec![task_draft("a", &[])]).unwrap();
+        assert_eq!(undeclared.tasks()[0].timeout_secs(), None);
+        assert!(
+            serde_json::to_value(&undeclared).unwrap()["tasks"][0]
+                .get("timeout_secs")
+                .is_none(),
+            "an undeclared timeout stores nothing, so schema 3 reads as before"
+        );
+
+        let (shortest, longest) = TIMEOUT_SECS_RANGE;
+        for secs in [shortest, longest] {
+            let mut draft = task_draft("a", &[]);
+            draft.timeout_secs = Some(secs);
+            assert!(plan(vec![draft]).is_ok(), "{secs}");
+        }
+        for secs in [0, shortest - 1, longest + 1, u32::MAX] {
+            let mut draft = task_draft("a", &[]);
+            draft.timeout_secs = Some(secs);
+            let error = plan(vec![draft]).unwrap_err();
+            assert_eq!(error.code(), "validation.invalid_objective", "{secs}");
+            assert!(
+                error.message().contains("timeout_secs"),
+                "{}",
+                error.message()
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_writes_the_shared_folder_only_with_paths_and_without_a_worktree() {
+        let writer = |paths: &[&str], requirements: &[&str]| {
+            let mut draft = task_draft("a", &[]);
+            draft.paths = paths.iter().map(|path| (*path).to_owned()).collect();
+            draft.requirements = requirements.iter().map(|name| (*name).to_owned()).collect();
+            plan(vec![draft]).unwrap().tasks()[0].writes_shared_folder()
+        };
+
+        assert!(writer(&["src"], &[]));
+        assert!(!writer(&[], &[]), "no declared write scope");
+        assert!(
+            !writer(&["src"], &[WORKSPACE_ISOLATION]),
+            "its worktree holds what it wrote"
+        );
+        assert!(!writer(&[], &[WORKSPACE_ISOLATION]));
     }
 
     #[test]
@@ -1934,7 +2261,7 @@ AssertionError: 'x' == 'y'
             )
             .unwrap();
 
-        let text = objective.instruction_for(&a).unwrap();
+        let text = objective.instruction_for(&a, "").unwrap();
 
         assert!(
             text.contains("did not pass the project's verification"),

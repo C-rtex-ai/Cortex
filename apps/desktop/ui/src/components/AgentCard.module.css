@@ -1,28 +1,24 @@
 .slot {
   position: relative;
-  min-width: 0;
   perspective: 1400px;
 }
 
+/* Outside the faces, so a flip never turns it; it hangs over the corner into the gap between cards. */
 .resize {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
-  z-index: 1;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 0;
-  border-right: 2px solid var(--text-disabled);
-  border-bottom: 2px solid var(--text-disabled);
-  border-bottom-right-radius: var(--radius-sm);
-  background: transparent;
+  right: -6px;
+  bottom: -6px;
+  width: 16px;
+  height: 16px;
   cursor: nwse-resize;
   touch-action: none;
+  user-select: none;
+  background: linear-gradient(135deg, transparent 0 45%, var(--text-disabled) 45%);
+  opacity: 0.6;
 }
 
 .resize:hover {
-  border-color: var(--text-secondary);
+  opacity: 1;
 }
 
 .inner {
@@ -255,9 +251,11 @@
   overflow-wrap: anywhere;
 }
 
-.failureCode {
-  font-family: var(--font-mono);
-  font-size: 10px;
+/* The terminal asks the user something before the CLI takes input (QA-001). */
+.question {
+  padding: 6px 12px 0;
+  color: var(--text);
+  line-height: 1.35;
 }
 
 @media (prefers-reduced-motion: reduce) {

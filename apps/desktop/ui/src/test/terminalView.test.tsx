@@ -259,6 +259,19 @@ describe("Terminal in the card front", () => {
     expect(term.disposed).toBe(0);
   });
 
+  it("keeps the terminal attached and typeable while the Agent runs a task, without a new attach", async () => {
+    const { core, agents } = coreWith("alpha");
+    await renderApp(core);
+    const term = await attached("alpha");
+
+    await act(async () => core.transition(agents[0].agent_id, "BUSY"));
+    await settle();
+
+    expect(core.callsTo("agentTerminal")).toHaveLength(1);
+    expect(term.options.disableStdin).toBe(false);
+    expect(xterm.instances).toHaveLength(1);
+  });
+
   it("says so when a READY Agent has no terminal session, without creating an emulator", async () => {
     const agent = terminalAgent("alpha");
     const core = new FakeCore({ agents: [agent] });
@@ -778,20 +791,22 @@ describe("Interaction modes", () => {
     expect(core.callsTo("agentOutput")).toEqual([]);
   });
 
-  it("explains terminal mode in the console, keeps the controls and disables the instruction field and Send", async () => {
-    const { core } = coreWith("alpha");
+  it("explains terminal mode in the console, keeps the controls and types a sent instruction into the terminal", async () => {
+    const { core, agents, sessions } = coreWith("alpha");
     const { user } = await renderApp(core);
     await attached("alpha");
     await user.click(card("alpha"));
     await user.click(screen.getByRole("tab", { name: "Console" }));
 
-    const note = "This agent runs in terminal mode: use the terminal in its card.";
-    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.getByText(/^This agent runs in terminal mode/)).toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "Instruction for alpha" });
-    expect(input).toBeDisabled();
-    expect(input).toHaveAttribute("title", note);
+    expect(input).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("title", note);
+    await user.type(input, "run the tests");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(core.callsTo("writeTerminal")).toHaveLength(1));
+    expect(core.callsTo("writeTerminal")[0]).toEqual([agents[0].agent_id, sessions[0], "run the tests\r"]);
+    expect(core.callsTo("sendToAgent")).toEqual([]);
     expect(screen.queryByRole("log")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Stop" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("button", { name: "Restart" }).length).toBeGreaterThan(0);

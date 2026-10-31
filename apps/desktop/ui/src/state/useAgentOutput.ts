@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
-import type { AgentDto, AgentState } from "../api/types";
+import { isReplying } from "../agentActions";
+import type { AgentDto, AgentState, AgentWorkDto } from "../api/types";
 import { useAgents } from "./AgentsProvider";
 
 const POLL_INTERVAL_MS = 500;
@@ -8,6 +9,14 @@ const POLL_INTERVAL_MS = 500;
 /** Whether an Agent in this state can still produce output. */
 export function isProducingOutput(state: AgentState): boolean {
   return state === "STARTING" || state === "READY" || state === "BUSY" || state === "STOPPING";
+}
+
+/**
+ * Whether the output is read now and then (QUAL-013): while the Agent starts, stops, runs a Task or replies to an
+ * instruction. An idle `READY` Agent writes nothing, so it is not polled; the read when that ends catches the rest.
+ */
+export function pollsOutput(agent: Pick<AgentDto, "state" | "interaction">, work: AgentWorkDto | undefined): boolean {
+  return agent.state === "STARTING" || agent.state === "STOPPING" || agent.state === "BUSY" || isReplying(agent, work);
 }
 
 interface AgentOutputOptions {
@@ -23,18 +32,18 @@ interface AgentOutputOptions {
 
 /**
  * Keeps an Agent's output current. The Core has no output push (ADR 0003), so
- * it is read by cursor: once on mount, every `intervalMs` while the Agent can
- * still produce output and the window is visible, and once more when it stops
- * producing it. The console uses it for the selected Agent (500 ms), the card's
- * mini-terminal for each live card (slower, and never for an idle Agent).
+ * it is read by cursor: once on mount, every `intervalMs` while `pollsOutput`
+ * and the window is visible, and once more when that ends. The console uses it
+ * for the selected Agent (500 ms), the card's mini-terminal for each live card
+ * (slower, and never for an idle Agent).
  */
 export function useAgentOutput(
   agent: AgentDto | null,
   { intervalMs = POLL_INTERVAL_MS, readWhenIdle = true }: AgentOutputOptions = {},
 ): void {
-  const { readOutput } = useAgents();
+  const { state, readOutput } = useAgents();
   const agentId = agent?.agent_id ?? null;
-  const producing = agent !== null && isProducingOutput(agent.state);
+  const producing = agent !== null && pollsOutput(agent, state.work[agent.agent_id] ?? agent.work);
   const wasProducing = useRef(false);
 
   useEffect(() => {

@@ -16,12 +16,14 @@ use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
 use crate::process::OutputStream;
 use crate::resource::{ProcessReservation, ProcessSlots};
-use crate::runtime::{RuntimeSession, TurnOutcome, turn_in_progress};
+use crate::runtime::{RuntimeSession, TerminalPrompt, TurnOutcome, turn_in_progress};
 use crate::terminal::{TerminalBuffer, TerminalInfo, TerminalSize, TerminalSlice};
 use crate::time::Timestamp;
 use crate::work::{AgentWork, RuntimeActivity, WorkChange, WorkTracker};
 
 const SOURCE: &str = "SessionRegistry";
+/// The line between the output an earlier run of Cortex kept and this run's.
+pub const RESTART_BOUNDARY: &str = "— Cortex restarted: the lines above are from before —";
 /// The most characters of a turn's result or failure message an event
 /// carries; the full text is in the Agent's output.
 const MAX_TURN_TEXT_CHARS: usize = 4_096;
@@ -194,14 +196,25 @@ struct Entry {
     /// The correlation of the latest turn the Core started, which the work
     /// events of that turn carry.
     turn_correlation: Option<CorrelationId>,
+    /// The turn in flight is a task typed into a terminal session: nothing
+    /// reports its end, so the Supervisor ends it once the terminal has been
+    /// quiet for the quiet period (ADR 0032).
+    terminal_turn: bool,
     /// The last sign of use, on the Core's clock (TODO 11.5): the session
     /// opened or became `ACTIVE`, an input or a turn started or ended, the
     /// process printed, or the user typed into its terminal.
     last_activity: Timestamp,
+    /// The latest heartbeat of the bound attempt's turn (S12, ADR 0028), on
+    /// the Core's clock. Kept in memory only, and dropped with the binding, so
+    /// a beat of one attempt never counts for the next.
+    heartbeat: Option<Timestamp>,
     /// An idle release claimed the session: no input, turn or attempt starts
     /// on it any more, so nothing that comes after the decision is lost when
     /// it closes.
     releasing: bool,
+    /// The question the terminal asks before the CLI takes input (QA-001),
+    /// until the user answers it there.
+    terminal_prompt: Option<TerminalPrompt>,
     /// Released when the entry is dropped.
     _reservation: ProcessReservation,
 }
@@ -294,8 +307,11 @@ impl SessionRegistry {
                 execution: None,
                 task_id: None,
                 turn_correlation: None,
+                terminal_turn: false,
                 last_activity: self.clock.now(),
+                heartbeat: None,
                 releasing: false,
+                terminal_prompt: None,
                 _reservation: reservation,
             },
         );
@@ -610,6 +626,7 @@ impl SessionRegistry {
         entry.turns_in_flight += 1;
         entry.last_activity = now;
         entry.turn_correlation = Some(correlation_id.clone());
+        entry.terminal_turn = for_execution.is_some() && entry.interaction == InteractionMode::Terminal;
         let ticket = TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -633,6 +650,7 @@ impl SessionRegistry {
                 return;
             };
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
+            entry.terminal_turn = false;
             if entry.turns_in_flight > 0 {
                 return;
             }
@@ -656,8 +674,8 @@ impl SessionRegistry {
         self.flush();
     }
 
-    /// Binds the attempt `execution_id` to the Agent's `ACTIVE` structured
-    /// session and returns it. Refused with `runtime.turn_in_progress` while a
+    /// Binds the attempt `execution_id` to the Agent's `ACTIVE` session and
+    /// returns it. Refused with `runtime.turn_in_progress` while a
     /// turn runs (its end would be taken for the attempt's) and with
     /// `agent.state_conflict` without such a session or while another attempt
     /// is bound. The Agent Manager calls it under its lock (`request_busy`).
@@ -674,7 +692,6 @@ impl SessionRegistry {
             .get_mut(agent_id)
             .filter(|entry| {
                 entry.state == SessionState::Active
-                    && entry.interaction == InteractionMode::Structured
                     && entry.execution.is_none()
                     && !entry.releasing
             })
@@ -688,6 +705,7 @@ impl SessionRegistry {
         }
         entry.execution = Some(execution_id.clone());
         entry.task_id = Some(task_id.clone());
+        entry.heartbeat = None;
         Ok(TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -805,22 +823,100 @@ impl SessionRegistry {
 
     /// Keeps a line the session produced, unless the session is no longer
     /// the Agent's current one.
+    /// Returns whether the line was kept: a line of a stale session is not.
     pub fn record_output(
         &self,
         agent_id: &AgentId,
         session_id: &SessionId,
         stream: OutputStream,
         text: &str,
-    ) {
+    ) -> bool {
         let now = self.clock.now();
         let mut registry = self.lock();
         let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
-            return;
+            return false;
         };
         entry.last_activity = now;
-        if let Some(buffer) = registry.outputs.get_mut(agent_id) {
-            buffer.push(stream, text);
+        let Some(buffer) = registry.outputs.get_mut(agent_id) else {
+            return false;
+        };
+        buffer.push(stream, text);
+        true
+    }
+
+    /// Puts the output an earlier run of Cortex kept for the Agent (QA-002)
+    /// before anything of this run, followed by [`RESTART_BOUNDARY`]. Only
+    /// an Agent with no output yet is seeded, so a second call adds nothing.
+    pub fn seed_output(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>) {
+        if lines.is_empty() {
+            return;
         }
+        let mut registry = self.lock();
+        if registry.outputs.contains_key(agent_id) {
+            return;
+        }
+        let buffer = registry.outputs.entry(agent_id.clone()).or_default();
+        for (stream, text) in lines {
+            buffer.push(stream, &text);
+        }
+        buffer.push(OutputStream::Stdout, RESTART_BOUNDARY);
+    }
+
+    /// Keeps the time of a heartbeat of the Agent's current, `ACTIVE` session
+    /// while an attempt is bound to it (S12, ADR 0028). A beat of another
+    /// session, of a session that is not `ACTIVE`, or with no attempt bound
+    /// changes nothing. Publishes nothing: a beat is not an event.
+    pub fn record_heartbeat(&self, agent_id: &AgentId, session_id: &SessionId) {
+        let now = self.clock.now();
+        let mut registry = self.lock();
+        if let Some(entry) = current_mut(&mut registry, agent_id, session_id)
+            && entry.state == SessionState::Active
+            && entry.execution.is_some()
+        {
+            entry.heartbeat = Some(now);
+        }
+    }
+
+    /// The latest heartbeat of the turn of the attempt `execution_id`, while
+    /// it is bound to the Agent's `ACTIVE` session: how the Supervisor reads
+    /// it. `None` when the attempt is not bound, or none came yet.
+    pub fn heartbeat_of(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+    ) -> Option<Timestamp> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        (entry.state == SessionState::Active && entry.execution.as_ref() == Some(execution_id))
+            .then_some(entry.heartbeat)
+            .flatten()
+    }
+
+    /// The task typed into the terminal of the attempt `execution_id`, while
+    /// it is bound to the Agent's `ACTIVE` session: the session, the
+    /// correlation of the turn, and how long the terminal has printed and
+    /// been typed into nothing, in milliseconds at `now`. `None` when the
+    /// attempt is not bound, or no turn of it is typed in yet (ADR 0032).
+    pub fn terminal_turn_of(
+        &self,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        now: Timestamp,
+    ) -> Option<TerminalTurn> {
+        let registry = self.lock();
+        let entry = registry.sessions.get(agent_id)?;
+        if entry.state != SessionState::Active
+            || entry.execution.as_ref() != Some(execution_id)
+            || !entry.terminal_turn
+        {
+            return None;
+        }
+        Some(TerminalTurn {
+            session_id: entry.session_id.clone(),
+            correlation_id: entry.turn_correlation.clone()?,
+            quiet_ms: u64::try_from(now.as_unix_millis() - entry.last_activity.as_unix_millis())
+                .unwrap_or(0),
+        })
     }
 
     /// Applies what the runtime reported in a turn of the Agent's current,
@@ -878,6 +974,7 @@ impl SessionRegistry {
             }
             entry.turns_in_flight = entry.turns_in_flight.saturating_sub(1);
             entry.last_activity = now;
+            entry.terminal_turn = false;
             // An input the runtime queued starts running when this turn ends.
             let queued = if entry.turns_in_flight > 0 {
                 let correlation = entry
@@ -1014,6 +1111,48 @@ impl SessionRegistry {
             }
             _ => false,
         }
+    }
+
+    /// The terminal of the Agent's current session asks `prompt`, or no
+    /// longer asks anything (`None`): the user typed Enter or Esc into it
+    /// (QA-001). Publishes `agent.terminal_prompt` when that changes; a
+    /// stale session changes nothing.
+    pub fn record_terminal_prompt(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        prompt: Option<TerminalPrompt>,
+        correlation_id: &CorrelationId,
+    ) {
+        {
+            let mut registry = self.lock();
+            let Some(entry) = current_mut(&mut registry, agent_id, session_id) else {
+                return;
+            };
+            if entry.terminal_prompt == prompt {
+                return;
+            }
+            entry.terminal_prompt = prompt;
+            self.enqueue(
+                event_types::AGENT_TERMINAL_PROMPT,
+                correlation_id,
+                json!({
+                    "agent_id": agent_id.as_str(),
+                    "session_id": session_id.as_str(),
+                    "prompt": prompt.map(TerminalPrompt::as_str),
+                }),
+            );
+        }
+        self.flush();
+    }
+
+    /// The question the terminal of the Agent's live session asks, if any.
+    pub fn terminal_prompt(&self, agent_id: &AgentId) -> Option<TerminalPrompt> {
+        self.lock()
+            .sessions
+            .get(agent_id)
+            .filter(|entry| matches!(entry.state, SessionState::Opening | SessionState::Active))
+            .and_then(|entry| entry.terminal_prompt)
     }
 
     /// Remembers the size last given to the session's console.
@@ -1245,7 +1384,15 @@ fn unbind(registry: &mut Registry, agent_id: &AgentId, execution_id: &ExecutionI
     {
         entry.execution = None;
         entry.task_id = None;
+        entry.heartbeat = None;
     }
+}
+
+/// A task typed into a terminal session and how long its terminal has been quiet.
+pub struct TerminalTurn {
+    pub session_id: SessionId,
+    pub correlation_id: CorrelationId,
+    pub quiet_ms: u64,
 }
 
 /// The session of a turn the Core starts: the one `send` goes to.
@@ -2168,26 +2315,96 @@ mod tests {
     }
 
     #[test]
-    fn an_execution_never_binds_to_a_terminal_session() {
-        let (registry, _bus) = registry();
+    fn a_heartbeat_counts_only_for_the_attempt_bound_to_the_session_it_came_from() {
+        let (registry, clock, _slots) = clocked_registry();
         let agent = AgentId::from_string("agent-1");
-        active_terminal_session(&registry, &agent);
+        let session = active_session(&registry, &agent);
+        let first = ExecutionId::from_string("exec-1");
+        let second = ExecutionId::from_string("exec-2");
+
+        registry.record_heartbeat(&agent, &session);
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            None,
+            "no attempt is bound: a beat is nobody's"
+        );
+
+        registry
+            .bind_execution(&agent, &first, &task(), &cid())
+            .unwrap();
+        assert_eq!(registry.heartbeat_of(&agent, &first), None, "none came yet");
+        clock.advance(30_000);
+        registry.record_heartbeat(&agent, &session);
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            Some(Timestamp::from_unix_millis(31_000))
+        );
+        clock.advance(30_000);
+        registry.record_heartbeat(&agent, &SessionId::from_string("an-old-session"));
+        assert_eq!(
+            registry.heartbeat_of(&agent, &first),
+            Some(Timestamp::from_unix_millis(31_000)),
+            "a beat of another session changes nothing"
+        );
+        assert_eq!(
+            registry.heartbeat_of(&agent, &second),
+            None,
+            "the beat belongs to the attempt bound when it came"
+        );
+
+        registry.unbind(&agent, &first);
+        assert_eq!(registry.heartbeat_of(&agent, &first), None);
+        registry
+            .bind_execution(&agent, &second, &task(), &cid())
+            .unwrap();
+        assert_eq!(
+            registry.heartbeat_of(&agent, &second),
+            None,
+            "the next attempt starts without the beats of the last"
+        );
+    }
+
+    #[test]
+    fn a_task_typed_into_a_terminal_is_quiet_once_nothing_is_printed_or_typed() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
         let execution = ExecutionId::from_string("exec-1");
 
-        let refused = registry
+        registry
             .bind_execution(&agent, &execution, &task(), &cid())
-            .err()
             .unwrap();
+        assert!(
+            registry
+                .terminal_turn_of(&agent, &execution, clock.now())
+                .is_none(),
+            "no turn is typed in yet"
+        );
 
-        assert_eq!(refused.code(), "agent.state_conflict");
+        clock.set(2_000);
+        registry.begin_turn(&agent, Some(&execution), &cid()).unwrap();
+        clock.set(5_000);
+        let quiet = registry
+            .terminal_turn_of(&agent, &execution, clock.now())
+            .unwrap();
+        assert_eq!((quiet.session_id.clone(), quiet.quiet_ms), (session.clone(), 3_000));
+
+        clock.set(6_000);
+        registry.record_terminal(&agent, &session, b"working");
+        clock.set(7_000);
+        let quiet = registry
+            .terminal_turn_of(&agent, &execution, clock.now())
+            .unwrap();
+        assert_eq!(quiet.quiet_ms, 1_000, "a printed byte restarts the quiet period");
+
+        registry.record_turn(&agent, &session, &completed(), &quiet.correlation_id);
         assert!(
-            registry.bound_runtime(&agent, &execution).is_none(),
-            "nothing was bound"
+            registry
+                .terminal_turn_of(&agent, &execution, clock.now())
+                .is_none(),
+            "an ended turn is not watched"
         );
-        assert!(
-            registry.active_terminal(&agent).is_some(),
-            "the terminal session is untouched"
-        );
+        assert!(registry.turns_done(&agent, &execution));
     }
 
     #[test]
@@ -2308,6 +2525,42 @@ mod tests {
         assert!(
             !registry.record_terminal_input(&agent, &session),
             "typing after the release was claimed is refused"
+        );
+    }
+
+    /// QA-001: the terminal's question is kept until answered, published
+    /// once per change, and gone with the session; a stale one is ignored.
+    #[test]
+    fn a_terminal_question_is_published_once_per_change_and_ends_with_its_session() {
+        let (registry, bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_terminal_session(&registry, &agent);
+        let prompts = |bus: &RecordingEventBus| {
+            bus.published()
+                .into_iter()
+                .filter(|event| event.event_type == event_types::AGENT_TERMINAL_PROMPT)
+                .map(|event| event.payload["prompt"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        let asked = Some(TerminalPrompt::TrustFolder);
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), asked);
+        let stale = SessionId::from_string("an-older-session");
+        registry.record_terminal_prompt(&agent, &stale, None, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), asked);
+
+        registry.record_terminal_prompt(&agent, &session, None, &cid());
+        assert_eq!(registry.terminal_prompt(&agent), None);
+        assert_eq!(prompts(&bus), [json!("trust_folder"), Value::Null]);
+
+        registry.record_terminal_prompt(&agent, &session, asked, &cid());
+        registry.begin_close(&agent);
+        assert_eq!(
+            registry.terminal_prompt(&agent),
+            None,
+            "a closing session asks nothing"
         );
     }
 

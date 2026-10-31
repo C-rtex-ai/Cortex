@@ -6,7 +6,8 @@
 - log · function · L25-L25 — log = ()
 - row · function · L28-L34 — function row(text: string): HTMLElement
 - seed · function · L36-L92 — function seed()
-- routed · function · L571-L621 — function routed()
-- routingRows · function · L623-L626 — routingRows = ()
-- blocked · function · L705-L711 — function blocked(code: string, message: string)
-- failed · function · L741-L760 — function failed()
+- newConversation · function · L426-L426 — newConversation = ()
+- routed · function · L644-L696 — function routed()
+- routingRows · function · L698-L701 — routingRows = ()
+- blocked · function · L824-L830 — function blocked(code: string, message: string)
+- failed · function · L860-L879 — function failed()

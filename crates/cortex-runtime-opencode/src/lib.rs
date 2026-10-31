@@ -97,9 +97,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, turn_in_progress,
+    ABORT_GRACE, AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport,
+    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -234,6 +235,7 @@ impl AgentRuntime for OpenCodeRuntime {
             streaming: true,
             turn_completion: true,
             skills: true,
+            context_handoff: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -1686,6 +1688,10 @@ impl RuntimeSession for OpenCodeSession {
 
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id).map(Some)
+    }
+
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.process.stop(ABORT_GRACE, correlation_id).map(Some)
     }
 }
 

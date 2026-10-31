@@ -169,7 +169,7 @@ pub struct SpawnOptions {
 }
 
 /// A live process as the Process Manager reports it, for the Processes view.
-/// Memory is not measured: CPU and RAM come with S16/S24 (Plan §60.3 I-R5).
+/// CPU is not measured (Plan §60.3 I-R5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSnapshot {
     pub process_id: ProcessId,
@@ -181,6 +181,9 @@ pub struct ProcessSnapshot {
     pub owner: ProcessOwner,
     pub state: ProcessState,
     pub started_at: Timestamp,
+    /// The working set of the main process when it was listed (QUAL-007),
+    /// not of its children; `None` when the system did not say.
+    pub memory_bytes: Option<u64>,
 }
 
 /// What the Process Manager did at boot with the processes an earlier Cortex

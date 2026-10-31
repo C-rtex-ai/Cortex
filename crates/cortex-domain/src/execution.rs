@@ -3,8 +3,9 @@
 //! Objective (`objectives.json` schema 3): a Task neither holds its
 //! Executions nor copies their state. Only the
 //! [`crate::orchestrator::Orchestrator`] starts and ends one, through the
-//! transitions below. A terminal Execution never changes again; a retry is a
-//! new Execution, with its own id, that names the one it follows.
+//! transitions below. A terminal Execution never changes again, except that a
+//! completed one takes its handoff once; a retry is a new Execution, with its
+//! own id, that names the one it follows.
 //!
 //! ```text
 //! RUNNING → COMPLETED | FAILED | CRASHED | CANCELLED
@@ -16,13 +17,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
+use crate::handoff::Handoff;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, ObjectiveId, ProcessId, RuntimeId, SessionId, TaskId,
 };
+use crate::model_routing::ModelDecision;
 use crate::routing::RoutingDecision;
 use crate::task::{AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, ResultText};
 use crate::time::Timestamp;
 use crate::verification::{VerificationRecord, VerificationStatus};
+use crate::workspace::Workspace;
 
 /// Execution Lifecycle (Plan §9.4), owned by the Orchestrator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,6 +129,24 @@ pub struct Execution {
     /// schema 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verification: Option<VerificationRecord>,
+    /// What it handed over to the Tasks that depend on its Task (S10, ADR
+    /// 0026), published once, in the write that approves the Task. Absent for
+    /// an Execution that did not complete, for one whose Task is still
+    /// `BLOCKED`, and for those recorded before S10 (an optional field: the
+    /// schema of `objectives.json` stays 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<Handoff>,
+    /// The worktree its turn ran in, for a Task that requires isolation (S11,
+    /// ADR 0027): recorded once, while it runs, before its turn is sent.
+    /// Absent for an Execution that ran in the project folder (optional: the
+    /// schema stays 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Workspace>,
+    /// The model its turn ran on and who chose it (S13.1, ADR 0030): recorded
+    /// once, while it runs, before its turn is sent. Absent for a runtime
+    /// that does not switch models, and for those recorded before S13.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<ModelDecision>,
 }
 
 impl Execution {
@@ -209,8 +231,20 @@ impl Execution {
         self.routing.as_ref()
     }
 
+    pub fn handoff(&self) -> Option<&Handoff> {
+        self.handoff.as_ref()
+    }
+
     pub fn verification(&self) -> Option<&VerificationRecord> {
         self.verification.as_ref()
+    }
+
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.workspace.as_ref()
+    }
+
+    pub fn model(&self) -> Option<&ModelDecision> {
+        self.model.as_ref()
     }
 
     pub fn is_running(&self) -> bool {
@@ -251,7 +285,21 @@ impl Execution {
             result: None,
             routing: start.routing,
             verification: None,
+            handoff: None,
+            workspace: None,
+            model: None,
         }
+    }
+
+    /// Publishes the handoff of a `COMPLETED` Execution: the one write a
+    /// terminal Execution still takes, once. `false` when it is not
+    /// completed or has one.
+    pub(crate) fn publish_handoff(&mut self, handoff: Handoff) -> bool {
+        if self.state != ExecutionState::Completed || self.handoff.is_some() {
+            return false;
+        }
+        self.handoff = Some(handoff);
+        true
     }
 
     /// `false` when the process is already recorded or the Execution ended.
@@ -260,6 +308,26 @@ impl Execution {
             return false;
         }
         self.process_refs.push(process_id);
+        true
+    }
+
+    /// Records the worktree of the running Execution; `false` when it has one
+    /// already or ended.
+    pub(crate) fn set_workspace(&mut self, workspace: Workspace) -> bool {
+        if !self.is_running() || self.workspace.is_some() {
+            return false;
+        }
+        self.workspace = Some(workspace);
+        true
+    }
+
+    /// Records the model of the running Execution; `false` when it has one
+    /// already or ended.
+    pub(crate) fn set_model(&mut self, decision: ModelDecision) -> bool {
+        if !self.is_running() || self.model.is_some() {
+            return false;
+        }
+        self.model = Some(decision);
         true
     }
 
@@ -500,6 +568,35 @@ mod tests {
             execution.verification().unwrap().status,
             VerificationStatus::Running
         );
+    }
+
+    #[test]
+    fn its_workspace_is_recorded_once_while_it_runs_and_survives_json() {
+        let workspace = |base: &str| Workspace {
+            path: std::path::PathBuf::from("data/worktrees/task-1"),
+            branch: "cortex/task-1".to_owned(),
+            base: base.to_owned(),
+        };
+        let mut execution = running();
+
+        assert!(execution.set_workspace(workspace("abc")));
+        assert!(!execution.set_workspace(workspace("def")), "only one");
+        let json = serde_json::to_string(&execution).unwrap();
+        let read: Execution = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.workspace(), Some(&workspace("abc")));
+
+        let mut ended = running();
+        ended
+            .finish(
+                &end(AttemptOutcome::Failed, "x"),
+                Timestamp::from_unix_millis(2_000),
+            )
+            .unwrap();
+        assert!(
+            !ended.set_workspace(workspace("abc")),
+            "an ended one is immutable"
+        );
+        assert_eq!(ended.workspace(), None);
     }
 
     #[test]

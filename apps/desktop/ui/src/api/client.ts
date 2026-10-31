@@ -1,20 +1,27 @@
 import type {
   AgentDto,
+  ApprovalDto,
   BehavioursDto,
   ConnectedClientDto,
+  ConversationDto,
   CoreStatusDto,
   CortexEventDto,
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
   HooksDto,
+  LocalTokenDto,
   ObjectiveDto,
   OutputSliceDto,
+  PausePolicy,
   PendingAuthorizationDto,
+  PreferencesDto,
+  PreferencesUpdate,
   ProcessDto,
   ProjectDto,
   RuntimeDto,
   RuntimeSetupDto,
+  SettingsDto,
   SkillsDto,
   TaskDto,
   TerminalInfoDto,
@@ -36,6 +43,11 @@ export type TerminalClient = Pick<
  */
 export interface CortexClient {
   coreStatus(): Promise<CoreStatusDto>;
+  /**
+   * When `config.json` kept the Core from starting (`config.invalid`): the Core keeps it as `config.json.invalid` and
+   * starts with default values. Rejects with `config.reset_refused` otherwise.
+   */
+  resetConfiguration(): Promise<CoreStatusDto>;
   /** The workspaces a switch can go back to. */
   listWorkspaces(): Promise<WorkspacesDto>;
   /**
@@ -62,6 +74,10 @@ export interface CortexClient {
   listProcesses(): Promise<ProcessDto[]>;
   /** Every Objective with its Tasks, oldest first. */
   listObjectives(): Promise<ObjectiveDto[]>;
+  /** Every conversation with the orchestrator, oldest first; the last one is the current chat. */
+  listConversations(): Promise<ConversationDto[]>;
+  /** Starts a new conversation: the Objectives given from now on go to it; the earlier ones stay listed. */
+  createConversation(): Promise<ConversationDto>;
   /** The Tasks come back `CREATED` or `READY`: the Core's dispatcher hands them to Agents afterwards. */
   createObjective(request: CreateObjectiveRequest): Promise<ObjectiveDto>;
   /** Also cancels the Tasks that depend on it. Rejects with `task.state_conflict` for a Task that completed or failed. */
@@ -76,6 +92,15 @@ export interface CortexClient {
   retryTask(taskId: string, executionId?: string | null, note?: string): Promise<TaskDto>;
   /** Cancels every Task of the Objective that has not ended. */
   cancelObjective(objectiveId: string): Promise<ObjectiveDto>;
+  /** Nothing of the Objective starts until it is resumed; `policy` defaults to `drain`. Idempotent. */
+  pauseObjective(objectiveId: string, policy?: PausePolicy, note?: string): Promise<ObjectiveDto>;
+  /** Idempotent: resuming an Objective that runs changes nothing. */
+  resumeObjective(objectiveId: string, note?: string): Promise<ObjectiveDto>;
+  /**
+   * Moves a Task that waits to another Agent of its project, or to none (`toAgentId` `null`: any eligible
+   * Agent). `executionId` is the attempt they looked at, as for `approveTask`.
+   */
+  reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string): Promise<TaskDto>;
   sendToAgent(agentId: string, input: string): Promise<void>;
   agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>;
   /** The Agent's `ACTIVE` terminal session, or `null` (structured Agent, or no live session). */
@@ -94,6 +119,13 @@ export interface CortexClient {
   listMcpClients(): Promise<ConnectedClientDto[]>;
   /** Rejects with `oauth.client_not_found` when there is no such client. */
   revokeMcpClient(clientId: string): Promise<void>;
+  /** Whether local MCP clients may use the user token; rejects with `mcp.disabled` while the server is off. */
+  localTokenStatus(): Promise<LocalTokenDto>;
+  setLocalTokenEnabled(enabled: boolean): Promise<LocalTokenDto>;
+  /** A new user token; the old value stops working at once. */
+  regenerateLocalToken(): Promise<LocalTokenDto>;
+  /** The user token's value, for Copy; the only place the window reads it. */
+  revealLocalToken(): Promise<string>;
   /**
    * The skills of the global folder and of every Project (the Core scans the folders on each call), the folders that
    * are not valid skills and the name conflicts. With `agentId` the answer also has that Agent's effective set
@@ -126,6 +158,20 @@ export interface CortexClient {
   cancelRuntimeInstall(): Promise<void>;
   /** Records that the first-run setup was done or skipped. */
   finishRuntimeSetup(): Promise<void>;
+  /** The settings the Core reads (S13.1): Automatic Decisions, the Default Model, the router. */
+  getSettings(): Promise<SettingsDto>;
+  /** Applied at once; `settings.invalid` for a Default Model the runtimes do not offer. Waiting approvals stay as they are. */
+  updateSettings(automaticDecisions: boolean, defaultModel: string): Promise<SettingsDto>;
+  /** The tool permission requests waiting for the user (oldest first), then the latest decided ones. */
+  listApprovals(): Promise<ApprovalDto[]>;
+  /** `approval.not_found` or `approval.already_decided` when it no longer waits. */
+  decideApproval(approvalId: string, allow: boolean): Promise<ApprovalDto>;
+  /** The desktop's per-user preferences, with the real state of launch at sign-in. */
+  getPreferences(): Promise<PreferencesDto>;
+  /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */
+  updatePreferences(preferences: PreferencesUpdate): Promise<PreferencesDto>;
+  /** Opens the logs folder of the workspace in Explorer. */
+  openLogsFolder(): Promise<void>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

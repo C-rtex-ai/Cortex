@@ -135,7 +135,7 @@ describe("Agent state comes from the Core", () => {
 
     await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "FAILED" })).toBeInTheDocument());
     expect(within(card("alpha")).getByText("claude exited with code 1")).toBeInTheDocument();
-    expect(within(card("alpha")).getByText("agent.start_failed")).toBeInTheDocument();
+    expect(within(card("alpha")).getByTitle(/\(agent\.start_failed\)$/)).toBeInTheDocument();
     // The persisted failure and the command error are the same failure: one notice, not two.
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
@@ -226,7 +226,7 @@ describe("Agent events", () => {
   it("cancels the event subscription on unmount, even under StrictMode", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const { unmount } = await renderApp(core, { strict: true, tab: "console" });
-    expect(core.listenerCount).toBe(5); // the agents, the processes, the MCP requests, the tasks and the hook runs
+    expect(core.listenerCount).toBe(6); // the agents, the processes, the MCP requests, the tasks, the hook runs and the settings
     unmount();
     expect(core.listenerCount).toBe(0);
   });

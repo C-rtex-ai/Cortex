@@ -1,25 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
+import { PANEL_TAB_KEY, recall, remember } from "../windowMemory";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
 import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
+import { useSettings } from "../state/SettingsProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { useWorkspace } from "../state/WorkspaceProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
+import { ApprovalsView } from "./ApprovalsView";
 import { AgentGrid } from "./AgentGrid";
 import { BehavioursView } from "./BehavioursView";
 import { Button } from "./Button";
 import { Header } from "./Header";
 import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
+import { Notices } from "./Notices";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
 import { SearchBar } from "./SearchBar";
+import { SettingsView } from "./SettingsView";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
@@ -41,6 +46,8 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const hooks = useHooks();
   const behaviours = useBehaviours();
   const runtimeSetup = useRuntimeSetup();
+  const { approvals } = useSettings();
+  const pendingApprovals = approvals?.filter((approval) => approval.state === "pending").length ?? 0;
   const [screen, setScreen] = useState<Screen>("agents");
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
   const [firstRun, setFirstRun] = useState(false);
@@ -48,7 +55,11 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const [query, setQuery] = useState("");
   // Open by default; the tab and the visibility outlive the screen change.
   const [panelOpen, setPanelOpen] = useState(true);
-  const [tab, setTab] = useState<PanelTab>("orchestrator");
+  // A reload of the page keeps the tab (QA-012).
+  const [tab, setTab] = useState<PanelTab>(() =>
+    recall(PANEL_TAB_KEY) === "console" ? "console" : "orchestrator",
+  );
+  useEffect(() => remember(PANEL_TAB_KEY, tab), [tab]);
   const [adding, setAdding] = useState(false);
   const closeDialog = useCallback(() => setAdding(false), []);
   // A switch that did not reach its target reopens the dialog with why, once the views reloaded.
@@ -86,6 +97,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
         screen={screen}
         onNavigate={navigate}
         pendingAuthorizations={mcp.pending?.length ?? 0}
+        pendingApprovals={pendingApprovals}
         onSwitchWorkspace={() => setSwitchingWorkspace(true)}
       />
       <main className={styles.main}>
@@ -136,6 +148,26 @@ export function Shell({ core }: { core: CoreStatusDto }) {
               </Button>
             </Header>
             <TaskTable />
+          </>
+        ) : screen === "approvals" ? (
+          <>
+            <Header
+              title="Approvals"
+              count={approvals === null ? "—" : `${pendingApprovals} waiting`}
+              panelName={tab}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+            >
+              {null}
+            </Header>
+            <ApprovalsView />
+          </>
+        ) : screen === "settings" ? (
+          <>
+            <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              {null}
+            </Header>
+            <SettingsView core={core} />
           </>
         ) : screen === "processes" ? (
           <>
@@ -250,6 +282,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
       {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
       {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
       {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
+      <Notices onReviewApprovals={() => navigate("approvals")} />
     </div>
   );
 }

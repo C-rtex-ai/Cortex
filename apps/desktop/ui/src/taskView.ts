@@ -1,4 +1,4 @@
-import type { AgentDto, AttemptDto, RoutingDecisionDto, TaskDto } from "./api/types";
+import type { AgentDto, AttemptDto, ObjectiveDto, RoutingDecisionDto, TaskDto } from "./api/types";
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
 export function isOpenTask(task: TaskDto): boolean {
@@ -10,9 +10,64 @@ export function isApprovable(task: TaskDto): boolean {
   return task.status === "BLOCKED" && (task.cause?.code.startsWith("verification.") ?? false);
 }
 
-/** A Task with evidence to read: a person decides about it (`BLOCKED`, with a verification), or has decided. */
+/** A Task a person may move to another Agent: it waits (`CREATED`, `READY` or `BLOCKED`) and no attempt runs. */
+export function isReassignable(task: TaskDto): boolean {
+  const last = lastAttempt(task);
+  return (task.status === "CREATED" || task.status === "READY" || task.status === "BLOCKED") && (last === null || last.outcome !== null);
+}
+
+/**
+ * A Task with evidence to read: a person decides about it (`BLOCKED`, with a verification), has decided or moved
+ * it, or it is complete and says why, what it handed over and where it ran.
+ */
 export function hasEvidence(task: TaskDto): boolean {
-  return task.decisions.length > 0 || (task.status === "BLOCKED" && lastAttempt(task)?.verification != null);
+  const verification = lastAttempt(task)?.verification != null;
+  return (
+    task.decisions.length > 0 ||
+    task.reassignments.length > 0 ||
+    task.result?.evidence != null ||
+    task.attempts.some((attempt) => attempt.handoff !== null || attempt.workspace !== null) ||
+    ((task.status === "BLOCKED" || task.status === "COMPLETED") && verification)
+  );
+}
+
+/** Where a Task stands in the graph of its Objective. */
+export interface TaskLinks {
+  /** 1 for a Task that waits for none, else 1 + the highest step of those it waits for: one step can run in parallel. */
+  step: number;
+  /** The Tasks it waits for, in the order it names them. */
+  after: TaskDto[];
+  /** The Tasks that wait for it. */
+  unblocks: TaskDto[];
+}
+
+/** The graph of an Objective, from the `dependencies` of its Tasks, by `task_id`. */
+export function taskLinks(objective: ObjectiveDto): Map<string, TaskLinks> {
+  const byId = new Map(objective.tasks.map((task) => [task.task_id, task]));
+  const steps = new Map<string, number>();
+  // The Core refuses a cycle; `walking` keeps a damaged record from looping forever.
+  const walking = new Set<string>();
+  const stepOf = (task: TaskDto): number => {
+    const known = steps.get(task.task_id);
+    if (known !== undefined) return known;
+    if (walking.has(task.task_id)) return 1;
+    walking.add(task.task_id);
+    const before = task.dependencies.flatMap((id) => (byId.has(id) ? [stepOf(byId.get(id)!)] : []));
+    walking.delete(task.task_id);
+    const step = 1 + Math.max(0, ...before);
+    steps.set(task.task_id, step);
+    return step;
+  };
+  return new Map(
+    objective.tasks.map((task) => [
+      task.task_id,
+      {
+        step: stepOf(task),
+        after: task.dependencies.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])),
+        unblocks: objective.tasks.filter((other) => other.dependencies.includes(task.task_id)),
+      },
+    ]),
+  );
 }
 
 /** The attempt with the highest number, or `null` before the first one starts. */

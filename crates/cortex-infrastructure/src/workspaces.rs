@@ -50,6 +50,11 @@ impl WorkspaceHistory {
         }
     }
 
+    /// The folder the history is kept in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Most recent first; empty before the first switch.
     pub fn recent(&self, correlation_id: &CorrelationId) -> Result<Vec<PathBuf>, CortexError> {
         let Some(fields) =

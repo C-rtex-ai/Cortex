@@ -69,10 +69,12 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 15 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
-messages, events, objectives, tasks and skills. Every request is authenticated through
-`CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets the user and authorized
-OAuth clients do what the desktop can, and lets an agent (Session credential) only read. If the
+the 31 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+messages, events, objectives, tasks, plan proposals ([ADR 0031](adr/0031-proposta-de-plano-aprovada-pelo-usuario.md): a planner's DAG is stored apart and only the user's approval creates the objective), skills and the message bus between agents. Every request is
+authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
+the user and authorized OAuth clients do what the desktop can, and lets an agent (Session
+credential) read and use the message bus (`post_message`, `ack_message`;
+[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
@@ -114,7 +116,9 @@ machines in `session.rs` and `process.rs`.
   limit is refused with `resource.limit_reached` and changes nothing; there is no queue.
 - **Tasks**: `create_objective` (desktop or MCP) creates up to 10 Tasks. A dispatcher hands
   `READY` Tasks to `READY` structured Agents of runtimes that declare `turn_completion`, at most
-  `orchestrator.max_parallel_tasks` at a time (default 2). Default retry policy: one retry after a
+  `orchestrator.max_parallel_tasks` at a time (default 2), and per project or runtime at most
+  the optional `max_parallel_tasks_per_project` / `max_parallel_tasks_per_runtime`; the
+  Orchestrator refuses a start past any of them ([ADR 0024](adr/0024-reservas-de-despacho-concorrente.md)). Default retry policy: one retry after a
   5 s backoff (doubling per retry, capped at 60 s); a Task may ask for up to 5. See
   [ADR 0011](adr/0011-orquestracao-basica.md).
 
@@ -183,6 +187,8 @@ UI for it: edit the file and restart.
 | `logging.max_files` | 3 | 1 to 20, including the active file |
 | `resources.max_active_processes` | 6 | 1 to 32 |
 | `orchestrator.max_parallel_tasks` | 2 | 1 to 32 |
+| `orchestrator.max_parallel_tasks_per_project` | none | 1 to 32 |
+| `orchestrator.max_parallel_tasks_per_runtime` | none | 1 to 32 |
 | `mcp.enabled` | `true` | |
 | `mcp.port` | 47821 | 0 (system picks) or 1024 to 65535 |
 | `mcp.public_url` | none | `https://host[:port]`, no path; enables remote access ([ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md)) |

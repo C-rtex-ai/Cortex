@@ -90,6 +90,8 @@ describe("Processes screen", () => {
     await openProcesses(core);
 
     await waitFor(() => expect(rows()[0]?.[6]).toBe("128 MB"));
+    // QUAL-011: why a ready Codex agent can have no row.
+    expect(screen.getByText(/Codex starts a process for each turn only/)).toBeInTheDocument();
   });
 
   it("falls back to the short id when the owner is not a known Agent", async () => {

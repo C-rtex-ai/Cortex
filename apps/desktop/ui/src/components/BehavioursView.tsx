@@ -164,7 +164,8 @@ export function BehavioursView({ dataDir }: { dataDir: string | null }) {
   else if (behaviours.behaviors.length === 0) {
     empty =
       behaviours.invalid.length === 0
-        ? `No behaviours. Add them to ${policyFile(dataDir, "behaviors.json")}; Cortex reads it when it starts.`
+        ? // The file keeps the US spelling of the Core's records (QA-011).
+          `No behaviours yet. Add them to the file behaviors.json (${policyFile(dataDir, "behaviors.json")}); Cortex reads it when it starts.`
         : "No valid behaviours. The entries listed below are not valid.";
   }
 

@@ -10,12 +10,12 @@
 
 /* Columns plus the 16px padding on each side. */
 .table {
-  min-width: 980px;
+  min-width: 1100px;
 }
 
 .row {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) 110px 190px minmax(200px, 2fr) 64px;
+  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) 110px 190px minmax(200px, 2fr) 190px;
   column-gap: 12px;
   align-items: center;
   padding: 0 16px;
@@ -65,6 +65,39 @@
 .actions {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Where a Task stands in the graph of its Objective. */
+.graph {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-disabled);
+  overflow-wrap: anywhere;
+}
+
+/* The form that moves a Task to another Agent. */
+.move {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.select {
+  width: 240px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.select:focus-visible {
+  border-color: var(--primary-hover);
 }
 
 .empty {

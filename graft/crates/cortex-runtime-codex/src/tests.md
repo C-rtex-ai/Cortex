@@ -41,85 +41,87 @@
 - turn · function · L387-L390 — fn turn(&self, session: &dyn RuntimeSession, input: &str) -> Arc<FakeProcess>
 - project · function · L392-L394 — fn project(&self) -> String
 - answer · function · L398-L403 — fn answer(process: &FakeProcess, thread: &str, text: &str)
-- declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal · function · L406-L430 — fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal()
-- request_in · function · L433-L442 — fn request_in(
-- start_terminal · function · L444-L453 — fn start_terminal(
-- console_launch · function · L456-L460 — fn console_launch(&self) -> ProcessSpec
-- a_terminal_session_runs_the_tui_in_a_console_with_no_exec_flags_no_login_check_and_no_daemon · function · L464-L488 — fn a_terminal_session_runs_the_tui_in_a_console_with_no_exec_flags_no_login_check_and_no_daemon()
-- the_size_of_the_console_is_the_one_the_core_asked_for · function · L491-L506 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
-- active_skills_and_the_environment_reach_a_terminal_session_like_a_turn · function · L509-L541 — fn active_skills_and_the_environment_reach_a_terminal_session_like_a_turn()
-- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L544-L555 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
-- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L558-L577 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
-- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L580-L604 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
-- a_structured_session_has_no_terminal · function · L607-L614 — fn a_structured_session_has_no_terminal()
-- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L617-L628 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
-- a_missing_executable_fails_a_terminal_start_before_launching_anything · function · L631-L649 — fn a_missing_executable_fails_a_terminal_start_before_launching_anything()
-- the_login_check_runs_in_the_project_for_the_owner_with_the_environment_and_no_input · function · L652-L681 — fn the_login_check_runs_in_the_project_for_the_owner_with_the_environment_and_no_input()
-- ready_only_once_the_login_check_succeeded_and_its_process_is_gone · function · L684-L700 — fn ready_only_once_the_login_check_succeeded_and_its_process_is_gone()
-- a_failed_login_check_explains_itself_and_its_output_is_not_forwarded · function · L703-L733 — fn a_failed_login_check_explains_itself_and_its_output_is_not_forwarded()
-- a_config_entry_the_runtime_does_not_understand_is_refused_before_launching · function · L736-L749 — fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching()
-- a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched · function · L752-L777 — fn a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched()
-- a_configured_shim_that_is_not_an_exe_is_refused · function · L780-L800 — fn a_configured_shim_that_is_not_an_exe_is_refused()
-- health_finds_the_executable_without_launching_anything · function · L803-L810 — fn health_finds_the_executable_without_launching_anything()
-- the_executable_is_the_first_codex_exe_in_path · function · L813-L824 — fn the_executable_is_the_first_codex_exe_in_path()
-- an_npm_install_is_reported_as_unsupported_never_as_missing · function · L827-L844 — fn an_npm_install_is_reported_as_unsupported_never_as_missing()
-- outside_path_the_standalone_install_folder_is_found · function · L847-L870 — fn outside_path_the_standalone_install_folder_is_found()
-- setup_is_the_standalone_installer_and_login_status_is_read_by_exit_code · function · L873-L912 — fn setup_is_the_standalone_installer_and_login_status_is_read_by_exit_code()
-- a_turn_runs_codex_exec_in_the_project_with_the_prompt_on_stdin · function · L915-L950 — fn a_turn_runs_codex_exec_in_the_project_with_the_prompt_on_stdin()
-- an_input_while_a_turn_runs_is_refused_and_launches_nothing · function · L953-L966 — fn an_input_while_a_turn_runs_is_refused_and_launches_nothing()
-- the_next_turn_resumes_the_thread_with_the_exec_flags_before_resume · function · L969-L991 — fn the_next_turn_resumes_the_thread_with_the_exec_flags_before_resume()
-- active_skills_reach_every_turn_as_developer_instructions_before_resume_and_nothing_else · function · L994-L1044 — fn active_skills_reach_every_turn_as_developer_instructions_before_resume_and_nothing_else()
-- a_thread_id_that_is_not_plain_is_never_an_argument · function · L1047-L1063 — fn a_thread_id_that_is_not_plain_is_never_an_argument()
-- agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not · function · L1066-L1095 — fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not()
-- tool_started · function · L1097-L1102 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeEvent
-- tool_finished · function · L1104-L1109 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeEvent
-- execute · function · L1111-L1115 — fn execute(command: &str) -> ToolKind
-- plan_updated · function · L1117-L1121 — fn plan_updated(steps: &[PlanStepStatus]) -> RuntimeEvent
-- command_item · function · L1124-L1129 — fn command_item(id: &str, command: &str, status: &str, exit_code: Option<i32>) -> Value
-- item_event · function · L1131-L1133 — fn item_event(event: &str, item: Value) -> Value
-- a_command_is_started_once_and_ended_with_its_exit_code_among_the_output · function · L1136-L1176 — fn a_command_is_started_once_and_ended_with_its_exit_code_among_the_output()
-- a_call_seen_only_when_it_completed_is_started_and_ended_together · function · L1179-L1196 — fn a_call_seen_only_when_it_completed_is_started_and_ended_together()
-- a_command_ends_well_only_when_completed_with_exit_code_zero · function · L1199-L1228 — fn a_command_ends_well_only_when_completed_with_exit_code_zero()
-- file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind · function · L1231-L1268 — fn file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind()
-- a_todo_list_is_the_plan_each_time_it_is_written · function · L1271-L1312 — fn a_todo_list_is_the_plan_each_time_it_is_written()
-- what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity · function · L1315-L1330 — fn what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity()
-- only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded · function · L1333-L1352 — fn only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded()
-- a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message · function · L1355-L1385 — fn a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message()
-- a_failed_turn_reports_the_readable_message_of_the_error_body · function · L1388-L1412 — fn a_failed_turn_reports_the_readable_message_of_the_error_body()
-- an_error_event_alone_fails_the_turn_but_a_completion_after_it_wins · function · L1415-L1441 — fn an_error_event_alone_fails_the_turn_but_a_completion_after_it_wins()
-- a_process_that_ends_without_a_result_fails_the_turn_with_its_exit_code_and_stderr · function · L1444-L1461 — fn a_process_that_ends_without_a_result_fails_the_turn_with_its_exit_code_and_stderr()
-- a_process_that_ended_during_launch_fails_the_turn_once_and_the_send_is_accepted · function · L1464-L1480 — fn a_process_that_ended_during_launch_fails_the_turn_once_and_the_send_is_accepted()
-- an_input_that_cannot_be_written_ends_the_process_and_the_turn_never_was · function · L1483-L1506 — fn an_input_that_cannot_be_written_ends_the_process_and_the_turn_never_was()
-- a_spawn_that_fails_is_the_error_of_the_send_and_the_session_goes_on · function · L1509-L1523 — fn a_spawn_that_fails_is_the_error_of_the_send_and_the_session_goes_on()
-- a_turn_whose_process_lingers_after_its_end_is_ended_by_the_watchdog · function · L1526-L1547 — fn a_turn_whose_process_lingers_after_its_end_is_ended_by_the_watchdog()
-- a_process_that_exits_by_itself_is_left_alone_by_the_watchdog · function · L1550-L1560 — fn a_process_that_exits_by_itself_is_left_alone_by_the_watchdog()
-- interrupt_ends_the_turn_process_and_the_turn_as_interrupted · function · L1563-L1592 — fn interrupt_ends_the_turn_process_and_the_turn_as_interrupted()
-- interrupt_does_nothing_while_the_check_runs_or_once_codex_said_the_turn_is_over · function · L1595-L1618 — fn interrupt_does_nothing_while_the_check_runs_or_once_codex_said_the_turn_is_over()
-- stop_during_a_turn_ends_its_process_then_reports_the_turn_and_the_session_once_last · function · L1621-L1647 — fn stop_during_a_turn_ends_its_process_then_reports_the_turn_and_the_session_once_last()
-- stop_between_turns_ends_nothing_and_reports_the_session_alone · function · L1650-L1657 — fn stop_between_turns_ends_nothing_and_reports_the_session_alone()
-- stop_while_the_login_check_runs_ends_it_and_the_start_fails · function · L1660-L1673 — fn stop_while_the_login_check_runs_ends_it_and_the_start_fails()
-- a_session_let_go_while_a_turn_runs_forgets_it_without_reporting · function · L1676-L1685 — fn a_session_let_go_while_a_turn_runs_forgets_it_without_reporting()
-- translate_reads_the_events_cortex_uses · function · L1688-L1719 — fn translate_reads_the_events_cortex_uses()
-- translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read · function · L1722-L1738 — fn translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read()
-- a_failure_message_is_the_readable_part_of_an_error_body_or_the_text_itself · function · L1741-L1753 — fn a_failure_message_is_the_readable_part_of_an_error_body_or_the_text_itself()
-- notices_are_prefixed_on_their_first_line_only · function · L1756-L1760 — fn notices_are_prefixed_on_their_first_line_only()
-- CodexHarness · struct · L1763-L1765 — struct CodexHarness
-- new · function · L1768-L1772 — fn new() -> Self
-- runtime · function · L1776-L1778 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L1780-L1791 — fn start_request(
-- launched_environment · function · L1793-L1802 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- launched_owners · function · L1804-L1813 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
-- live_processes · function · L1815-L1817 — fn live_processes(&self) -> usize
-- console_size · function · L1819-L1825 — fn console_size(&self) -> TerminalSize
-- fail_next_start · function · L1827-L1832 — fn fail_next_start(&self)
-- crash_latest_session · function · L1834-L1841 — fn crash_latest_session(&self)
-- set_turns · function · L1843-L1845 — fn set_turns(&self, script: TurnScript)
-- without_executable · function · L1847-L1852 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
-- the_adapter_satisfies_the_runtime_contract · function · L1856-L1858 — fn the_adapter_satisfies_the_runtime_contract()
-- GatedSink · struct · L1863-L1868 — struct GatedSink
-- close_gate · function · L1871-L1873 — fn close_gate(&self)
-- open_gate · function · L1875-L1878 — fn open_gate(&self)
-- wait_until_held · function · L1880-L1887 — fn wait_until_held(&self)
-- events · function · L1889-L1891 — fn events(&self) -> Vec<RuntimeEvent>
-- on_event · function · L1895-L1906 — fn on_event(&self, event: RuntimeEvent)
-- stop_waits_for_the_end_of_a_turn_whose_process_just_exited · function · L1912-L1948 — fn stop_waits_for_the_end_of_a_turn_whose_process_just_exited()
+- declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal · function · L406-L432 — fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal()
+- request_in · function · L435-L444 — fn request_in(
+- start_terminal · function · L446-L455 — fn start_terminal(
+- console_launch · function · L458-L462 — fn console_launch(&self) -> ProcessSpec
+- a_terminal_session_runs_the_tui_in_a_console_with_no_exec_flags_no_login_check_and_no_daemon · function · L466-L490 — fn a_terminal_session_runs_the_tui_in_a_console_with_no_exec_flags_no_login_check_and_no_daemon()
+- the_size_of_the_console_is_the_one_the_core_asked_for · function · L493-L508 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
+- active_skills_and_the_environment_reach_a_terminal_session_like_a_turn · function · L511-L543 — fn active_skills_and_the_environment_reach_a_terminal_session_like_a_turn()
+- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L546-L557 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
+- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L560-L579 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
+- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L582-L606 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+- a_structured_session_has_no_terminal · function · L609-L616 — fn a_structured_session_has_no_terminal()
+- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L619-L630 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
+- a_missing_executable_fails_a_terminal_start_before_launching_anything · function · L633-L651 — fn a_missing_executable_fails_a_terminal_start_before_launching_anything()
+- the_login_check_runs_in_the_project_for_the_owner_with_the_environment_and_no_input · function · L654-L683 — fn the_login_check_runs_in_the_project_for_the_owner_with_the_environment_and_no_input()
+- ready_only_once_the_login_check_succeeded_and_its_process_is_gone · function · L686-L702 — fn ready_only_once_the_login_check_succeeded_and_its_process_is_gone()
+- a_failed_login_check_explains_itself_and_its_output_is_not_forwarded · function · L705-L735 — fn a_failed_login_check_explains_itself_and_its_output_is_not_forwarded()
+- a_config_entry_the_runtime_does_not_understand_is_refused_before_launching · function · L738-L751 — fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching()
+- a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched · function · L754-L779 — fn a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched()
+- a_configured_shim_that_is_not_an_exe_is_refused · function · L782-L802 — fn a_configured_shim_that_is_not_an_exe_is_refused()
+- health_finds_the_executable_without_launching_anything · function · L805-L812 — fn health_finds_the_executable_without_launching_anything()
+- the_executable_is_the_first_codex_exe_in_path · function · L815-L826 — fn the_executable_is_the_first_codex_exe_in_path()
+- an_npm_install_is_reported_as_unsupported_never_as_missing · function · L829-L846 — fn an_npm_install_is_reported_as_unsupported_never_as_missing()
+- outside_path_the_standalone_install_folder_is_found · function · L849-L872 — fn outside_path_the_standalone_install_folder_is_found()
+- setup_is_the_standalone_installer_and_login_status_is_read_by_exit_code · function · L875-L914 — fn setup_is_the_standalone_installer_and_login_status_is_read_by_exit_code()
+- a_turn_runs_codex_exec_in_the_project_with_the_prompt_on_stdin · function · L917-L952 — fn a_turn_runs_codex_exec_in_the_project_with_the_prompt_on_stdin()
+- an_input_while_a_turn_runs_is_refused_and_launches_nothing · function · L955-L968 — fn an_input_while_a_turn_runs_is_refused_and_launches_nothing()
+- the_next_turn_resumes_the_thread_with_the_exec_flags_before_resume · function · L971-L993 — fn the_next_turn_resumes_the_thread_with_the_exec_flags_before_resume()
+- active_skills_reach_every_turn_as_developer_instructions_before_resume_and_nothing_else · function · L996-L1046 — fn active_skills_reach_every_turn_as_developer_instructions_before_resume_and_nothing_else()
+- a_turn_in_a_worktree_runs_there_on_a_thread_of_its_own_and_leaves_the_sessions_thread · function · L1049-L1091 — fn a_turn_in_a_worktree_runs_there_on_a_thread_of_its_own_and_leaves_the_sessions_thread()
+- a_thread_id_that_is_not_plain_is_never_an_argument · function · L1094-L1110 — fn a_thread_id_that_is_not_plain_is_never_an_argument()
+- agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not · function · L1113-L1142 — fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not()
+- tool_started · function · L1144-L1149 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeEvent
+- tool_finished · function · L1151-L1156 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeEvent
+- execute · function · L1158-L1162 — fn execute(command: &str) -> ToolKind
+- plan_updated · function · L1164-L1168 — fn plan_updated(steps: &[PlanStepStatus]) -> RuntimeEvent
+- command_item · function · L1171-L1176 — fn command_item(id: &str, command: &str, status: &str, exit_code: Option<i32>) -> Value
+- item_event · function · L1178-L1180 — fn item_event(event: &str, item: Value) -> Value
+- a_command_is_started_once_and_ended_with_its_exit_code_among_the_output · function · L1183-L1223 — fn a_command_is_started_once_and_ended_with_its_exit_code_among_the_output()
+- a_call_seen_only_when_it_completed_is_started_and_ended_together · function · L1226-L1243 — fn a_call_seen_only_when_it_completed_is_started_and_ended_together()
+- a_command_ends_well_only_when_completed_with_exit_code_zero · function · L1246-L1275 — fn a_command_ends_well_only_when_completed_with_exit_code_zero()
+- file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind · function · L1278-L1315 — fn file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind()
+- a_todo_list_is_the_plan_each_time_it_is_written · function · L1318-L1359 — fn a_todo_list_is_the_plan_each_time_it_is_written()
+- what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity · function · L1362-L1377 — fn what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity()
+- only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded · function · L1380-L1399 — fn only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded()
+- a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message · function · L1402-L1432 — fn a_completed_turn_ends_after_its_output_and_its_process_with_the_last_message()
+- a_failed_turn_reports_the_readable_message_of_the_error_body · function · L1435-L1459 — fn a_failed_turn_reports_the_readable_message_of_the_error_body()
+- an_error_event_alone_fails_the_turn_but_a_completion_after_it_wins · function · L1462-L1488 — fn an_error_event_alone_fails_the_turn_but_a_completion_after_it_wins()
+- a_process_that_ends_without_a_result_fails_the_turn_with_its_exit_code_and_stderr · function · L1491-L1508 — fn a_process_that_ends_without_a_result_fails_the_turn_with_its_exit_code_and_stderr()
+- a_process_that_ended_during_launch_fails_the_turn_once_and_the_send_is_accepted · function · L1511-L1527 — fn a_process_that_ended_during_launch_fails_the_turn_once_and_the_send_is_accepted()
+- an_input_that_cannot_be_written_ends_the_process_and_the_turn_never_was · function · L1530-L1553 — fn an_input_that_cannot_be_written_ends_the_process_and_the_turn_never_was()
+- a_spawn_that_fails_is_the_error_of_the_send_and_the_session_goes_on · function · L1556-L1570 — fn a_spawn_that_fails_is_the_error_of_the_send_and_the_session_goes_on()
+- a_turn_whose_process_lingers_after_its_end_is_ended_by_the_watchdog · function · L1573-L1594 — fn a_turn_whose_process_lingers_after_its_end_is_ended_by_the_watchdog()
+- a_process_that_exits_by_itself_is_left_alone_by_the_watchdog · function · L1597-L1607 — fn a_process_that_exits_by_itself_is_left_alone_by_the_watchdog()
+- interrupt_ends_the_turn_process_and_the_turn_as_interrupted · function · L1610-L1639 — fn interrupt_ends_the_turn_process_and_the_turn_as_interrupted()
+- interrupt_does_nothing_while_the_check_runs_or_once_codex_said_the_turn_is_over · function · L1642-L1665 — fn interrupt_does_nothing_while_the_check_runs_or_once_codex_said_the_turn_is_over()
+- stop_during_a_turn_ends_its_process_then_reports_the_turn_and_the_session_once_last · function · L1668-L1694 — fn stop_during_a_turn_ends_its_process_then_reports_the_turn_and_the_session_once_last()
+- stop_between_turns_ends_nothing_and_reports_the_session_alone · function · L1697-L1704 — fn stop_between_turns_ends_nothing_and_reports_the_session_alone()
+- stop_while_the_login_check_runs_ends_it_and_the_start_fails · function · L1707-L1720 — fn stop_while_the_login_check_runs_ends_it_and_the_start_fails()
+- a_session_let_go_while_a_turn_runs_forgets_it_without_reporting · function · L1723-L1732 — fn a_session_let_go_while_a_turn_runs_forgets_it_without_reporting()
+- translate_reads_the_events_cortex_uses · function · L1735-L1766 — fn translate_reads_the_events_cortex_uses()
+- translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read · function · L1769-L1785 — fn translate_ignores_what_cortex_does_not_use_and_keeps_what_it_cannot_read()
+- a_failure_message_is_the_readable_part_of_an_error_body_or_the_text_itself · function · L1788-L1800 — fn a_failure_message_is_the_readable_part_of_an_error_body_or_the_text_itself()
+- notices_are_prefixed_on_their_first_line_only · function · L1803-L1807 — fn notices_are_prefixed_on_their_first_line_only()
+- CodexHarness · struct · L1810-L1812 — struct CodexHarness
+- new · function · L1815-L1819 — fn new() -> Self
+- runtime · function · L1823-L1825 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L1827-L1838 — fn start_request(
+- launched_environment · function · L1840-L1849 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- launched_owners · function · L1851-L1860 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
+- launched_working_dir · function · L1862-L1865 — fn launched_working_dir(&self) -> Option<PathBuf>
+- live_processes · function · L1867-L1869 — fn live_processes(&self) -> usize
+- console_size · function · L1871-L1877 — fn console_size(&self) -> TerminalSize
+- fail_next_start · function · L1879-L1884 — fn fail_next_start(&self)
+- crash_latest_session · function · L1886-L1893 — fn crash_latest_session(&self)
+- set_turns · function · L1895-L1897 — fn set_turns(&self, script: TurnScript)
+- without_executable · function · L1899-L1904 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
+- the_adapter_satisfies_the_runtime_contract · function · L1908-L1910 — fn the_adapter_satisfies_the_runtime_contract()
+- GatedSink · struct · L1915-L1920 — struct GatedSink
+- close_gate · function · L1923-L1925 — fn close_gate(&self)
+- open_gate · function · L1927-L1930 — fn open_gate(&self)
+- wait_until_held · function · L1932-L1939 — fn wait_until_held(&self)
+- events · function · L1941-L1943 — fn events(&self) -> Vec<RuntimeEvent>
+- on_event · function · L1947-L1958 — fn on_event(&self, event: RuntimeEvent)
+- stop_waits_for_the_end_of_a_turn_whose_process_just_exited · function · L1964-L2000 — fn stop_waits_for_the_end_of_a_turn_whose_process_just_exited()

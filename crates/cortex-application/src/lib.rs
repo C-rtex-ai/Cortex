@@ -9,6 +9,7 @@ use std::time::Duration;
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::event::event_types;
+use cortex_domain::handoff::OutputSealer;
 use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
@@ -16,52 +17,70 @@ use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord,
-    ObjectiveRepository, PlannerPort, ProcessPort, ProjectRepository, RuntimeRegistryPort,
-    SecretPort, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
+    LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
+    ProcessPort,
+    ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, TranscriptStore,
     VerificationCommandPort,
 };
+use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
 use cortex_domain::verification::VerificationSpec;
+use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
 
+use crate::approvals::{Approvals, ApprovalsDeps};
 use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
+use crate::messages::InboxNotifier;
+use crate::model_routing::ModelRouting;
 use crate::oauth::OAuthState;
 use crate::orchestration::{Dispatcher, Orchestration, Signal, TaskFacts};
 use crate::runtimes::RuntimeHealthBoard;
+use crate::settings::SettingsBoard;
 use crate::setup::RuntimeSetupBoard;
+use crate::supervisor::Supervisor;
 use crate::threads::{Spawn, os_thread};
 use crate::verification::Verifications;
 
 mod agent;
+mod approvals;
 mod behaviors;
 mod context;
 mod credentials;
 mod events;
 #[cfg(test)]
 mod fixture;
+mod flow;
 mod hooks;
 mod idle;
+mod messages;
+mod model_routing;
 mod oauth;
 mod orchestration;
 mod project;
+mod proposals;
 mod recovery;
 mod runtime;
 mod runtimes;
+mod settings;
 mod setup;
 mod skills;
+mod supervisor;
 mod terminal;
 mod threads;
 mod verification;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
+pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
 pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
+pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
@@ -69,28 +88,47 @@ pub use cortex_domain::behavior::{
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
+pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, ObjectiveId, ProcessId, ProjectId, SessionId, TaskId,
+    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
+    TaskId,
 };
+pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::message::{
+    Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
+    MAX_BODY_BYTES as MAX_MESSAGE_BODY_BYTES, MAX_DEDUPE_KEY_CHARS,
+    MAX_TTL_SECONDS as MAX_MESSAGE_TTL_SECONDS, Message, MessageKind, MessageState, Posted,
+    Recipient as MessageRecipient, Sender as MessageSender,
+};
+pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
+pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
+pub use cortex_domain::ports::RouterStatus;
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
-pub use cortex_domain::routing::{
-    Exclusion as RoutingExclusion, FallbackChains, RouteChoice, RoutingDecision, RoutingMode,
-    RoutingRule,
+pub use cortex_domain::proposal::{
+    Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
+    ProposedTask, Resolution, Source as ProposalSource, TaskInput,
 };
+pub use cortex_domain::routing::{
+    Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,
+    RoutingMode, RoutingRule, SelectionCode,
+};
+pub use cortex_domain::runtime::TerminalPrompt;
 pub use cortex_domain::secret::Secret;
+pub use cortex_domain::settings::CoreSettings;
 pub use cortex_domain::skill::{
     ConflictKind, EffectiveSkill, EffectiveSkills, EffectiveStatus, InvalidSkill, SkillConflict,
     SkillDefinition, SkillId, SkillScope, SkillSource, SkillState,
 };
+pub use cortex_domain::supervision::TIMEOUT_SECS_RANGE;
 pub use cortex_domain::task::{
-    AttemptOutcome, Cause, FailureClass, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Objective,
-    ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority, TaskResult,
-    TaskState, TaskType,
+    AttemptOutcome, Cause, FailureClass, KNOWN_REQUIREMENTS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE,
+    Objective, ObjectiveDraft, ObjectiveStatus, RetryOn, RetryPolicy, Task, TaskPriority,
+    TaskResult, TaskState, TaskType,
 };
 pub use cortex_domain::terminal::{TerminalInfo, TerminalSize, TerminalSlice};
 pub use cortex_domain::time::Timestamp;
@@ -99,9 +137,11 @@ pub use cortex_domain::verification::{
     VerificationStatus, with_rfc3339_timestamps,
 };
 pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, WorkTurn};
-pub use credentials::{MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
+pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
+pub use credentials::{LocalTokenStatus, MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
 pub use hooks::{HookOutcome, HookRun, HooksView};
+pub use messages::{PostMessageRequest, ReadMessagesRequest};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
     ClientAuth, ClientRedirect, ClientRegistration, CodeExchange, ConnectedClient, IssuedTokens,
@@ -111,8 +151,10 @@ pub use orchestration::{
     CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, OrchestrationConfig, TaskView,
     Waiting,
 };
+pub use proposals::{ApprovedProposal, ProposalFilter};
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
+pub use settings::SettingsView;
 pub use setup::{
     InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
 };
@@ -157,6 +199,8 @@ pub struct ApiDependencies {
     pub oauth: Arc<dyn OAuthStore>,
     /// Objectives and their Tasks (ADR 0011).
     pub objectives: Arc<dyn ObjectiveRepository>,
+    /// The conversations with the orchestrator, the chats of its history.
+    pub conversations: Arc<dyn ConversationRepository>,
     pub orchestration: OrchestrationConfig,
     /// The skill folders (ADR 0014).
     pub skill_source: Arc<dyn SkillSourcePort>,
@@ -178,6 +222,26 @@ pub struct ApiDependencies {
     pub verification_commands: Arc<dyn VerificationCommandPort>,
     /// Turns a goal into a draft of Tasks (F14, ADR 0021).
     pub planner: Arc<dyn PlannerPort>,
+    /// The Message Bus's log (ADR 0025).
+    pub messages: Arc<dyn MessageRepository>,
+    /// The plan proposals (S14, ADR 0031).
+    pub proposals: Arc<dyn ProposalRepository>,
+    /// Seals the outputs of approved Tasks and checks them for the Tasks that
+    /// depend on them (S10, ADR 0026).
+    pub sealer: Arc<dyn OutputSealer>,
+    /// The worktrees of isolated Tasks and their integration (S11, ADR 0027).
+    pub workspaces: Arc<dyn WorkspacePort>,
+    /// Spreads the backoff of a retry (S12, ADR 0028).
+    pub jitter: Arc<dyn JitterPort>,
+    /// The `settings` record: Automatic Decisions and the Default Model
+    /// (S13.1, ADR 0030).
+    pub settings: Arc<dyn SettingsRepository>,
+    /// The local model router; [`cortex_domain::ports::NoRouter`] when none is
+    /// configured.
+    pub router: Arc<dyn ModelRouterPort>,
+    /// Each Agent's console output kept between runs (QA-002);
+    /// [`cortex_domain::ports::NoTranscripts`] keeps none.
+    pub transcripts: Arc<dyn TranscriptStore>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -212,9 +276,13 @@ pub struct CortexApi {
     /// Starts the threads of the shutdown's runtime stops; tests replace it
     /// with one the OS refuses.
     stop_spawn: Mutex<Spawn>,
-    /// Owner of the Task Lifecycle (ADR 0011).
+    /// Owner of the Task Lifecycle (ADR 0011) and of the ceilings of running
+    /// Tasks (ADR 0024).
     orchestrator: Arc<Orchestrator>,
-    orchestration: OrchestrationConfig,
+    conversations: Arc<dyn ConversationRepository>,
+    /// Serializes the writes that start a conversation, so two calls do not
+    /// both create the current one.
+    conversation_writer: Mutex<()>,
     /// Hands `READY` Tasks to `READY` Agents while the Core is `READY`.
     dispatcher: Dispatcher,
     /// Keeps the facts that end attempts reaching the Orchestrator.
@@ -238,6 +306,26 @@ pub struct CortexApi {
     verifications: Arc<Verifications>,
     verification_commands: Arc<dyn VerificationCommandPort>,
     planner: Arc<dyn PlannerPort>,
+    /// The Message Bus's log (ADR 0025) and the lock of its writes.
+    messages: Arc<dyn MessageRepository>,
+    message_writer: Mutex<()>,
+    /// The plan proposals and the lock of their writes (ADR 0031).
+    proposals: Arc<dyn ProposalRepository>,
+    proposal_writer: Mutex<()>,
+    /// Tells an Agent of its waiting messages in the turns it is given.
+    notifier: Arc<InboxNotifier>,
+    workspaces: Arc<dyn WorkspacePort>,
+    /// Keeps the Supervisor woken when a Task starts.
+    _supervisor_wake: Subscription,
+    /// Ends Executions past their deadline or without their heartbeat while
+    /// the Core is `READY` (S12, ADR 0028).
+    supervisor: Supervisor,
+    /// The settings in effect (S13.1, ADR 0030).
+    settings: Arc<SettingsBoard>,
+    router: Arc<dyn ModelRouterPort>,
+    /// The tool permission requests of the running turns.
+    pub(crate) approvals: Arc<Approvals>,
+    transcripts: Arc<dyn TranscriptStore>,
 }
 
 impl CortexApi {
@@ -264,13 +352,46 @@ impl CortexApi {
             deps.ids.clone(),
             deps.log.clone(),
         ));
-        let orchestrator = Arc::new(Orchestrator::new(
-            deps.objectives,
-            deps.events.clone(),
-            deps.clock.clone(),
-            deps.ids.clone(),
+        let orchestrator = Arc::new(
+            Orchestrator::new(
+                deps.objectives,
+                deps.events.clone(),
+                deps.clock.clone(),
+                deps.ids.clone(),
+            )
+            .with_limits(deps.orchestration.limits)
+            .with_sealer(Arc::clone(&deps.sealer))
+            .with_jitter(Arc::clone(&deps.jitter)),
+        );
+        let settings = Arc::new(SettingsBoard::load(
+            deps.settings,
+            deps.log.as_ref(),
+            &CorrelationId::generate(deps.ids.as_ref()),
         ));
+        let models = Arc::new(ModelRouting {
+            router: Arc::clone(&deps.router),
+            settings: Arc::clone(&settings),
+            clock: Arc::clone(&deps.clock),
+            log: Arc::clone(&deps.log),
+            api: me.clone(),
+        });
+        let approvals = Approvals::new(ApprovalsDeps {
+            settings: Arc::clone(&settings),
+            agents: Arc::clone(&deps.agents),
+            projects: Arc::clone(&deps.projects),
+            sessions: Arc::clone(&deps.sessions),
+            events: Arc::clone(&deps.events),
+            ids: Arc::clone(&deps.ids),
+            clock: Arc::clone(&deps.clock),
+            log: Arc::clone(&deps.log),
+            api: me.clone(),
+        });
         let verifications = Arc::new(Verifications::new(deps.verification, me.clone(), os_thread));
+        let notifier = Arc::new(InboxNotifier::new(
+            deps.mcp.as_ref().map(|_| Arc::clone(&deps.messages)),
+            deps.clock.clone(),
+            deps.log.clone(),
+        ));
         let orchestration = Arc::new(Orchestration {
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
@@ -279,11 +400,16 @@ impl CortexApi {
             clock: Arc::clone(&deps.clock),
             ids: Arc::clone(&deps.ids),
             log: Arc::clone(&deps.log),
-            config: deps.orchestration,
+            claiming: Mutex::new(()),
             signal: Arc::new(Signal::new()),
             behaviors: Arc::clone(&behaviors),
             health: Arc::clone(&runtime_health),
             verifications: Arc::clone(&verifications),
+            notifier: Arc::clone(&notifier),
+            sealer: Arc::clone(&deps.sealer),
+            projects: Arc::clone(&deps.projects),
+            workspaces: Arc::clone(&deps.workspaces),
+            models,
         });
         let task_facts = deps
             .events
@@ -312,6 +438,8 @@ impl CortexApi {
         let idle_monitor =
             IdleMonitor::start(idle_enabled, me.clone(), deps.log.clone(), deps.ids.clone());
         let idle_wake = deps.events.subscribe(Arc::new(idle_monitor.waker()));
+        let supervisor = Supervisor::start(me.clone(), deps.log.clone(), deps.ids.clone());
+        let supervisor_wake = deps.events.subscribe(Arc::new(supervisor.waker()));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -341,7 +469,8 @@ impl CortexApi {
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
             orchestrator,
-            orchestration: deps.orchestration,
+            conversations: deps.conversations,
+            conversation_writer: Mutex::new(()),
             dispatcher,
             _task_facts: task_facts,
             skill_source: deps.skill_source,
@@ -356,6 +485,18 @@ impl CortexApi {
             verifications,
             verification_commands: deps.verification_commands,
             planner: deps.planner,
+            messages: deps.messages,
+            message_writer: Mutex::new(()),
+            proposals: deps.proposals,
+            proposal_writer: Mutex::new(()),
+            notifier,
+            workspaces: deps.workspaces,
+            _supervisor_wake: supervisor_wake,
+            supervisor,
+            settings,
+            router: deps.router,
+            approvals,
+            transcripts: deps.transcripts,
         }
     }
 
@@ -375,8 +516,8 @@ impl CortexApi {
     /// The dispatcher of Tasks follows the phase: it starts handing Tasks to
     /// Agents at `READY`, stops at `DRAINING` (once its round in progress is
     /// over) and its thread ends before `STOPPED`. So do the hooks (events
-    /// published before `READY` or after `DRAINING` trigger none) and the
-    /// idle monitor.
+    /// published before `READY` or after `DRAINING` trigger none), the idle
+    /// monitor and the Supervisor.
     pub fn advance_lifecycle(
         &self,
         next: CorePhase,
@@ -391,6 +532,7 @@ impl CortexApi {
             self.dispatcher.stop();
             self.hooks.stop();
             self.idle_monitor.stop();
+            self.supervisor.stop();
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -421,12 +563,14 @@ impl CortexApi {
                 self.dispatcher.resume();
                 self.hooks.resume();
                 self.idle_monitor.resume();
+                self.supervisor.resume();
             }
             CorePhase::Draining => {
                 self.verifications.stop_accepting();
                 self.dispatcher.pause();
                 self.hooks.pause();
                 self.idle_monitor.pause();
+                self.supervisor.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
             }
@@ -589,6 +733,22 @@ impl CortexApi {
             correlation_id: correlation_id.clone(),
             payload,
         });
+    }
+
+    /// Redacts every secret value Cortex knows (the verification's, the
+    /// Sessions' credentials, the MCP user token) and the token shapes.
+    fn redactor(&self) -> Redactor {
+        let mut secrets: Vec<String> = self
+            .verification_commands
+            .secret_values()
+            .iter()
+            .map(|secret| secret.expose().to_owned())
+            .collect();
+        secrets.extend(self.credentials.values());
+        if let Some(mcp) = &self.mcp {
+            secrets.push(mcp.user_token_value());
+        }
+        Redactor::new(secrets)
     }
 
     /// A failure from a surface other than the desktop also names the surface

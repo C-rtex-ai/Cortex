@@ -17,6 +17,7 @@ const MAX_FILE_BYTES_RANGE: (u64, u64) = (64 * 1024, 1024 * 1024 * 1024);
 const MAX_FILES_RANGE: (u32, u32) = (1, 20);
 const MAX_ACTIVE_PROCESSES_RANGE: (u32, u32) = (1, 32);
 const MAX_PARALLEL_TASKS_RANGE: (u32, u32) = (1, 32);
+const ROUTER_TIMEOUT_RANGE: (u32, u32) = (100, 120_000);
 /// Lowest port the MCP server may be given besides `0` (the privileged ports
 /// are not for a per-user app).
 const MCP_MIN_PORT: u16 = 1024;
@@ -38,6 +39,10 @@ pub struct CortexConfig {
     /// Absent by default: then every Task waits for a person's approval.
     #[serde(skip_serializing_if = "VerificationConfig::is_empty")]
     pub verification: VerificationConfig,
+    /// The local model router Cortex launches (S13.1, ADR 0030). Absent by
+    /// default: Automatic Decisions then falls back to the Default Model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router: Option<RouterConfig>,
 }
 
 impl CortexConfig {
@@ -70,12 +75,22 @@ pub struct OrchestratorConfig {
     /// Tasks running at once, each on its own Agent (TODO 8.5); the others
     /// wait `READY`.
     pub max_parallel_tasks: u32,
+    /// Tasks of one project running at once (ADR 0024); absent: only
+    /// `max_parallel_tasks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_parallel_tasks_per_project: Option<u32>,
+    /// Tasks on one runtime running at once (ADR 0024); absent: only
+    /// `max_parallel_tasks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_parallel_tasks_per_runtime: Option<u32>,
 }
 
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
             max_parallel_tasks: 2,
+            max_parallel_tasks_per_project: None,
+            max_parallel_tasks_per_runtime: None,
         }
     }
 }
@@ -150,6 +165,42 @@ impl ProjectVerificationConfig {
             env_allow: self.env_allow.clone(),
         }
     }
+}
+
+/// KEV-4B served by `kev.serve` from a checkout of `jaredpalmer/kev` (S13.1):
+/// Cortex runs `uv run --extra serve python -m kev.serve --run <run> --port
+/// <port>` in `kev_dir` and asks it on `127.0.0.1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouterConfig {
+    /// Absolute path of the kev checkout.
+    pub kev_dir: PathBuf,
+    /// The checkpoint `kev.serve --run` loads: a Hub id or a local folder.
+    #[serde(default = "default_kev_run")]
+    pub run: String,
+    #[serde(default = "default_kev_port")]
+    pub port: u16,
+    /// How long a Task waits for the router before the Default Model.
+    #[serde(default = "default_router_timeout")]
+    pub timeout_ms: u32,
+    /// `KEV_DTYPE` for the server (`bf16` halves the memory on a CPU).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtype: Option<String>,
+    /// The `uv` executable; absent: found in `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<PathBuf>,
+}
+
+fn default_kev_run() -> String {
+    "jaredpalmer/kev-4b@v1.0".to_owned()
+}
+
+fn default_kev_port() -> u16 {
+    8008
+}
+
+fn default_router_timeout() -> u32 {
+    15_000
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,14 +289,19 @@ pub fn load_or_create(
             if error.code() == storage::CORRUPT_RECORD
                 || error.code() == storage::UNSUPPORTED_SCHEMA_VERSION =>
         {
-            let reason = error.message().to_owned();
+            // The storage names the file first; the message names it once.
+            let prefix = format!("{} ", config_file.display());
+            let reason = error
+                .message()
+                .strip_prefix(&prefix)
+                .map_or_else(|| error.message().to_owned(), |rest| format!("it {rest}"));
             return Err(invalid(config_file, &reason, None, correlation_id).with_cause(error));
         }
         Err(error) => return Err(error),
     };
     let mut config: CortexConfig = serde_path_to_error::deserialize(fields).map_err(|error| {
         let field = error.path().to_string();
-        let reason = error.inner().to_string();
+        let reason = plain_reason(&error.inner().to_string());
         let field = (field != ".").then_some(field);
         invalid(config_file, &reason, field.as_deref(), correlation_id).with_cause(error)
     })?;
@@ -290,6 +346,26 @@ fn validate(
         config_file,
         correlation_id,
     )?;
+    for (field, value) in [
+        (
+            "orchestrator.max_parallel_tasks_per_project",
+            config.orchestrator.max_parallel_tasks_per_project,
+        ),
+        (
+            "orchestrator.max_parallel_tasks_per_runtime",
+            config.orchestrator.max_parallel_tasks_per_runtime,
+        ),
+    ] {
+        if let Some(value) = value {
+            check_range(
+                field,
+                value,
+                MAX_PARALLEL_TASKS_RANGE,
+                config_file,
+                correlation_id,
+            )?;
+        }
+    }
     let port = config.mcp.port;
     if port != 0 && port < MCP_MIN_PORT {
         let reason = format!(
@@ -334,6 +410,38 @@ fn validate(
                 Some(&field),
                 correlation_id,
             ));
+        }
+    }
+    if let Some(router) = &config.router {
+        let wrong = |field: &str, reason: &str| {
+            Err(invalid(
+                config_file,
+                reason,
+                Some(&format!("router.{field}")),
+                correlation_id,
+            ))
+        };
+        if !router.kev_dir.is_absolute() {
+            return wrong("kev_dir", "must be an absolute path");
+        }
+        if router.uv.as_deref().is_some_and(|uv| !uv.is_absolute()) {
+            return wrong("uv", "must be an absolute path");
+        }
+        if router.port < MCP_MIN_PORT {
+            return wrong("port", "must be between 1024 and 65535");
+        }
+        if !(ROUTER_TIMEOUT_RANGE.0..=ROUTER_TIMEOUT_RANGE.1).contains(&router.timeout_ms) {
+            return wrong("timeout_ms", "must be between 100 and 120000");
+        }
+        if router.run.trim().is_empty() {
+            return wrong("run", "must name a checkpoint");
+        }
+        if router
+            .dtype
+            .as_deref()
+            .is_some_and(|dtype| !["bf16", "fp16", "fp32"].contains(&dtype))
+        {
+            return wrong("dtype", "must be bf16, fp16 or fp32");
         }
     }
     for (project_id, entry) in &config.verification.projects {
@@ -425,6 +533,21 @@ fn check_range<T: PartialOrd + std::fmt::Display>(
     Ok(())
 }
 
+/// The parser's wording of an unknown setting in words for a person
+/// (QUAL-008); anything else as it is.
+fn plain_reason(reason: &str) -> String {
+    let Some(rest) = reason.strip_prefix("unknown field `") else {
+        return reason.to_owned();
+    };
+    let Some((name, known)) = rest.split_once("`, expected ") else {
+        return reason.to_owned();
+    };
+    let known = known
+        .trim_start_matches("one of ")
+        .trim_start_matches("a field ");
+    format!("`{name}` is not a setting this version of Cortex knows (it reads {known})")
+}
+
 fn invalid(
     config_file: &Path,
     reason: &str,
@@ -437,11 +560,12 @@ fn invalid(
             format!("Invalid configuration in {file}: `{field}`: {reason}"),
             format!("Correct `{field}` in {file}, or remove it to use its default value."),
         ),
+        // Deleting the file would lose every other setting: Reset keeps it.
         None => (
             format!("Invalid configuration in {file}: {reason}"),
-            format!(
-                "Correct {file}, or delete it so that Cortex recreates it with default values."
-            ),
+            "Correct the file, or choose Reset configuration: Cortex keeps it as \
+             config.json.invalid and starts with default values."
+                .to_owned(),
         ),
     };
     CortexError::new(
@@ -648,6 +772,49 @@ mod tests {
     }
 
     #[test]
+    fn the_ceilings_per_project_and_per_runtime_are_optional_and_between_1_and_32() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), json!({"schema_version": 1}));
+        let orchestrator = load(dir.path()).unwrap().config.orchestrator;
+        assert_eq!(orchestrator.max_parallel_tasks_per_project, None);
+        assert_eq!(orchestrator.max_parallel_tasks_per_runtime, None);
+
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "orchestrator": {
+                "max_parallel_tasks": 4,
+                "max_parallel_tasks_per_project": 2,
+                "max_parallel_tasks_per_runtime": 1,
+            }}),
+        );
+        let orchestrator = load(dir.path()).unwrap().config.orchestrator;
+        assert_eq!(orchestrator.max_parallel_tasks_per_project, Some(2));
+        assert_eq!(orchestrator.max_parallel_tasks_per_runtime, Some(1));
+
+        for field in [
+            "max_parallel_tasks_per_project",
+            "max_parallel_tasks_per_runtime",
+        ] {
+            for found in [0, 33] {
+                write_config(
+                    dir.path(),
+                    json!({"schema_version": 1, "orchestrator": {field: found}}),
+                );
+                let error = load(dir.path()).unwrap_err();
+                assert_eq!(error.code(), "config.invalid");
+                assert!(
+                    error.message().contains(&format!("`orchestrator.{field}`"))
+                        && error
+                            .message()
+                            .contains(&format!("between 1 and 32 (found {found})")),
+                    "{}",
+                    error.message()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_mcp_server_is_enabled_on_47821_unless_the_file_says_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), json!({"schema_version": 1}));
@@ -827,6 +994,50 @@ mod tests {
     }
 
     #[test]
+    fn the_router_is_absent_by_default_and_a_configured_one_takes_its_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()).unwrap().config.router, None);
+        let kev = dir.path().join("kev");
+        write_config(
+            dir.path(),
+            json!({"schema_version": 1, "router": {"kev_dir": kev}}),
+        );
+
+        let router = load(dir.path()).unwrap().config.router.unwrap();
+
+        assert_eq!(router.kev_dir, kev);
+        assert_eq!(router.run, "jaredpalmer/kev-4b@v1.0");
+        assert_eq!((router.port, router.timeout_ms), (8008, 15_000));
+        assert_eq!((router.dtype, router.uv), (None, None));
+    }
+
+    #[test]
+    fn a_bad_router_entry_names_its_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let kev = dir.path().join("kev");
+        for (router, field) in [
+            (json!({"kev_dir": "relative/kev"}), "router.kev_dir"),
+            (
+                json!({"kev_dir": kev, "timeout_ms": 50}),
+                "router.timeout_ms",
+            ),
+            (json!({"kev_dir": kev, "port": 80}), "router.port"),
+            (json!({"kev_dir": kev, "dtype": "int4"}), "router.dtype"),
+            (json!({"kev_dir": kev, "run": " "}), "router.run"),
+            (json!({"kev_dir": kev, "model": "x"}), "model"),
+        ] {
+            write_config(dir.path(), json!({"schema_version": 1, "router": router}));
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.code(), "config.invalid");
+            assert!(
+                error.message().contains(field),
+                "{field}: {}",
+                error.message()
+            );
+        }
+    }
+
+    #[test]
     fn unknown_field_is_reported_instead_of_ignored() {
         let dir = tempfile::tempdir().unwrap();
         write_config(
@@ -880,6 +1091,32 @@ mod tests {
         );
     }
 
+    /// QUAL-008: an unknown setting is said in words, with the known ones.
+    #[test]
+    fn an_unknown_setting_is_named_with_the_settings_cortex_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.json"),
+            json!({"schema_version": 1, "resorces": {}}).to_string(),
+        )
+        .unwrap();
+
+        let error = load(dir.path()).unwrap_err();
+
+        assert!(
+            error
+                .message()
+                .contains("`resorces` is not a setting this version of Cortex knows (it reads "),
+            "{}",
+            error.message()
+        );
+        assert!(
+            !error.message().contains("unknown field"),
+            "{}",
+            error.message()
+        );
+    }
+
     #[test]
     fn malformed_file_is_a_config_error_with_the_storage_cause() {
         let dir = tempfile::tempdir().unwrap();
@@ -888,7 +1125,22 @@ mod tests {
         let error = load(dir.path()).unwrap_err();
 
         assert_eq!(error.code(), "config.invalid");
-        assert!(error.remediation().unwrap().contains("delete it"));
+        // QUAL-008: the path once, and a remedy that keeps the file.
+        let file = dir.path().join("config.json").display().to_string();
+        assert_eq!(
+            error.message().matches(&file).count(),
+            1,
+            "{}",
+            error.message()
+        );
+        assert!(
+            error.message().contains(": it is not a valid record: "),
+            "{}",
+            error.message()
+        );
+        let remediation = error.remediation().unwrap();
+        assert!(remediation.contains("Reset configuration"), "{remediation}");
+        assert!(!remediation.contains("delete"), "{remediation}");
         let cause = error
             .source()
             .and_then(|source| source.downcast_ref::<CortexError>())

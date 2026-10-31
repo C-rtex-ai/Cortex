@@ -7,18 +7,22 @@ use std::error::Error;
 use std::fmt;
 
 use cortex_application::{
-    Agent, AgentFailure, AgentSkills, AgentWork, AttemptOutcome, Cause, ConnectedClient,
-    CortexError, EffectiveSkill, ErrorCategory, Event, Execution, FailureClass, InteractionMode,
-    InvalidSkill, ObjectiveView, OutputLine, OutputSlice, PendingAuthorization, ProcessSnapshot,
-    Project, RuntimeSetupItem, RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope,
-    SkillSource, SkillState, SkillView, SkillsView, TaskResult, TaskView, TerminalInfo,
-    TerminalSlice, Waiting, with_rfc3339_timestamps,
+    Agent, AgentFailure, AgentSkills, AgentWork, ApprovedProposal, AttemptOutcome, Cause,
+    ConnectedClient, CortexError, EffectiveSkill, ErrorCategory, Estimate, Event, Execution,
+    FailureClass, InteractionMode, InvalidSkill, ObjectiveView, OutputLine, OutputSlice,
+    PendingAuthorization, ProcessSnapshot, Project, Proposal, ProposalSource, RuntimeSetupItem,
+    RuntimeSetupView, RuntimeView, SkillConflict, SkillId, SkillScope, SkillSource, SkillState,
+    SkillView, SkillsView, TaskResult, TaskView, TerminalInfo, TerminalSlice, Waiting,
+    with_rfc3339_timestamps,
 };
 use cortex_application::{
     AgentBehaviors, BehaviorConflict, BehaviorDefinition, BehaviorsView, EffectiveBehaviors,
     FallbackChains, HookAction, HookDefinition, HookOutcome, HookRun, HooksView, IdleRelease,
     IgnoredPermissions, InvalidEntry, PolicyScope, RetryOn, RouteChoice, RoutingDecision,
     RoutingExclusion, RoutingRule, Sourced, TaskType,
+};
+use cortex_application::{
+    ApprovalView, Conversation, DecidedBy, LocalTokenStatus, SettingsView, TerminalPrompt,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -54,6 +58,19 @@ impl ErrorDto {
             category: ErrorCategoryDto::Internal,
             message: format!("The command did not finish: {error}"),
             remediation: None,
+            causes: Vec::new(),
+            correlation_id: String::new(),
+        }
+    }
+
+    /// An operation of the desktop itself on the OS (the sign-in entry, the
+    /// logs folder) that failed; no Core use case ran, so no correlation id.
+    pub fn system(code: &'static str, message: String, remediation: &str) -> Self {
+        Self {
+            code,
+            category: ErrorCategoryDto::Integration,
+            message,
+            remediation: Some(remediation.to_owned()),
             causes: Vec::new(),
             correlation_id: String::new(),
         }
@@ -188,6 +205,20 @@ impl fmt::Debug for PendingAuthorizationDto {
     }
 }
 
+/// Whether local MCP clients may use the user token (SEC-002); never its value.
+#[derive(Debug, Serialize)]
+pub struct LocalTokenDto {
+    pub enabled: bool,
+}
+
+impl From<LocalTokenStatus> for LocalTokenDto {
+    fn from(status: LocalTokenStatus) -> Self {
+        Self {
+            enabled: status.enabled,
+        }
+    }
+}
+
 /// A remote MCP client the user approved (ADR 0010).
 #[derive(Debug, Serialize)]
 pub struct ConnectedClientDto {
@@ -283,6 +314,9 @@ pub struct AgentDto {
     pub last_failure: Option<AgentFailureDto>,
     /// What the runtime reported in the Agent's latest turn (ADR 0018).
     pub work: AgentWorkDto,
+    /// The question its terminal asks before the CLI takes input
+    /// (`trust_folder`), `None` when none (QA-001).
+    pub terminal_prompt: Option<&'static str>,
 }
 
 /// An Agent's work phase and progress (ADR 0018), the same fields the
@@ -329,7 +363,7 @@ impl From<&AgentWork> for AgentWorkDto {
 }
 
 impl AgentDto {
-    pub fn new(agent: &Agent, work: &AgentWork) -> Self {
+    pub fn new(agent: &Agent, work: &AgentWork, terminal_prompt: Option<TerminalPrompt>) -> Self {
         Self {
             agent_id: agent.agent_id().to_string(),
             display_name: agent.display_name().to_string(),
@@ -350,6 +384,7 @@ impl AgentDto {
             updated_at: agent.updated_at().to_rfc3339(),
             last_failure: agent.last_failure().map(AgentFailureDto::from),
             work: AgentWorkDto::from(work),
+            terminal_prompt: terminal_prompt.map(TerminalPrompt::as_str),
         }
     }
 }
@@ -390,6 +425,15 @@ pub struct AttemptDto {
     pub routing: Option<RoutingDecisionDto>,
     /// Its verification (ADR 0020), as the Core stores it.
     pub verification: Option<serde_json::Value>,
+    /// The model its turn ran on and who chose it (S13.1, ADR 0030); `None`
+    /// on a runtime that does not switch models.
+    pub model: Option<serde_json::Value>,
+    /// What it handed over to the Tasks that depend on it (S10, ADR 0026);
+    /// `None` until its Task is approved.
+    pub handoff: Option<serde_json::Value>,
+    /// The worktree it ran in (S11, ADR 0027): `path`, `branch`, `base`;
+    /// `None` when it ran in the project folder.
+    pub workspace: Option<serde_json::Value>,
 }
 
 /// A recorded Router decision (Plan §22.5), as the Tasks screen shows it.
@@ -402,6 +446,9 @@ pub struct RoutingDecisionDto {
     pub considered: Vec<RouteChoiceDto>,
     pub excluded: Vec<RoutingExclusionDto>,
     pub selected: Option<RouteChoiceDto>,
+    /// Why `selected` went first (`routing.*`, ADR 0029); `None` with no
+    /// selection and for a decision recorded before the codes.
+    pub selected_by: Option<&'static str>,
     pub fallbacks: Vec<RouteChoiceDto>,
     pub rule_applied: Option<String>,
     pub reasons: Vec<String>,
@@ -420,6 +467,22 @@ pub struct RoutingExclusionDto {
     pub code: &'static str,
     pub message: String,
     pub rule: Option<String>,
+    /// What the Task requires that the runtime does not declare
+    /// (`routing.capability_missing`).
+    pub missing: Vec<String>,
+}
+
+impl From<&RoutingExclusion> for RoutingExclusionDto {
+    fn from(exclusion: &RoutingExclusion) -> Self {
+        Self {
+            agent_id: exclusion.agent_id.to_string(),
+            runtime_id: exclusion.runtime_id.to_string(),
+            code: exclusion.code.as_str(),
+            message: exclusion.message.clone(),
+            rule: exclusion.rule.clone(),
+            missing: exclusion.missing.clone(),
+        }
+    }
 }
 
 impl From<&RouteChoice> for RouteChoiceDto {
@@ -442,15 +505,10 @@ impl From<&RoutingDecision> for RoutingDecisionDto {
             excluded: route
                 .excluded
                 .iter()
-                .map(|exclusion: &RoutingExclusion| RoutingExclusionDto {
-                    agent_id: exclusion.agent_id.to_string(),
-                    runtime_id: exclusion.runtime_id.to_string(),
-                    code: exclusion.code.as_str(),
-                    message: exclusion.message.clone(),
-                    rule: exclusion.rule.clone(),
-                })
+                .map(RoutingExclusionDto::from)
                 .collect(),
             selected: route.selected.as_ref().map(RouteChoiceDto::from),
+            selected_by: route.selected_by.map(|code| code.as_str()),
             fallbacks: route.fallbacks.iter().map(RouteChoiceDto::from).collect(),
             rule_applied: route.rule_applied.clone(),
             reasons: route.reasons.clone(),
@@ -485,6 +543,21 @@ impl From<&Execution> for AttemptDto {
                 .verification()
                 .and_then(|record| serde_json::to_value(record).ok())
                 .map(with_rfc3339_timestamps),
+            model: attempt
+                .model()
+                .and_then(|decision| serde_json::to_value(decision).ok())
+                .map(with_rfc3339_timestamps),
+            handoff: attempt
+                .handoff()
+                .and_then(|handoff| serde_json::to_value(handoff).ok())
+                .map(with_rfc3339_timestamps),
+            workspace: attempt.workspace().map(|workspace| {
+                serde_json::json!({
+                    "path": workspace.path.display().to_string(),
+                    "branch": workspace.branch,
+                    "base": workspace.base,
+                })
+            }),
         }
     }
 }
@@ -520,6 +593,9 @@ impl From<&TaskResult> for TaskResultDto {
 pub struct WaitingDto {
     pub code: &'static str,
     pub message: String,
+    /// The Agents the Router excluded for it, and why (ADR 0029); empty for
+    /// a wait that is not the Router's.
+    pub excluded: Vec<RoutingExclusionDto>,
 }
 
 impl From<&Waiting> for WaitingDto {
@@ -527,6 +603,11 @@ impl From<&Waiting> for WaitingDto {
         Self {
             code: waiting.code,
             message: waiting.message.clone(),
+            excluded: waiting
+                .excluded
+                .iter()
+                .map(RoutingExclusionDto::from)
+                .collect(),
         }
     }
 }
@@ -543,6 +624,12 @@ pub struct TaskDto {
     pub priority: &'static str,
     pub dependencies: Vec<String>,
     pub requirements: Vec<String>,
+    /// The project-relative files it declared it produces and writes, and the
+    /// longest one attempt may run.
+    pub outputs: Vec<String>,
+    pub paths: Vec<String>,
+    pub timeout_secs: Option<u32>,
+    pub model: Option<String>,
     pub assigned_agent_id: Option<String>,
     pub max_retries: u32,
     pub attempts: Vec<AttemptDto>,
@@ -555,6 +642,11 @@ pub struct TaskDto {
     pub finished_at: Option<String>,
     /// What people decided about it while `BLOCKED` (ADR 0020).
     pub decisions: serde_json::Value,
+    /// Its moves to another Agent, oldest first (S15, ADR 0033).
+    pub reassignments: serde_json::Value,
+    /// Who brought its worktree into the project folder (S11, ADR 0027);
+    /// `None` until someone does.
+    pub integration: Option<serde_json::Value>,
 }
 
 impl From<&TaskView> for TaskDto {
@@ -574,6 +666,10 @@ impl From<&TaskView> for TaskDto {
                 .map(ToString::to_string)
                 .collect(),
             requirements: task.requirements().to_vec(),
+            outputs: task.outputs().to_vec(),
+            paths: task.paths().to_vec(),
+            timeout_secs: task.timeout_secs(),
+            model: task.model().map(ToOwned::to_owned),
             assigned_agent_id: task.assigned_agent_id().map(ToString::to_string),
             max_retries: task.retry_policy().max_retries,
             attempts: view.executions.iter().map(AttemptDto::from).collect(),
@@ -585,6 +681,13 @@ impl From<&TaskView> for TaskDto {
             decisions: with_rfc3339_timestamps(
                 serde_json::to_value(task.decisions()).unwrap_or_default(),
             ),
+            reassignments: with_rfc3339_timestamps(
+                serde_json::to_value(task.reassignments()).unwrap_or_default(),
+            ),
+            integration: task
+                .integration()
+                .and_then(|integration| serde_json::to_value(integration).ok())
+                .map(with_rfc3339_timestamps),
             started_at: task.started_at().map(|at| at.to_rfc3339()),
             finished_at: task.finished_at().map(|at| at.to_rfc3339()),
         }
@@ -596,8 +699,13 @@ impl From<&TaskView> for TaskDto {
 pub struct ObjectiveDto {
     pub objective_id: String,
     pub project_id: String,
+    /// The conversation it was given in; `null` only before the boot gives one.
+    pub conversation_id: Option<String>,
     pub title: String,
     pub status: &'static str,
+    /// Paused or running, the policy, who decided and the generation of the
+    /// decision (S15): `Flow::shown`, the same object the MCP tools return.
+    pub flow: serde_json::Value,
     pub created_at: String,
     pub tasks: Vec<TaskDto>,
 }
@@ -608,10 +716,145 @@ impl From<&ObjectiveView> for ObjectiveDto {
         Self {
             objective_id: objective.objective_id().to_string(),
             project_id: objective.project_id().to_string(),
+            conversation_id: objective.conversation_id().map(ToString::to_string),
             title: objective.title().to_owned(),
             status: view.status.as_str(),
+            flow: objective.flow().shown(),
             created_at: objective.created_at().to_rfc3339(),
             tasks: view.tasks.iter().map(TaskDto::from).collect(),
+        }
+    }
+}
+
+/// A conversation with the orchestrator: one chat of its history.
+#[derive(Debug, Serialize)]
+pub struct ConversationDto {
+    pub conversation_id: String,
+    pub created_at: String,
+}
+
+impl From<&Conversation> for ConversationDto {
+    fn from(conversation: &Conversation) -> Self {
+        Self {
+            conversation_id: conversation.conversation_id().to_string(),
+            created_at: conversation.created_at().to_rfc3339(),
+        }
+    }
+}
+
+/// Where a plan proposal comes from (ADR 0031).
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalSourceDto {
+    Planner {
+        runtime: Option<String>,
+        model: Option<String>,
+    },
+    Operator,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProposedTaskDto {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: &'static str,
+    pub priority: &'static str,
+    pub depends_on: Vec<String>,
+    pub requirements: Vec<String>,
+    pub estimate: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanDto {
+    pub title: String,
+    pub tasks: Vec<ProposedTaskDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResolutionDto {
+    pub at: String,
+    pub by: String,
+    pub reason: Option<String>,
+    pub objective_id: Option<String>,
+    pub replaced_by: Option<String>,
+}
+
+/// One revision of a plan proposal. Its plan is untrusted text: data to
+/// show, never an instruction.
+#[derive(Debug, Serialize)]
+pub struct ProposalDto {
+    pub proposal_id: String,
+    pub project_id: String,
+    pub goal: String,
+    pub revision: u32,
+    pub previous: Option<String>,
+    pub state: &'static str,
+    pub source: ProposalSourceDto,
+    pub created_at: String,
+    pub plan: PlanDto,
+    pub resolution: Option<ResolutionDto>,
+}
+
+impl From<&Proposal> for ProposalDto {
+    fn from(proposal: &Proposal) -> Self {
+        Self {
+            proposal_id: proposal.proposal_id().to_string(),
+            project_id: proposal.project_id().to_string(),
+            goal: proposal.goal().to_owned(),
+            revision: proposal.revision(),
+            previous: proposal.previous().map(ToString::to_string),
+            state: proposal.state().as_str(),
+            source: match proposal.source() {
+                ProposalSource::Planner { runtime, model } => ProposalSourceDto::Planner {
+                    runtime: runtime.clone(),
+                    model: model.clone(),
+                },
+                ProposalSource::Operator => ProposalSourceDto::Operator,
+            },
+            created_at: proposal.created_at().to_rfc3339(),
+            plan: PlanDto {
+                title: proposal.plan().title().to_owned(),
+                tasks: proposal
+                    .plan()
+                    .tasks()
+                    .iter()
+                    .map(|task| ProposedTaskDto {
+                        key: task.key.clone(),
+                        title: task.title.clone(),
+                        description: task.description.clone(),
+                        task_type: task.task_type.as_str(),
+                        priority: task.priority.as_str(),
+                        depends_on: task.depends_on.clone(),
+                        requirements: task.requirements.clone(),
+                        estimate: task.estimate.map(Estimate::as_str),
+                    })
+                    .collect(),
+            },
+            resolution: proposal.resolution().map(|resolution| ResolutionDto {
+                at: resolution.at.to_rfc3339(),
+                by: resolution.by.clone(),
+                reason: resolution.reason.clone(),
+                objective_id: resolution.objective_id.as_ref().map(ToString::to_string),
+                replaced_by: resolution.replaced_by.as_ref().map(ToString::to_string),
+            }),
+        }
+    }
+}
+
+/// The proposal a person approved and the Objective it created.
+#[derive(Debug, Serialize)]
+pub struct ApprovedProposalDto {
+    pub proposal: ProposalDto,
+    pub objective: ObjectiveDto,
+}
+
+impl From<&ApprovedProposal> for ApprovedProposalDto {
+    fn from(approved: &ApprovedProposal) -> Self {
+        Self {
+            proposal: ProposalDto::from(&approved.proposal),
+            objective: ObjectiveDto::from(&approved.objective),
         }
     }
 }
@@ -715,8 +958,9 @@ pub struct ProcessOwnerDto {
 }
 
 /// A live process of the Process Manager (ADR 0005). Every Process belongs to
-/// a runtime Session (Plan §12.4), so `kind` has one value for now. Memory is
-/// not measured (S16/S24): `memory_bytes` is always `null`, never an estimate.
+/// a runtime Session (Plan §12.4), so `kind` has one value for now.
+/// `memory_bytes` is the main process's working set, `null` when the system
+/// did not say, never an estimate.
 #[derive(Debug, Serialize)]
 pub struct ProcessDto {
     pub process_id: String,
@@ -744,7 +988,7 @@ impl From<&ProcessSnapshot> for ProcessDto {
             kind: "runtime",
             state: process.state.as_str(),
             started_at: process.started_at.to_rfc3339(),
-            memory_bytes: None,
+            memory_bytes: process.memory_bytes,
         }
     }
 }
@@ -1578,6 +1822,108 @@ impl From<&Event> for CortexEventDto {
     }
 }
 
+/// The settings the Core reads (S13.1, ADR 0030), as the Settings screen
+/// shows them.
+#[derive(Debug, Serialize)]
+pub struct SettingsDto {
+    pub automatic_decisions: bool,
+    pub default_model: String,
+    /// The models the Default Model may be: those the runtimes that switch
+    /// models declare.
+    pub models: Vec<String>,
+    pub router: RouterStatusDto,
+    /// Why the saved settings could not be read; the defaults apply.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RouterStatusDto {
+    pub name: Option<String>,
+    /// `not_configured`, `starting`, `ready` or `unavailable`.
+    pub state: &'static str,
+    pub detail: Option<String>,
+}
+
+impl From<&SettingsView> for SettingsDto {
+    fn from(view: &SettingsView) -> Self {
+        Self {
+            automatic_decisions: view.settings.automatic_decisions,
+            default_model: view.settings.default_model.clone(),
+            models: view.models.clone(),
+            router: RouterStatusDto {
+                name: view.router.name.clone(),
+                state: view.router.state,
+                detail: view.router.detail.clone(),
+            },
+            problem: view.problem.clone(),
+        }
+    }
+}
+
+/// A tool permission request of a running turn (S13.1, ADR 0030).
+#[derive(Debug, Serialize)]
+pub struct ApprovalDto {
+    pub approval_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    pub tool: String,
+    /// What the tool would do, redacted.
+    pub summary: String,
+    /// `low`, `uncertain` or `high`.
+    pub risk: &'static str,
+    /// The stable code of the rule that set the risk (`approval.*`).
+    pub reason: &'static str,
+    /// `pending`, `allowed` or `denied`.
+    pub state: &'static str,
+    /// `automatic`, `user`, `timeout`, `turn_ended` or `withdrawn`.
+    pub decided_by: Option<&'static str>,
+    pub requested_at: String,
+    pub expires_at: String,
+    pub decided_at: Option<String>,
+}
+
+impl From<&ApprovalView> for ApprovalDto {
+    fn from(view: &ApprovalView) -> Self {
+        Self {
+            approval_id: view.approval_id.clone(),
+            agent_id: view.agent_id.as_str().to_owned(),
+            session_id: view.session_id.as_str().to_owned(),
+            tool: view.tool.clone(),
+            summary: view.summary.clone(),
+            risk: view.risk.as_str(),
+            reason: view.reason,
+            state: view.state.as_str(),
+            decided_by: view.decided_by.map(DecidedBy::as_str),
+            requested_at: view.requested_at.to_rfc3339(),
+            expires_at: view.expires_at.to_rfc3339(),
+            decided_at: view.decided_at.map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+/// The desktop's per-user preferences (S13.1, ADR 0030).
+#[derive(Debug, Serialize)]
+pub struct PreferencesDto {
+    pub notify_task_completed: bool,
+    pub notify_task_failed: bool,
+    pub notify_approval_required: bool,
+    /// The workspace the app opens at start; `None`: the default one.
+    pub default_workspace: Option<String>,
+    /// The default workspace is a folder that does not exist yet: the next
+    /// start creates it (QUAL-006), so Settings says so.
+    pub default_workspace_missing: bool,
+    /// The size of every Agent card, in CSS pixels.
+    pub card_width: u32,
+    pub card_height: u32,
+    /// Whether Windows starts this executable at sign-in (`HKCU\...\Run`).
+    pub launch_at_sign_in: bool,
+    /// Whether the preferences are saved: not while `CORTEX_DATA_DIR` pins
+    /// the workspace, when they last only until the app closes.
+    pub remembered: bool,
+    /// The folder of Cortex's logs, for Diagnostics.
+    pub logs_dir: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -1661,8 +2007,11 @@ mod tests {
                 ],
                 "excluded": [{"agent_id": "a2", "runtime_id": "codex",
                               "code": "routing.denied_by_rule",
-                              "message": "denied by rule no-codex", "rule": "no-codex"}],
+                              "message": "denied by rule no-codex", "rule": "no-codex",
+                              "missing": []}],
                 "selected": {"agent_id": "a1", "runtime_id": "claude-code"},
+                // Recorded before the selection codes (ADR 0029).
+                "selected_by": null,
                 "fallbacks": [],
                 "rule_applied": null,
                 "reasons": ["mode policy"],
@@ -1706,6 +2055,7 @@ mod tests {
             },
             state: ProcessState::Running,
             started_at: Timestamp::from_unix_millis(1_000),
+            memory_bytes: Some(236 * 1024 * 1024),
         };
 
         let dto = ProcessDto::from(&snapshot);
@@ -1721,8 +2071,16 @@ mod tests {
                 "kind": "runtime",
                 "state": "RUNNING",
                 "started_at": "1970-01-01T00:00:01.000Z",
-                "memory_bytes": null,
+                "memory_bytes": 247_463_936,
             })
+        );
+        let unknown = ProcessSnapshot {
+            memory_bytes: None,
+            ..snapshot
+        };
+        assert_eq!(
+            serde_json::to_value(ProcessDto::from(&unknown)).unwrap()["memory_bytes"],
+            Value::Null
         );
     }
 

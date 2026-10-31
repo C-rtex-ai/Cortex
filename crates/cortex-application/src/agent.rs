@@ -8,7 +8,7 @@ use cortex_domain::name::DisplayName;
 
 use cortex_domain::permission::Action;
 
-use crate::context::CallContext;
+use crate::context::{CallContext, Caller};
 use crate::terminal::ensure_terminal_capable;
 use crate::{Access, CortexApi};
 
@@ -86,7 +86,12 @@ impl CortexApi {
         agent_id: &AgentId,
     ) -> Result<Agent, CortexError> {
         self.run_use_case_as(context, Action::GetAgent, |correlation_id| {
-            self.agents.get(agent_id, correlation_id)
+            let scope = self.read_scope(context, correlation_id)?;
+            let agent = self.agents.get(agent_id, correlation_id)?;
+            if scope.is_some_and(|project| agent.project_id() != &project) {
+                return Err(Agent::not_found_error(agent_id, correlation_id));
+            }
+            Ok(agent)
         })
     }
 
@@ -96,8 +101,33 @@ impl CortexApi {
 
     pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError> {
         self.run_use_case_as(context, Action::ListAgents, |correlation_id| {
-            self.agents.list(correlation_id)
+            let scope = self.read_scope(context, correlation_id)?;
+            let mut agents = self.agents.list(correlation_id)?;
+            if let Some(project) = scope {
+                agents.retain(|agent| agent.project_id() == &project);
+            }
+            Ok(agents)
         })
+    }
+
+    /// The project an Agent caller reads within (SEC-001): it sees the
+    /// Agents, Agent events, Objectives, Tasks and proposals of its own
+    /// project only, and something of another project reads as not found.
+    /// `None` for the user, a client and a hook, which read everything.
+    pub(crate) fn read_scope(
+        &self,
+        context: &CallContext,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<ProjectId>, CortexError> {
+        match context.caller() {
+            Caller::Agent { agent_id, .. } => Ok(Some(
+                self.agents
+                    .get(agent_id, correlation_id)?
+                    .project_id()
+                    .clone(),
+            )),
+            Caller::User | Caller::Client { .. } | Caller::Hook { .. } => Ok(None),
+        }
     }
 
     /// The whole update is refused with `agent.state_conflict` while the Agent
@@ -144,6 +174,7 @@ impl CortexApi {
         self.run_use_case("remove_agent", Access::Write, |correlation_id| {
             self.agents.remove(agent_id, correlation_id)?;
             self.sessions.forget_output(agent_id);
+            self.transcripts.remove(agent_id);
             Ok(())
         })
     }

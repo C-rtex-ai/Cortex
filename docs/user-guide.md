@@ -43,7 +43,7 @@ Click New agent (header, or the empty state). The button is disabled until the a
 | Project | Shown only if a project exists; lists `name — folder` and "New project…". Defaults to the first project. |
 | Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
 | Runtime | Select one of the runtimes the Core lists (Claude Code, Codex, OpenCode). A runtime marked "(unavailable)" can be chosen, but its agent will not start until the runtime is installed. Terminal is offered only for a runtime that has an interactive terminal. |
-| Interaction | Structured (default) or Terminal. See 4.3. |
+| Interaction | Terminal (default where the runtime has one) or Structured. See 4.3. |
 | Model | Choose from the models the runtime offers. Default leaves the choice to the runtime. Claude Code offers `sonnet`, `opus` and `haiku`; OpenCode offers the `provider/model` names that `opencode models` lists; Codex offers only Default, because its CLI cannot list its models. |
 
 Create agent makes the agent in state `CREATED` and selects it. Nothing runs until you start it. If creating the agent fails after a new project was created, a retry reuses that project. Escape or Cancel closes the dialog.
@@ -79,7 +79,7 @@ After a Cortex restart, agent definitions and projects are kept. A normal close 
 ### 4.3 Interaction modes
 
 - Structured: Cortex runs `claude -p` with stream-json over pipes. You read the output in the Console tab and the card's mini terminal, and send instructions from the Console. Anything the CLI would ask approval for is denied (`--permission-prompts none`); there is no permission system yet.
-- Terminal: Cortex starts the real interface of the CLI (`claude`, `codex` or `opencode`) in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts, sign-in and trust dialogs are the CLI's own and you answer them there; for OpenCode, Cortex makes edits, commands and web fetches ask you, which its own default would not. Codex and OpenCode 2 run with their own server inside the agent's process (`--no-daemon`, `--standalone`), so stopping the agent ends everything it started and it does not share a background server with your other windows. The Console shows a note, "This agent runs in terminal mode", and its input is disabled. Terminal agents never receive Orchestrator tasks.
+- Terminal: Cortex starts the real interface of the CLI (`claude`, `codex` or `opencode`) in a pseudoconsole and draws it in the agent's card (xterm.js). You type in the card. Permission prompts, sign-in and trust dialogs are the CLI's own and you answer them there; for OpenCode, Cortex makes edits, commands and web fetches ask you, which its own default would not. Codex and OpenCode 2 run with their own server inside the agent's process (`--no-daemon`, `--standalone`), so stopping the agent ends everything it started and it does not share a background server with your other windows. The Console shows a note, "This agent runs in terminal mode", and what you send from it is typed into the terminal. An Orchestrator task is typed into the agent's terminal and counts as finished when the terminal has been quiet for 15 seconds (ADR 0032); it has no result text, and a task that needs a model, handoff or isolated workspace skips terminal agents. You can answer the CLI's prompts in the card while the task runs.
 
 The terminal attaches while the agent is READY. When the session ends the last screen stays with a dim "Session ended." note; the next start resets it. The card shows "Starting…", "Opening the terminal…", "No terminal session." or "Start the agent to open its terminal." as appropriate.
 
@@ -98,8 +98,10 @@ Back (Stats button; the button on the back is labelled Terminal and flips back):
 ## 5. Console tab (selected agent)
 
 - Header: agent name and state, runtime and project, and Start/Stop/Restart.
-- Output: stdout and stderr lines of the current agent, read every 500 ms while the agent can produce output and the window is visible. Cortex keeps up to 256 KiB per agent in memory (lines over 8 KiB are cut and marked); older lines are dropped and the output says "N earlier lines were dropped". Output is not saved to disk and is lost when Cortex closes.
-- Input: "context: name (id)", a text field and Send. Enter sends, Shift+Enter inserts a newline. An instruction must have 1 to 100,000 characters. The field is disabled unless the agent is READY and structured; the tooltip says why (not started, running a task, terminal mode).
+- Output: stdout and stderr lines of the current agent, read every 500 ms while the agent starts, stops, runs a task or replies, and the window is visible. Cortex keeps up to 256 KiB per agent in memory (lines over 8 KiB are cut and marked); older lines are dropped and the output says "N earlier lines were dropped". The last 2,000 lines of each agent are also kept, redacted, in `transcripts\<agent>.jsonl` in the data directory: after Cortex restarts the console shows them, then a line "— Cortex restarted: the lines above are from before —". Removing the agent deletes its transcript.
+- Replying: while a structured agent answers an instruction it stays READY, and the console header shows "Replying…" (the card's task line says "READY · replying"). Send waits until the reply ends; what you type stays in the field.
+- Input: "context: name (id)", a text field and Send. Enter sends, Shift+Enter inserts a newline. An instruction must have 1 to 100,000 characters. The field is disabled unless the agent is READY and structured; the tooltip says why (not started, running a task, replying, terminal mode).
+- A terminal-mode Claude Code agent in a folder it has never trusted first asks whether to trust it. The card says "Waiting for you in the terminal: trust this folder?" and the console takes no instruction until you answer in the card's terminal (Enter or Esc).
 - Failures: a command error is shown with Dismiss; for a FAILED or CRASHED agent the persisted last failure is shown too.
 
 With no agent selected the tab says "Select an agent."
@@ -110,11 +112,15 @@ The Orchestrator hands work to agents that already exist. Nothing is planned by 
 
 - Typing an instruction in the Orchestrator tab and sending it creates one Objective containing one Task. The title is the first non-blank line, cut to 200 characters; the full text is the task description (at most 20,000 characters).
 - The task goes to the project of the selected agent; if no agent is selected and there is exactly one project, that project. The context line shows `project <name>`. The field is disabled otherwise ("Select an agent to choose the project of the task", or "No project yet. Add an agent first"). The task is not tied to the selected agent: any eligible agent of the project may take it.
-- Eligible agents are structured, READY and not busy, with a runtime that reports the end of a turn (all three do). One task is one turn. The Orchestrator runs at most `orchestrator.max_parallel_tasks` tasks at once (default 2), each on its own agent. The agent shows BUSY while it runs one; manual instructions to it are refused.
+- Eligible agents are structured, READY and not busy, with a runtime that reports the end of a turn (all three do). One task is one turn. The Orchestrator runs at most `orchestrator.max_parallel_tasks` tasks at once (default 2), each on its own agent; `orchestrator.max_parallel_tasks_per_project` and `orchestrator.max_parallel_tasks_per_runtime` can lower that for one project or one runtime, and a task then goes to an agent of another runtime when one can run it. The agent shows BUSY while it runs one; manual instructions to it are refused.
 - A retryable failed attempt is retried once by default, after a 5 s backoff (doubling per retry, capped at 60 s).
 - The panel lists objectives oldest first. Each shows its status, the agent a running task is on, why a waiting task waits, the final message of a completed task ("Finished without a final message." if none; "(truncated)" if cut) or the cause of a failure or cancellation. The panel header shows `ready`, `N running`, `loading` or `unavailable`.
 
-Statuses. Task: CREATED, READY, RUNNING, COMPLETED, FAILED, CANCELLED. Objective: RUNNING, COMPLETED, FAILED, CANCELLED, derived from its tasks.
+Statuses. Task: CREATED, READY, RUNNING, BLOCKED, COMPLETED, FAILED, CANCELLED. Objective: RUNNING, PAUSED, BLOCKED, COMPLETED, FAILED, CANCELLED, derived from its tasks and from whether a person paused it.
+
+Pause and resume: on a RUNNING objective (Orchestrator tab), Pause stops anything new from starting while the attempts that run end by themselves, and Interrupt also interrupts the running turns (their attempts end CANCELLED and no retry is spent). A paused objective shows what the pause did and why, its waiting tasks say "The objective is paused", and Resume lets them run again, an interrupted one as its next attempt. MCP clients see the same state and can use the same actions (`pause_objective`, `resume_objective`, `cancel_objective`, `reassign_task`).
+
+Move: in the Tasks screen, Move on a task that waits (CREATED, READY or BLOCKED, with no attempt running) opens a list with the agents of its project and "Any eligible agent". The move is recorded on the task with who decided it. It is refused while the previous agent still ends its last attempt. Objectives with several tasks show a graph line under each task ("Step 2 · after Setup · unblocks Ship"); tasks of one step can run side by side. A task with evidence has a disclosure under it: why it is complete, what its attempts handed over, the worktree they ran in and the decisions and moves recorded.
 
 Cancel: the Cancel button on a RUNNING objective (Orchestrator tab) cancels what has not ended. In the Tasks screen, Cancel appears on each CREATED, READY or RUNNING task; it also cancels the tasks that depend on it. A running attempt ends CANCELLED and the agent is released; if its turn cannot be interrupted the agent is stopped.
 
@@ -122,11 +128,11 @@ Tasks screen: a table with Objective, Task, Status, Attempts (`count · last out
 
 There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
 
-## 7. Processes, Runtimes and MCP screens
+## 7. Processes, Runtimes, MCP and Skills screens
 
 ### Processes
 
-Lists the runtime processes the Core has alive: PID, PPID, command, owner (agent name and short ID), kind (always `runtime`), started (local time) and Memory. Memory shows a dash: the Core does not measure it. Search filters by PID, command or owner. Refresh re-reads the list; it also follows Core events. The CLI process of a terminal-mode agent appears here like any other.
+Lists the runtime processes the Core has alive: PID, PPID, command, owner (agent name and short ID), kind (always `runtime`), started (local time) and Memory (the working set of the runtime's main process, not of its children; a dash when Windows does not say). A Codex agent starts a process for each turn only, so a ready Codex agent has no row between turns. Search filters by PID, command or owner. Refresh re-reads the list; it also follows Core events. The CLI process of a terminal-mode agent appears here like any other.
 
 ### Runtimes
 
@@ -148,12 +154,30 @@ Each CLI that is not installed has a checkbox, checked by default. **Install sel
 Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
-- The server exposes 15 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `list_tasks`, `get_task_status`, `cancel_task`, `list_skills`. Agents created over MCP are structured.
-- Local clients authenticate with a user token Cortex stores in `mcp.json` in the data directory. The window never shows it. Treat the file as a secret. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN` and may only read.
+- The server exposes 31 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`. Agents created over MCP are structured.
+- Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The sidebar MCP item shows the pending count.
 - Connected clients: client, return hosts and authorization time. Revoke asks "Revoke access?" and takes the access away on Confirm revoke.
 - An approved remote client can do everything you can in the window, including creating, starting and instructing agents that execute code on this machine. Approve only clients you started.
+
+### Skills
+
+Lists the skills Cortex finds: the `skills` folder of the data directory (global, `%LOCALAPPDATA%\Cortex\skills` by default) and the `.cortex\skills` folder of each project. A skill is a folder with a `skill.json` manifest (`name`, `version`, `description`, `scope`, `content` and `runtimes`; an unknown field makes it invalid) and a Markdown file (`SKILL.md` by default), and nothing else but files: a subfolder or a link inside it makes the skill invalid. A new skill is disabled. The screen reads the folders when it opens; **Rescan** reads them again.
+
+The table has one row per skill: name and description, scope (`global`, `runtime <id>`, `project <id>`, `agent <id>`), version, origin (`global` or the project's name), state (`enabled`, `disabled` or `changed`) and its action:
+
+- **Enable** (a disabled skill) approves the version and content shown and starts delivering it to the agents it applies to. If the folder changed since the list was read, Cortex refuses it and reads the list again, so you see the new version.
+- **Disable** (an enabled skill) stops delivering it. The folder is kept.
+- **Approve** and **Disable** (a `changed` skill, whose files changed after it was enabled): Approve accepts the content as it is now; Disable turns it off without accepting it.
+
+Below the table:
+
+- **Not valid** lists the folders that are not skills, with the reason.
+- **Conflicts** lists skills with the same name. With different scopes, the most specific one is delivered (agent, then project, runtime, global). With the same scope from different folders (`ambiguous`), none is delivered until you disable one of them. The agents affected are shown.
+- **Effective set** shows, for the agent you pick, every skill that applies to it and its status: Delivered, Disabled, Changed since enabled, Not written for this runtime, Overridden by, Ambiguous with, Over the limit of 32, or The runtime does not take skills.
+
+Claude Code, Codex and OpenCode take skills. An agent receives an index of its delivered skills (name, version, description and file path) and reads a skill's file when the task matches its description. Cortex does not copy the content, and a skill grants no permission. An agent takes at most 32 skills, within a 12,000-character index. A change applies when an agent starts: a running agent keeps the skills it started with. Design record: [ADR 0014](adr/0014-skills-globais.md) (Portuguese).
 
 ## 8. Configuration
 
@@ -180,6 +204,8 @@ Data directory: `%LOCALAPPDATA%\Cortex`, or the absolute path in the `CORTEX_DAT
 | `logging.max_files` | 3 | 1 to 20, the active file included. |
 | `resources.max_active_processes` | 6 | 1 to 32 runtime process trees at once; a start above it fails with `resource.limit_reached`. |
 | `orchestrator.max_parallel_tasks` | 2 | 1 to 32. |
+| `orchestrator.max_parallel_tasks_per_project` | none | Optional, 1 to 32. Tasks of one project running at once. |
+| `orchestrator.max_parallel_tasks_per_runtime` | none | Optional, 1 to 32. Tasks on one runtime running at once. |
 | `mcp.enabled` | true | Whether the MCP server starts. |
 | `mcp.port` | 47821 | 0 (system picks) or 1024 to 65535, on 127.0.0.1. |
 | `mcp.public_url` | none | Optional. `https://host` or `https://host:port`, no path, query or fragment. |
@@ -191,26 +217,25 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 
 ### 8.3 Files in the data directory
 
-`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret), `mcp_oauth.json` (secret), `setup.json` (when the first-run setup was finished), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
+`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret, sealed), `mcp_oauth.json` (secret, sealed), `transcripts\` (the console lines kept per agent), `setup.json` (when the first-run setup was finished), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
 
 ## 9. Visible but not available
 
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
-- Sidebar items: Context, Resources, Events, Tools. Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
+- Sidebar items: Context, Resources, Events, Tools (disabled). Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
 - Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
 - Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
-- Processes: the Memory column.
 
 ## 10. Not implemented
 
-Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: communication between agents, routing, a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (execution graph and scheduler, context manager, isolation and git worktrees, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, editing an agent's model, and a Pause action.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, and a Pause action for an agent.
 
 ## 11. Limitations
 
 - Windows only (see section 1). The installer is per-user and not code-signed.
 - Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode (Claude Code only) when you need the CLI's own approval flow.
-- Output is in memory only, 256 KiB per agent; sessions do not survive a Cortex restart.
+- Output is kept in memory (256 KiB per agent) and the last 2,000 lines per agent on disk; sessions themselves do not survive a Cortex restart.
 - A Codex agent runs one process per turn; interrupt ends that process and the next turn resumes the thread.
 - The window shows each runtime's name and model hint from the Core but not its health: a missing CLI appears only when you start the agent.
 - One instruction in the Orchestrator panel always makes one task.
@@ -232,7 +257,7 @@ Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)),
 | Edit is disabled | Tooltip: "Stop the agent to edit it." | Stop the agent, then Edit. |
 | Card shows "No terminal session." while READY | Is the agent in terminal mode and the Core offering a session? | Restart the agent. |
 | Orchestrator field disabled | Tooltip names the cause. | Add an agent, or select one to pick the project. |
-| Task stays CREATED or READY | The Detail column gives the reason. `waiting.no_eligible_agent`: create a structured agent in that project. `waiting.no_available_agent` or `waiting.agent_unavailable`: start an agent. `waiting.parallel_limit`: wait, or raise `orchestrator.max_parallel_tasks`. `waiting.retry_backoff`: a retry is scheduled. `waiting.dependency_blocked`: a task it depends on is BLOCKED; approve, retry or cancel that task. | Act as listed, or Cancel the task. |
+| Task stays CREATED or READY | The Detail column gives the reason. `waiting.no_eligible_agent`: create a structured agent in that project. `waiting.no_available_agent` or `waiting.agent_unavailable`: start an agent. `waiting.parallel_limit`: wait, or raise `orchestrator.max_parallel_tasks`. `waiting.project_limit` or `waiting.runtime_limit`: wait, or raise `orchestrator.max_parallel_tasks_per_project` or `orchestrator.max_parallel_tasks_per_runtime`. `waiting.retry_backoff`: a retry is scheduled. `waiting.dependency_blocked`: a task it depends on is BLOCKED; approve, retry or cancel that task. | Act as listed, or Cancel the task. |
 | Task RUNNING for too long | No timeout exists. Open the agent's Console. | Cancel the task. |
 | MCP screen says Off | Is `mcp.enabled` false? Otherwise search `logs\cortex.log` for `mcp.start_failed` (for example `mcp.bind_failed`, port in use). | Set `mcp.enabled` or change `mcp.port`, then restart Cortex. |
 | MCP approval says the code does not match | The code is the one on the browser page that started the connection. | Retype it. A request older than 5 minutes is gone: start the connection again. |

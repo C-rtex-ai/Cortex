@@ -98,6 +98,7 @@ fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId {
             project_id: project.project_id().clone(),
             title: "Verify it".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Fix the slug".to_owned(),
                 description: "Make the tests pass.".to_owned(),
@@ -106,6 +107,9 @@ fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId {
                 depends_on: Vec::new(),
                 assigned_agent_id: None,
                 requirements: Vec::new(),
+                outputs: Vec::new(),
+                paths: Vec::new(),
+                timeout_secs: None,
                 max_retries,
             }],
         })

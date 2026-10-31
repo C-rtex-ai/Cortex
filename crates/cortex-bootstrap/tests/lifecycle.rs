@@ -233,3 +233,25 @@ fn invalid_config_fails_startup_with_an_actionable_error_and_releases_the_lock()
     assert_eq!(logged(&data_dir)[1]["fields"]["source"], "file");
     core.shutdown().unwrap();
 }
+
+/// QA-010: Reset keeps the file that kept Cortex from starting as
+/// `config.json.invalid`, so the next start writes the defaults anew.
+#[test]
+fn a_config_set_aside_keeps_what_the_user_wrote_and_frees_its_place() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join("config.json"), "{ not json").unwrap();
+    assert_eq!(boot(&data_dir).err().unwrap().code(), "config.invalid");
+
+    let aside = cortex_bootstrap::set_aside_config(&BootOptions {
+        data_dir: Some(data_dir.clone()),
+    })
+    .unwrap();
+
+    assert_eq!(aside, data_dir.join("config.json.invalid"));
+    assert_eq!(fs::read_to_string(&aside).unwrap(), "{ not json");
+    assert!(!data_dir.join("config.json").exists());
+    let core = boot(&data_dir).expect("starts with the defaults");
+    core.shutdown().unwrap();
+}

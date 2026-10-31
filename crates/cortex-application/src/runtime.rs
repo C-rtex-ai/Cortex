@@ -18,11 +18,12 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::output::OutputSlice;
-use cortex_domain::ports::{LogLevel, LogPort, LogRecord};
+use cortex_domain::ports::{LogLevel, LogPort, LogRecord, TranscriptStore};
 use cortex_domain::process::{ProcessExit, ProcessSnapshot};
+use cortex_domain::redaction::Redactor;
 use cortex_domain::runtime::{
-    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, capability_missing,
-    unsupported_in_terminal_mode,
+    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, TerminalPrompt,
+    capability_missing, unsupported_in_terminal_mode,
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
@@ -33,6 +34,7 @@ use cortex_domain::process::EnvVar;
 use cortex_domain::secret::Secret;
 
 use crate::agent::{project_not_found, runtime_not_registered};
+use crate::approvals::Approvals;
 use crate::context::CallContext;
 use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use crate::terminal::ensure_terminal_capable;
@@ -181,7 +183,8 @@ impl CortexApi {
             // The Session counts the turn, so the Orchestrator never binds a
             // Task to it while this input runs.
             let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
-            turn.runtime.send(input, correlation_id).inspect_err(|_| {
+            let input = self.notifier.notify(agent_id, input, correlation_id);
+            turn.runtime.send(&input, correlation_id).inspect_err(|_| {
                 self.sessions.abandon_turn(agent_id, &turn.session_id);
                 // The Agent may be free for a Task again.
                 self.dispatcher.wake();
@@ -270,6 +273,12 @@ impl CortexApi {
         self.sessions.work(agent_id)
     }
 
+    /// The question the terminal of the Agent's live session asks before
+    /// its CLI takes input (QA-001); `None` when it asks nothing.
+    pub fn agent_terminal_prompt(&self, agent_id: &AgentId) -> Option<TerminalPrompt> {
+        self.sessions.terminal_prompt(agent_id)
+    }
+
     /// What the runtime of a new Session gets in its environment (ADR 0008):
     /// the endpoint of the Cortex MCP server and a credential of the Session's
     /// own, issued here. Nothing while the MCP server is off.
@@ -346,6 +355,7 @@ impl CortexApi {
                 } => (runtime, None),
                 CloseTicket::NoSession | CloseTicket::Await { runtime: None, .. } => continue,
             };
+            let aborting = session_id.is_none();
             running += 1;
             if session_id.is_some() {
                 owned.insert(agent_id.clone());
@@ -355,7 +365,11 @@ impl CortexApi {
             let stop_correlation_id = correlation_id.clone();
             let stopping = agent_id.clone();
             let stop = move || {
-                let outcome = runtime.stop(&stop_correlation_id);
+                let outcome = if aborting {
+                    runtime.abort(&stop_correlation_id)
+                } else {
+                    runtime.stop(&stop_correlation_id)
+                };
                 if let Some(session_id) = session_id {
                     sessions.finish(&agent_id, &session_id, &stop_correlation_id);
                 }
@@ -500,6 +514,10 @@ impl CortexApi {
             sessions: Arc::clone(&self.sessions),
             agents: Arc::clone(&self.agents),
             log: Arc::clone(&self.log),
+            approvals: Arc::clone(&self.approvals),
+            transcripts: Arc::clone(&self.transcripts),
+            // The secrets known now, this session's credential included.
+            redactor: self.redactor(),
         });
         let mut started: Option<Arc<dyn RuntimeSession>> = None;
         let opened = (|| {
@@ -570,8 +588,9 @@ impl CortexApi {
                 // leaves STARTING (TODO 4.4). The session is finished only
                 // after the transition: while it is registered no other start
                 // can open one, so FAILED cannot hit a newer start.
+                // A failed or stopped start has no use for its CLI: no grace (QA-005).
                 if let Some(session) = started
-                    && let Err(stop_error) = session.stop(correlation_id)
+                    && let Err(stop_error) = session.abort(correlation_id)
                 {
                     self.log_runtime_problem("runtime.start_cleanup_failed", agent_id, &stop_error);
                 }
@@ -633,7 +652,7 @@ impl CortexApi {
             } => {
                 // Cutting a start short; the start reports its own outcome.
                 if let Some(runtime) = runtime
-                    && let Err(error) = runtime.stop(correlation_id)
+                    && let Err(error) = runtime.abort(correlation_id)
                 {
                     self.log_runtime_problem("runtime.stop_failed", agent_id, &error);
                 }
@@ -692,14 +711,24 @@ struct SessionEvents {
     sessions: Arc<SessionRegistry>,
     agents: Arc<AgentManager>,
     log: Arc<dyn LogPort>,
+    /// Where its tool permission requests go (S13.1, ADR 0030).
+    approvals: Arc<Approvals>,
+    /// Keeps the console's lines for after a restart (QA-002), redacted.
+    transcripts: Arc<dyn TranscriptStore>,
+    redactor: Redactor,
 }
 
 impl RuntimeEventSink for SessionEvents {
     fn on_event(&self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::Output { stream, text } => {
-                self.sessions
-                    .record_output(&self.agent_id, &self.session_id, stream, &text);
+                if self
+                    .sessions
+                    .record_output(&self.agent_id, &self.session_id, stream, &text)
+                {
+                    self.transcripts
+                        .append(&self.agent_id, stream, &self.redactor.redact(&text));
+                }
             }
             RuntimeEvent::Terminal(bytes) => {
                 self.sessions
@@ -709,7 +738,21 @@ impl RuntimeEventSink for SessionEvents {
                 self.sessions
                     .record_activity(&self.agent_id, &self.session_id, &activity);
             }
+            RuntimeEvent::TerminalPrompt(prompt) => {
+                self.sessions.record_terminal_prompt(
+                    &self.agent_id,
+                    &self.session_id,
+                    Some(prompt),
+                    &self.correlation_id,
+                );
+            }
+            RuntimeEvent::Heartbeat => {
+                self.sessions
+                    .record_heartbeat(&self.agent_id, &self.session_id);
+            }
             RuntimeEvent::TurnEnded(outcome) => {
+                self.approvals
+                    .turn_ended(&self.session_id, &self.correlation_id);
                 self.sessions.record_turn(
                     &self.agent_id,
                     &self.session_id,
@@ -717,7 +760,23 @@ impl RuntimeEventSink for SessionEvents {
                     &self.correlation_id,
                 );
             }
-            RuntimeEvent::Exited(exit) => self.on_exit(exit),
+            RuntimeEvent::PermissionRequested(request) => {
+                self.approvals.requested(
+                    &self.agent_id,
+                    &self.session_id,
+                    request,
+                    &self.correlation_id,
+                );
+            }
+            RuntimeEvent::PermissionWithdrawn { request_id } => {
+                self.approvals
+                    .withdrawn(&self.session_id, &request_id, &self.correlation_id);
+            }
+            RuntimeEvent::Exited(exit) => {
+                self.approvals
+                    .turn_ended(&self.session_id, &self.correlation_id);
+                self.on_exit(exit);
+            }
         }
     }
 }

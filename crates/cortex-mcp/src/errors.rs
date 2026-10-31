@@ -21,14 +21,25 @@ fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
         | "project.not_found"
         | "task.not_found"
         | "objective.not_found"
+        | "execution.not_found"
+        | "message.not_found"
+        | "proposal.not_found"
         | "agent.runtime_not_registered" => "not_found",
         "agent.state_conflict"
         | "task.state_conflict"
+        | "objective.state_conflict"
         | "core.not_ready"
         | "resource.limit_reached"
-        | "runtime.turn_in_progress" => "state_conflict",
+        | "runtime.turn_in_progress"
+        | "message.inbox_full"
+        | "message.sender_limit"
+        | "message.expired"
+        | "message.recipient_unavailable"
+        | "proposal.superseded"
+        | "proposal.already_decided"
+        | "proposal.too_many_pending" => "state_conflict",
         "runtime.unsupported_in_terminal_mode" | "runtime.capability_missing" => "unsupported",
-        "permission.denied" => AUTHORIZATION_ERROR,
+        "permission.denied" | "message.out_of_scope" => AUTHORIZATION_ERROR,
         _ if code.starts_with("auth.") => AUTHORIZATION_ERROR,
         _ => match category {
             ErrorCategory::User => INVALID_ARGUMENT,
@@ -83,6 +94,11 @@ mod tests {
                 "state_conflict",
             ),
             ("task.state_conflict", ErrorCategory::User, "state_conflict"),
+            (
+                "objective.state_conflict",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
             ("core.not_ready", ErrorCategory::User, "state_conflict"),
             (
                 "resource.limit_reached",
@@ -118,6 +134,37 @@ mod tests {
                 "auth.credential_invalid",
                 ErrorCategory::User,
                 "authorization_error",
+            ),
+            ("execution.not_found", ErrorCategory::User, "not_found"),
+            ("message.not_found", ErrorCategory::User, "not_found"),
+            ("message.inbox_full", ErrorCategory::User, "state_conflict"),
+            (
+                "message.sender_limit",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            ("message.expired", ErrorCategory::User, "state_conflict"),
+            (
+                "message.recipient_unavailable",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            (
+                "message.out_of_scope",
+                ErrorCategory::User,
+                "authorization_error",
+            ),
+            ("proposal.not_found", ErrorCategory::User, "not_found"),
+            ("proposal.superseded", ErrorCategory::User, "state_conflict"),
+            (
+                "proposal.already_decided",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            (
+                "proposal.too_many_pending",
+                ErrorCategory::User,
+                "state_conflict",
             ),
             // A listed code wins whatever its category says.
             ("agent.not_found", ErrorCategory::Internal, "not_found"),

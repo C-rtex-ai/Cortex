@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cortex_application::CortexApi;
-use cortex_bootstrap::{BootOptions, RunningCore};
+use cortex_bootstrap::{BootOptions, LaunchAtSignIn, RunningCore};
 use serde_json::Value;
 use tauri::test::MockRuntime;
 use tauri::{App, Manager, State};
@@ -50,7 +50,13 @@ impl Harness {
         );
         let app = tauri::test::mock_app();
         let history = cortex_bootstrap::workspace_history_in(root.path().join("History"));
-        app.manage(CoreState::running(Arc::clone(&core), Some(history)));
+        // Never the real `Run` key: no test may make Windows start Cortex.
+        let startup = LaunchAtSignIn::at(r"Software\Cortex-tests\never-written", "Cortex");
+        app.manage(CoreState::running_with(
+            Arc::clone(&core),
+            Some(history),
+            startup,
+        ));
         Self { app, core, root }
     }
 
@@ -60,6 +66,23 @@ impl Harness {
 
     pub fn api(&self) -> &CortexApi {
         self.core.api()
+    }
+
+    /// The loopback port and the user's token of the MCP server, for a Core
+    /// started with `{"mcp": {"port": 0}}` in its config.
+    pub fn mcp(&self) -> (u16, String) {
+        let port = self
+            .core
+            .mcp_endpoint()
+            .expect("the MCP server is up")
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.strip_suffix("/mcp"))
+            .and_then(|port| port.parse().ok())
+            .expect("a loopback endpoint");
+        // Off until the user turns it on (SEC-002).
+        self.api().set_local_token_enabled(true).unwrap();
+        let token = self.api().reveal_local_token().unwrap();
+        (port, token.expose().to_owned())
     }
 
     /// An existing directory a Project can point at.

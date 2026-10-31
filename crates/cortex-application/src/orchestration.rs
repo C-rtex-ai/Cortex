@@ -9,9 +9,11 @@
 //!
 //! An attempt ends only on a fact: the end of the turn the Task's input
 //! started (`session.turn_completed`/`turn_failed`, which only runtimes that
-//! declare `turn_completion` report, so only their structured Agents are
-//! eligible), or the Agent leaving `BUSY` another way (stopped, crashed). An
-//! Agent that accepted the input or went quiet has not finished anything.
+//! declare `turn_completion` report; the Task of a terminal Agent is typed into
+//! its terminal and its turn ends when the terminal has been quiet for
+//! [`TERMINAL_QUIET_PERIOD`], ADR 0032), or the Agent leaving `BUSY` another way
+//! (stopped, crashed). A structured Agent that accepted the input or went quiet
+//! has not finished anything.
 
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -25,15 +27,24 @@ use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
+use cortex_domain::handoff::{
+    self, ArtifactState, Checked, Context, Handoff, HandoffOutcome, OutputSealer, render_context,
+};
+use cortex_domain::conversation::Conversation;
 use cortex_domain::ids::{
-    AgentId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId, TaskId,
+    AgentId, ConversationId, CorrelationId, ExecutionId, ObjectiveId, ProjectId,
+    RoutingDecisionId, TaskId,
 };
 use cortex_domain::lifecycle::AgentState;
+use cortex_domain::model_routing::ModelDecision;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
-use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord, RuntimeRegistryPort};
-use cortex_domain::routing::RoutingDecision;
-use cortex_domain::scheduler::{Assignment, Candidate, Decision, schedule};
+use cortex_domain::ports::{
+    ClockPort, IdPort, LogLevel, LogPort, LogRecord, ProjectRepository, RuntimeRegistryPort,
+};
+use cortex_domain::routing::{self, Exclusion, RoutingDecision};
+use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities, RuntimeSession};
+use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::task::{
     AttemptEnd, AttemptOutcome, AttemptStart, Cause, FailureClass, Objective, ObjectiveDraft,
@@ -41,14 +52,29 @@ use cortex_domain::task::{
     parse_goal,
 };
 use cortex_domain::verification::{Approver, parse_note};
+use cortex_domain::time::Timestamp;
+use cortex_domain::workspace::{Workspace, WorkspacePort};
 
 use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
+use crate::messages::InboxNotifier;
+use crate::model_routing::ModelRouting;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
+use crate::settings::offered_models;
 use crate::verification::{Run, Verifications, snapshot};
 
 const MODULE: &str = "application.orchestration";
+/// How long the terminal of an Agent running a Task prints and is typed into
+/// nothing before its turn counts as ended (ADR 0032).
+/// shortcut: a fixed period, a prompt waiting for an answer looks like an end; make it a setting when that bites.
+pub(crate) const TERMINAL_QUIET_PERIOD: Duration = Duration::from_secs(15);
+/// The wait between a pasted Task and the Enter that submits it.
+const ENTER_AFTER_PASTE: Duration = Duration::from_millis(400);
+/// ESC [ 200 ~ and ESC [ 201 ~ frame a bracketed paste; ENTER is a carriage return.
+const PASTE_START: [u8; 6] = [0x1b, b'[', b'2', b'0', b'0', b'~'];
+const PASTE_END: [u8; 6] = [0x1b, b'[', b'2', b'0', b'1', b'~'];
+const ENTER: u8 = 0x0d;
 /// How long the dispatcher waits before another round after one that could
 /// not read or record something (short in tests, which inject such faults).
 #[cfg(not(test))]
@@ -59,8 +85,9 @@ const RETRY_AFTER_ERROR: Duration = Duration::from_millis(100);
 /// The orchestration settings of the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrchestrationConfig {
-    /// The most Tasks running at once (`orchestrator.max_parallel_tasks`).
-    pub max_parallel_tasks: usize,
+    /// The most Tasks running at once: in all, per project, per runtime
+    /// (`orchestrator.max_parallel_tasks*`, ADR 0024).
+    pub limits: ParallelLimits,
 }
 
 /// Raw input of `create_objective`; every field is validated.
@@ -84,7 +111,17 @@ pub struct CreateTaskRequest {
     pub depends_on: Vec<String>,
     pub assigned_agent_id: Option<AgentId>,
     pub requirements: Vec<String>,
+    /// Project-relative files the Task produces (S10, ADR 0026).
+    pub outputs: Vec<String>,
+    /// Project-relative paths the Task writes, leased while it runs (S11,
+    /// ADR 0027).
+    pub paths: Vec<String>,
+    /// The longest an attempt may run (S12, ADR 0028); `None` declares none.
+    pub timeout_secs: Option<u32>,
     pub max_retries: Option<u32>,
+    /// The model its turns run on (S13.1, ADR 0030); `None` lets Automatic
+    /// Decisions or the Default Model choose.
+    pub model: Option<String>,
 }
 
 /// An Objective as the surfaces show it: its Tasks with why each waits, and
@@ -110,6 +147,9 @@ pub struct TaskView {
 pub struct Waiting {
     pub code: &'static str,
     pub message: String,
+    /// When the Router was asked: every Agent it excluded and why, by stable
+    /// code (ADR 0029). Empty for a wait that is not the Router's.
+    pub excluded: Vec<Exclusion>,
 }
 
 impl CortexApi {
@@ -132,73 +172,108 @@ impl CortexApi {
         request: CreateObjectiveRequest,
     ) -> Result<ObjectiveView, CortexError> {
         self.run_use_case_as(context, Action::CreateObjective, |correlation_id| {
-            if self
-                .projects
-                .get(&request.project_id, correlation_id)?
-                .is_none()
+            self.create_objective_in(context, request, correlation_id)
+        })
+    }
+
+    /// The body of `create_objective`, for the use cases that create an
+    /// Objective as part of their own authorized action (approving a plan
+    /// proposal, ADR 0031): the same checks and the same Objective.
+    pub(crate) fn create_objective_in(
+        &self,
+        context: &CallContext,
+        request: CreateObjectiveRequest,
+        correlation_id: &CorrelationId,
+    ) -> Result<ObjectiveView, CortexError> {
+        if self
+            .projects
+            .get(&request.project_id, correlation_id)?
+            .is_none()
+        {
+            return Err(project_not_found(&request.project_id, correlation_id));
+        }
+        let mut tasks = Vec::with_capacity(request.tasks.len());
+        let models = offered_models(self.runtimes.as_ref());
+        for task in request.tasks {
+            if let Some(agent_id) = &task.assigned_agent_id {
+                self.ensure_can_run_tasks(agent_id, &request.project_id, correlation_id)?;
+            }
+            // A model no runtime can switch to would only fail at dispatch.
+            if let Some(model) = &task.model
+                && !models.contains(model)
             {
-                return Err(project_not_found(&request.project_id, correlation_id));
-            }
-            let mut tasks = Vec::with_capacity(request.tasks.len());
-            for task in request.tasks {
-                if let Some(agent_id) = &task.assigned_agent_id {
-                    self.ensure_can_run_tasks(agent_id, &request.project_id, correlation_id)?;
-                }
-                // The retry behavior of the project and of the assigned Agent
-                // (TODO 11.3); the Task's own `max_retries` is more specific.
-                let policy = self
-                    .behaviors
-                    .resolve(Some(&request.project_id), task.assigned_agent_id.as_ref())
-                    .retry_policy();
-                tasks.push(TaskDraft {
-                    task_type: task
-                        .task_type
-                        .as_deref()
-                        .map(|raw| TaskType::parse(raw, correlation_id))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    priority: task
-                        .priority
-                        .as_deref()
-                        .map(|raw| TaskPriority::parse(raw, correlation_id))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    key: task.key,
-                    title: task.title,
-                    description: task.description,
-                    depends_on: task.depends_on,
-                    assigned_agent_id: task.assigned_agent_id,
-                    requirements: task.requirements,
-                    retry_policy: RetryPolicy {
-                        max_retries: task.max_retries.unwrap_or(policy.max_retries),
-                        ..policy
-                    },
-                });
-            }
-            let objective = self.orchestrator.create(
-                ObjectiveDraft {
-                    project_id: request.project_id,
-                    title: request.title,
-                    tasks,
-                    origin: context.hook_origin().cloned(),
-                },
-                correlation_id,
-            )?;
-            self.log.log(
-                LogRecord::new(
-                    LogLevel::Info,
-                    MODULE,
-                    "orchestrator.objective_created",
+                return Err(CortexError::new(
+                    "validation.invalid_objective",
+                    ErrorCategory::User,
+                    format!(
+                        "task \"{}\" model {model:?} is not one a runtime can switch to ({})",
+                        task.key,
+                        models.join(", ")
+                    ),
                     correlation_id,
                 )
-                .field("objective_id", objective.objective_id().as_str())
-                .field(
-                    "tasks",
-                    u32::try_from(objective.tasks().len()).unwrap_or(u32::MAX),
-                ),
-            );
-            self.view(objective, correlation_id)
-        })
+                .with_remediation("Leave the model out, or pick one of those."));
+            }
+            // The retry behavior of the project and of the assigned Agent
+            // (TODO 11.3); the Task's own `max_retries` is more specific.
+            let policy = self
+                .behaviors
+                .resolve(Some(&request.project_id), task.assigned_agent_id.as_ref())
+                .retry_policy();
+            tasks.push(TaskDraft {
+                task_type: task
+                    .task_type
+                    .as_deref()
+                    .map(|raw| TaskType::parse(raw, correlation_id))
+                    .transpose()?
+                    .unwrap_or_default(),
+                priority: task
+                    .priority
+                    .as_deref()
+                    .map(|raw| TaskPriority::parse(raw, correlation_id))
+                    .transpose()?
+                    .unwrap_or_default(),
+                key: task.key,
+                title: task.title,
+                description: task.description,
+                depends_on: task.depends_on,
+                assigned_agent_id: task.assigned_agent_id,
+                requirements: task.requirements,
+                outputs: task.outputs,
+                paths: task.paths,
+                timeout_secs: task.timeout_secs,
+                model: task.model,
+                retry_policy: RetryPolicy {
+                    max_retries: task.max_retries.unwrap_or(policy.max_retries),
+                    ..policy
+                },
+            });
+        }
+        let conversation = self.current_conversation(correlation_id)?;
+        let objective = self.orchestrator.create(
+            ObjectiveDraft {
+                project_id: request.project_id,
+                title: request.title,
+                tasks,
+                origin: context.hook_origin().cloned(),
+            },
+            &conversation,
+            correlation_id,
+        )?;
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "orchestrator.objective_created",
+                correlation_id,
+            )
+            .field("objective_id", objective.objective_id().as_str())
+            .field(
+                "tasks",
+                u32::try_from(objective.tasks().len()).unwrap_or(u32::MAX),
+            ),
+        );
+        self.view(objective, correlation_id)
     }
 
     /// Asks the planner to split `goal` into the Tasks of an Objective of the
@@ -247,6 +322,96 @@ impl CortexApi {
         })
     }
 
+    /// Every conversation with the orchestrator, oldest first; the last one is
+    /// the current chat.
+    pub fn list_conversations(&self) -> Result<Vec<Conversation>, CortexError> {
+        self.run_use_case_as(
+            &CallContext::DESKTOP,
+            Action::ListConversations,
+            |correlation_id| self.conversations.list(correlation_id),
+        )
+    }
+
+    /// Starts a new conversation: the Objectives given from now on go to it,
+    /// and the earlier ones stay in the history.
+    pub fn create_conversation(&self) -> Result<Conversation, CortexError> {
+        self.run_use_case_as(
+            &CallContext::DESKTOP,
+            Action::CreateConversation,
+            |correlation_id| {
+                let _writer = self
+                    .conversation_writer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                self.new_conversation(self.clock.now(), correlation_id)
+            },
+        )
+    }
+
+    /// The conversation new Objectives go to: the current one, or a first one
+    /// when there is none yet.
+    fn current_conversation(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<ConversationId, CortexError> {
+        let _writer = self
+            .conversation_writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match self.conversations.list(correlation_id)?.last() {
+            Some(current) => Ok(current.conversation_id().clone()),
+            None => Ok(self
+                .new_conversation(self.clock.now(), correlation_id)?
+                .conversation_id()
+                .clone()),
+        }
+    }
+
+    fn new_conversation(
+        &self,
+        created_at: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<Conversation, CortexError> {
+        let conversation = Conversation::new(
+            ConversationId::generate(self.ids.as_ref()),
+            created_at,
+        );
+        self.conversations.insert(&conversation, correlation_id)?;
+        Ok(conversation)
+    }
+
+    /// Gives the Objectives written before conversations a chat: the oldest
+    /// one if there is any, else a new one dated at the first of them. The
+    /// boot runs it once, before anything reads the Objectives. Returns how
+    /// many were given one.
+    pub fn adopt_unassigned_objectives(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<usize, CortexError> {
+        let _writer = self
+            .conversation_writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let earliest = self
+            .orchestrator
+            .list(correlation_id)?
+            .iter()
+            .filter(|objective| objective.conversation_id().is_none())
+            .map(|objective| objective.created_at())
+            .min();
+        let Some(created_at) = earliest else {
+            return Ok(0);
+        };
+        let target = match self.conversations.list(correlation_id)?.first() {
+            Some(oldest) => oldest.conversation_id().clone(),
+            None => self
+                .new_conversation(created_at, correlation_id)?
+                .conversation_id()
+                .clone(),
+        };
+        self.orchestrator.adopt_into(&target, correlation_id)
+    }
+
     /// Every Objective with its Tasks, oldest first.
     pub fn list_objectives(&self) -> Result<Vec<ObjectiveView>, CortexError> {
         self.list_objectives_as(&CallContext::DESKTOP)
@@ -257,7 +422,11 @@ impl CortexApi {
         context: &CallContext,
     ) -> Result<Vec<ObjectiveView>, CortexError> {
         self.run_use_case_as(context, Action::ListTasks, |correlation_id| {
-            let objectives = self.orchestrator.list(correlation_id)?;
+            let scope = self.read_scope(context, correlation_id)?;
+            let mut objectives = self.orchestrator.list(correlation_id)?;
+            if let Some(project) = scope {
+                objectives.retain(|objective| objective.project_id() == &project);
+            }
             let facts = self.dispatch_facts(&objectives, correlation_id)?;
             Ok(objectives
                 .iter()
@@ -277,7 +446,11 @@ impl CortexApi {
         task_id: &TaskId,
     ) -> Result<TaskView, CortexError> {
         self.run_use_case_as(context, Action::GetTask, |correlation_id| {
+            let scope = self.read_scope(context, correlation_id)?;
             let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+            if scope.is_some_and(|project| objective.project_id() != &project) {
+                return Err(Task::not_found_error(task_id, correlation_id));
+            }
             task_view(
                 self.view(objective, correlation_id)?,
                 task_id,
@@ -313,6 +486,7 @@ impl CortexApi {
                 self.end_cancelled_attempt(
                     &attempt.agent_id,
                     &attempt.execution_id,
+                    "task cancelled",
                     correlation_id,
                 );
             }
@@ -350,6 +524,7 @@ impl CortexApi {
                 self.end_cancelled_attempt(
                     &attempt.agent_id,
                     &attempt.execution_id,
+                    "task cancelled",
                     correlation_id,
                 );
             }
@@ -427,8 +602,88 @@ impl CortexApi {
         })
     }
 
+    /// A person brings the result of a `COMPLETED` Task that ran isolated into
+    /// its project folder (ADR 0027): the changes of the worktree of the
+    /// attempt that completed it are committed on the Task's own branch and
+    /// staged in the project folder, never committed there. The integration
+    /// is recorded on the Task, then the worktree, now clean, is removed; its
+    /// branch stays. Refused with nothing changed when the Task cannot be
+    /// integrated, or when the project folder has staged changes, a conflict
+    /// or a local change the integration would overwrite.
+    pub fn integrate_task(
+        &self,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.integrate_task_as(&CallContext::DESKTOP, task_id, note)
+    }
+
+    /// `integrate_task` for `context`, a control action: the desktop and the
+    /// MCP decide alike, and Agents and hooks are refused.
+    pub fn integrate_task_as(
+        &self,
+        context: &CallContext,
+        task_id: &TaskId,
+        note: Option<&str>,
+    ) -> Result<TaskView, CortexError> {
+        self.run_use_case_as(context, Action::IntegrateTask, |correlation_id| {
+            let note = valid_note(note, correlation_id)?;
+            let approver = approver_of(context);
+            let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+            let (task, execution_id, workspace) =
+                objective.workspace_to_integrate(task_id, correlation_id)?;
+            let (execution_id, workspace) = (execution_id.clone(), workspace.clone());
+            let project = self
+                .projects
+                .get(task.project_id(), correlation_id)?
+                .ok_or_else(|| project_not_found(task.project_id(), correlation_id))?;
+            let message = format!(
+                "cortex: {} (task {task_id}, execution {execution_id})",
+                task.title()
+            );
+            let integrated = self.workspaces.integrate(
+                project.root_path(),
+                task_id,
+                &workspace,
+                &message,
+                correlation_id,
+            )?;
+            let objective = self
+                .orchestrator
+                .record_integration(
+                    task_id,
+                    &execution_id,
+                    integrated,
+                    &approver,
+                    note,
+                    correlation_id,
+                )
+                // The changes are staged already: say so where it is looked for.
+                .inspect_err(|error| {
+                    log_problem(
+                        self.log.as_ref(),
+                        "workspace.integration_not_recorded",
+                        None,
+                        error,
+                    );
+                })?;
+            self.log_decision("integrate", task_id, &approver, correlation_id);
+            if let Err(error) =
+                self.workspaces
+                    .remove(project.root_path(), task_id, &workspace, correlation_id)
+            {
+                log_problem(self.log.as_ref(), "workspace.not_removed", None, &error);
+            }
+            task_view(
+                self.view(objective, correlation_id)?,
+                task_id,
+                correlation_id,
+            )
+        })
+    }
+
     /// The audit record of a person's decision (I21).
-    fn log_decision(
+    pub(crate) fn log_decision(
         &self,
         decision: &str,
         task_id: &TaskId,
@@ -488,16 +743,20 @@ impl CortexApi {
         }
     }
 
-    /// The Agent of an attempt the user cancelled: released at once when none
-    /// of its turns runs; otherwise the turn is interrupted, and the end of
-    /// that turn releases it. A runtime that cannot interrupt, or an interrupt
-    /// that fails, stops the Agent instead: the cancellation never leaves the
-    /// work running. While the attempt's verification runs, the Verifier ends
-    /// its tree and releases the Agent itself (ADR 0020).
-    fn end_cancelled_attempt(
+    /// The Agent of an attempt a person's decision ended (a cancellation, or
+    /// a pause that interrupts; `reason` says which): released at once when
+    /// none of its turns runs; otherwise the turn is interrupted, and the end
+    /// of that turn releases it. A runtime that cannot interrupt, or an
+    /// interrupt that fails, stops the Agent instead: the decision never
+    /// leaves the work running. An interrupt that is accepted but does not
+    /// end the turn is the Supervisor's to stop, once the shutdown grace has
+    /// passed (S15, ADR 0033). While the attempt's verification runs, the
+    /// Verifier ends its tree and releases the Agent itself (ADR 0020).
+    pub(crate) fn end_cancelled_attempt(
         &self,
         agent_id: &AgentId,
         execution_id: &ExecutionId,
+        reason: &str,
         correlation_id: &CorrelationId,
     ) {
         if self.verifications.cancel(execution_id) {
@@ -509,7 +768,7 @@ impl CortexApi {
             self.log.as_ref(),
             agent_id,
             execution_id,
-            "task cancelled",
+            reason,
             correlation_id,
         );
         if released {
@@ -531,14 +790,14 @@ impl CortexApi {
             self.stop_agent_of_attempt(
                 agent_id,
                 execution_id,
-                "task cancelled: interrupt failed",
+                &format!("{reason}: interrupt failed"),
                 correlation_id,
             );
         }
     }
 
     /// Refuses an assigned Agent that could never run a Task of `project_id`.
-    fn ensure_can_run_tasks(
+    pub(crate) fn ensure_can_run_tasks(
         &self,
         agent_id: &AgentId,
         project_id: &ProjectId,
@@ -552,9 +811,7 @@ impl CortexApi {
             .unwrap_or_default();
         let problem = if agent.project_id() != project_id {
             Some("belongs to another project")
-        } else if agent.interaction() != InteractionMode::Structured {
-            Some("is a terminal agent, which takes no input from Cortex")
-        } else if !capabilities.turn_completion {
+        } else if agent.interaction() == InteractionMode::Structured && !capabilities.turn_completion {
             Some("runs on a runtime that does not report the end of a turn")
         } else {
             None
@@ -572,12 +829,12 @@ impl CortexApi {
                 correlation_id,
             )
             .with_remediation(
-                "Assign a structured agent of the same project, or leave the task unassigned.",
+                "Assign an agent of the same project whose runtime reports the end of a turn, or leave the task unassigned.",
             )),
         }
     }
 
-    fn view(
+    pub(crate) fn view(
         &self,
         objective: Objective,
         correlation_id: &CorrelationId,
@@ -603,7 +860,7 @@ impl CortexApi {
         let waiting = schedule(
             objectives,
             &candidates,
-            self.orchestration.max_parallel_tasks,
+            self.orchestrator.limits(),
             self.clock.now(),
             |task| routing_policy(&self.behaviors, task),
             correlation_id,
@@ -615,6 +872,10 @@ impl CortexApi {
                 Waiting {
                     code: reason.code(),
                     message: reason.message(),
+                    excluded: decided
+                        .route
+                        .map(|route| route.excluded)
+                        .unwrap_or_default(),
                 },
             )),
             _ => None,
@@ -652,7 +913,7 @@ impl DispatchFacts {
     }
 }
 
-fn task_view(
+pub(crate) fn task_view(
     objective: ObjectiveView,
     task_id: &TaskId,
     correlation_id: &CorrelationId,
@@ -664,12 +925,7 @@ fn task_view(
         .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
 }
 
-/// What the Router knows about every Agent, in creation order: its runtime's
-/// declarations and last known health come from the runtime registry and the
-/// health board, never from a check made here. A `READY` or `BUSY` Agent has a
-/// live Session, which proves its runtime runs whatever an older check said,
-/// so the health of the board only excludes the Agents that would need a
-/// start.
+/// What the Router knows about every Agent, in creation order.
 fn candidates(
     agents: &[Agent],
     sessions: &SessionRegistry,
@@ -678,32 +934,82 @@ fn candidates(
 ) -> Vec<Candidate> {
     agents
         .iter()
-        .map(|agent| {
-            let runtime = runtimes.runtime(agent.runtime_id());
-            let known = health.health(agent.runtime_id().as_str());
-            Candidate {
-                agent_id: agent.agent_id().clone(),
-                project_id: agent.project_id().clone(),
-                runtime_id: agent.runtime_id().clone(),
-                state: agent.state(),
-                structured: agent.interaction() == InteractionMode::Structured,
-                capabilities: runtime
-                    .as_ref()
-                    .map(|runtime| runtime.capabilities().declared())
-                    .unwrap_or_default(),
-                idle: sessions.is_idle(agent.agent_id()),
-                runtime_registered: runtime.is_some(),
-                runtime_unavailable: (known.state == HealthState::Unavailable
-                    && !matches!(agent.state(), AgentState::Ready | AgentState::Busy))
-                .then(|| {
-                    known
-                        .code
-                        .clone()
-                        .unwrap_or_else(|| "health check failed".to_owned())
-                }),
-            }
-        })
+        .map(|agent| candidate(agent, sessions, runtimes, health))
         .collect()
+}
+
+/// What the Router knows about `agent` now: its runtime's declarations and
+/// last known health come from the runtime registry and the health board,
+/// never from a check made here. A live Session proves its runtime runs
+/// whatever an older check said: a `READY` or `BUSY` Agent of a persistent
+/// runtime keeps its process. A per-turn runtime has no process between
+/// turns, so a check that failed after the Agent's last change (ADR 0029)
+/// says its next turn cannot start, and excludes it too.
+fn candidate(
+    agent: &Agent,
+    sessions: &SessionRegistry,
+    runtimes: &dyn RuntimeRegistryPort,
+    health: &RuntimeHealthBoard,
+) -> Candidate {
+    let runtime = runtimes.runtime(agent.runtime_id());
+    let capabilities = runtime.as_ref().map(|runtime| runtime.capabilities());
+    let known = health.health(agent.runtime_id().as_str());
+    let live = matches!(agent.state(), AgentState::Ready | AgentState::Busy);
+    let per_turn = capabilities
+        .as_ref()
+        .is_some_and(|declared| declared.process_strategy == ProcessStrategy::PerTurn);
+    let failed_since = known
+        .checked_at
+        .is_some_and(|checked| checked > agent.updated_at());
+    Candidate {
+        agent_id: agent.agent_id().clone(),
+        project_id: agent.project_id().clone(),
+        runtime_id: agent.runtime_id().clone(),
+        state: agent.state(),
+        capabilities: declared_by(agent, capabilities.as_ref()),
+        idle: sessions.is_idle(agent.agent_id()),
+        runtime_registered: runtime.is_some(),
+        runtime_unavailable: (known.state == HealthState::Unavailable
+            && (!live || (per_turn && failed_since)))
+            .then(|| {
+                known
+                    .code
+                    .clone()
+                    .unwrap_or_else(|| "health check failed".to_owned())
+            }),
+    }
+}
+
+/// What the Agent offers a Task. A task typed into a terminal gets no stream,
+/// interrupt, handoff, model switch or heartbeat, and its end is the quiet
+/// period of the terminal (ADR 0032).
+fn declared_by(agent: &Agent, capabilities: Option<&RuntimeCapabilities>) -> Vec<&'static str> {
+    let declared = capabilities
+        .map(RuntimeCapabilities::declared)
+        .unwrap_or_default();
+    if agent.interaction() == InteractionMode::Structured {
+        return declared;
+    }
+    declared
+        .into_iter()
+        .filter(|name| *name == "interactive_terminal")
+        .chain(["turn_completion"])
+        .collect()
+}
+
+/// Types a Task into the terminal of a session and presses Enter. The paste is
+/// bracketed, so the lines of a Task do not submit it one by one.
+fn type_task(
+    runtime: &dyn RuntimeSession,
+    input: &str,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    let Some(terminal) = runtime.terminal() else {
+        return Err(cortex_domain::runtime::unsupported_in_terminal_mode(correlation_id));
+    };
+    terminal.write(&[&PASTE_START[..], input.as_bytes(), &PASTE_END[..]].concat(), correlation_id)?;
+    thread::sleep(ENTER_AFTER_PASTE);
+    terminal.write(&[ENTER], correlation_id)
 }
 
 /// The routing policy of `task`: the behaviors of its project (TODO S12).
@@ -714,6 +1020,26 @@ fn routing_policy(
     behaviors
         .resolve(Some(task.project_id()), None)
         .routing_policy(task.task_type())
+}
+
+/// The Agent the Router chose for `task_id` failed a hard filter when read
+/// again before its claim (ADR 0029): a lost race, refused like one.
+fn stale_candidate(
+    task_id: &TaskId,
+    exclusion: &Exclusion,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "routing.candidate_stale",
+        ErrorCategory::User,
+        format!(
+            "agent {} no longer passes the route decided for task {task_id}: {} ({})",
+            exclusion.agent_id,
+            exclusion.message,
+            exclusion.code.as_str()
+        ),
+        correlation_id,
+    )
 }
 
 /// `BUSY → READY` for the attempt, once its Session has no turn of it
@@ -744,14 +1070,14 @@ pub(crate) fn release(
 }
 
 /// Who decided, as the Core resolved the caller (ADR 0020 §2.5).
-fn approver_of(context: &CallContext) -> Approver {
+pub(crate) fn approver_of(context: &CallContext) -> Approver {
     Approver {
         origin: context.origin().as_str().to_owned(),
         caller: context.caller().describe(),
     }
 }
 
-fn valid_note(
+pub(crate) fn valid_note(
     note: Option<&str>,
     correlation_id: &CorrelationId,
 ) -> Result<Option<String>, CortexError> {
@@ -842,7 +1168,10 @@ pub(crate) struct Orchestration {
     pub(crate) clock: Arc<dyn ClockPort>,
     pub(crate) ids: Arc<dyn IdPort>,
     pub(crate) log: Arc<dyn LogPort>,
-    pub(crate) config: OrchestrationConfig,
+    /// Held by a round from its read to its last claim (ADR 0024): rounds
+    /// never decide on what another one is claiming, and none holds it while
+    /// a runtime is called.
+    pub(crate) claiming: Mutex<()>,
     pub(crate) signal: Arc<Signal>,
     /// For the routing policy of each Task (TODO 11.3, S12).
     pub(crate) behaviors: Arc<BehaviorCatalog>,
@@ -850,6 +1179,17 @@ pub(crate) struct Orchestration {
     pub(crate) health: Arc<RuntimeHealthBoard>,
     /// The verifications of attempts whose turn ended well (ADR 0020).
     pub(crate) verifications: Arc<Verifications>,
+    /// Adds the count of waiting messages to the Task's turn (ADR 0025).
+    pub(crate) notifier: Arc<InboxNotifier>,
+    /// Checks the artifacts a Task receives against the project's files
+    /// (S10, ADR 0026).
+    pub(crate) sealer: Arc<dyn OutputSealer>,
+    /// Where the projects' folders are.
+    pub(crate) projects: Arc<dyn ProjectRepository>,
+    /// The worktrees isolated Tasks run in (S11, ADR 0027).
+    pub(crate) workspaces: Arc<dyn WorkspacePort>,
+    /// The model of each attempt's turn (S13.1, ADR 0030).
+    pub(crate) models: Arc<ModelRouting>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -882,6 +1222,10 @@ impl EventSubscriber for TaskFacts {
             | event_types::SESSION_CLOSED
             | event_types::SESSION_LOST
             | event_types::TASK_READY
+            // A resumed Objective, or a Task moved to another Agent, may be
+            // dispatchable now (S15).
+            | event_types::OBJECTIVE_RESUMED
+            | event_types::TASK_REASSIGNED
             | event_types::RUNTIME_HEALTH_CHANGED => orchestration.signal.wake(),
             _ => {}
         }
@@ -993,6 +1337,8 @@ impl Orchestration {
                     session_id: attempt.session_id().clone(),
                     project_id: task.project_id().clone(),
                     spec,
+                    // What an isolated attempt did is in its worktree.
+                    workspace: attempt.workspace().map(|workspace| workspace.path.clone()),
                 });
                 None
             }
@@ -1047,13 +1393,18 @@ impl Orchestration {
     }
 
     /// One pass of the dispatcher: the light reconciliation of attempts whose
-    /// Agent no longer hosts them (a fact that could not be recorded), then
-    /// every assignment of the dispatch rule now. Returns how long until a
-    /// Task's backoff ends (`None`: nothing scheduled) and whether something
-    /// failed, after which the next round waits `RETRY_AFTER_ERROR` instead
-    /// of following every wake-up.
+    /// Agent no longer hosts them (a fact that could not be recorded), the
+    /// claim of every assignment of the dispatch rule now, then the
+    /// instruction of each claimed attempt. The read, the decisions and the
+    /// claims happen under `claiming`, so concurrent rounds never decide on
+    /// what another one is claiming and a repeated fact finds its Task
+    /// already taken (ADR 0024); only the instructions call runtimes, after
+    /// it is released. Returns how long until a Task's backoff ends (`None`:
+    /// nothing scheduled) and whether something failed, after which the next
+    /// round waits `RETRY_AFTER_ERROR` instead of following every wake-up.
     fn round(&self) -> Round {
         let correlation_id = CorrelationId::generate(self.ids.as_ref());
+        let claiming = self.claiming.lock().unwrap_or_else(PoisonError::into_inner);
         let read = self
             .orchestrator
             .list(&correlation_id)
@@ -1085,10 +1436,11 @@ impl Orchestration {
             self.runtimes.as_ref(),
             &self.health,
         );
+        let mut claimed = Vec::new();
         for decided in schedule(
             &objectives,
             &candidates,
-            self.config.max_parallel_tasks,
+            self.orchestrator.limits(),
             now,
             |task| routing_policy(&self.behaviors, task),
             &correlation_id,
@@ -1101,7 +1453,35 @@ impl Orchestration {
             if self.verifications.runs_for(&assignment.task_id) {
                 continue;
             }
-            trouble |= !self.dispatch(&assignment, &correlation_id);
+            let task = objectives
+                .iter()
+                .flat_map(|objective| objective.tasks())
+                .find(|task| *task.task_id() == assignment.task_id)
+                .expect("the scheduler assigns only the tasks it was given");
+            match self.claim(&assignment, task, &correlation_id) {
+                Ok(attempt) => claimed.push(attempt),
+                Err(Unclaimed::Lost) => {}
+                Err(Unclaimed::Trouble) => trouble = true,
+            }
+        }
+        drop(claiming);
+        let models = self.models_of(&claimed, &correlation_id);
+        for (attempt, model) in claimed.into_iter().zip(models) {
+            let (agent_id, execution_id) = (attempt.agent_id.clone(), attempt.execution_id.clone());
+            // A defect while instructing one attempt never strands the
+            // others claimed with it: it ends this one, and the round goes on.
+            trouble |= !panic::catch_unwind(AssertUnwindSafe(|| {
+                self.instruct(attempt, model, &correlation_id)
+            }))
+            .unwrap_or_else(|_| {
+                self.fail(
+                    &agent_id,
+                    &execution_id,
+                    &panicked("instructing the attempt", &correlation_id),
+                    &correlation_id,
+                );
+                false
+            });
         }
         let next = objectives
             .iter()
@@ -1212,12 +1592,22 @@ impl Orchestration {
             .is_ok_and(|agent| agent.current_execution_id() == Some(execution_id))
     }
 
-    /// Claims the Agent (`READY → BUSY`, bound to its Session), starts the
-    /// attempt, then sends the Task. A step that loses a race (the Agent
-    /// moved, the Task was cancelled) undoes what came before it; a failed
-    /// send ends the attempt `FAILED` and the retry policy decides. `false`
-    /// when something could not be recorded.
-    fn dispatch(&self, assignment: &Assignment, correlation_id: &CorrelationId) -> bool {
+    /// Claims the attempt before any runtime is called: the Agent (`READY →
+    /// BUSY`, bound to its Session), then the Task (`READY → RUNNING`, within
+    /// the ceilings, ADR 0024). The Execution it starts is the reservation:
+    /// it holds the Agent and the place until it ends. A step that loses a
+    /// race (the Agent moved, the Task was cancelled or lost its place)
+    /// undoes the one before it. The Router decided on what the round read
+    /// first: under the Agent Manager's lock, the Agent read again must still
+    /// pass every hard filter, or nothing is reserved and the next round
+    /// decides again (`routing.candidate_stale`, ADR 0029); another Agent
+    /// never takes its place here.
+    fn claim(
+        &self,
+        assignment: &Assignment,
+        task: &Task,
+        correlation_id: &CorrelationId,
+    ) -> Result<Claimed, Unclaimed> {
         let Assignment {
             task_id,
             agent_id,
@@ -1239,6 +1629,11 @@ impl Orchestration {
             "task dispatched",
             correlation_id,
             |agent| {
+                let now = candidate(agent, &self.sessions, self.runtimes.as_ref(), &self.health);
+                let policy = routing_policy(&self.behaviors, task);
+                if let Some(exclusion) = routing::recheck(task, &now, route.mode, &policy) {
+                    return Err(stale_candidate(task_id, &exclusion, correlation_id));
+                }
                 bound = Some(self.sessions.bind_execution(
                     agent.agent_id(),
                     &execution_id,
@@ -1256,7 +1651,11 @@ impl Orchestration {
                 }
                 self.log_skipped(task_id, agent_id, &error);
                 // A refused claim is a lost race; a failed write is trouble.
-                return error.category() == ErrorCategory::User;
+                return Err(if error.category() == ErrorCategory::User {
+                    Unclaimed::Lost
+                } else {
+                    Unclaimed::Trouble
+                });
             }
         };
         let ticket = bound.expect("a claimed agent was bound");
@@ -1272,16 +1671,21 @@ impl Orchestration {
             },
             correlation_id,
         );
-        let objective = match started {
-            Ok(Some(objective)) => objective,
+        match started {
+            Ok(Some(objective)) => Ok(Claimed {
+                task_id: task_id.clone(),
+                agent_id: agent_id.clone(),
+                execution_id,
+                objective,
+            }),
             Ok(None) => {
                 self.release(
                     agent_id,
                     &execution_id,
-                    "task no longer ready",
+                    "task no longer startable",
                     correlation_id,
                 );
-                return true;
+                Err(Unclaimed::Lost)
             }
             Err(error) => {
                 log_problem(
@@ -1296,17 +1700,100 @@ impl Orchestration {
                     "attempt not recorded",
                     correlation_id,
                 );
-                return false;
+                Err(Unclaimed::Trouble)
             }
+        }
+    }
+
+    /// The model of each claimed attempt (S13.1, ADR 0030), in their order. The
+    /// router is slow on a CPU: the attempts ask it at once, so the round waits
+    /// for the slowest answer, not for their sum.
+    fn models_of(
+        &self,
+        claimed: &[Claimed],
+        correlation_id: &CorrelationId,
+    ) -> Vec<Option<ModelDecision>> {
+        let model_of = |attempt: &Claimed| {
+            let runtime = attempt
+                .objective
+                .executions_of(&attempt.task_id)
+                .into_iter()
+                .find(|execution| execution.execution_id() == &attempt.execution_id)
+                .and_then(|execution| self.runtimes.runtime(execution.runtime_id()))?;
+            self.models.decide(
+                &attempt.objective,
+                &attempt.task_id,
+                &attempt.execution_id,
+                runtime.as_ref(),
+                correlation_id,
+            )
         };
-        // A stop or a crash between the claim and the start found no attempt
-        // to end: it ends now, as the Agent's state says.
+        if claimed.len() < 2 {
+            return claimed.iter().map(model_of).collect();
+        }
+        thread::scope(|scope| {
+            let asked: Vec<_> = claimed
+                .iter()
+                .map(|attempt| {
+                    thread::Builder::new()
+                        .name("cortex-model-decision".to_owned())
+                        .spawn_scoped(scope, || model_of(attempt))
+                        .map_err(|_| attempt)
+                })
+                .collect();
+            asked
+                .into_iter()
+                // A thread the OS refused, or one that panicked, decides here.
+                .map(|asked| match asked {
+                    Ok(handle) => handle.join().ok().flatten(),
+                    Err(attempt) => model_of(attempt),
+                })
+                .collect()
+        })
+    }
+
+    /// Sends the Task of a claimed attempt. A failed send ends the attempt
+    /// `FAILED` and the retry policy decides. `false` when something could
+    /// not be recorded.
+    fn instruct(
+        &self,
+        claimed: Claimed,
+        model: Option<ModelDecision>,
+        correlation_id: &CorrelationId,
+    ) -> bool {
+        let Claimed {
+            task_id,
+            agent_id,
+            execution_id,
+            objective,
+        } = claimed;
+        let (task_id, agent_id) = (&task_id, &agent_id);
+        // A stop or a crash since the claim (before the attempt started, its
+        // end found no attempt to end) ends it now, as the Agent's state says.
         if !self.hosts(agent_id, &execution_id, correlation_id) {
             return self.lost(agent_id, &execution_id, correlation_id);
         }
+        let context = match self.handoff_context(
+            &objective,
+            task_id,
+            agent_id,
+            &execution_id,
+            correlation_id,
+        ) {
+            Ok(context) => context,
+            // The Task never goes to a runtime that cannot take its handoffs
+            // without them.
+            Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
+        };
+        let workspace = match self.workspace(&objective, task_id, &execution_id, correlation_id) {
+            Ok(workspace) => workspace,
+            // `workspace.*`: the Task waits BLOCKED for a person.
+            Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
+        };
         let input = objective
-            .instruction_for(task_id)
+            .instruction_for(task_id, &context.text)
             .expect("the started task is in its objective");
+        let input = self.notifier.notify(agent_id, &input, correlation_id);
         let turn = match self
             .sessions
             .begin_turn(agent_id, Some(&execution_id), correlation_id)
@@ -1325,11 +1812,51 @@ impl Orchestration {
             self.release(agent_id, &execution_id, "task cancelled", correlation_id);
             return true;
         }
-        match turn.runtime.send(&input, correlation_id) {
+        // A terminal session cannot switch model: its Task never carries one.
+        let terminal = turn.runtime.terminal().is_some();
+        // The model goes to the session at the turn boundary, before the turn,
+        // and is recorded with what the runtime resolved it to.
+        if let Some(decision) = model.filter(|_| !terminal) {
+            let switched = panic::catch_unwind(AssertUnwindSafe(|| {
+                turn.runtime.set_model(&decision.model, correlation_id)
+            }))
+            .unwrap_or_else(|_| Err(panicked("switching the model", correlation_id)));
+            let decision = ModelDecision {
+                resolved: switched.as_ref().ok().cloned().flatten(),
+                ..decision
+            };
+            if let Err(error) =
+                self.orchestrator
+                    .record_model(&execution_id, decision, correlation_id)
+            {
+                log_problem(
+                    self.log.as_ref(),
+                    "orchestrator.fact_not_recorded",
+                    Some(agent_id),
+                    &error,
+                );
+            }
+            if let Err(error) = switched {
+                self.sessions.abandon_turn(agent_id, &turn.session_id);
+                return self.fail(agent_id, &execution_id, &error, correlation_id);
+            }
+        }
+        // An adapter that panics refuses the Task like one that errs, so its
+        // turn is given back and the Agent released.
+        let sent = panic::catch_unwind(AssertUnwindSafe(|| match &workspace {
+            _ if terminal => type_task(turn.runtime.as_ref(), &input, correlation_id),
+            Some(workspace) => turn
+                .runtime
+                .send_in(&input, &workspace.path, correlation_id),
+            None => turn.runtime.send(&input, correlation_id),
+        }))
+        .unwrap_or_else(|_| Err(panicked("sending the task", correlation_id)));
+        match sent {
             Ok(()) => {
                 // A cancellation that came between the check above and the
                 // send could not interrupt a turn that had not started yet.
-                if !self.still_running(task_id, &execution_id, correlation_id)
+                if !terminal
+                    && !self.still_running(task_id, &execution_id, correlation_id)
                     && let Err(error) = turn.runtime.interrupt(correlation_id)
                 {
                     log_problem(
@@ -1369,6 +1896,157 @@ impl Orchestration {
                 self.fail(agent_id, &execution_id, &error, correlation_id)
             }
         }
+    }
+
+    /// The worktree the attempt of an isolated Task runs in (ADR 0027): the
+    /// Task's own, prepared from its project's repository with what earlier
+    /// attempts left in it, and recorded on the Execution, its owner, before
+    /// the turn is sent. `None` for a Task that runs in the project folder.
+    ///
+    /// shortcut: it is prepared on the dispatcher's thread, so a slow first
+    /// checkout holds back the other instructions of the round; move it to a
+    /// worker when large repositories are in use.
+    fn workspace(
+        &self,
+        objective: &Objective,
+        task_id: &TaskId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Workspace>, CortexError> {
+        let Some(task) = objective
+            .task(task_id)
+            .filter(|task| task.requires_isolation())
+        else {
+            return Ok(None);
+        };
+        let project = self
+            .projects
+            .get(task.project_id(), correlation_id)?
+            .ok_or_else(|| project_not_found(task.project_id(), correlation_id))?;
+        let earlier = objective
+            .executions_of(task_id)
+            .into_iter()
+            .rev()
+            .find_map(Execution::workspace);
+        let workspace =
+            self.workspaces
+                .prepare(project.root_path(), task_id, earlier, correlation_id)?;
+        self.orchestrator
+            .record_workspace(execution_id, workspace.clone(), correlation_id)?;
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "orchestrator.workspace_prepared",
+                correlation_id,
+            )
+            .field("task_id", task_id.as_str())
+            .field("execution_id", execution_id.as_str())
+            .field("branch", workspace.branch.as_str())
+            .field("base", workspace.base.as_str()),
+        );
+        Ok(Some(workspace))
+    }
+
+    /// The block of handoffs the Task's input carries (S10, ADR 0026): one
+    /// per dependency, from the attempt that completed it, each artifact
+    /// checked against the project's files just now. Empty for a Task without
+    /// dependencies. `handoff.unsupported` when the Agent's runtime does not
+    /// declare `context_handoff`: the scheduler never routes such a Task
+    /// there, so this is the guard for a runtime that changed since.
+    fn handoff_context(
+        &self,
+        objective: &Objective,
+        task_id: &TaskId,
+        agent_id: &AgentId,
+        execution_id: &ExecutionId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Context, CortexError> {
+        let incoming = objective.incoming_handoffs(task_id);
+        if incoming.is_empty() {
+            return Ok(Context::default());
+        }
+        let agent = self.agents.get(agent_id, correlation_id)?;
+        let supported = self
+            .runtimes
+            .runtime(agent.runtime_id())
+            .is_some_and(|runtime| runtime.capabilities().context_handoff);
+        if !supported {
+            return Err(CortexError::new(
+                "handoff.unsupported",
+                ErrorCategory::User,
+                format!(
+                    "Runtime \"{}\" does not declare `{}`, so it cannot take the results of the tasks this one depends on",
+                    agent.runtime_id(),
+                    handoff::CAPABILITY
+                ),
+                correlation_id,
+            )
+            .with_remediation("Run the task on a runtime that declares `context_handoff`."));
+        }
+        let mut changed = 0;
+        let mut unavailable = 0;
+        let mut undelivered = 0;
+        let checked: Vec<Checked> = incoming
+            .into_iter()
+            .map(|incoming| {
+                let artifacts: Vec<ArtifactState> = match &incoming.handoff {
+                    Ok(Handoff {
+                        outcome: HandoffOutcome::Completed(delivery),
+                        ..
+                    }) => delivery
+                        .artifacts
+                        .iter()
+                        .map(|artifact| {
+                            self.sealer.check(
+                                objective.project_id(),
+                                incoming.workspace.as_deref(),
+                                artifact,
+                            )
+                        })
+                        .collect(),
+                    Ok(_) | Err(_) => {
+                        undelivered += 1;
+                        Vec::new()
+                    }
+                };
+                changed += artifacts
+                    .iter()
+                    .filter(|state| **state == ArtifactState::Changed)
+                    .count();
+                unavailable += artifacts
+                    .iter()
+                    .filter(|state| matches!(state, ArtifactState::Unavailable(_)))
+                    .count();
+                Checked {
+                    incoming,
+                    artifacts,
+                }
+            })
+            .collect();
+        let context = render_context(&checked);
+        let clean = changed + unavailable + undelivered + context.omitted == 0;
+        self.log.log(
+            LogRecord::new(
+                if clean {
+                    LogLevel::Info
+                } else {
+                    LogLevel::Warn
+                },
+                MODULE,
+                "orchestrator.context_prepared",
+                correlation_id,
+            )
+            .field("task_id", task_id.as_str())
+            .field("execution_id", execution_id.as_str())
+            .field("handoffs", checked.len().to_string())
+            .field("bytes", context.text.len().to_string())
+            .field("omitted", context.omitted.to_string())
+            .field("undelivered", undelivered.to_string())
+            .field("artifacts_changed", changed.to_string())
+            .field("artifacts_unavailable", unavailable.to_string()),
+        );
+        Ok(context)
     }
 
     /// The attempt could not be instructed: it ends `FAILED` with the cause,
@@ -1458,9 +2136,38 @@ impl Orchestration {
             )
             .field("task_id", task_id.as_str())
             .field("agent_id", agent_id.as_str())
-            .field("code", error.code()),
+            .field("code", error.code())
+            .field("message", error.message()),
         );
     }
+}
+
+/// An attempt a round claimed: its Agent is `BUSY` with it and bound to its
+/// Session, its Task `RUNNING`; no runtime was called for it yet.
+struct Claimed {
+    task_id: TaskId,
+    agent_id: AgentId,
+    execution_id: ExecutionId,
+    /// As the start stored it.
+    objective: Objective,
+}
+
+/// Why an assignment was not claimed; what its claim took was given back.
+enum Unclaimed {
+    /// It lost a race.
+    Lost,
+    /// Something could not be recorded.
+    Trouble,
+}
+
+/// The cause of an attempt a defect (a panic) kept from being instructed.
+fn panicked(what: &str, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "orchestrator.instruct_panicked",
+        ErrorCategory::Internal,
+        format!("The task was not sent: a defect while {what}"),
+        correlation_id,
+    )
 }
 
 /// The outcome of one round of the dispatcher.

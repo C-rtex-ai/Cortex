@@ -70,6 +70,112 @@ function Server({ mcp }: { mcp: McpStatusDto | null }) {
   );
 }
 
+/**
+ * The user token of local MCP clients (SEC-002). Whoever has it acts as the user, and any program the user runs can
+ * read the data directory, so it is off until the user turns it on here. The file holds it sealed: Copy is the only
+ * way to read it. Regenerate retires the old value at once, for every client that has it.
+ */
+function LocalToken() {
+  const { client } = useMcp();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ErrorDto | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    client.localTokenStatus().then(
+      (status) => {
+        if (live) setEnabled(status.enabled);
+      },
+      (reason) => {
+        if (live) setError(toErrorDto(reason));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client]);
+
+  const run = async (action: () => Promise<{ enabled: boolean }>) => {
+    setBusy(true);
+    setError(null);
+    setCopied(false);
+    try {
+      setEnabled((await action()).enabled);
+    } catch (reason) {
+      setError(toErrorDto(reason));
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  };
+
+  const copy = async () => {
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(await client.revealLocalToken());
+      setCopied(true);
+    } catch (reason) {
+      setError(toErrorDto(reason));
+    }
+  };
+
+  const unknown = enabled === null;
+  return (
+    <section className={styles.section} aria-labelledby="mcp-local-token">
+      <div className={styles.sectionHead}>
+        <h2 id="mcp-local-token" className={styles.sectionTitle}>
+          Local clients
+        </h2>
+        {unknown ? null : <span className={styles.sectionCount}>{enabled ? "User token on" : "User token off"}</span>}
+      </div>
+      {error ? (
+        <div className={styles.sectionNotice}>
+          <ErrorNotice error={error} onDismiss={() => setError(null)} />
+        </div>
+      ) : null}
+      <p className={styles.hint}>
+        A local client configured with the user token acts as you, with full access to Cortex. Turn it on only for
+        clients you run yourself; agents never receive it.
+      </p>
+      <div className={styles.buttons}>
+        <Button
+          variant={enabled ? undefined : "primary"}
+          disabled={unknown || busy}
+          onClick={() => void run(() => client.setLocalTokenEnabled(!enabled))}
+        >
+          {enabled ? "Turn off" : "Turn on"}
+        </Button>
+        <Button disabled={unknown || busy} onClick={() => void copy()}>
+          {copied ? "Copied" : "Copy token"}
+        </Button>
+        {confirming ? (
+          <>
+            <span className={styles.confirmText}>Clients with the old token stop working.</span>
+            <Button size="sm" disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className={styles.danger}
+              disabled={busy}
+              onClick={() => void run(() => client.regenerateLocalToken())}
+            >
+              {busy ? "Regenerating…" : "Confirm regenerate"}
+            </Button>
+          </>
+        ) : (
+          <Button disabled={unknown || busy} onClick={() => setConfirming(true)}>
+            Regenerate
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 interface RequestRowProps {
   request: PendingAuthorizationDto;
   now: number;
@@ -127,6 +233,8 @@ function RequestRow({ request, now, deciding, onDecide }: RequestRowProps) {
         <span className={styles.meta}>
           Returns to <span className={styles.host}>{request.redirect_host}</span>
         </span>
+        {/* ADR 0010: an approved client acts as the user, with no narrower scope (M4). */}
+        <span className={styles.meta}>Gets full access to Cortex as you</span>
       </div>
       <div className={styles.requestActions}>
         <div className={styles.timing}>
@@ -304,6 +412,7 @@ export function McpView({ mcp }: { mcp: McpStatusDto | null }) {
         </div>
       ) : null}
       <Server mcp={mcp} />
+      {mcp ? <LocalToken /> : null}
 
       <section className={styles.section} aria-labelledby="mcp-requests">
         <div className={styles.sectionHead}>

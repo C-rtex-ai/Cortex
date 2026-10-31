@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tauriClient, tauriDesktopWindow } from "../api/tauriClient";
+import { inDesktopApp, tauriClient, tauriDesktopWindow } from "../api/tauriClient";
 import type { CortexEventDto } from "../api/types";
 import { errorDto } from "./fakeCore";
 
@@ -17,11 +17,32 @@ const listenMock = vi.mocked(listen);
 beforeEach(() => {
   invokeMock.mockReset();
   listenMock.mockReset();
+  // What the desktop app's webview has and a plain browser lacks.
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+});
+
+afterEach(() => {
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+// QUAL-009: in a plain browser the page says it needs the desktop app, without calling the bridge.
+describe("outside the desktop app", () => {
+  it("refuses every call with a plain explanation", async () => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+
+    expect(inDesktopApp()).toBe(false);
+    await expect(tauriClient.coreStatus()).rejects.toMatchObject({
+      code: "ipc.no_desktop",
+      message: "This page is not running inside the Cortex desktop app",
+    });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("tauriClient", () => {
   it.each([
     ["core_status", undefined, () => tauriClient.coreStatus()],
+    ["reset_configuration", undefined, () => tauriClient.resetConfiguration()],
     ["list_workspaces", undefined, () => tauriClient.listWorkspaces()],
     ["switch_workspace", { path: "D:\\Cortex\\client-a" }, () => tauriClient.switchWorkspace("D:\\Cortex\\client-a")],
     ["list_projects", undefined, () => tauriClient.listProjects()],
@@ -33,6 +54,8 @@ describe("tauriClient", () => {
     ["restart_agent", { agentId: "a1" }, () => tauriClient.restartAgent("a1")],
     ["list_processes", undefined, () => tauriClient.listProcesses()],
     ["list_objectives", undefined, () => tauriClient.listObjectives()],
+    ["list_conversations", undefined, () => tauriClient.listConversations()],
+    ["create_conversation", undefined, () => tauriClient.createConversation()],
     [
       "create_objective",
       {
@@ -51,6 +74,27 @@ describe("tauriClient", () => {
     ],
     ["cancel_task", { taskId: "t1" }, () => tauriClient.cancelTask("t1")],
     ["cancel_objective", { objectiveId: "o1" }, () => tauriClient.cancelObjective("o1")],
+    [
+      "pause_objective",
+      { objectiveId: "o1", policy: "interrupt", note: null },
+      () => tauriClient.pauseObjective("o1", "interrupt"),
+    ],
+    [
+      "pause_objective",
+      { objectiveId: "o1", policy: null, note: "lunch" },
+      () => tauriClient.pauseObjective("o1", undefined, "lunch"),
+    ],
+    ["resume_objective", { objectiveId: "o1", note: null }, () => tauriClient.resumeObjective("o1")],
+    [
+      "reassign_task",
+      { taskId: "t1", toAgentId: "a2", executionId: "e1", note: null },
+      () => tauriClient.reassignTask("t1", "a2", "e1"),
+    ],
+    [
+      "reassign_task",
+      { taskId: "t1", toAgentId: null, executionId: null, note: "any" },
+      () => tauriClient.reassignTask("t1", null, undefined, "any"),
+    ],
     ["send_to_agent", { agentId: "a1", input: "hi" }, () => tauriClient.sendToAgent("a1", "hi")],
     ["agent_output", { agentId: "a1", after: null }, () => tauriClient.agentOutput("a1", null)],
     ["agent_output", { agentId: "a1", after: 0 }, () => tauriClient.agentOutput("a1", 0)],
@@ -128,6 +172,10 @@ describe("tauriClient", () => {
     ],
     ["list_mcp_clients", undefined, () => tauriClient.listMcpClients()],
     ["revoke_mcp_client", { clientId: "c1" }, () => tauriClient.revokeMcpClient("c1")],
+    ["local_token_status", undefined, () => tauriClient.localTokenStatus()],
+    ["set_local_token_enabled", { enabled: true }, () => tauriClient.setLocalTokenEnabled(true)],
+    ["regenerate_local_token", undefined, () => tauriClient.regenerateLocalToken()],
+    ["reveal_local_token", undefined, () => tauriClient.revealLocalToken()],
     ["runtime_setup", undefined, () => tauriClient.runtimeSetup()],
     ["check_runtime_setup", undefined, () => tauriClient.checkRuntimeSetup()],
     [
@@ -137,6 +185,40 @@ describe("tauriClient", () => {
     ],
     ["cancel_runtime_install", undefined, () => tauriClient.cancelRuntimeInstall()],
     ["finish_runtime_setup", undefined, () => tauriClient.finishRuntimeSetup()],
+    ["get_settings", undefined, () => tauriClient.getSettings()],
+    [
+      "update_settings",
+      { automaticDecisions: true, defaultModel: "opus" },
+      () => tauriClient.updateSettings(true, "opus"),
+    ],
+    ["list_approvals", undefined, () => tauriClient.listApprovals()],
+    ["decide_approval", { approvalId: "a1", allow: false }, () => tauriClient.decideApproval("a1", false)],
+    ["get_preferences", undefined, () => tauriClient.getPreferences()],
+    [
+      "update_preferences",
+      {
+        preferences: {
+          notify_task_completed: true,
+          notify_task_failed: false,
+          notify_approval_required: true,
+          default_workspace: null,
+          card_width: 320,
+          card_height: 300,
+          launch_at_sign_in: true,
+        },
+      },
+      () =>
+        tauriClient.updatePreferences({
+          notify_task_completed: true,
+          notify_task_failed: false,
+          notify_approval_required: true,
+          default_workspace: null,
+          card_width: 320,
+          card_height: 300,
+          launch_at_sign_in: true,
+        }),
+    ],
+    ["open_logs_folder", undefined, () => tauriClient.openLogsFolder()],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);
     await call();

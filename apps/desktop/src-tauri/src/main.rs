@@ -45,8 +45,28 @@ const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// code reports the failure. When the window cannot open the app leaves, also
 /// through the shutdown: a Cortex without a window has nothing left to close.
 fn main() -> ExitCode {
-    let core_state = match cortex_bootstrap::start(BootOptions::default()) {
-        Ok(core) => CoreState::running(Arc::new(core), cortex_bootstrap::user_workspace_history()),
+    let history = cortex_bootstrap::user_workspace_history();
+    // The default workspace of Settings (S13.1), else the default data
+    // directory; one that does not start is reported and skipped.
+    let preferred = history
+        .as_ref()
+        .and_then(|history| cortex_bootstrap::preferences_beside(history).load().ok())
+        .and_then(|preferences| preferences.default_workspace);
+    let started = match preferred {
+        Some(data_dir) => cortex_bootstrap::start(BootOptions {
+            data_dir: Some(data_dir),
+        })
+        .or_else(|error| {
+            report(
+                "Cortex could not open the default workspace of Settings",
+                &error,
+            );
+            cortex_bootstrap::start(BootOptions::default())
+        }),
+        None => cortex_bootstrap::start(BootOptions::default()),
+    };
+    let core_state = match started {
+        Ok(core) => CoreState::running(Arc::new(core), history),
         Err(error) => {
             report("Cortex could not start", &error);
             CoreState::unavailable(&error)
@@ -97,10 +117,20 @@ fn main() -> ExitCode {
                 commands::list_processes,
                 commands::list_objectives,
                 commands::create_objective,
+                commands::list_conversations,
+                commands::create_conversation,
+                commands::propose_objective,
+                commands::list_proposals,
+                commands::edit_proposal,
+                commands::approve_proposal,
+                commands::reject_proposal,
                 commands::cancel_task,
                 commands::approve_task,
                 commands::retry_task,
                 commands::cancel_objective,
+                commands::pause_objective,
+                commands::resume_objective,
+                commands::reassign_task,
                 commands::send_to_agent,
                 commands::agent_output,
                 commands::agent_terminal,
@@ -111,6 +141,11 @@ fn main() -> ExitCode {
                 commands::decide_authorization,
                 commands::list_mcp_clients,
                 commands::revoke_mcp_client,
+                commands::reset_configuration,
+                commands::local_token_status,
+                commands::set_local_token_enabled,
+                commands::regenerate_local_token,
+                commands::reveal_local_token,
                 commands::list_skills,
                 commands::set_skill_enabled,
                 commands::list_hooks,
@@ -120,6 +155,13 @@ fn main() -> ExitCode {
                 commands::install_runtimes,
                 commands::cancel_runtime_install,
                 commands::finish_runtime_setup,
+                commands::get_settings,
+                commands::update_settings,
+                commands::list_approvals,
+                commands::decide_approval,
+                commands::get_preferences,
+                commands::update_preferences,
+                commands::open_logs_folder,
             ])
             .setup(move |app| {
                 // Tauri runs this hook on the event loop's first event, right

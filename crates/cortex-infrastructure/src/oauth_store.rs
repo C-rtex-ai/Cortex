@@ -1,7 +1,9 @@
 //! The OAuth records of the MCP endpoint (ADR 0010): the clients the user
 //! approved and their refresh tokens, in the `mcp_oauth` record
-//! (`mcp_oauth.json`). The values are stored in the clear in the user's data
-//! directory, like the token of `mcp.json`.
+//! (`mcp_oauth.json`). The client secrets and refresh tokens are sealed with
+//! DPAPI for the current user (SEC-002), like the token of `mcp.json`; a
+//! record of schema 1, with them in the clear, is still read, and the next
+//! save seals it.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -18,11 +20,14 @@ use cortex_domain::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::dpapi;
 use crate::storage::{self, FileStorage};
 
 /// Storage key of the OAuth record (`mcp_oauth.json` in the data directory).
 pub const OAUTH_RECORD: &str = "mcp_oauth";
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
+/// The same record with its secrets in the clear.
+const CLEAR_SCHEMA_VERSION: u32 = 1;
 /// Characters of a secret: two UUID v4 without hyphens.
 const SECRET_CHARS: usize = 64;
 const MAX_ID_CHARS: usize = 128;
@@ -76,16 +81,24 @@ impl FileOAuthStore {
 impl OAuthStore for FileOAuthStore {
     fn load(&self, correlation_id: &CorrelationId) -> Result<OAuthRecords, CortexError> {
         let file = self.file();
-        let fields = match self
-            .storage
-            .read_record(OAUTH_RECORD, SCHEMA_VERSION, correlation_id)
-        {
-            Ok(Some(fields)) => fields,
+        let read = |version| {
+            self.storage
+                .read_record(OAUTH_RECORD, version, correlation_id)
+        };
+        let (fields, sealed) = match read(SCHEMA_VERSION) {
+            Ok(Some(fields)) => (fields, true),
             Ok(None) => return Ok(OAuthRecords::default()),
-            Err(error)
-                if error.code() == storage::CORRUPT_RECORD
-                    || error.code() == storage::UNSUPPORTED_SCHEMA_VERSION =>
-            {
+            Err(error) if error.code() == storage::UNSUPPORTED_SCHEMA_VERSION => {
+                match read(CLEAR_SCHEMA_VERSION) {
+                    Ok(Some(fields)) => (fields, false),
+                    Ok(None) => return Ok(OAuthRecords::default()),
+                    Err(_) => {
+                        let reason = error.message().to_owned();
+                        return Err(invalid(&file, &reason, correlation_id).with_cause(error));
+                    }
+                }
+            }
+            Err(error) if error.code() == storage::CORRUPT_RECORD => {
                 let reason = error.message().to_owned();
                 return Err(invalid(&file, &reason, correlation_id).with_cause(error));
             }
@@ -98,7 +111,10 @@ impl OAuthStore for FileOAuthStore {
             };
             invalid(&file, &reason, correlation_id).with_cause(error)
         })?;
-        into_records(stored).map_err(|reason| invalid(&file, &reason, correlation_id))
+        let stored = if sealed { unseal(stored) } else { Ok(stored) };
+        stored
+            .and_then(into_records)
+            .map_err(|reason| invalid(&file, &reason, correlation_id))
     }
 
     fn save(
@@ -106,31 +122,39 @@ impl OAuthStore for FileOAuthStore {
         records: &OAuthRecords,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
+        let seal = |secret: &Secret| {
+            dpapi::seal(secret.expose()).map_err(|error| {
+                CortexError::new(
+                    "mcp.oauth_not_sealed",
+                    ErrorCategory::Integration,
+                    "An MCP OAuth secret could not be sealed for this Windows user",
+                    correlation_id,
+                )
+                .with_cause(error)
+            })
+        };
+        let mut clients = Vec::with_capacity(records.clients.len());
+        for client in &records.clients {
+            clients.push(StoredClient {
+                client_id: client.client_id.clone(),
+                client_name: client.client_name.clone(),
+                redirect_uris: client.redirect_uris.clone(),
+                token_endpoint_auth_method: client.auth_method.as_str().to_owned(),
+                client_secret: client.client_secret.as_ref().map(seal).transpose()?,
+                authorized_at: client.authorized_at.as_unix_millis(),
+            });
+        }
+        let mut refresh_tokens = Vec::with_capacity(records.refresh_tokens.len());
+        for grant in &records.refresh_tokens {
+            refresh_tokens.push(StoredRefreshToken {
+                token: seal(&grant.token)?,
+                client_id: grant.client_id.clone(),
+                expires_at: grant.expires_at.as_unix_millis(),
+            });
+        }
         let stored = StoredRecords {
-            clients: records
-                .clients
-                .iter()
-                .map(|client| StoredClient {
-                    client_id: client.client_id.clone(),
-                    client_name: client.client_name.clone(),
-                    redirect_uris: client.redirect_uris.clone(),
-                    token_endpoint_auth_method: client.auth_method.as_str().to_owned(),
-                    client_secret: client
-                        .client_secret
-                        .as_ref()
-                        .map(|secret| secret.expose().to_owned()),
-                    authorized_at: client.authorized_at.as_unix_millis(),
-                })
-                .collect(),
-            refresh_tokens: records
-                .refresh_tokens
-                .iter()
-                .map(|grant| StoredRefreshToken {
-                    token: grant.token.expose().to_owned(),
-                    client_id: grant.client_id.clone(),
-                    expires_at: grant.expires_at.as_unix_millis(),
-                })
-                .collect(),
+            clients,
+            refresh_tokens,
         };
         let fields: Value = serde_json::to_value(&stored).map_err(|error| {
             CortexError::new(
@@ -144,6 +168,24 @@ impl OAuthStore for FileOAuthStore {
         self.storage
             .write_record(OAUTH_RECORD, SCHEMA_VERSION, &fields, correlation_id)
     }
+}
+
+/// The record with its secrets opened, or what is wrong with it.
+fn unseal(mut stored: StoredRecords) -> Result<StoredRecords, String> {
+    let open = |value: &str| {
+        dpapi::unseal(value).map_err(|_| {
+            "a secret cannot be opened by this Windows user on this machine".to_owned()
+        })
+    };
+    for client in &mut stored.clients {
+        if let Some(secret) = &client.client_secret {
+            client.client_secret = Some(open(secret)?);
+        }
+    }
+    for grant in &mut stored.refresh_tokens {
+        grant.token = open(&grant.token)?;
+    }
+    Ok(stored)
 }
 
 /// The records of what was read, or what is wrong with it (without the
@@ -351,10 +393,15 @@ mod tests {
 
         let on_disk: Value =
             serde_json::from_slice(&fs::read(dir.path().join("mcp_oauth.json")).unwrap()).unwrap();
-        assert_eq!(on_disk["schema_version"], 1);
-        assert_eq!(on_disk["clients"][0]["client_secret"], SECRET_A);
+        assert_eq!(on_disk["schema_version"], 2);
+        assert!(on_disk["clients"][0]["client_secret"].is_string());
         assert!(on_disk["clients"][1].get("client_secret").is_none());
-        assert_eq!(on_disk["refresh_tokens"][0]["token"], SECRET_B);
+        for secret in [SECRET_A, SECRET_B] {
+            assert!(
+                !on_disk.to_string().contains(secret),
+                "no secret on disk in the clear: {on_disk}"
+            );
+        }
         assert_eq!(loaded.clients.len(), 2);
         let first = &loaded.clients[0];
         assert_eq!(first.client_id, "client-1");
@@ -400,8 +447,14 @@ mod tests {
             ),
             json!({"schema_version": 1, "clients": []}),
             json!({"schema_version": 1, "clients": [], "refresh_tokens": [], "extra": SECRET_A}),
-            json!({"schema_version": 2, "clients": [], "refresh_tokens": []}),
+            json!({"schema_version": 3, "clients": [], "refresh_tokens": []}),
             json!({"schema_version": 1, "clients": [{"client_id": "x"}], "refresh_tokens": []}),
+            // Schema 2 holds its secrets sealed: one in the clear is refused.
+            json!({
+                "schema_version": 2,
+                "clients": [client("client_secret_post", Some(SECRET_A))],
+                "refresh_tokens": [],
+            }),
         ];
         for case in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -433,6 +486,41 @@ mod tests {
             .and_then(|source| source.downcast_ref::<CortexError>())
             .unwrap();
         assert_eq!(cause.code(), storage::CORRUPT_RECORD);
+    }
+
+    /// SEC-002: a record of schema 1 is read as it is, and the next save
+    /// seals its secrets.
+    #[test]
+    fn a_record_with_secrets_in_the_clear_is_read_and_sealed_by_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        write_record(
+            dir.path(),
+            &record(
+                vec![client("client_secret_post", Some(SECRET_A))],
+                vec![refresh(SECRET_B, "client-1")],
+            ),
+        );
+
+        let loaded = store(dir.path()).load(&cid()).unwrap();
+        assert!(
+            loaded.clients[0]
+                .client_secret
+                .as_ref()
+                .unwrap()
+                .matches(SECRET_A)
+        );
+        store(dir.path()).save(&loaded, &cid()).unwrap();
+
+        let on_disk: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("mcp_oauth.json")).unwrap()).unwrap();
+        assert_eq!(on_disk["schema_version"], 2);
+        let text = on_disk.to_string();
+        assert!(
+            !text.contains(SECRET_A) && !text.contains(SECRET_B),
+            "{text}"
+        );
+        let again = store(dir.path()).load(&cid()).unwrap();
+        assert!(again.refresh_tokens[0].token.matches(SECRET_B));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! and to the shared `AgentManager`, so it can inspect what the use cases did
 //! and drive an Agent into states the use cases cannot reach yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -13,23 +13,30 @@ use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::hook::HookCatalog;
-use cortex_domain::ids::{CorrelationId, ProcessId};
+use cortex_domain::ids::{AgentId, CorrelationId, ProcessId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    LogPort, LogRecord, PlannerPort, PreparedCommand, ProcessHandle, ProcessObserver, ProcessPort,
-    SecretPort, VerificationCommandPort,
+    LogPort, LogRecord, ModelRouterPort, NoRouter, PlannerOrigin, PlannerPort, PreparedCommand,
+    ProcessHandle, ProcessObserver, ProcessPort, SecretPort, TranscriptStore, UserToken,
+    UserTokenStore, VerificationCommandPort,
 };
-use cortex_domain::process::{OrphanReconciliation, ProcessExit, ProcessSnapshot, ProcessSpec};
+use cortex_domain::process::{
+    OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
+};
 use cortex_domain::resource::ProcessSlots;
+use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
-    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, InMemoryAgentRepository, InMemoryOAuthStore,
-    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemorySetupRecord,
-    InMemorySkillApprovals, RecordingEventBus, SequentialIds,
+    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
+    FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    InMemoryAgentRepository, InMemoryConversationRepository, InMemoryMessageRepository,
+    InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemoryProposalRepository,
+    InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
+    ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -49,8 +56,9 @@ pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
 pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
-/// `max_parallel_tasks` of every fixture.
+/// `max_parallel_tasks` of a fixture that does not say otherwise.
 pub(crate) const PARALLEL_TASKS: usize = 2;
+const DEFAULT_LIMITS: ParallelLimits = ParallelLimits::tasks(PARALLEL_TASKS);
 /// The MCP endpoint and user token of a fixture built `with_mcp`.
 pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
 pub(crate) const USER_TOKEN: &str = "user-token";
@@ -75,6 +83,64 @@ impl SecretPort for SequentialSecrets {
             "secret-{}",
             self.0.fetch_add(1, Ordering::SeqCst) + 1
         ))
+    }
+}
+
+/// What the user token store was asked to keep, in order (SEC-002).
+#[derive(Default)]
+pub(crate) struct RecordingTokenStore(Mutex<Vec<UserToken>>);
+
+impl RecordingTokenStore {
+    pub(crate) fn saved(&self) -> Vec<UserToken> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl UserTokenStore for RecordingTokenStore {
+    fn save(&self, token: &UserToken, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(token.clone());
+        Ok(())
+    }
+}
+
+/// Console transcripts in memory, by Agent (QA-002).
+#[derive(Default)]
+pub(crate) struct MemoryTranscripts(Mutex<HashMap<AgentId, Vec<(OutputStream, String)>>>);
+
+impl MemoryTranscripts {
+    pub(crate) fn put(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>) {
+        self.lock().insert(agent_id.clone(), lines);
+    }
+
+    pub(crate) fn kept(&self, agent_id: &AgentId) -> Option<Vec<(OutputStream, String)>> {
+        self.lock().get(agent_id).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, Vec<(OutputStream, String)>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl TranscriptStore for MemoryTranscripts {
+    fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str) {
+        self.lock()
+            .entry(agent_id.clone())
+            .or_default()
+            .push((stream, text.to_owned()));
+    }
+
+    fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)> {
+        self.kept(agent_id).unwrap_or_default()
+    }
+
+    fn remove(&self, agent_id: &AgentId) {
+        self.lock().remove(agent_id);
     }
 }
 
@@ -272,6 +338,13 @@ impl PlannerPort for FakePlanner {
         })
     }
 
+    fn origin(&self) -> PlannerOrigin {
+        PlannerOrigin {
+            runtime: Some("fake-runtime".to_owned()),
+            model: Some("fake-model".to_owned()),
+        }
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
     }
@@ -354,6 +427,34 @@ pub(crate) struct Fixture {
     pub(crate) skill_source: Arc<FakeSkillSource>,
     pub(crate) commands: Arc<FakeCommands>,
     pub(crate) setup_record: Arc<InMemorySetupRecord>,
+    pub(crate) messages: Arc<InMemoryMessageRepository>,
+    pub(crate) proposals: Arc<InMemoryProposalRepository>,
+    /// What the approved Tasks seal and their dependents find (S10).
+    pub(crate) sealer: Arc<ScriptedSealer>,
+    /// The worktrees of isolated Tasks, without Git (S11).
+    pub(crate) workspaces: Arc<FakeWorkspaces>,
+    /// The jitter of every backoff: none until a test sets it (S12).
+    pub(crate) jitter: Arc<FixedJitter>,
+    /// Where the user token's changes went (SEC-002).
+    pub(crate) token_store: Arc<RecordingTokenStore>,
+    /// The console transcripts kept between runs (QA-002).
+    pub(crate) transcripts: Arc<MemoryTranscripts>,
+}
+
+/// The settings and the router of a fixture (S13.1): no router means
+/// `NoRouter`.
+pub(crate) struct Routing {
+    pub(crate) settings: Arc<InMemorySettings>,
+    pub(crate) router: Option<Arc<FakeRouter>>,
+}
+
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            settings: Arc::default(),
+            router: Some(Arc::new(FakeRouter::answering("Sonnet"))),
+        }
+    }
 }
 
 impl Fixture {
@@ -411,6 +512,36 @@ impl Fixture {
             Arc::default(),
             runtimes,
             Policies::default(),
+            DEFAULT_LIMITS,
+            Routing::default(),
+        ))
+    }
+
+    /// Like `new`, over `runtimes`, with these settings and router (S13.1).
+    pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Off,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            DEFAULT_LIMITS,
+            routing,
+        ))
+    }
+
+    /// Like `new`, with these ceilings of running Tasks (ADR 0024).
+    pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Off,
+            Arc::default(),
+            standard_runtimes(),
+            Policies::default(),
+            limits,
+            Routing::default(),
         ))
     }
 
@@ -427,6 +558,8 @@ impl Fixture {
                 hooks: HookCatalog::parse(hooks),
                 behaviors: BehaviorCatalog::parse(behaviors),
             },
+            DEFAULT_LIMITS,
+            Routing::default(),
         ))
     }
 
@@ -436,10 +569,12 @@ impl Fixture {
             .api
             .advance_lifecycle(CorePhase::Ready, &startup)
             .unwrap();
-        // The first rounds of the dispatcher and of the idle monitor take an
-        // id: once they are over, the ids follow from what the test does.
+        // The first rounds of the dispatcher, of the idle monitor and of the
+        // Supervisor take an id: once they are over, the ids follow from what
+        // the test does.
         fixture.api.dispatcher.wait_quiet();
         fixture.api.idle_monitor.wait_quiet();
+        fixture.api.supervisor.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
@@ -497,9 +632,12 @@ impl Fixture {
             oauth,
             standard_runtimes(),
             Policies::default(),
+            DEFAULT_LIMITS,
+            Routing::default(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_over(
         directories: &[PathBuf],
         limit: usize,
@@ -507,6 +645,8 @@ impl Fixture {
         oauth: Arc<InMemoryOAuthStore>,
         runtimes: FakeRuntimeRegistry,
         policies: Policies,
+        limits: ParallelLimits,
+        routing: Routing,
     ) -> Self {
         let root = std::env::temp_dir()
             .join("Cortex Fixture")
@@ -538,6 +678,17 @@ impl Fixture {
         let skill_source = Arc::new(FakeSkillSource::default());
         let commands = Arc::new(FakeCommands::default());
         let setup_record = Arc::new(InMemorySetupRecord::default());
+        let messages = Arc::new(InMemoryMessageRepository::default());
+        let proposals = Arc::new(InMemoryProposalRepository::default());
+        let sealer = Arc::new(ScriptedSealer::new());
+        let workspaces = Arc::new(FakeWorkspaces::new(
+            std::env::temp_dir()
+                .join("Cortex Fixture")
+                .join("worktrees"),
+        ));
+        let jitter = Arc::new(FixedJitter::new(0));
+        let token_store = Arc::new(RecordingTokenStore::default());
+        let transcripts = Arc::new(MemoryTranscripts::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -558,17 +709,21 @@ impl Fixture {
             permissions: Arc::new(BasicPermissions),
             mcp: match mcp {
                 Mcp::Off => None,
-                Mcp::Local | Mcp::Public => Some(McpAccess {
-                    endpoint: MCP_ENDPOINT.to_owned(),
-                    user_credential: Secret::new(USER_TOKEN),
-                    public_url: matches!(mcp, Mcp::Public).then(|| PUBLIC_URL.to_owned()),
-                }),
+                // On, as a user who turned it on in the MCP screen.
+                Mcp::Local | Mcp::Public => Some(McpAccess::new(
+                    MCP_ENDPOINT.to_owned(),
+                    UserToken {
+                        token: Secret::new(USER_TOKEN),
+                        enabled: true,
+                    },
+                    token_store.clone(),
+                    matches!(mcp, Mcp::Public).then(|| PUBLIC_URL.to_owned()),
+                )),
             },
             oauth: oauth.clone(),
             objectives: objectives.clone(),
-            orchestration: OrchestrationConfig {
-                max_parallel_tasks: PARALLEL_TASKS,
-            },
+            conversations: Arc::new(InMemoryConversationRepository::new()),
+            orchestration: OrchestrationConfig { limits },
             skill_source: skill_source.clone(),
             skill_approvals: Arc::new(InMemorySkillApprovals::default()),
             commands: commands.clone(),
@@ -578,6 +733,17 @@ impl Fixture {
             verification: std::collections::HashMap::new(),
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
+            messages: messages.clone(),
+            proposals: proposals.clone(),
+            sealer: sealer.clone(),
+            workspaces: workspaces.clone(),
+            jitter: jitter.clone(),
+            settings: routing.settings,
+            router: match routing.router {
+                Some(router) => router,
+                None => Arc::new(NoRouter) as Arc<dyn ModelRouterPort>,
+            },
+            transcripts: transcripts.clone(),
         });
         Self {
             api,
@@ -599,6 +765,13 @@ impl Fixture {
             skill_source,
             commands,
             setup_record,
+            messages,
+            proposals,
+            sealer,
+            workspaces,
+            jitter,
+            token_store,
+            transcripts,
         }
     }
 }

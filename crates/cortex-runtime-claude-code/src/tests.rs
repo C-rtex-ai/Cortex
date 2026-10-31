@@ -292,7 +292,9 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
             "stream-json",
             "--verbose",
             "--permission-prompts",
-            "none",
+            "host",
+            "--permission-prompt-tool",
+            "stdio",
             "--model",
             "haiku",
         ]
@@ -638,6 +640,20 @@ fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager() {
 
     assert_eq!(exit.unwrap().state, ProcessState::Exited);
     assert_eq!(*lock(&process.stops), [STOP_GRACE]);
+}
+
+/// QA-005: a start cut short does not wait the whole grace for a CLI that
+/// is still initializing.
+#[test]
+fn aborting_a_start_ends_the_process_after_the_short_grace() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let (_, process) = fixture.processes.only();
+
+    let exit = session.abort(&cid()).unwrap();
+
+    assert_eq!(exit.unwrap().state, ProcessState::Exited);
+    assert_eq!(*lock(&process.stops), [ABORT_GRACE]);
 }
 
 /// The version the scripted CLI reports in its `system`/`init` message.
@@ -997,6 +1013,18 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             streaming: true,
             turn_completion: true,
             skills: true,
+            context_handoff: true,
+            // One process in the project folder for the whole session: no
+            // turn can run elsewhere (ADR 0027).
+            workspace_isolation: false,
+            // No stream-json event is a promised periodic beat: a long
+            // silent thinking is normal, so the liveness of a turn is
+            // unknown, never a failure (ADR 0028).
+            heartbeat: false,
+            // A structured session switches models between turns and sends
+            // its permission prompts to Cortex (S13.1, ADR 0030).
+            model_switching: true,
+            permission_prompts: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );
@@ -1077,7 +1105,7 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
     let launched = fixture.processes.launched();
     let structured = &launched[0].spec.args;
     assert_eq!(
-        structured[..10],
+        structured[..12],
         [
             "-p",
             "--input-format",
@@ -1086,17 +1114,19 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
             "stream-json",
             "--verbose",
             "--permission-prompts",
-            "none",
+            "host",
+            "--permission-prompt-tool",
+            "stdio",
             "--model",
             "haiku",
         ],
         "the permission flags stay as they are"
     );
     assert_eq!(
-        structured[10..12],
+        structured[12..14],
         ["--append-system-prompt", index.as_str()]
     );
-    assert_eq!(structured[12..], readable, "each folder once, nothing else");
+    assert_eq!(structured[14..], readable, "each folder once, nothing else");
     assert!(index.contains("SKILL.md"), "a reference, not the content");
     assert_eq!(
         launched[1].spec.args[..4],
@@ -1300,9 +1330,9 @@ fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interru
 fn the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traffic() {
     assert_eq!(
         translate(&control_response("cortex-interrupt-3", None)),
-        Translated::InterruptAnswer {
+        Translated::ControlAnswer {
             request_id: "cortex-interrupt-3".to_owned(),
-            error: None,
+            answer: Ok(json!({"still_queued": []})),
         }
     );
     assert_eq!(
@@ -1310,9 +1340,9 @@ fn the_answer_to_an_interrupt_request_is_told_from_the_rest_of_the_control_traff
             "cortex-interrupt-4",
             Some("nothing to do")
         )),
-        Translated::InterruptAnswer {
+        Translated::ControlAnswer {
             request_id: "cortex-interrupt-4".to_owned(),
-            error: Some("nothing to do".to_owned()),
+            answer: Err("nothing to do".to_owned()),
         }
     );
     assert_eq!(
@@ -1691,7 +1721,17 @@ type Cli = (Arc<dyn ProcessObserver>, Arc<FakeProcess>);
 /// Plays the CLI answering the `index`th interrupt request the adapter writes
 /// to its process: `answer` gets the observer and the request's id.
 fn cli_answers_interrupt(
+    cli: &Cli,
+    index: usize,
+    answer: impl FnOnce(&dyn ProcessObserver, &str) + Send + 'static,
+) -> JoinHandle<()> {
+    cli_answers(cli, "interrupt", index, answer)
+}
+
+/// Plays the CLI answering the `index`th control request of `subtype`.
+fn cli_answers(
     (observer, process): &Cli,
+    subtype: &'static str,
     index: usize,
     answer: impl FnOnce(&dyn ProcessObserver, &str) + Send + 'static,
 ) -> JoinHandle<()> {
@@ -1703,7 +1743,7 @@ fn cli_answers_interrupt(
             let request_id = lock(&process.stdin)
                 .iter()
                 .map(|line| parsed(line))
-                .filter(|message| message["request"]["subtype"] == "interrupt")
+                .filter(|message| message["request"]["subtype"] == subtype)
                 .nth(index)
                 .map(|message| message["request_id"].as_str().unwrap().to_owned());
             if let Some(request_id) = request_id {
@@ -1712,7 +1752,7 @@ fn cli_answers_interrupt(
             }
             assert!(
                 Instant::now() < deadline,
-                "the adapter never wrote interrupt request {index}"
+                "the adapter never wrote {subtype} request {index}"
             );
             thread::sleep(Duration::from_millis(2));
         }
@@ -1958,5 +1998,183 @@ fn an_input_that_cannot_be_written_starts_no_turn_for_the_interrupt_to_claim() {
             TurnFailureKind::RuntimeError,
             "error_during_execution"
         )]
+    );
+}
+
+/// What the 2.1.310 CLI writes when a tool needs the host's permission.
+fn can_use_tool(request_id: &str, tool: &str, input: Value) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": tool,
+            "display_name": tool,
+            "input": input,
+            "tool_use_id": "toolu_1",
+            "description": "Run a command",
+            "permission_suggestions": [],
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn a_model_switch_is_one_control_request_answered_with_the_resolved_id() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let answering = cli_answers(&cli, "set_model", 0, |observer, request_id| {
+        // As 2.1.310 answered `opus`.
+        let answer = json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": {"model": "claude-opus-5-5"}},
+        });
+        observer.on_output(OutputStream::Stdout, &answer.to_string());
+    });
+
+    let resolved = session.set_model("opus", &cid()).unwrap();
+
+    answering.join().unwrap();
+    assert_eq!(resolved.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(
+        parsed(&lock(&cli.1.stdin)[1]),
+        json!({
+            "type": "control_request",
+            "request_id": "cortex-set-model-1",
+            "request": {"subtype": "set_model", "model": "opus"},
+        })
+    );
+}
+
+#[test]
+fn a_model_the_cli_refuses_fails_with_its_reason() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let answering = cli_answers(
+        &cli,
+        "set_model",
+        0,
+        refuses("Unable to validate model: OAuth refresh token is no longer valid"),
+    );
+
+    let error = session.set_model("bogus", &cid()).unwrap_err();
+
+    answering.join().unwrap();
+    assert_eq!(error.code(), "runtime.set_model_failed");
+    assert!(
+        error.message().contains("OAuth refresh token"),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
+fn a_permission_prompt_reaches_the_core_and_its_answer_goes_back_once() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    let input = json!({"command": "cargo test", "description": "Run the tests"});
+
+    cli.0.on_output(
+        OutputStream::Stdout,
+        &can_use_tool("cli-7", "Bash", input.clone()),
+    );
+    cli.0.on_output(
+        OutputStream::Stdout,
+        &can_use_tool("cli-8", "Bash", input.clone()),
+    );
+
+    assert_eq!(
+        fixture.sink.events()[0],
+        RuntimeEvent::PermissionRequested(ToolRequest {
+            request_id: "cli-7".to_owned(),
+            tool: "Bash".to_owned(),
+            input: input.clone(),
+            blocked_path: None,
+            description: Some("Run a command".to_owned()),
+        })
+    );
+    session
+        .answer_permission("cli-7", &PermissionAnswer::Allow, &cid())
+        .unwrap();
+    session
+        .answer_permission(
+            "cli-8",
+            &PermissionAnswer::Deny {
+                message: "No.".to_owned(),
+            },
+            &cid(),
+        )
+        .unwrap();
+    let stdin = lock(&cli.1.stdin).clone();
+    assert_eq!(
+        parsed(&stdin[1]),
+        json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": "cli-7", "response": {"behavior": "allow", "updatedInput": input}},
+        })
+    );
+    assert_eq!(
+        parsed(&stdin[2])["response"]["response"],
+        json!({"behavior": "deny", "message": "No."})
+    );
+    let again = session
+        .answer_permission("cli-7", &PermissionAnswer::Allow, &cid())
+        .unwrap_err();
+    assert_eq!(again.code(), "runtime.permission_not_waiting");
+}
+
+#[test]
+fn a_withdrawn_prompt_is_reported_and_can_no_longer_be_answered() {
+    let fixture = Fixture::new();
+    let session = fixture.start(&[]).unwrap();
+    let cli = fixture.processes.only();
+    cli.0.on_output(
+        OutputStream::Stdout,
+        &can_use_tool("cli-1", "Edit", json!({"file_path": "a.rs"})),
+    );
+
+    cli.0.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"control_cancel_request","request_id":"cli-1"}"#,
+    );
+    cli.0.on_output(
+        OutputStream::Stdout,
+        r#"{"type":"control_cancel_request","request_id":"unknown"}"#,
+    );
+
+    assert_eq!(
+        fixture.sink.events()[1],
+        RuntimeEvent::PermissionWithdrawn {
+            request_id: "cli-1".to_owned()
+        }
+    );
+    assert_eq!(
+        fixture.sink.events().len(),
+        2,
+        "an unknown cancel says nothing"
+    );
+    let error = session
+        .answer_permission("cli-1", &PermissionAnswer::Allow, &cid())
+        .unwrap_err();
+    assert_eq!(error.code(), "runtime.permission_not_waiting");
+    assert_eq!(lock(&cli.1.stdin).len(), 1, "only the handshake");
+}
+
+#[test]
+fn a_permission_request_without_its_id_or_tool_is_kept_as_text() {
+    assert_eq!(
+        translate(
+            r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#
+        ),
+        Translated::Unparsed
+    );
+    assert_eq!(
+        translate(
+            r#"{"type":"control_request","request_id":"x","request":{"subtype":"hook_callback"}}"#
+        ),
+        Translated::Nothing
     );
 }

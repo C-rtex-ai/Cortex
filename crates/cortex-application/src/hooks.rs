@@ -843,6 +843,7 @@ impl CortexApi {
                         project_id,
                         title: title.clone(),
                         tasks: vec![CreateTaskRequest {
+                            model: None,
                             key: "task".to_owned(),
                             title: title.clone(),
                             description: description.clone(),
@@ -851,6 +852,9 @@ impl CortexApi {
                             depends_on: Vec::new(),
                             assigned_agent_id: agent_id.clone(),
                             requirements: Vec::new(),
+                            outputs: Vec::new(),
+                            paths: Vec::new(),
+                            timeout_secs: None,
                             max_retries: None,
                         }],
                     },

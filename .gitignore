@@ -14,3 +14,8 @@
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/.cache
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+# Playwright CLI output (may contain credentials)
+.playwright-cli/

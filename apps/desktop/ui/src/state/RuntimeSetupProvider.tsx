@@ -151,7 +151,17 @@ export function RuntimeSetupProvider({ client, children }: { client: CortexClien
   useEffect(() => {
     if (!polling) return;
     const timer = setInterval(() => void refresh(), SETUP_POLL_MS);
-    return () => clearInterval(timer);
+    // A hidden or covered window slows its timers to a crawl; coming back reads at once (QUAL-012).
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, [polling, refresh]);
 
   const run = useCallback(

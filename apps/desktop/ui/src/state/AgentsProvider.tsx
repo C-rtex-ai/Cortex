@@ -20,6 +20,7 @@ import type {
   ProjectDto,
   UpdateAgentRequest,
 } from "../api/types";
+import { SELECTED_AGENT_KEY, recall, remember } from "../windowMemory";
 import { WORK_EVENTS, workFromEvent } from "./agentWork";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
@@ -33,8 +34,8 @@ interface AgentsApi {
   removeAgent(agentId: string): Promise<void>;
   /** The model names a runtime offers in the New agent dialog. Rejects with an `ErrorDto`. */
   listRuntimeModels(runtimeId: string): Promise<string[]>;
-  /** Resolves `true` once the Core accepted the instruction. */
-  sendInstruction(agentId: string, input: string): Promise<boolean>;
+  /** Resolves `true` once the Core accepted the instruction; `typed` types it into the Agent's terminal and submits it. */
+  sendInstruction(agentId: string, input: string, typed?: boolean): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
@@ -50,6 +51,17 @@ interface AgentsApi {
 }
 
 const AgentsContext = createContext<AgentsApi | null>(null);
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+/** Types an instruction into the live terminal of a terminal-mode Agent and presses Enter; a multi-line one goes in as a bracketed paste, so its newlines do not submit it. */
+async function typeInTerminal(client: CortexClient, agentId: string, input: string): Promise<void> {
+  const info = await client.agentTerminal(agentId);
+  if (!info) throw { code: "terminal.no_session", message: "The agent has no terminal session to type into." };
+  const text = input.includes("\n") ? `${PASTE_START}${input}${PASTE_END}` : input;
+  await client.writeTerminal(agentId, info.session_id, `${text}\r`);
+}
 
 export function useAgents(): AgentsApi {
   const api = useContext(AgentsContext);
@@ -94,6 +106,11 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
         client.listAgents(),
       ]);
       dispatch({ type: "loaded", projects, runtimes, agents });
+      // A reload of the page keeps the Agent that was selected, if it is still there (QA-012).
+      const remembered = recall(SELECTED_AGENT_KEY);
+      if (remembered && agents.some((agent) => agent.agent_id === remembered)) {
+        dispatch({ type: "selected", agentId: remembered });
+      }
     } catch (reason) {
       dispatch({ type: "loadFailed", error: toErrorDto(reason) });
     }
@@ -104,6 +121,10 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
   }, [load]);
 
   useEffect(() => {
+    if (state.loaded) remember(SELECTED_AGENT_KEY, state.selectedId);
+  }, [state.loaded, state.selectedId]);
+
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const handle = (event: CortexEventDto) => {
@@ -111,7 +132,12 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       if (typeof agentId !== "string") return;
       if (event.event_type === "agent.removed") {
         dispatch({ type: "agentRemoved", agentId });
-      } else if (event.event_type === "agent.created" || event.event_type === "agent.state_changed") {
+      } else if (
+        event.event_type === "agent.created" ||
+        event.event_type === "agent.state_changed" ||
+        // The terminal asks the user something first, or no longer does (QA-001).
+        event.event_type === "agent.terminal_prompt"
+      ) {
         void refreshAgent(agentId);
       } else if (WORK_EVENTS.has(event.event_type)) {
         // The event carries the whole work snapshot, so it is applied as is; only a malformed one reads the Agent.
@@ -194,8 +220,13 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           throw toErrorDto(reason);
         }
       },
-      sendInstruction: (agentId, input) =>
-        runCommand(agentId, "send", () => client.sendToAgent(agentId, input), () => undefined),
+      sendInstruction: (agentId, input, typed = false) =>
+        runCommand(
+          agentId,
+          "send",
+          () => (typed ? typeInTerminal(client, agentId, input) : client.sendToAgent(agentId, input)),
+          () => undefined,
+        ),
       createProject: async (request) => {
         try {
           const project = await client.createProject(request);

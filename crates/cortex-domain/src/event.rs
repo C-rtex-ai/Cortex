@@ -63,9 +63,10 @@ impl Drop for Subscription {
     }
 }
 
-/// Every `agent.*`, `task.*`, `session.*`, `process.*`, `runtime.*`, `core.*`,
-/// `mcp.*`, `skill.*` and `hook.*` event type the Core emits (Plan §18.2), the
-/// only place that spells them out. The V1.0 catalog has no formal versioning.
+/// Every `agent.*`, `task.*`, `objective.*`, `session.*`, `process.*`,
+/// `runtime.*`, `core.*`, `mcp.*`, `skill.*`, `hook.*` and `message.*` event
+/// type the Core emits (Plan §18.2), the only place that spells them out. The
+/// V1.0 catalog has no formal versioning.
 pub mod event_types {
     pub const CORE_READY: &str = "core.ready";
     pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
@@ -86,6 +87,9 @@ pub mod event_types {
     pub const AGENT_PHASE_CHANGED: &str = "agent.phase_changed";
     /// The progress of the runtime's own plan changed (ADR 0018).
     pub const AGENT_PROGRESS_CHANGED: &str = "agent.progress_changed";
+    /// The terminal of the Agent's session asks the user something before
+    /// the CLI takes input (`prompt`), or no longer does (`null`) (QA-001).
+    pub const AGENT_TERMINAL_PROMPT: &str = "agent.terminal_prompt";
     /// One per transition of the Task Lifecycle (TODO 8.2), named after the
     /// state the Task entered; `task.created` comes with the Objective.
     pub const TASK_CREATED: &str = "task.created";
@@ -101,6 +105,25 @@ pub mod event_types {
     /// (ADR 0020); the payload never carries its output nor its command line.
     pub const VERIFICATION_STARTED: &str = "verification.started";
     pub const VERIFICATION_FINISHED: &str = "verification.finished";
+    /// The handoff of an approved attempt was published (S10, ADR 0026); the
+    /// payload counts its artifacts and never names a path nor a digest.
+    pub const HANDOFF_PUBLISHED: &str = "handoff.published";
+    /// A person brought the result of a Task's workspace into the project
+    /// folder (S11, ADR 0027); the payload names the commit and counts files,
+    /// never a path.
+    pub const TASK_INTEGRATED: &str = "task.integrated";
+    /// A person moved a Task to another Agent (S15, ADR 0033); the payload
+    /// names the Agents it left and went to, and the attempt that came before.
+    pub const TASK_REASSIGNED: &str = "task.reassigned";
+    /// A person decided about the flow of a whole Objective (S15, ADR 0033).
+    /// Each carries `objective_id`, `generation` (which only grows: discard an
+    /// event no newer than the snapshot), a stable `reason` and `decided_by`;
+    /// the person's own words stay in the Objective, never in an event.
+    /// `objective.paused` also carries the `policy`, and it and
+    /// `objective.cancelled` the `interrupted` attempts.
+    pub const OBJECTIVE_PAUSED: &str = "objective.paused";
+    pub const OBJECTIVE_RESUMED: &str = "objective.resumed";
+    pub const OBJECTIVE_CANCELLED: &str = "objective.cancelled";
     /// The Router chose who runs an attempt of a Task (TODO 12.5), published
     /// just before the `task.started` of that attempt.
     pub const ROUTING_DECISION: &str = "routing.decision";
@@ -131,6 +154,21 @@ pub mod event_types {
     /// A triggered hook did not complete: refused by the recursion guard,
     /// timed out, failed, panicked or dropped, with the reason.
     pub const HOOK_FAILED: &str = "hook.failed";
+    /// The Message Bus (ADR 0025) stored a message for its recipient. Facts
+    /// about a message never carry its body; the message is its own object.
+    pub const MESSAGE_SENT: &str = "message.sent";
+    /// The bus refused a message, with the code of the reason.
+    pub const MESSAGE_REJECTED: &str = "message.rejected";
+    pub const MESSAGE_ACKED: &str = "message.acked";
+    /// A message reached its TTL before its recipient acknowledged it.
+    pub const MESSAGE_EXPIRED: &str = "message.expired";
+    /// A plan proposal (ADR 0031) changed: its revision exists, was replaced
+    /// by an edit, was approved into an Objective or was rejected. Facts
+    /// carry ids and the actor, never the plan's text.
+    pub const PROPOSAL_CREATED: &str = "proposal.created";
+    pub const PROPOSAL_EDITED: &str = "proposal.edited";
+    pub const PROPOSAL_APPROVED: &str = "proposal.approved";
+    pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

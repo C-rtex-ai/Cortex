@@ -9,6 +9,7 @@
 //! ends the tree, so a tree Cortex killed is never a failed verification.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,9 @@ pub(crate) struct Run {
     pub(crate) session_id: SessionId,
     pub(crate) project_id: ProjectId,
     pub(crate) spec: VerificationSpec,
+    /// The worktree the attempt ran in (ADR 0027), checked instead of the
+    /// project folder; `None` for an attempt that ran in the project folder.
+    pub(crate) workspace: Option<PathBuf>,
 }
 
 /// The verifications of the Core: the specs read at boot, and the ones
@@ -262,10 +266,11 @@ impl Verifications {
         run: &Run,
         cid: &CorrelationId,
     ) -> Option<VerificationOutcome> {
-        let root = match api.projects.get(&run.project_id, cid) {
-            Ok(Some(project)) => project.root_path().to_path_buf(),
-            Ok(None) => return Some(not_run("the project no longer exists".to_owned())),
-            Err(error) => return Some(not_run(error.message().to_owned())),
+        let root = match (api.projects.get(&run.project_id, cid), &run.workspace) {
+            (Ok(Some(_)), Some(workspace)) => workspace.clone(),
+            (Ok(Some(project)), None) => project.root_path().to_path_buf(),
+            (Ok(None), _) => return Some(not_run("the project no longer exists".to_owned())),
+            (Err(error), _) => return Some(not_run(error.message().to_owned())),
         };
         let prepared = match api.verification_commands.prepare(&run.spec, &root, cid) {
             Ok(prepared) => prepared,
@@ -274,19 +279,9 @@ impl Verifications {
         if job.is_cancelled() {
             return None;
         }
-        let mut secrets: Vec<String> = api
-            .verification_commands
-            .secret_values()
-            .iter()
-            .map(|secret| secret.expose().to_owned())
-            .collect();
-        secrets.extend(api.credentials.values());
-        if let Some(mcp) = &api.mcp {
-            secrets.push(mcp.user_credential.expose().to_owned());
-        }
         let observer = Arc::new(JobObserver {
             job: Arc::clone(job),
-            redactor: Redactor::new(secrets),
+            redactor: api.redactor(),
         });
         let started = Instant::now();
         let handle = match api.processes.spawn(

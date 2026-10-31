@@ -4,24 +4,27 @@
 //! starts the Core through [`start`] or [`start_with`]; there is no second
 //! bootstrap path.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::error::CortexError;
+use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
 use cortex_domain::ports::{
-    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ProcessPort,
-    RuntimeRegistryPort, VerificationCommandPort,
+    ClockPort, EventBusPort, FilesystemPort, IdPort, LogLevel, LogPort, LogRecord, ModelRouterPort,
+    NoRouter, ProcessPort, RuntimeRegistryPort, VerificationCommandPort,
 };
 use cortex_domain::resource::ProcessSlots;
 use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
+use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
-use cortex_domain::setup::ExecutableLocator;
+use cortex_domain::setup::{CommandPort, ExecutableLocator};
+use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
@@ -30,23 +33,30 @@ use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
+use cortex_infrastructure::jitter::SystemJitter;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
+pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
-    self, FileAgentRepository, FileObjectiveRepository, FileProjectRepository, FileSetupRecord,
+    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
+    FileProjectRepository, FileProposalRepository, FileSettings, FileSetupRecord,
     FileSkillApprovals, ObjectivesMigration,
 };
+use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
-use cortex_infrastructure::secrets::{self, MCP_RECORD, RandomSecrets};
+use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
+pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::transcripts::FileTranscripts;
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
+use cortex_infrastructure::worktrees::GitWorkspaces;
 use cortex_mcp::{McpListener, McpServer};
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
@@ -77,6 +87,34 @@ pub struct RuntimeContext<'a> {
 /// Codex and OpenCode (ADR 0009).
 pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
     start_with(options, production_runtimes)
+}
+
+/// Moves the `config.json` of the data directory `options` names aside, as
+/// `config.json.invalid` (over an older one), so the next start recreates it
+/// with default values and the user keeps what they wrote (QA-010). Returns
+/// where it went.
+pub fn set_aside_config(options: &BootOptions) -> Result<PathBuf, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let dirs = CortexDirs::discover(options.data_dir.clone(), &correlation_id)?;
+    let file = dirs.data_dir().join(format!("{CONFIG_RECORD}.json"));
+    let aside = dirs
+        .data_dir()
+        .join(format!("{CONFIG_RECORD}.json.invalid"));
+    fs::rename(&file, &aside).map_err(|error| {
+        CortexError::new(
+            "config.reset_failed",
+            ErrorCategory::Integration,
+            format!(
+                "{} could not be renamed to {}",
+                file.display(),
+                aside.display()
+            ),
+            &correlation_id,
+        )
+        .with_remediation("Close any program that has the file open, or rename it yourself.")
+        .with_cause(error)
+    })?;
+    Ok(aside)
 }
 
 /// The adapters production registers. A runtime that is not installed is
@@ -263,7 +301,7 @@ pub fn start_with(
     let secrets = Arc::new(RandomSecrets);
     let mcp = prepare_mcp(
         &loaded.config.mcp,
-        storage.as_ref(),
+        &storage,
         secrets.as_ref(),
         log.as_ref(),
         &correlation_id,
@@ -334,6 +372,20 @@ pub fn start_with(
     // Read once at boot; a bad file never stops the Core (I-L5).
     let hooks = policies::load_hooks(storage.as_ref(), &correlation_id);
     let behaviors = policies::load_behaviors(storage.as_ref(), &correlation_id);
+    let orchestrator = &loaded.config.orchestrator;
+    let projects = Arc::new(FileProjectRepository::new(storage.clone()));
+    let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
+    // The worktrees of isolated Tasks (ADR 0027), under the data directory.
+    let worktrees = GitWorkspaces::new(dirs.worktrees_dir(), Arc::clone(&commands), locator);
+    // KEV-4B when `router` is configured (S13.1, ADR 0030); it starts loading
+    // only once Automatic Decisions is on.
+    let router: Arc<dyn ModelRouterPort> = match &loaded.config.router {
+        Some(router) => Arc::new(KevRouter::new(
+            router.clone(),
+            dirs.logs_dir().join("kev-serve.log"),
+        )),
+        None => Arc::new(NoRouter),
+    };
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -341,14 +393,37 @@ pub fn start_with(
         filesystem,
         oauth: Arc::new(FileOAuthStore::new(Arc::clone(&storage))),
         objectives: Arc::new(FileObjectiveRepository::new(storage.clone())),
+        conversations: Arc::new(repositories::FileConversationRepository::new(storage.clone())),
         orchestration: OrchestrationConfig {
-            max_parallel_tasks: loaded.config.orchestrator.max_parallel_tasks as usize,
+            limits: ParallelLimits {
+                tasks: orchestrator.max_parallel_tasks as usize,
+                per_project: orchestrator
+                    .max_parallel_tasks_per_project
+                    .map(|n| n as usize),
+                per_runtime: orchestrator
+                    .max_parallel_tasks_per_runtime
+                    .map(|n| n as usize),
+            },
         },
         skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
-        commands: Arc::new(SystemCommands::new(locator)),
+        commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
-        projects: Arc::new(FileProjectRepository::new(storage)),
+        messages: Arc::new(FileMessageRepository::new(storage.clone())),
+        proposals: Arc::new(FileProposalRepository::new(storage.clone())),
+        sealer: Arc::new(
+            FsOutputSealer::new(projects.clone(), ids.clone()).with_worktrees(dirs.worktrees_dir()),
+        ),
+        workspaces: Arc::new(worktrees),
+        jitter: Arc::new(SystemJitter),
+        settings: Arc::new(FileSettings::new(storage.clone())),
+        router: Arc::clone(&router),
+        transcripts: Arc::new(FileTranscripts::new(
+            dirs.data_dir().join("transcripts"),
+            log.clone(),
+            ids.clone(),
+        )),
+        projects,
         agents,
         sessions,
         runtimes,
@@ -376,10 +451,13 @@ pub fn start_with(
         log.as_ref(),
         &correlation_id,
     );
+    // Before recovery reads the Objectives: those written before conversations get one.
+    api.adopt_unassigned_objectives(&correlation_id)?;
     api.recover(&correlation_id)?;
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.
     api.refresh_runtime_health();
+    api.warm_router();
     // The Core is READY: it can answer what the clients ask.
     let mcp = mcp_listener.and_then(|listener| {
         let port = listener.port();
@@ -412,6 +490,7 @@ pub fn start_with(
         instance_lock: Mutex::new(Some(instance_lock)),
         mcp,
         log,
+        router,
     })
 }
 
@@ -431,6 +510,19 @@ pub fn user_workspace_history() -> Option<WorkspaceHistory> {
 /// A workspace history kept in `dir` instead of the default data directory.
 pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
     WorkspaceHistory::new(dir, Arc::new(LocalFilesystem))
+}
+
+/// The desktop's per-user preferences, kept beside `history` (S13.1, ADR 0030).
+pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore {
+    PreferencesStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// Whether `path` may be the workspace the app opens at start (S13.1).
+pub fn check_default_workspace(path: &Path) -> Result<(), CortexError> {
+    cortex_infrastructure::preferences::check_default_workspace(
+        path,
+        &CorrelationId::generate(&UuidV7Ids),
+    )
 }
 
 /// The workspaces of `history` other than `current`, most recent first: the
@@ -588,7 +680,7 @@ pub fn switch_workspace_with(
 /// port is never left bound by a server that will not run.
 fn prepare_mcp(
     config: &McpConfig,
-    storage: &FileStorage,
+    storage: &Arc<FileStorage>,
     secrets: &RandomSecrets,
     log: &dyn LogPort,
     correlation_id: &CorrelationId,
@@ -611,8 +703,8 @@ fn prepare_mcp(
             return None;
         }
     };
-    let user_credential = match secrets::load_or_create_user_token(
-        storage,
+    let user_token = match secrets::load_or_create_user_token(
+        storage.as_ref(),
         &storage.record_path(MCP_RECORD),
         secrets,
         correlation_id,
@@ -630,11 +722,12 @@ fn prepare_mcp(
             return None;
         }
     };
-    let access = McpAccess {
-        endpoint: listener.endpoint(),
-        user_credential,
-        public_url: config.public_url.clone(),
-    };
+    let access = McpAccess::new(
+        listener.endpoint(),
+        user_token,
+        Arc::new(FileUserTokenStore::new(Arc::clone(storage))),
+        config.public_url.clone(),
+    );
     Some((listener, access))
 }
 
@@ -725,6 +818,8 @@ pub struct RunningCore {
     /// The MCP server, when it is enabled and started.
     mcp: Option<McpServer>,
     log: Arc<dyn LogPort>,
+    /// The model router, which may run a server of its own (S13.1).
+    router: Arc<dyn ModelRouterPort>,
 }
 
 impl RunningCore {
@@ -823,6 +918,7 @@ impl RunningCore {
         self.api
             .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
         self.api.stop_running_agents(&correlation_id);
+        self.router.stop();
         self.api
             .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;
         if let Some(mcp) = &self.mcp {

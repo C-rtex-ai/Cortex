@@ -5,6 +5,38 @@
   flex-direction: column;
 }
 
+.toolbar {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 14px 0;
+}
+
+.history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.historyItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--surface);
+  background: none;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.historyItem[aria-current="true"] {
+  background: var(--surface);
+}
+
 .list {
   flex: 1;
   min-height: 0;

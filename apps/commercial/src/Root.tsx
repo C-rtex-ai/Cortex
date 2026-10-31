@@ -2,6 +2,7 @@ import { Composition, Folder } from "remotion";
 import { Commercial } from "./Commercial";
 import { Dispatch } from "./v3/Dispatch";
 import { Reset } from "./v2/Reset";
+import { RootBeta } from "./beta/RootBeta";
 import { CortexDontFeedTheChaos } from "./chaos/CortexDontFeedTheChaos";
 import { Scene1Opening } from "./scenes/Scene1Opening";
 import { Scene2Fragmentation } from "./scenes/Scene2Fragmentation";
@@ -58,6 +59,14 @@ export const RemotionRoot: React.FC = () => {
         component={Dispatch}
         durationInFrames={900}
         fps={60}
+        width={1080}
+        height={1920}
+      />
+      <Composition
+        id="BetaAd"
+        component={RootBeta}
+        durationInFrames={900}
+        fps={30}
         width={1080}
         height={1920}
       />

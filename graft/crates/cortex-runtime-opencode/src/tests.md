@@ -125,36 +125,37 @@
 - a_permission_request_after_an_interrupt_is_cancelled_without_a_denial · function · L2271-L2284 — fn a_permission_request_after_an_interrupt_is_cancelled_without_a_denial()
 - any_other_request_of_the_cli_is_not_supported · function · L2287-L2304 — fn any_other_request_of_the_cli_is_not_supported()
 - stopping_closes_stdin_with_a_grace_period_through_the_process_manager · function · L2309-L2318 — fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager()
-- when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last · function · L2321-L2351 — fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last()
-- parse_tells_responses_updates_requests_and_noise_apart · function · L2356-L2411 — fn parse_tells_responses_updates_requests_and_noise_apart()
-- take_lines_keeps_the_unfinished_rest · function · L2414-L2423 — fn take_lines_keeps_the_unfinished_rest()
-- the_denial_line_names_what_was_asked · function · L2426-L2436 — fn the_denial_line_names_what_was_asked()
-- ScriptedProcesses · struct · L2445-L2454 — struct ScriptedProcesses
-- ScriptedProcess · struct · L2456-L2464 — struct ScriptedProcess
-- end · function · L2468-L2483 — fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit
-- is_alive · function · L2485-L2487 — fn is_alive(&self) -> bool
-- say · function · L2489-L2492 — fn say(&self, message: &Value)
-- spawn · function · L2496-L2529 — fn spawn(
-- processes · function · L2531-L2533 — fn processes(&self) -> Vec<ProcessSnapshot>
-- reconcile_orphans · function · L2535-L2540 — fn reconcile_orphans(
-- ScriptedHandle · struct · L2543-L2546 — struct ScriptedHandle
-- process_id · function · L2549-L2551 — fn process_id(&self) -> &ProcessId
-- write_stdin · function · L2553-L2597 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize_terminal · function · L2599-L2610 — fn resize_terminal(
-- stop · function · L2612-L2618 — fn stop(
-- OpenCodeHarness · struct · L2622-L2627 — struct OpenCodeHarness
-- new · function · L2630-L2644 — fn new() -> Self
-- runtime · function · L2648-L2650 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L2652-L2667 — fn start_request(
-- launched_environment · function · L2669-L2672 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- launched_owners · function · L2674-L2676 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
-- live_processes · function · L2678-L2684 — fn live_processes(&self) -> usize
-- console_size · function · L2686-L2691 — fn console_size(&self) -> TerminalSize
-- fail_next_start · function · L2693-L2695 — fn fail_next_start(&self)
-- crash_latest_session · function · L2697-L2707 — fn crash_latest_session(&self)
-- set_turns · function · L2709-L2711 — fn set_turns(&self, script: TurnScript)
-- without_executable · function · L2713-L2718 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
-- the_adapter_satisfies_the_runtime_contract · function · L2722-L2724 — fn the_adapter_satisfies_the_runtime_contract()
-- the_adapter_declares_only_what_the_integration_provides · function · L2727-L2753 — fn the_adapter_declares_only_what_the_integration_provides()
-- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2758-L2786 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
-- the_model_list_keeps_only_the_provider_model_names · function · L2791-L2802 — fn the_model_list_keeps_only_the_provider_model_names()
+- aborting_a_start_ends_the_process_after_the_short_grace · function · L2322-L2330 — fn aborting_a_start_ends_the_process_after_the_short_grace()
+- when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last · function · L2333-L2363 — fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last()
+- parse_tells_responses_updates_requests_and_noise_apart · function · L2368-L2423 — fn parse_tells_responses_updates_requests_and_noise_apart()
+- take_lines_keeps_the_unfinished_rest · function · L2426-L2435 — fn take_lines_keeps_the_unfinished_rest()
+- the_denial_line_names_what_was_asked · function · L2438-L2448 — fn the_denial_line_names_what_was_asked()
+- ScriptedProcesses · struct · L2457-L2466 — struct ScriptedProcesses
+- ScriptedProcess · struct · L2468-L2476 — struct ScriptedProcess
+- end · function · L2480-L2495 — fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit
+- is_alive · function · L2497-L2499 — fn is_alive(&self) -> bool
+- say · function · L2501-L2504 — fn say(&self, message: &Value)
+- spawn · function · L2508-L2541 — fn spawn(
+- processes · function · L2543-L2545 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L2547-L2552 — fn reconcile_orphans(
+- ScriptedHandle · struct · L2555-L2558 — struct ScriptedHandle
+- process_id · function · L2561-L2563 — fn process_id(&self) -> &ProcessId
+- write_stdin · function · L2565-L2609 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L2611-L2622 — fn resize_terminal(
+- stop · function · L2624-L2630 — fn stop(
+- OpenCodeHarness · struct · L2634-L2639 — struct OpenCodeHarness
+- new · function · L2642-L2656 — fn new() -> Self
+- runtime · function · L2660-L2662 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L2664-L2679 — fn start_request(
+- launched_environment · function · L2681-L2684 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- launched_owners · function · L2686-L2688 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
+- live_processes · function · L2690-L2696 — fn live_processes(&self) -> usize
+- console_size · function · L2698-L2703 — fn console_size(&self) -> TerminalSize
+- fail_next_start · function · L2705-L2707 — fn fail_next_start(&self)
+- crash_latest_session · function · L2709-L2719 — fn crash_latest_session(&self)
+- set_turns · function · L2721-L2723 — fn set_turns(&self, script: TurnScript)
+- without_executable · function · L2725-L2730 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
+- the_adapter_satisfies_the_runtime_contract · function · L2734-L2736 — fn the_adapter_satisfies_the_runtime_contract()
+- the_adapter_declares_only_what_the_integration_provides · function · L2739-L2766 — fn the_adapter_declares_only_what_the_integration_provides()
+- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2771-L2799 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
+- the_model_list_keeps_only_the_provider_model_names · function · L2804-L2815 — fn the_model_list_keeps_only_the_provider_model_names()

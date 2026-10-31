@@ -5,48 +5,49 @@
 - READ_WAIT · constant · L26-L26 — const READ_WAIT: Duration = Duration::from_millis(250);
 - agent_terminal · function · L32-L40 — pub fn agent_terminal(&self, agent_id: &AgentId) -> Result<Option<TerminalInfo>, CortexError>
 - read_terminal · function · L49-L62 — pub fn read_terminal(
-- write_terminal · function · L69-L102 — pub fn write_terminal(
-- resize_terminal · function · L108-L122 — pub fn resize_terminal(
-- owned_terminal · function · L127-L165 — fn owned_terminal(
-- ensure_terminal_capable · function · L170-L187 — pub(crate) fn ensure_terminal_capable(
-- terminal_of · function · L191-L206 — fn terminal_of<'a>(
-- require_terminal_agent · function · L209-L224 — fn require_terminal_agent(
-- session_mismatch · function · L226-L234 — fn session_mismatch(message: String, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L237-L999 — mod tests
-- cid · function · L258-L260 — fn cid() -> CorrelationId
-- create · function · L262-L276 — fn create(
-- terminal_agent · function · L278-L280 — fn terminal_agent(fixture: &Fixture, name: &str) -> Agent
-- ready_terminal · function · L283-L289 — fn ready_terminal() -> (Fixture, Agent, SessionId)
-- session_of · function · L291-L298 — fn session_of(fixture: &Fixture, agent: &Agent) -> SessionId
-- fake · function · L300-L302 — fn fake(fixture: &Fixture) -> Arc<FakeRuntime>
-- fake_session · function · L304-L306 — fn fake_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession>
-- state · function · L308-L310 — fn state(fixture: &Fixture, agent: &Agent) -> AgentState
-- read_all · function · L312-L317 — fn read_all(fixture: &Fixture, agent: &Agent, session: &SessionId) -> TerminalSlice
-- seeded · function · L320-L334 — fn seeded(fixture: &Fixture, name: &str, runtime: &str) -> Agent
-- a_terminal_agent_is_ready_on_its_first_bytes_and_its_terminal_is_served_without_a_second_process · function · L337-L390 — fn a_terminal_agent_is_ready_on_its_first_bytes_and_its_terminal_is_served_without_a_second_process()
-- a_terminal_agent_takes_no_structured_input · function · L393-L407 — fn a_terminal_agent_takes_no_structured_input()
-- the_terminal_mode_needs_a_runtime_that_supports_it_and_a_stopped_agent_to_change · function · L410-L471 — fn the_terminal_mode_needs_a_runtime_that_supports_it_and_a_stopped_agent_to_change()
-- a_start_checks_the_capability_again_and_changes_nothing_when_it_is_missing · function · L474-L486 — fn a_start_checks_the_capability_again_and_changes_nothing_when_it_is_missing()
-- a_wrong_session_or_agent_fails_closed_without_writing_or_showing_anything · function · L489-L515 — fn a_wrong_session_or_agent_fails_closed_without_writing_or_showing_anything()
-- a_session_that_ended_or_an_agent_that_is_not_ready_takes_nothing · function · L518-L554 — fn a_session_that_ended_or_an_agent_that_is_not_ready_takes_nothing()
-- an_agent_in_structured_mode_has_no_terminal · function · L557-L581 — fn an_agent_in_structured_mode_has_no_terminal()
-- input_is_bounded_in_bytes_and_a_size_in_cells_and_nothing_is_written_when_refused · function · L584-L618 — fn input_is_bounded_in_bytes_and_a_size_in_cells_and_nothing_is_written_when_refused()
-- a_read_returns_at_most_64_kib_and_tells_a_slow_reader_what_it_missed · function · L621-L639 — fn a_read_returns_at_most_64_kib_and_tells_a_slow_reader_what_it_missed()
-- leaving_the_cli_from_its_terminal_is_an_orderly_stop_not_a_crash · function · L642-L675 — fn leaving_the_cli_from_its_terminal_is_an_orderly_stop_not_a_crash()
-- a_failing_or_unknown_exit_of_a_terminal_is_still_a_crash · function · L678-L696 — fn a_failing_or_unknown_exit_of_a_terminal_is_still_a_crash()
-- a_terminal_that_does_not_come_up_fails_the_start_with_its_cause · function · L699-L717 — fn a_terminal_that_does_not_come_up_fails_the_start_with_its_cause()
-- a_user_stop_racing_the_orderly_exit_of_the_cli_always_ends_stopped · function · L723-L741 — fn a_user_stop_racing_the_orderly_exit_of_the_cli_always_ends_stopped()
-- bytes_of_an_earlier_session_never_reach_the_current_one · function · L744-L766 — fn bytes_of_an_earlier_session_never_reach_the_current_one()
-- terminal_sessions_count_against_the_process_limit_and_end_with_the_shutdown · function · L769-L785 — fn terminal_sessions_count_against_the_process_limit_and_end_with_the_shutdown()
-- a_terminal_agent_left_ready_by_a_dead_cortex_is_recovered_as_crashed · function · L788-L808 — fn a_terminal_agent_left_ready_by_a_dead_cortex_is_recovered_as_crashed()
-- terminal_bytes_publish_no_event · function · L811-L834 — fn terminal_bytes_publish_no_event()
-- CLAUDE_LIKE · constant · L839-L839 — const CLAUDE_LIKE: &str = "claude-like-runtime";
-- PATIENCE · constant · L840-L840 — const PATIENCE: Duration = Duration::from_secs(5);
-- claude_like · function · L842-L856 — fn claude_like() -> Fixture
-- claude_terminal · function · L859-L862 — fn claude_terminal(fixture: &Fixture, name: &str) -> Agent
-- claude_session · function · L864-L866 — fn claude_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession>
-- one_task · function · L870-L887 — fn one_task(fixture: &Fixture, assigned: Option<&Agent>) -> Result<ObjectiveView, CortexError>
-- wait_completed · function · L891-L904 — fn wait_completed(fixture: &Fixture, task_id: &TaskId) -> TaskView
-- a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks · function · L907-L924 — fn a_task_assigned_to_a_terminal_agent_is_refused_even_on_a_runtime_that_runs_tasks()
-- a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks · function · L927-L963 — fn a_terminal_agent_is_never_picked_for_a_task_even_on_a_runtime_that_runs_tasks()
-- a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both · function · L966-L998 — fn a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both()
+- write_terminal · function · L69-L109 — pub fn write_terminal(
+- resize_terminal · function · L115-L129 — pub fn resize_terminal(
+- owned_terminal · function · L134-L173 — fn owned_terminal(
+- ensure_terminal_capable · function · L178-L195 — pub(crate) fn ensure_terminal_capable(
+- terminal_of · function · L199-L214 — fn terminal_of<'a>(
+- require_terminal_agent · function · L217-L232 — fn require_terminal_agent(
+- session_mismatch · function · L234-L242 — fn session_mismatch(message: String, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L245-L1035 — mod tests
+- cid · function · L267-L269 — fn cid() -> CorrelationId
+- create · function · L271-L285 — fn create(
+- terminal_agent · function · L287-L289 — fn terminal_agent(fixture: &Fixture, name: &str) -> Agent
+- ready_terminal · function · L292-L298 — fn ready_terminal() -> (Fixture, Agent, SessionId)
+- session_of · function · L300-L307 — fn session_of(fixture: &Fixture, agent: &Agent) -> SessionId
+- fake · function · L309-L311 — fn fake(fixture: &Fixture) -> Arc<FakeRuntime>
+- fake_session · function · L313-L315 — fn fake_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession>
+- state · function · L317-L319 — fn state(fixture: &Fixture, agent: &Agent) -> AgentState
+- read_all · function · L321-L326 — fn read_all(fixture: &Fixture, agent: &Agent, session: &SessionId) -> TerminalSlice
+- seeded · function · L329-L343 — fn seeded(fixture: &Fixture, name: &str, runtime: &str) -> Agent
+- the_terminal_question_stays_until_enter_answers_it · function · L348-L370 — fn the_terminal_question_stays_until_enter_answers_it()
+- a_terminal_agent_is_ready_on_its_first_bytes_and_its_terminal_is_served_without_a_second_process · function · L373-L426 — fn a_terminal_agent_is_ready_on_its_first_bytes_and_its_terminal_is_served_without_a_second_process()
+- a_terminal_agent_takes_no_structured_input · function · L429-L443 — fn a_terminal_agent_takes_no_structured_input()
+- the_terminal_mode_needs_a_runtime_that_supports_it_and_a_stopped_agent_to_change · function · L446-L507 — fn the_terminal_mode_needs_a_runtime_that_supports_it_and_a_stopped_agent_to_change()
+- a_start_checks_the_capability_again_and_changes_nothing_when_it_is_missing · function · L510-L522 — fn a_start_checks_the_capability_again_and_changes_nothing_when_it_is_missing()
+- a_wrong_session_or_agent_fails_closed_without_writing_or_showing_anything · function · L525-L551 — fn a_wrong_session_or_agent_fails_closed_without_writing_or_showing_anything()
+- a_session_that_ended_or_an_agent_that_is_not_ready_takes_nothing · function · L554-L590 — fn a_session_that_ended_or_an_agent_that_is_not_ready_takes_nothing()
+- an_agent_in_structured_mode_has_no_terminal · function · L593-L617 — fn an_agent_in_structured_mode_has_no_terminal()
+- input_is_bounded_in_bytes_and_a_size_in_cells_and_nothing_is_written_when_refused · function · L620-L654 — fn input_is_bounded_in_bytes_and_a_size_in_cells_and_nothing_is_written_when_refused()
+- a_read_returns_at_most_64_kib_and_tells_a_slow_reader_what_it_missed · function · L657-L675 — fn a_read_returns_at_most_64_kib_and_tells_a_slow_reader_what_it_missed()
+- leaving_the_cli_from_its_terminal_is_an_orderly_stop_not_a_crash · function · L678-L711 — fn leaving_the_cli_from_its_terminal_is_an_orderly_stop_not_a_crash()
+- a_failing_or_unknown_exit_of_a_terminal_is_still_a_crash · function · L714-L732 — fn a_failing_or_unknown_exit_of_a_terminal_is_still_a_crash()
+- a_terminal_that_does_not_come_up_fails_the_start_with_its_cause · function · L735-L753 — fn a_terminal_that_does_not_come_up_fails_the_start_with_its_cause()
+- a_user_stop_racing_the_orderly_exit_of_the_cli_always_ends_stopped · function · L759-L777 — fn a_user_stop_racing_the_orderly_exit_of_the_cli_always_ends_stopped()
+- bytes_of_an_earlier_session_never_reach_the_current_one · function · L780-L802 — fn bytes_of_an_earlier_session_never_reach_the_current_one()
+- terminal_sessions_count_against_the_process_limit_and_end_with_the_shutdown · function · L805-L821 — fn terminal_sessions_count_against_the_process_limit_and_end_with_the_shutdown()
+- a_terminal_agent_left_ready_by_a_dead_cortex_is_recovered_as_crashed · function · L824-L844 — fn a_terminal_agent_left_ready_by_a_dead_cortex_is_recovered_as_crashed()
+- terminal_bytes_publish_no_event · function · L847-L870 — fn terminal_bytes_publish_no_event()
+- CLAUDE_LIKE · constant · L875-L875 — const CLAUDE_LIKE: &str = "claude-like-runtime";
+- PATIENCE · constant · L876-L876 — const PATIENCE: Duration = Duration::from_secs(5);
+- claude_like · function · L878-L892 — fn claude_like() -> Fixture
+- claude_terminal · function · L895-L898 — fn claude_terminal(fixture: &Fixture, name: &str) -> Agent
+- claude_session · function · L900-L902 — fn claude_session(fixture: &Fixture, index: usize) -> Arc<FakeRuntimeSession>
+- one_task · function · L906-L927 — fn one_task(fixture: &Fixture, assigned: Option<&Agent>) -> Result<ObjectiveView, CortexError>
+- wait_completed · function · L931-L944 — fn wait_completed(fixture: &Fixture, task_id: &TaskId) -> TaskView
+- a_task_can_be_assigned_to_a_terminal_agent_of_a_runtime_that_has_a_terminal · function · L947-L954 — fn a_task_can_be_assigned_to_a_terminal_agent_of_a_runtime_that_has_a_terminal()
+- a_task_is_typed_into_a_terminal_agent_and_ends_when_its_terminal_goes_quiet · function · L957-L999 — fn a_task_is_typed_into_a_terminal_agent_and_ends_when_its_terminal_goes_quiet()
+- a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both · function · L1002-L1034 — fn a_terminal_agent_takes_no_interrupt_and_no_input_even_on_a_runtime_that_has_both()

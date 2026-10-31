@@ -71,12 +71,12 @@ describe("Add agent dialog", () => {
     expect(within(dialog).getByText("Model name or alias passed to Claude Code, e.g. sonnet")).toBeInTheDocument();
     // With no Project yet there is no Project select: the runtime and the interaction are the choices.
     const interaction = within(dialog).getByRole("combobox", { name: "Interaction" });
-    expect(interaction).toHaveValue("structured");
+    expect(interaction).toHaveValue("terminal");
     expect(within(interaction).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Structured",
       "Terminal",
     ]);
-    expect(within(dialog).getByText(/^A console in the right panel/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/^The runtime's own terminal in the agent's card/)).toBeInTheDocument();
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(3);
   });
 
@@ -108,7 +108,7 @@ describe("Add agent dialog", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "reviewer", project_id: "p1", runtime_id: "codex", config: {}, interaction: "structured" }],
+      [{ display_name: "reviewer", project_id: "p1", runtime_id: "codex", config: {}, interaction: "terminal" }],
     ]);
   });
 
@@ -190,6 +190,20 @@ describe("Add agent dialog", () => {
     expect(methods(core)).toEqual([]);
   });
 
+  // QA-007: the Core's 64-character limit holds while typing, with a count.
+  it("keeps the name within 64 characters and counts them", async () => {
+    const core = new FakeCore({ projects: [], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+
+    expect(within(dialog).getByText("0/64 characters")).toBeInTheDocument();
+    await user.type(name, "A".repeat(70));
+
+    expect(name).toHaveValue("A".repeat(64));
+    expect(within(dialog).getByText("64/64 characters")).toBeInTheDocument();
+  });
+
   it("creates the Project, then the Agent, selects it as CREATED and starts nothing", async () => {
     const core = new FakeCore({ projects: [], agents: [] });
     const { user } = await renderApp(core);
@@ -205,7 +219,7 @@ describe("Add agent dialog", () => {
     expect(methods(core)).toEqual(["createProject", "createAgent"]);
     expect(core.callsTo("createProject")).toEqual([[{ name: "Cortex", root_path: "C:\\work\\cortex" }]]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "planner", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "sonnet" }, interaction: "structured" }],
+      [{ display_name: "planner", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "sonnet" }, interaction: "terminal" }],
     ]);
     expect(within(card("planner")).getByRole("img", { name: "CREATED" })).toBeInTheDocument();
     expect(card("planner")).toHaveAttribute("aria-current", "true");
@@ -233,7 +247,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(methods(core)).toEqual(["createAgent"]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "planner", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "structured" }],
+      [{ display_name: "planner", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "terminal" }],
     ]);
   });
 
@@ -287,7 +301,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("createProject")).toHaveLength(1);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "good", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "opus" }, interaction: "structured" }],
+      [{ display_name: "good", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "opus" }, interaction: "terminal" }],
     ]);
   });
 
@@ -341,7 +355,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("listRuntimeModels")).toContainEqual(["opencode"]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "reviewer", project_id: "p1", runtime_id: "opencode", config: { model: "opencode/big-pickle" }, interaction: "structured" }],
+      [{ display_name: "reviewer", project_id: "p1", runtime_id: "opencode", config: { model: "opencode/big-pickle" }, interaction: "terminal" }],
     ]);
   });
 

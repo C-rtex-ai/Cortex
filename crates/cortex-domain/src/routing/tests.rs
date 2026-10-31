@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ids::{ExecutionId, ProcessId, ProjectId, SessionId};
+use crate::ids::{ConversationId, ExecutionId, ProcessId, ProjectId, SessionId};
 use crate::orchestrator::Orchestrator;
 use crate::ports::IdPort;
 use crate::task::{
@@ -24,7 +24,6 @@ fn candidate(agent: &str, runtime_id: &str) -> Candidate {
         project_id: ProjectId::from_string("project-1"),
         runtime_id: runtime(runtime_id),
         state: AgentState::Ready,
-        structured: true,
         capabilities: vec!["interrupt", "turn_completion"],
         idle: true,
         runtime_registered: true,
@@ -42,6 +41,8 @@ pub(crate) fn sample_decision() -> RoutingDecision {
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
+        last_started: &HashMap::new(),
     });
     RoutingDecision {
         decision_id: RoutingDecisionId::from_string("decision-1"),
@@ -87,6 +88,10 @@ impl Tasks {
                         depends_on: Vec::new(),
                         assigned_agent_id: assigned.map(AgentId::from_string),
                         requirements: Vec::new(),
+                        outputs: Vec::new(),
+                        paths: Vec::new(),
+                        timeout_secs: None,
+                        model: None,
                         retry_policy: RetryPolicy {
                             max_retries: 3,
                             ..RetryPolicy::default()
@@ -94,6 +99,7 @@ impl Tasks {
                     }],
                     origin: None,
                 },
+                &ConversationId::from_string("conversation-1"),
                 &cid(),
             )
             .unwrap();
@@ -143,6 +149,8 @@ fn route(task: &Task, candidates: &[Candidate], policy: &RoutingPolicy) -> Route
         candidates,
         policy,
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
+        last_started: &HashMap::new(),
     })
 }
 
@@ -155,6 +163,8 @@ fn route_after(objective: &Objective, candidates: &[Candidate], policy: &Routing
         candidates,
         policy,
         taken: &HashSet::new(),
+        full_runtimes: &HashSet::new(),
+        last_started: &HashMap::new(),
     })
 }
 
@@ -224,8 +234,6 @@ fn the_router_depends_on_nothing_that_starts_reserves_or_schedules() {
 #[test]
 fn every_hard_filter_excludes_with_its_reason() {
     let task = Tasks::new().task(TaskType::Implementation, None);
-    let mut terminal = candidate("terminal", "claude-code");
-    terminal.structured = false;
     let mut missing = candidate("missing", "ghost");
     missing.runtime_registered = false;
     let mut unhealthy = candidate("unhealthy", "codex");
@@ -236,15 +244,11 @@ fn every_hard_filter_excludes_with_its_reason() {
     stopped.state = AgentState::Stopped;
     let mut elsewhere = candidate("elsewhere", "claude-code");
     elsewhere.project_id = ProjectId::from_string("project-2");
-    let candidates = [terminal, missing, unhealthy, no_turns, stopped, elsewhere];
+    let candidates = [missing, unhealthy, no_turns, stopped, elsewhere];
 
     let route = route(&task, &candidates, &RoutingPolicy::default());
 
     assert_eq!(route.selected, None);
-    assert_eq!(
-        code_of(&route, "terminal"),
-        Some(ExclusionCode::TerminalMode)
-    );
     assert_eq!(
         code_of(&route, "missing"),
         Some(ExclusionCode::RuntimeMissing)
@@ -263,7 +267,7 @@ fn every_hard_filter_excludes_with_its_reason() {
     );
     assert_eq!(
         route.considered.len(),
-        5,
+        4,
         "an Agent of another project is not a candidate"
     );
     let no_turns = route
@@ -276,7 +280,7 @@ fn every_hard_filter_excludes_with_its_reason() {
         "{}",
         no_turns.message
     );
-    assert!(route.reasons.last().unwrap().contains("5 of 5 excluded"));
+    assert!(route.reasons.last().unwrap().contains("4 of 4 excluded"));
 }
 
 #[test]
@@ -474,7 +478,7 @@ fn auto_prefers_the_behavior_runtime_then_the_least_loaded_runtime() {
         by_load
             .reasons
             .iter()
-            .any(|reason| reason.contains("0 busy agent(s)"))
+            .any(|reason| reason.contains("0 working agent(s)"))
     );
 
     let preferred = route(
@@ -500,6 +504,8 @@ fn an_agent_another_task_took_in_the_round_is_excluded() {
         candidates: &candidates,
         policy: &RoutingPolicy::default(),
         taken: &taken,
+        full_runtimes: &HashSet::new(),
+        last_started: &HashMap::new(),
     });
 
     assert_eq!(selected(&route), Some("a2"));
@@ -622,4 +628,300 @@ fn a_recorded_decision_round_trips_through_json() {
     assert_eq!(json["decision_id"], "decision-1");
     let back: RoutingDecision = serde_json::from_value(json).unwrap();
     assert_eq!(back, decision);
+}
+
+/// The route of `task` with the given round state.
+fn route_in_round(
+    task: &Task,
+    candidates: &[Candidate],
+    policy: &RoutingPolicy,
+    taken: &HashSet<AgentId>,
+    last_started: &HashMap<AgentId, Timestamp>,
+) -> Route {
+    decide(&RouteRequest {
+        task,
+        executions: &[],
+        candidates,
+        policy,
+        taken,
+        full_runtimes: &HashSet::new(),
+        last_started,
+    })
+}
+
+fn requiring(requirements: &[&str]) -> Task {
+    let objective = Tasks::new()
+        .orchestrator
+        .create(
+            ObjectiveDraft {
+                project_id: ProjectId::from_string("project-1"),
+                title: "Objective".to_owned(),
+                tasks: vec![TaskDraft {
+                    key: "a".to_owned(),
+                    title: "Task".to_owned(),
+                    description: String::new(),
+                    task_type: TaskType::Implementation,
+                    priority: TaskPriority::default(),
+                    depends_on: Vec::new(),
+                    assigned_agent_id: None,
+                    requirements: requirements.iter().map(|name| (*name).to_owned()).collect(),
+                    outputs: Vec::new(),
+                    paths: Vec::new(),
+                    timeout_secs: None,
+                    model: None,
+                    retry_policy: RetryPolicy::default(),
+                }],
+                origin: None,
+            },
+            &ConversationId::from_string("conversation-1"),
+            &cid(),
+        )
+        .unwrap();
+    objective.tasks()[0].clone()
+}
+
+#[test]
+fn an_undeclared_capability_is_missing_by_name_and_never_assumed() {
+    let task = requiring(&["heartbeat", "interrupt"]);
+    let mut declares_nothing = candidate("a1", "silent");
+    declares_nothing.capabilities = Vec::new();
+    let no_heartbeat = candidate("a2", "claude-code");
+    let mut beating = candidate("a3", "beating");
+    beating.capabilities = vec!["turn_completion", "interrupt", "heartbeat"];
+
+    let route = route(
+        &task,
+        &[declares_nothing, no_heartbeat, beating],
+        &RoutingPolicy::default(),
+    );
+
+    assert_eq!(selected(&route), Some("a3"));
+    assert_eq!(route.selected_by, Some(SelectionCode::OnlyEligible));
+    let missing = |agent: &str| {
+        route
+            .excluded
+            .iter()
+            .find(|exclusion| exclusion.agent_id.as_str() == agent)
+            .map(|exclusion| (exclusion.code, exclusion.missing.clone()))
+            .unwrap()
+    };
+    assert_eq!(
+        missing("a1"),
+        (
+            ExclusionCode::CapabilityMissing,
+            vec![
+                "turn_completion".to_owned(),
+                "heartbeat".to_owned(),
+                "interrupt".to_owned()
+            ]
+        ),
+        "a runtime that declares nothing supports nothing, turn_completion first"
+    );
+    assert_eq!(
+        missing("a2"),
+        (
+            ExclusionCode::CapabilityMissing,
+            vec!["heartbeat".to_owned()]
+        )
+    );
+}
+
+#[test]
+fn a_tie_goes_to_the_agent_used_least_recently_then_to_the_one_created_first() {
+    let task = Tasks::new().task(TaskType::Implementation, None);
+    let candidates = [
+        candidate("a1", "claude-code"),
+        candidate("a2", "claude-code"),
+        candidate("a3", "claude-code"),
+    ];
+    let none = HashSet::new();
+    let at = Timestamp::from_unix_millis;
+    let auto = RoutingPolicy::default();
+
+    let fresh = route_in_round(&task, &candidates, &auto, &none, &HashMap::new());
+    assert_eq!(selected(&fresh), Some("a1"));
+    assert_eq!(fresh.selected_by, Some(SelectionCode::CreationOrder));
+    assert_eq!(order(&fresh.fallbacks), ["a2", "a3"]);
+
+    let used = HashMap::from([
+        (AgentId::from_string("a1"), at(5_000)),
+        (AgentId::from_string("a2"), at(2_000)),
+    ]);
+    let fair = route_in_round(&task, &candidates, &auto, &none, &used);
+    assert_eq!(
+        selected(&fair),
+        Some("a3"),
+        "one that never ran an attempt first"
+    );
+    assert_eq!(fair.selected_by, Some(SelectionCode::LeastRecentlyUsed));
+    assert_eq!(
+        order(&fair.fallbacks),
+        ["a2", "a1"],
+        "then the oldest last attempt"
+    );
+    assert!(
+        fair.reasons
+            .iter()
+            .any(|reason| reason.contains("it has not run an attempt yet")
+                && reason.contains("[routing.least_recently_used]")),
+        "{:?}",
+        fair.reasons
+    );
+
+    let policy_mode = policy(RoutingMode::Policy, Vec::new());
+    let ruled = route_in_round(&task, &candidates, &policy_mode, &none, &used);
+    assert_eq!(
+        selected(&ruled),
+        Some("a3"),
+        "policy mode breaks its ties the same way"
+    );
+    assert_eq!(
+        ruled,
+        route_in_round(&task, &candidates, &policy_mode, &none, &used),
+        "deterministic"
+    );
+}
+
+#[test]
+fn the_load_counts_agents_in_a_turn_and_those_taken_in_the_round() {
+    let task = Tasks::new().task(TaskType::Implementation, None);
+    let candidates = [
+        candidate("a1", "claude-code"),
+        candidate("a2", "claude-code"),
+        candidate("b1", "codex"),
+    ];
+    let auto = RoutingPolicy::default();
+    let taken = HashSet::from([AgentId::from_string("a1")]);
+
+    let spread = route_in_round(&task, &candidates, &auto, &taken, &HashMap::new());
+    assert_eq!(
+        selected(&spread),
+        Some("b1"),
+        "a1, taken in this round, already works on claude-code"
+    );
+    assert_eq!(spread.selected_by, Some(SelectionCode::LeastLoaded));
+    assert_eq!(code_of(&spread, "a1"), Some(ExclusionCode::TakenThisRound));
+
+    let mut a1_in_turn = candidates.clone();
+    a1_in_turn[0].idle = false;
+    assert_eq!(
+        selected(&route_in_round(
+            &task,
+            &a1_in_turn,
+            &auto,
+            &HashSet::new(),
+            &HashMap::new()
+        )),
+        Some("b1"),
+        "a READY agent in a manual turn loads its runtime"
+    );
+    let mut b1_in_turn = candidates.clone();
+    b1_in_turn[2].idle = false;
+    let other = route_in_round(&task, &b1_in_turn, &auto, &HashSet::new(), &HashMap::new());
+    assert_eq!(selected(&other), Some("a1"));
+    assert_eq!(other.selected_by, Some(SelectionCode::CreationOrder));
+}
+
+#[test]
+fn the_selection_code_names_the_criterion_that_decided() {
+    let tasks = Tasks::new();
+    let task = tasks.task(TaskType::Review, None);
+    let candidates = [candidate("a1", "claude-code"), candidate("a2", "codex")];
+
+    let preferred = route(
+        &task,
+        &candidates,
+        &RoutingPolicy {
+            preferred_runtime: Some(runtime("codex")),
+            ..RoutingPolicy::default()
+        },
+    );
+    assert_eq!(preferred.selected_by, Some(SelectionCode::PreferredRuntime));
+
+    let ruled = route(
+        &task,
+        &candidates,
+        &policy(
+            RoutingMode::Policy,
+            vec![RoutingRule {
+                runtime: Some(runtime("codex")),
+                ..rule("codex-first", RuleEffect::Prefer, 1)
+            }],
+        ),
+    );
+    assert_eq!(ruled.selected_by, Some(SelectionCode::PreferredByRule));
+
+    let assigned = tasks.task(TaskType::Review, Some("a2"));
+    assert_eq!(
+        route(&assigned, &candidates, &RoutingPolicy::default()).selected_by,
+        Some(SelectionCode::Assigned)
+    );
+
+    let failed = tasks.failed_on(&task, "a1", "claude-code");
+    let retry = route_after(&failed, &candidates, &RoutingPolicy::default());
+    assert_eq!(selected(&retry), Some("a2"));
+    assert_eq!(retry.selected_by, Some(SelectionCode::UntriedAfterFailure));
+    let chained = RoutingPolicy {
+        fallbacks: FallbackChains::new(BTreeMap::from([(
+            runtime("claude-code"),
+            vec![runtime("codex")],
+        )]))
+        .unwrap(),
+        ..RoutingPolicy::default()
+    };
+    assert_eq!(
+        route_after(&failed, &candidates, &chained).selected_by,
+        Some(SelectionCode::FallbackAfterFailure)
+    );
+
+    let none = route(&task, &[], &RoutingPolicy::default());
+    assert_eq!(none.selected, None);
+    assert_eq!(none.selected_by, None);
+}
+
+#[test]
+fn a_recheck_refuses_a_candidate_that_left_eligibility_and_ignores_the_round() {
+    let task = Tasks::new().task(TaskType::Implementation, None);
+    let eligible = candidate("a1", "claude-code");
+    let auto = RoutingPolicy::default();
+    assert_eq!(recheck(&task, &eligible, RoutingMode::Auto, &auto), None);
+
+    let mut gone = eligible.clone();
+    gone.runtime_unavailable = Some("runtime.not_installed".to_owned());
+    assert_eq!(
+        recheck(&task, &gone, RoutingMode::Auto, &auto).map(|e| e.code),
+        Some(ExclusionCode::RuntimeUnavailable)
+    );
+    let mut in_turn = eligible.clone();
+    in_turn.idle = false;
+    assert_eq!(
+        recheck(&task, &in_turn, RoutingMode::Auto, &auto).map(|e| e.code),
+        Some(ExclusionCode::AgentUnavailable)
+    );
+    let mut stopped = eligible.clone();
+    stopped.state = AgentState::Stopped;
+    assert_eq!(
+        recheck(&task, &stopped, RoutingMode::Auto, &auto).map(|e| e.code),
+        Some(ExclusionCode::AgentUnavailable)
+    );
+    let denied = policy(
+        RoutingMode::Auto,
+        vec![RoutingRule {
+            runtime: Some(runtime("claude-code")),
+            ..rule("keep-off", RuleEffect::Deny, 1)
+        }],
+    );
+    assert_eq!(
+        recheck(&task, &eligible, RoutingMode::Auto, &denied).map(|e| e.code),
+        Some(ExclusionCode::DeniedByRule)
+    );
+}
+
+#[test]
+fn a_decision_recorded_before_selection_codes_still_reads() {
+    let mut json = serde_json::to_value(sample_decision()).unwrap();
+    assert_eq!(json["selected_by"], "routing.creation_order");
+    json.as_object_mut().unwrap().remove("selected_by");
+    let old: RoutingDecision = serde_json::from_value(json).unwrap();
+    assert_eq!(old.route.selected_by, None);
 }

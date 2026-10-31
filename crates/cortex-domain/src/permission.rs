@@ -28,10 +28,24 @@ pub enum Action {
     ApproveTask,
     RetryTask,
     PlanObjective,
+    PostMessage,
+    ReadMessages,
+    AckMessage,
+    IntegrateTask,
+    ProposeObjective,
+    ListProposals,
+    EditProposal,
+    ApproveProposal,
+    RejectProposal,
+    PauseObjective,
+    ResumeObjective,
+    ReassignTask,
+    ListConversations,
+    CreateConversation,
 }
 
 impl Action {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 33] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -51,7 +65,26 @@ impl Action {
         Self::ApproveTask,
         Self::RetryTask,
         Self::PlanObjective,
+        Self::PostMessage,
+        Self::ReadMessages,
+        Self::AckMessage,
+        Self::IntegrateTask,
+        Self::ProposeObjective,
+        Self::ListProposals,
+        Self::EditProposal,
+        Self::ApproveProposal,
+        Self::RejectProposal,
+        Self::PauseObjective,
+        Self::ResumeObjective,
+        Self::ReassignTask,
+        Self::ListConversations,
+        Self::CreateConversation,
     ];
+
+    /// The action named `name` (its `as_str`), if there is one.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.as_str() == name)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -74,6 +107,20 @@ impl Action {
             Self::ApproveTask => "approve_task",
             Self::RetryTask => "retry_task",
             Self::PlanObjective => "plan_objective",
+            Self::PostMessage => "post_message",
+            Self::ReadMessages => "read_messages",
+            Self::AckMessage => "ack_message",
+            Self::IntegrateTask => "integrate_task",
+            Self::ProposeObjective => "propose_objective",
+            Self::ListProposals => "list_proposals",
+            Self::EditProposal => "edit_proposal",
+            Self::ApproveProposal => "approve_proposal",
+            Self::RejectProposal => "reject_proposal",
+            Self::PauseObjective => "pause_objective",
+            Self::ResumeObjective => "resume_objective",
+            Self::ReassignTask => "reassign_task",
+            Self::ListConversations => "list_conversations",
+            Self::CreateConversation => "create_conversation",
         }
     }
 
@@ -86,7 +133,12 @@ impl Action {
             | Self::ListRuntimes
             | Self::ListTasks
             | Self::GetTask
-            | Self::ListSkills => ActionClass::Read,
+            | Self::ListSkills
+            | Self::ReadMessages
+            | Self::ListProposals
+            | Self::ListConversations => ActionClass::Read,
+            // A new chat stores a record and reaches no runtime.
+            Self::CreateConversation => ActionClass::Write,
             // Creating an Agent is administrative; sending reaches a runtime.
             // An Objective's Tasks reach runtimes through the dispatcher.
             Self::CreateAgent | Self::SendToAgent | Self::CreateObjective => ActionClass::Write,
@@ -104,6 +156,27 @@ impl Action {
             // The planner (F14, ADR 0021) starts a runtime session; it stores
             // nothing, but each call spends a turn of the reference runtime.
             Self::PlanObjective => ActionClass::Control,
+            // The Message Bus (S09, ADR 0025) stores a message or its ack and
+            // reaches no runtime: the recipient reads it when it asks.
+            Self::PostMessage | Self::AckMessage => ActionClass::Write,
+            // A person brings a Task's worktree into the project folder (ADR
+            // 0027): it changes what the user works on, so Agents and hooks
+            // never take it.
+            Self::IntegrateTask => ActionClass::Control,
+            // Plan proposals (S14, ADR 0031). Proposing spends a turn of the
+            // reference runtime like `plan_objective`. Approving is the one
+            // decision that turns a planner's text into work: only a person
+            // takes it, like `approve_task`. Editing and rejecting change
+            // only the proposal records, but also belong to that person.
+            Self::ProposeObjective | Self::ApproveProposal => ActionClass::Control,
+            Self::EditProposal | Self::RejectProposal => ActionClass::Write,
+            // Flow control (S15, ADR 0033). Pausing with `interrupt` ends
+            // runtime turns like cancelling does, and resuming starts them
+            // again; reassigning decides which Agent a Task reaches. Only a
+            // person takes them; an Agent or a hook never does (I17).
+            Self::PauseObjective | Self::ResumeObjective | Self::ReassignTask => {
+                ActionClass::Control
+            }
         }
     }
 }
@@ -164,7 +237,8 @@ pub trait PermissionCheck: Send + Sync {
     fn check(&self, caller: CallerKind, action: Action) -> Decision;
 }
 
-/// The policy of V1.5: the user may do everything; an Agent may only read.
+/// The policy of V1.5: the user may do everything; an Agent may read and use
+/// the Message Bus (`post_message`, `ack_message`, ADR 0025), nothing else.
 /// Agents are denied `send_to_agent` because a message from one Agent to
 /// another would bypass the Message Bus (S9). A hook may read and do what its
 /// typed actions need (`send_to_agent`, `create_objective`), never a control
@@ -176,6 +250,11 @@ impl PermissionCheck for BasicPermissions {
     fn check(&self, caller: CallerKind, action: Action) -> Decision {
         match (caller, action.class()) {
             (CallerKind::User, _) | (CallerKind::Agent | CallerKind::Hook, ActionClass::Read) => {
+                Decision::Allow
+            }
+            (CallerKind::Agent, _)
+                if matches!(action, Action::PostMessage | Action::AckMessage) =>
+            {
                 Decision::Allow
             }
             (CallerKind::Hook, _)
@@ -230,6 +309,44 @@ mod tests {
                 "plan_objective",
                 ActionClass::Control,
             ),
+            (Action::PostMessage, "post_message", ActionClass::Write),
+            (Action::ReadMessages, "read_messages", ActionClass::Read),
+            (Action::AckMessage, "ack_message", ActionClass::Write),
+            (
+                Action::IntegrateTask,
+                "integrate_task",
+                ActionClass::Control,
+            ),
+            (
+                Action::ProposeObjective,
+                "propose_objective",
+                ActionClass::Control,
+            ),
+            (Action::ListProposals, "list_proposals", ActionClass::Read),
+            (Action::EditProposal, "edit_proposal", ActionClass::Write),
+            (
+                Action::ApproveProposal,
+                "approve_proposal",
+                ActionClass::Control,
+            ),
+            (
+                Action::RejectProposal,
+                "reject_proposal",
+                ActionClass::Write,
+            ),
+            (
+                Action::PauseObjective,
+                "pause_objective",
+                ActionClass::Control,
+            ),
+            (
+                Action::ResumeObjective,
+                "resume_objective",
+                ActionClass::Control,
+            ),
+            (Action::ReassignTask, "reassign_task", ActionClass::Control),
+            (Action::ListConversations, "list_conversations", ActionClass::Read),
+            (Action::CreateConversation, "create_conversation", ActionClass::Write),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -237,7 +354,9 @@ mod tests {
             assert!(Action::ALL.contains(&action), "{action:?} is in ALL");
             assert_eq!(action.as_str(), name);
             assert_eq!(action.class(), class, "{name}");
+            assert_eq!(Action::from_name(name), Some(action));
         }
+        assert_eq!(Action::from_name("shell"), None);
     }
 
     #[test]
@@ -252,10 +371,11 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_may_only_read() {
+    fn an_agent_may_only_read_and_use_the_message_bus() {
         for action in Action::ALL {
             let expected = match action.class() {
                 ActionClass::Read => Decision::Allow,
+                _ if matches!(action, Action::PostMessage | Action::AckMessage) => Decision::Allow,
                 ActionClass::Write | ActionClass::Control => Decision::Deny,
             };
             assert_eq!(
@@ -304,6 +424,11 @@ mod tests {
             Action::RetryTask,
             Action::CancelObjective,
             Action::PlanObjective,
+            Action::IntegrateTask,
+            Action::ProposeObjective,
+            Action::EditProposal,
+            Action::ApproveProposal,
+            Action::RejectProposal,
         ] {
             assert_eq!(
                 BasicPermissions.check(CallerKind::Hook, denied),

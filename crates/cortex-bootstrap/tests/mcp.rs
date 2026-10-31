@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const RUNTIME: &str = "test-runtime";
 /// A runtime that reports turn ends and can interrupt them.
 const TURN_RUNTIME: &str = "turn-runtime";
-const TOOLS: [&str; 18] = [
+const TOOLS: [&str; 31] = [
     "list_projects",
     "list_runtimes",
     "list_agents",
@@ -36,12 +36,25 @@ const TOOLS: [&str; 18] = [
     "poll_agent_events",
     "create_objective",
     "plan_objective",
+    "propose_objective",
+    "list_proposals",
+    "edit_proposal",
+    "approve_proposal",
+    "reject_proposal",
     "list_tasks",
     "get_task_status",
     "cancel_task",
+    "cancel_objective",
+    "pause_objective",
+    "resume_objective",
+    "reassign_task",
     "approve_task",
     "retry_task",
+    "integrate_task",
     "list_skills",
+    "post_message",
+    "read_messages",
+    "ack_message",
 ];
 
 // ------------------------------------------------------------------ setup --
@@ -96,11 +109,11 @@ impl Setup {
         start_with(self.options(), move |_| fakes).unwrap()
     }
 
-    fn user_token(&self) -> String {
-        let record: Value =
-            serde_json::from_str(&fs::read_to_string(self.data_dir().join("mcp.json")).unwrap())
-                .unwrap();
-        record["user_token"].as_str().unwrap().to_owned()
+    /// The user token, turned on as the user does in the MCP screen: the file
+    /// holds it sealed and off (SEC-002).
+    fn user_token(&self, core: &RunningCore) -> String {
+        core.api().set_local_token_enabled(true).unwrap();
+        core.api().reveal_local_token().unwrap().expose().to_owned()
     }
 
     fn log_text(&self) -> String {
@@ -167,7 +180,7 @@ impl Server {
             .and_then(|rest| rest.strip_suffix("/mcp"))
             .and_then(|port| port.parse().ok())
             .unwrap_or_else(|| panic!("unexpected endpoint {endpoint}"));
-        let token = setup.user_token();
+        let token = setup.user_token(&core);
         Self {
             setup,
             core,
@@ -527,6 +540,8 @@ fn serves_the_mcp_lifecycle_and_stops_with_the_core() {
             "recovery.completed",
             "core.ready",
             "mcp.started",
+            // `Server::start` turns the user token on, as the user would.
+            "mcp.local_token_changed",
             "core.draining",
             "core.stopped",
             "mcp.stopped",
@@ -657,34 +672,102 @@ fn the_server_can_be_turned_off() {
     );
 }
 
-#[test]
-fn the_user_token_survives_a_restart() {
-    let setup = Setup::new();
-    setup.configure(json!({"port": 0}));
-    let fake = Arc::new(FakeRuntime::new(RUNTIME));
-    let first = setup.boot(&fake);
-    let token = setup.user_token();
-    assert_eq!(token.len(), 64);
-    first.shutdown().unwrap();
-
-    let second = setup.boot(&fake);
-    let port: u16 = second
-        .mcp_endpoint()
+fn port_of(core: &RunningCore) -> u16 {
+    core.mcp_endpoint()
         .unwrap()
         .rsplit(':')
         .next()
         .unwrap()
         .trim_end_matches("/mcp")
         .parse()
-        .unwrap();
-    let reply = Request::post(port)
-        .bearer(&token)
-        .json(&rpc_request("ping", json!({})))
-        .send(port);
+        .unwrap()
+}
 
-    assert_eq!(reply.status, 200);
-    assert_eq!(setup.user_token(), token);
+fn ping_status(port: u16, token: &str) -> u16 {
+    Request::post(port)
+        .bearer(token)
+        .json(&rpc_request("ping", json!({})))
+        .send(port)
+        .status
+}
+
+#[test]
+fn the_user_token_and_its_switch_survive_a_restart() {
+    let setup = Setup::new();
+    setup.configure(json!({"port": 0}));
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    let first = setup.boot(&fake);
+    let token = setup.user_token(&first);
+    assert_eq!(token.len(), 64);
+    first.shutdown().unwrap();
+
+    let second = setup.boot(&fake);
+
+    assert_eq!(ping_status(port_of(&second), &token), 200);
+    assert!(second.api().local_token_status().unwrap().enabled);
+    assert!(second.api().reveal_local_token().unwrap().matches(&token));
     second.shutdown().unwrap();
+}
+
+/// SEC-002: a fresh token is sealed on disk and refused until the user turns
+/// it on; a regenerated one retires the old value at once.
+#[test]
+fn the_user_token_is_sealed_off_until_turned_on_and_retired_by_a_new_one() {
+    let setup = Setup::new();
+    setup.configure(json!({"port": 0}));
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+    let core = setup.boot(&fake);
+    let port = port_of(&core);
+    let token = core.api().reveal_local_token().unwrap().expose().to_owned();
+
+    let record = fs::read_to_string(setup.data_dir().join("mcp.json")).unwrap();
+    assert!(
+        !record.contains(&token),
+        "the file never holds it in the clear"
+    );
+    assert!(!core.api().local_token_status().unwrap().enabled);
+    assert_eq!(ping_status(port, &token), 401);
+
+    core.api().set_local_token_enabled(true).unwrap();
+    assert_eq!(ping_status(port, &token), 200);
+
+    core.api().regenerate_local_token().unwrap();
+    let new = core.api().reveal_local_token().unwrap().expose().to_owned();
+    assert_eq!(ping_status(port, &token), 401);
+    assert_eq!(ping_status(port, &new), 200);
+    assert!(
+        !setup.log_text().contains(&new) && !setup.log_text().contains(&token),
+        "no value reaches the log"
+    );
+    core.shutdown().unwrap();
+}
+
+/// A token of an earlier Cortex, in the clear, keeps its value but is sealed
+/// and off until the user turns it on (SEC-002).
+#[test]
+fn a_token_in_the_clear_is_sealed_and_turned_off_at_the_next_start() {
+    let setup = Setup::new();
+    setup.configure(json!({"port": 0}));
+    let old = "a".repeat(64);
+    fs::write(
+        setup.data_dir().join("mcp.json"),
+        json!({"schema_version": 1, "user_token": old}).to_string(),
+    )
+    .unwrap();
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+
+    let core = setup.boot(&fake);
+
+    assert_eq!(ping_status(port_of(&core), &old), 401);
+    assert!(core.api().reveal_local_token().unwrap().matches(&old));
+    assert!(
+        !fs::read_to_string(setup.data_dir().join("mcp.json"))
+            .unwrap()
+            .contains(&old)
+    );
+    core.api().set_local_token_enabled(true).unwrap();
+    assert_eq!(ping_status(port_of(&core), &old), 200);
+    core.shutdown().unwrap();
 }
 
 // ------------------------------------------------------------------- auth --
@@ -764,6 +847,14 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
     let project_id = server.project_id();
     let agent_id = server.create_agent(&project_id, "Worker");
     let other_id = server.create_agent(&project_id, "Other");
+    let elsewhere = server
+        .core
+        .api()
+        .create_project("Elsewhere", &std::env::temp_dir())
+        .unwrap()
+        .project_id()
+        .to_string();
+    let stranger_id = server.create_agent(&elsewhere, "Stranger");
     server.ok("start_agent", json!({"agent_id": agent_id}));
     let environment = server.fake.environments().remove(0);
     let value = |name: &str| {
@@ -780,7 +871,8 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
         "a session never gets the token of the user"
     );
 
-    // It reads what the user reads.
+    // It reads what the user reads in its own project, and nothing of
+    // another (SEC-001).
     let seen = server.call_as(&session, "list_agents", json!({}));
     assert!(!seen.is_error);
     assert_eq!(seen.structured["agents"].as_array().unwrap().len(), 2);
@@ -788,6 +880,21 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
         !server
             .call_as(&session, "get_agent_status", json!({"agent_id": other_id}))
             .is_error
+    );
+    let hidden = server.call_as(
+        &session,
+        "get_agent_status",
+        json!({"agent_id": stranger_id}),
+    );
+    assert!(hidden.is_error);
+    assert_eq!(hidden.structured["error"]["code"], "agent.not_found");
+    assert_eq!(
+        server.ok("list_agents", json!({}))["agents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "the user reads every project"
     );
     assert!(
         !server
@@ -822,7 +929,7 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
     }
     assert_eq!(
         server.core.api().list_agents().unwrap().len(),
-        2,
+        3,
         "nothing was created"
     );
     assert!(server.fake.sessions()[0].inputs().is_empty());
@@ -1739,7 +1846,7 @@ fn shutdown_does_not_wait_for_the_client_of_a_call_in_flight() {
         .trim_end_matches("/mcp")
         .parse()
         .unwrap();
-    let token = setup.user_token();
+    let token = setup.user_token(&core);
     let project = core
         .api()
         .create_project("Demo", &setup.project_dir())
@@ -1878,7 +1985,12 @@ fn list_runtimes_shows_what_each_runtime_declares_and_its_health() {
     let turns = &runtimes[1];
     assert_eq!(
         turns["capabilities"],
-        json!(["interrupt", "streaming", "turn_completion"])
+        json!([
+            "interrupt",
+            "streaming",
+            "turn_completion",
+            "context_handoff"
+        ])
     );
     assert_eq!(turns["capability_state"], "declared");
     assert_eq!(turns["process_strategy"], "persistent");

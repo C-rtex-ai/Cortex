@@ -416,7 +416,9 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal() {
             "interrupt",
             "streaming",
             "turn_completion",
-            "skills"
+            "skills",
+            "context_handoff",
+            "workspace_isolation"
         ]
     );
     let identity = fixture.runtime.identity();
@@ -1041,6 +1043,51 @@ fn active_skills_reach_every_turn_as_developer_instructions_before_resume_and_no
     }
     assert!(second.spec.args.contains(&"resume".to_owned()));
     assert_eq!(toml_string("a\tb\u{1}"), "\"a\\tb\\u0001\"");
+}
+
+#[test]
+fn a_turn_in_a_worktree_runs_there_on_a_thread_of_its_own_and_leaves_the_sessions_thread() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let first = fixture.turn(session.as_ref(), "remember pineapple");
+    answer(&first, THREAD, "ok");
+    first.end(ProcessState::Exited, 0);
+    let worktree = fixture.dir.path().join("worktrees").join("task-1");
+
+    session.send_in("isolated work", &worktree, &cid()).unwrap();
+    let isolated = fixture.processes.last();
+    let args = &isolated.spec.args;
+    assert_eq!(
+        isolated.spec.working_dir, worktree,
+        "its process starts there"
+    );
+    let at = args.iter().position(|arg| arg == "--cd").unwrap();
+    assert_eq!(args[at + 1], worktree.to_str().unwrap());
+    assert!(
+        !args.contains(&"resume".to_owned()),
+        "a thread of its own: {args:?}"
+    );
+    assert_eq!(*lock(&isolated.stdin), ["isolated work"]);
+    answer(
+        &isolated,
+        "019a0000-0000-7000-8000-0000000000aa",
+        "done there",
+    );
+    isolated.end(ProcessState::Exited, 0);
+
+    let next = fixture.turn(session.as_ref(), "what word?");
+    assert_eq!(
+        next.argument_after("resume"),
+        Some(THREAD),
+        "the session's conversation goes on where it was"
+    );
+    assert_eq!(
+        next.spec.working_dir,
+        fixture.dir.path(),
+        "back in the project folder"
+    );
+    let at = next.spec.args.iter().position(|arg| arg == "--cd").unwrap();
+    assert_eq!(next.spec.args[at + 1], fixture.dir.path().to_str().unwrap());
 }
 
 #[test]
@@ -1810,6 +1857,11 @@ impl RuntimeContractHarness for CodexHarness {
                 .map(|process| process.spec.owner.clone())
                 .collect(),
         )
+    }
+
+    fn launched_working_dir(&self) -> Option<PathBuf> {
+        let launched = self.fixture.processes.launched();
+        Some(launched.last()?.spec.working_dir.clone())
     }
 
     fn live_processes(&self) -> usize {

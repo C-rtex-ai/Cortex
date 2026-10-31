@@ -10,13 +10,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
-import { tauriClient, tauriDesktopWindow } from "./api/tauriClient";
+import { inDesktopApp, tauriClient, tauriDesktopWindow } from "./api/tauriClient";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
 createRoot(root).render(
   <StrictMode>
-    <App client={tauriClient} desktopWindow={tauriDesktopWindow} />
+    {/* In a plain browser there is no host window to read or control (QUAL-009). */}
+    <App client={tauriClient} desktopWindow={inDesktopApp() ? tauriDesktopWindow : undefined} />
   </StrictMode>,
 );

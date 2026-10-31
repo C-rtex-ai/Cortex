@@ -61,6 +61,17 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
----
+## 5. Linear Workflow
+
+- At session start, verify Linear MCP availability when the task involves project work. If unavailable, ask the user to connect it; do not claim access.
+- Before starting a task, find the corresponding Linear issue. Create one only if none exists and the task warrants tracking. For trivial tasks, ask before creating an issue.
+- Read the issue description, acceptance criteria, comments, and dependencies before implementation.
+- Record significant technical decisions, scope changes, and relevant trade-offs in issue comments.
+- Update issue status and progress at meaningful milestones, not after every minor action.
+- Report blockers and dependency changes in Linear promptly. Never silently bypass unresolved dependencies.
+- When finishing, comment with a concise summary of changes, relevant files, tests executed and their results, and remaining work.
+- Mark an issue as completed only when its acceptance criteria are met and required validation passes. Otherwise, report the remaining work and keep the issue open.
+- Reuse existing issues, avoid duplicate tracking, and keep Linear updates concise and factual.
+- If Linear is unavailable, continue independent work when safe, disclose the limitation, and synchronize updates once access is restored.
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.

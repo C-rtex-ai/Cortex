@@ -1,6 +1,7 @@
 //! Output of an Agent's sessions (`agent.output`, Plan §18.7): kept off the
-//! synchronous Event Bus, in a bounded ring buffer read by cursor. Nothing of
-//! it is persisted.
+//! synchronous Event Bus, in a bounded ring buffer read by cursor. The
+//! application also hands each line to a `TranscriptStore`, so the console
+//! shows it after a restart (QA-002).
 
 use std::collections::VecDeque;
 
@@ -69,7 +70,8 @@ impl OutputBuffer {
     }
 }
 
-fn bounded(text: &str) -> String {
+/// `text` cut to the length of a line the buffer keeps, and marked.
+pub fn bounded(text: &str) -> String {
     if text.len() <= MAX_LINE_BYTES {
         return text.to_owned();
     }

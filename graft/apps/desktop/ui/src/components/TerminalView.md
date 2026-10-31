@@ -8,7 +8,7 @@
 - fontLoaded · function · L91-L95 — function fontLoaded(): Promise<unknown>
 - measure · function · L98-L101 — function measure({ fit, box }: Emulator): TerminalSize | null
 - emptyText · function · L103-L108 — function emptyText(agent: AgentDto, status: Status): string | null
-- TerminalView · function · L119-L248 — function TerminalView({ agent }: { agent: AgentDto })
-- endSession · function · L144-L154 — endSession = ()
-- attach · function · L170-L198 — attach = (info: TerminalInfoDto)
-- keepKeys · function · L220-L220 — keepKeys = (event: KeyboardEvent<HTMLDivElement>)
+- TerminalView · function · L119-L254 — function TerminalView({ agent }: { agent: AgentDto })
+- endSession · function · L150-L160 — endSession = ()
+- attach · function · L176-L204 — attach = (info: TerminalInfoDto)
+- keepKeys · function · L226-L226 — keepKeys = (event: KeyboardEvent<HTMLDivElement>)

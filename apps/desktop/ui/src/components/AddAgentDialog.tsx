@@ -18,10 +18,12 @@ import { ErrorNotice } from "./ErrorNotice";
 import styles from "./AddAgentDialog.module.css";
 
 const NEW_PROJECT_VALUE = "";
+/** The longest name the Core takes (`display_name`). */
+const MAX_NAME_CHARS = 64;
 /** What each interaction mode gives the operator (ADR 0006). */
 export const INTERACTION_HINTS: Record<InteractionMode, string> = {
   structured: "A console in the right panel: send instructions and read the structured output.",
-  terminal: "The runtime's own terminal in the agent's card, with its own input. No console or Send.",
+  terminal: "The runtime's own terminal in the agent's card, with its own input. Console instructions are typed into it.",
 };
 const FOCUSABLE = "button, input, select, textarea";
 
@@ -115,13 +117,15 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
   const [runtimeId, setRuntimeId] = useState(DEFAULT_RUNTIME_ID);
-  const [interaction, setInteraction] = useState<InteractionMode>("structured");
+  const [preferred, setInteraction] = useState<InteractionMode>("terminal");
   const [model, setModel] = useState("");
   // The runtime the Core lists for the choice; the default when it is not listed (the Core then refuses it).
   const runtimes = state.runtimes;
   const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
   const chosenRuntimeId = runtime?.runtime_id ?? DEFAULT_RUNTIME_ID;
   const terminalAvailable = runtimeHasTerminal(runtime);
+  /** Terminal is the default; a runtime without an interactive terminal cannot keep it, so the choice falls back to structured. */
+  const interaction: InteractionMode = preferred === "terminal" && terminalAvailable ? "terminal" : "structured";
   /** The names the runtime offers, tagged with the runtime they were listed for, so a stale answer is never shown. */
   const [modelList, setModelList] = useState<{ runtimeId: string; names: string[]; error?: ErrorDto }>({
     runtimeId: "",
@@ -203,14 +207,10 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /** A runtime without an interactive terminal cannot keep the terminal mode, so the choice falls back to structured. */
   const chooseRuntime = (id: string) => {
     setRuntimeId(id);
     // A model is the runtime's own: the one chosen for another runtime does not carry over.
     setModel("");
-    if (interaction === "terminal" && !runtimeHasTerminal(runtimes.find((candidate) => candidate.runtime_id === id))) {
-      setInteraction("structured");
-    }
   };
 
   return (
@@ -230,7 +230,8 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           Add agent
         </h2>
 
-        <Field label="Name" error={problems.name}>
+        {/* The Core's limit, kept while typing instead of refused on submit (QA-007). */}
+        <Field label="Name" error={problems.name} hint={`${[...name].length}/${MAX_NAME_CHARS} characters`}>
           {(control) => (
             <input
               {...control}
@@ -238,6 +239,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
               className={styles.input}
               type="text"
               autoComplete="off"
+              maxLength={MAX_NAME_CHARS}
               value={name}
               onChange={(event) => setName(event.target.value)}
             />

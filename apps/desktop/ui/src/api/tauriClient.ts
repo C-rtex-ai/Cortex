@@ -8,7 +8,23 @@ import type { CortexEventDto } from "./types";
 
 const EVENT_NAME = "cortex://event";
 
+/** Whether the page runs in the desktop app; in a plain browser (the dev server) no Core is behind it. */
+export function inDesktopApp(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inDesktopApp()) {
+    // Said plainly, instead of the JavaScript error of a missing bridge (QUAL-009).
+    throw {
+      code: "ipc.no_desktop",
+      category: "user",
+      message: "This page is not running inside the Cortex desktop app",
+      remediation: "Open Cortex from its desktop app: a browser has no Cortex Core behind this page.",
+      causes: [],
+      correlation_id: "",
+    };
+  }
   try {
     return await invoke<T>(command, args);
   } catch (reason) {
@@ -18,6 +34,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export const tauriClient: CortexClient = {
   coreStatus: () => call("core_status"),
+  resetConfiguration: () => call("reset_configuration"),
   listWorkspaces: () => call("list_workspaces"),
   switchWorkspace: (path) => call("switch_workspace", { path }),
   listProjects: () => call("list_projects"),
@@ -34,6 +51,8 @@ export const tauriClient: CortexClient = {
   listRuntimeModels: (runtimeId) => call("list_runtime_models", { runtimeId }),
   listProcesses: () => call("list_processes"),
   listObjectives: () => call("list_objectives"),
+  listConversations: () => call("list_conversations"),
+  createConversation: () => call("create_conversation"),
   createObjective: (request) => call("create_objective", { request }),
   cancelTask: (taskId) => call("cancel_task", { taskId }),
   approveTask: (taskId, executionId, note) =>
@@ -41,6 +60,11 @@ export const tauriClient: CortexClient = {
   retryTask: (taskId, executionId, note) =>
     call("retry_task", { taskId, executionId: executionId ?? null, note: note ?? null }),
   cancelObjective: (objectiveId) => call("cancel_objective", { objectiveId }),
+  pauseObjective: (objectiveId, policy, note) =>
+    call("pause_objective", { objectiveId, policy: policy ?? null, note: note ?? null }),
+  resumeObjective: (objectiveId, note) => call("resume_objective", { objectiveId, note: note ?? null }),
+  reassignTask: (taskId, toAgentId, executionId, note) =>
+    call("reassign_task", { taskId, toAgentId, executionId: executionId ?? null, note: note ?? null }),
   sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
   agentTerminal: (agentId) => call("agent_terminal", { agentId }),
@@ -53,6 +77,10 @@ export const tauriClient: CortexClient = {
     call("decide_authorization", { requestId, approve, userCode: userCode ?? null }),
   listMcpClients: () => call("list_mcp_clients"),
   revokeMcpClient: (clientId) => call("revoke_mcp_client", { clientId }),
+  localTokenStatus: () => call("local_token_status"),
+  setLocalTokenEnabled: (enabled) => call("set_local_token_enabled", { enabled }),
+  regenerateLocalToken: () => call("regenerate_local_token"),
+  revealLocalToken: () => call("reveal_local_token"),
   listSkills: (agentId) => call("list_skills", { agentId }),
   setSkillEnabled: (skillId, enabled, fingerprint) =>
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
@@ -63,6 +91,13 @@ export const tauriClient: CortexClient = {
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),
   cancelRuntimeInstall: () => call("cancel_runtime_install"),
   finishRuntimeSetup: () => call("finish_runtime_setup"),
+  getSettings: () => call("get_settings"),
+  updateSettings: (automaticDecisions, defaultModel) => call("update_settings", { automaticDecisions, defaultModel }),
+  listApprovals: () => call("list_approvals"),
+  decideApproval: (approvalId, allow) => call("decide_approval", { approvalId, allow }),
+  getPreferences: () => call("get_preferences"),
+  updatePreferences: (preferences) => call("update_preferences", { preferences }),
+  openLogsFolder: () => call("open_logs_folder"),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };
 

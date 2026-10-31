@@ -27,6 +27,7 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "agent.removed"
             | "agent.phase_changed"
             | "agent.progress_changed"
+            | "agent.terminal_prompt"
             | "process.started"
             | "process.exited"
             | "process.crashed"
@@ -92,6 +93,7 @@ mod tests {
             "agent.removed",
             "agent.phase_changed",
             "agent.progress_changed",
+            "agent.terminal_prompt",
             "process.started",
             "process.exited",
             "process.crashed",

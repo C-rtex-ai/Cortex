@@ -2,27 +2,35 @@
 //! and the OS-facing pieces of startup (directories, instance lock,
 //! configuration). It depends only on the Domain.
 
+pub mod artifacts;
 pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod dirs;
+pub mod dpapi;
 pub mod event_bus;
 pub mod filesystem;
 pub mod ids;
 pub mod instance_lock;
+pub mod jitter;
 pub mod locator;
 pub mod logger;
 pub mod oauth_store;
 mod orphans;
 pub mod planner;
 pub mod policies;
+pub mod preferences;
 pub mod processes;
 mod pty;
 pub mod repositories;
+pub mod router;
 pub mod runtimes;
 pub mod secrets;
 pub mod skills;
+pub mod startup;
 pub mod storage;
+pub mod transcripts;
 pub mod verification;
 pub mod windows_cmd;
 pub mod workspaces;
+pub mod worktrees;

@@ -116,10 +116,10 @@ O MCP não cria processos nem timers e não segura subscription do bus: o feed �
 
 ## Como conectar um cliente
 
-O token do usuário está em `%LOCALAPPDATA%\Cortex\mcp.json` (ou no `CORTEX_DATA_DIR`):
+O token do usuário nasce desligado (revisão de 2026-10-30, abaixo). Ligue-o na tela MCP ("Local clients"), use **Copy token** e cole-o no cliente:
 
 ```powershell
-$token = (Get-Content "$env:LOCALAPPDATA\Cortex\mcp.json" | ConvertFrom-Json).user_token
+$token = Get-Clipboard
 claude mcp add --transport http cortex http://127.0.0.1:47821/mcp --header "Authorization: Bearer $token"
 ```
 
@@ -160,8 +160,16 @@ Para um Agent gerenciado usar o Cortex MCP, o projeto declara o servidor com as 
 - Sem tool de leitura da saída do Agent: `send_message` entrega, mas a resposta só aparece na UI (`agent_output`). É candidata natural à próxima versão do contrato.
 - `interrupt` (S7, com a capability), `tasks.list` (S8), mensagens (S9) e o resto da tabela do Plan §40.3 ficam para as sessões donas.
 - A autorização é a mínima: matriz caller × classe. Roles, escopos por projeto, quotas, rate limit, aprovação e audit log persistente são da S23 e da S24, e entram atrás da porta `PermissionCheck` e do `run_use_case_as`.
-- O token do usuário fica em texto no diretório de dados do usuário (ACL do perfil) e na configuração do cliente. A credencial de Session é visível a todo processo filho do runtime (escopo só leitura).
+- ~~O token do usuário fica em texto no diretório de dados do usuário~~ (revisto em 2026-10-30, abaixo). Ele segue na configuração de cada cliente que o usa. A credencial de Session é visível a todo processo filho do runtime (escopo só leitura, do projeto do Agent).
 - Porta fixa: dois Cortex com diretórios de dados diferentes e a mesma porta → o segundo fica sem MCP (logado). Os testes do desktop sobem o Core com o MCP desligado.
 - Se o `McpServer::start` falhar depois do `READY` (falha ao criar a thread), as Sessions já recebem a URL de um endpoint que ninguém serve; é logado como `mcp.start_failed`.
 - O Claude Code só aplica as permissões de `.claude/settings.json` (ex.: liberar `mcp__cortex__list_agents`) num projeto que o usuário já confiou; num projeto novo, um Agent em modo estruturado tem as tools do Cortex negadas pelo próprio CLI, antes de chegarem ao Cortex.
 - Delegar a configuração do MCP ao CLI do runtime (`--mcp-config`) depende da capability `mcp` do adapter (S7/S18).
+
+## Revisão de 2026-10-30 (auditoria de segurança, WIT-18)
+
+Decisões do usuário sobre os achados de `Test-docs/SECURITY.md`:
+
+- **Leitura de um Agent restrita ao próprio projeto (SEC-001).** `CortexApi::read_scope` dá o projeto de um caller `Agent`; `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status` e `list_proposals` filtram por ele, e um objeto de outro projeto responde como não encontrado (sem vazar existência). Usuário, cliente OAuth e hook leem tudo. `list_projects` continua aberto, como neste ADR.
+- **Token do usuário opt-in, regenerável e selado (SEC-002, M5).** `mcp.json` passa ao schema 2: `{"local_token_enabled": bool, "user_token": "dpapi:<hex>"}`, selado com DPAPI do usuário atual (entropia própria). Nasce desligado; um registro do schema 1 mantém o valor e é migrado desligado. A tela MCP liga/desliga, copia (`reveal_local_token`, só pela janela) e regenera (o valor antigo morre na hora). `authenticate` só aceita o token ligado. DPAPI protege contra outra conta e cópia do diretório, não contra um processo do mesmo usuário: por isso o desligado por padrão. `mcp_oauth.json` também sela segredos de cliente e refresh tokens (schema 2; lê o 1 e sela no próximo save).
+- Novos códigos: `mcp.disabled` (usuário: gerir o token com o MCP desligado), `mcp.token_not_sealed` e `mcp.oauth_not_sealed` (integração: DPAPI falhou).

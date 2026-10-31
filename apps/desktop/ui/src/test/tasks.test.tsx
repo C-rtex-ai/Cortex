@@ -48,7 +48,7 @@ function seed() {
         {
           title: "Document the parser",
           status: "CREATED",
-          waiting: { code: "waiting.dependencies", message: "Waiting for Write the parser" },
+          waiting: { code: "waiting.dependencies", message: "Waiting for Write the parser", excluded: [] },
         },
       ],
       { title: "Parser" },
@@ -84,7 +84,7 @@ function seed() {
       { title: "Database" },
     ),
     makeObjective(
-      [{ title: "Index the docs", status: "READY", waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it" } }],
+      [{ title: "Index the docs", status: "READY", waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it", excluded: [] } }],
       { title: "Docs" },
     ),
   ];
@@ -420,6 +420,79 @@ describe("Orchestrator panel", () => {
     expect(core.callsTo("createObjective")).toHaveLength(1);
   });
 
+  it("starts a new conversation that leaves the Objectives so far in the Tasks list", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    const { user } = await renderApp(core);
+    const newConversation = () => orchestrator().getByRole("button", { name: "New conversation" });
+    // Nothing to leave yet.
+    expect(newConversation()).toBeDisabled();
+
+    await user.type(field(), "First question");
+    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective First question" });
+    expect(newConversation()).toBeEnabled();
+
+    await user.click(newConversation());
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    // Showing the Console and back keeps the new conversation.
+    await user.click(screen.getByRole("tab", { name: "Console" }));
+    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
+    expect(within(log()).queryByRole("group")).toBeNull();
+
+    await user.type(field(), "Second question");
+    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective Second question" });
+    expect(within(log()).queryByRole("group", { name: "Objective First question" })).toBeNull();
+    expect(core.callsTo("createObjective")).toHaveLength(2);
+
+    // The Core keeps the first Objective, so the Tasks list still shows it.
+    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    await screen.findByRole("heading", { name: "Tasks" });
+    // Objective and Task share the title here, so each text appears twice.
+    const table = within(screen.getByRole("table", { name: "Tasks" }));
+    expect(table.getAllByText("First question")[0]).toBeInTheDocument();
+    expect(table.getAllByText("Second question")[0]).toBeInTheDocument();
+  });
+
+  it("keeps the current conversation in the Core, so a restart of the app shows the same one", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    const first = await renderApp(core);
+    await first.user.type(field(), "Kept question");
+    await first.user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await within(log()).findByRole("group", { name: "Objective Kept question" });
+    await first.user.click(orchestrator().getByRole("button", { name: "New conversation" }));
+    await waitFor(() => expect(core.callsTo("createConversation")).toHaveLength(1));
+    first.unmount();
+
+    await renderApp(core);
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    expect(core.conversations).toHaveLength(2);
+  });
+
+  it("opens an earlier conversation read-only from the History until the current one is picked again", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    core.objectives = [makeObjective([{ status: "COMPLETED" }], { title: "Earlier question" })];
+    const { user } = await renderApp(core);
+    await user.click(orchestrator().getByRole("button", { name: "New conversation" }));
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+
+    await user.click(orchestrator().getByRole("button", { name: "History" }));
+    const history = orchestrator().getByRole("list", { name: "Conversations" });
+    const items = within(history).getAllByRole("button");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Empty conversation");
+    expect(items[0]).toHaveTextContent("· current");
+
+    await user.click(within(history).getByRole("button", { name: /Earlier question/ }));
+    expect(within(log()).getByRole("group", { name: "Objective Earlier question" })).toBeInTheDocument();
+    expect(field()).toBeDisabled();
+    expect(orchestrator().getByRole("button", { name: "Send" })).toBeDisabled();
+
+    await user.click(orchestrator().getByRole("button", { name: "Back to current" }));
+    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
+    expect(field()).toBeEnabled();
+  });
+
   it("shows the Objectives oldest first with their status, the waiting message and the result", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     const { user } = await renderApp(core);
@@ -432,7 +505,7 @@ describe("Orchestrator panel", () => {
     act(() =>
       core.updateTask(task.task_id, {
         status: "READY",
-        waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it" },
+        waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it", excluded: [] },
       }),
     );
     expect(await within(entry).findByText("No agent is ready to take it")).toBeInTheDocument();
@@ -595,10 +668,12 @@ describe("Tasks screen: routing decisions", () => {
                     code: "route.missing_capability",
                     message: "The runtime has no interactive terminal",
                     rule: "needs-terminal",
+                    missing: [],
                   },
                 ],
                 selected: { agent_id: alpha.agent_id, runtime_id: "claude-code" },
                 fallbacks: [{ agent_id: beta.agent_id, runtime_id: "codex" }],
+                selected_by: "routing.least_loaded",
                 rule_applied: "prefer-idle",
                 reasons: ["Least loaded agent that can take the task"],
               },
@@ -613,7 +688,7 @@ describe("Tasks screen: routing decisions", () => {
         {
           title: "Nobody fits",
           status: "READY",
-          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability", excluded: [] },
         },
       ]),
     ];
@@ -656,6 +731,49 @@ describe("Tasks screen: routing decisions", () => {
     expect(decision.getByText("route.missing_capability, rule needs-terminal")).toBeVisible();
     expect(decision.getByText("beta · codex")).toBeVisible();
     expect(decision.getByText("Least loaded agent that can take the task")).toBeVisible();
+    // The stable code of why the selected Agent went first.
+    expect(decision.getByText("Selected by")).toBeVisible();
+    expect(decision.getByText("routing.least_loaded")).toBeVisible();
+  });
+
+  it("lists the Agents the Router excluded for a Task that waits, each with its code", async () => {
+    const { core, beta } = routed();
+    core.objectives = [
+      makeObjective([
+        {
+          title: "Needs a heartbeat",
+          status: "READY",
+          waiting: {
+            code: "waiting.no_eligible_agent",
+            message: "No agent of the project can run it",
+            excluded: [
+              {
+                agent_id: beta.agent_id,
+                runtime_id: "codex",
+                code: "routing.capability_missing",
+                message: "runtime codex does not declare heartbeat",
+                rule: null,
+                missing: ["heartbeat"],
+              },
+            ],
+          },
+        },
+        { title: "Plain wait", status: "READY", waiting: { code: "waiting.dependencies", message: "Waiting", excluded: [] } },
+      ]),
+    ];
+    const { user } = await openTasks(core);
+
+    const table = within(screen.getByRole("table", { name: "Tasks" }));
+    expect(table.getAllByText(/^Router excluded/)).toHaveLength(1);
+    const summary = table.getByText("Router excluded 1 agent");
+    const reason = table.getByText(/runtime codex does not declare heartbeat/);
+    expect(reason).not.toBeVisible();
+
+    await user.click(summary);
+
+    expect(reason).toBeVisible();
+    expect(table.getByText("routing.capability_missing")).toBeVisible();
+    expect(table.getByText("beta")).toBeVisible();
   });
 
   it("says when the Router selected nobody, and still shows a Task that waits because nothing is routable", async () => {
@@ -665,7 +783,7 @@ describe("Tasks screen: routing decisions", () => {
         {
           title: "Nobody fits",
           status: "READY",
-          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability" },
+          waiting: { code: "waiting.not_routable", message: "No agent can take it: none has the git capability", excluded: [] },
           attempts: [
             makeAttempt(alpha.agent_id, {
               routing: {
@@ -676,6 +794,7 @@ describe("Tasks screen: routing decisions", () => {
                 excluded: [],
                 selected: null,
                 fallbacks: [],
+                selected_by: null,
                 rule_applied: null,
                 reasons: [],
               },

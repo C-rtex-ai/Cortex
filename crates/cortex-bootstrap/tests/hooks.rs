@@ -168,6 +168,7 @@ fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core() {
             project_id: project.project_id().clone(),
             title: "Ship".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "a".to_owned(),
                 title: "Implement".to_owned(),
                 description: String::new(),
@@ -176,6 +177,9 @@ fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core() {
                 depends_on: Vec::new(),
                 assigned_agent_id: None,
                 requirements: Vec::new(),
+                outputs: Vec::new(),
+                paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: None,
             }],
         })
@@ -340,6 +344,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
             project_id: project.project_id().clone(),
             title: "Say OK".to_owned(),
             tasks: vec![CreateTaskRequest {
+                model: None,
                 key: "ok".to_owned(),
                 title: "Reply OK".to_owned(),
                 description: "Reply with exactly the word OK and nothing else.".to_owned(),
@@ -348,6 +353,9 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
                 depends_on: Vec::new(),
                 assigned_agent_id: None,
                 requirements: Vec::new(),
+                outputs: Vec::new(),
+                paths: Vec::new(),
+                timeout_secs: None,
                 max_retries: Some(0),
             }],
         })

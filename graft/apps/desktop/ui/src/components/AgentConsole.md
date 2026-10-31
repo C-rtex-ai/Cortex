@@ -1,6 +1,6 @@
 # apps/desktop/ui/src/components/AgentConsole.tsx
 
-- Drafts · type · L20-L20 — type Drafts = Record<string, string>;
-- AgentConsoleProps · interface · L22-L25 — interface AgentConsoleProps
-- AgentConsole · function · L28-L128 — function AgentConsole({ drafts, setDrafts }: AgentConsoleProps)
-- submit · function · L54-L61 — submit = async ()
+- Drafts · type · L21-L21 — type Drafts = Record<string, string>;
+- AgentConsoleProps · interface · L23-L26 — interface AgentConsoleProps
+- AgentConsole · function · L29-L143 — function AgentConsole({ drafts, setDrafts }: AgentConsoleProps)
+- submit · function · L59-L66 — submit = async ()

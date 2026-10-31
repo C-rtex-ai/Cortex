@@ -25,7 +25,8 @@ use crate::ids::{CorrelationId, ProcessId};
 use crate::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use crate::process::{OutputStream, ProcessExit, ProcessIo, ProcessSpec};
 use crate::runtime::{
-    RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeTerminal, unsupported_in_terminal_mode,
+    ABORT_GRACE, RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeTerminal,
+    unsupported_in_terminal_mode,
 };
 use crate::terminal::TerminalSize;
 
@@ -178,6 +179,10 @@ impl RuntimeSession for TerminalSession {
 
     fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
         self.process.stop(STOP_GRACE, correlation_id).map(Some)
+    }
+
+    fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        self.process.stop(ABORT_GRACE, correlation_id).map(Some)
     }
 }
 

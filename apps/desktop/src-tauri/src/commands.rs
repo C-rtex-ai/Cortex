@@ -5,18 +5,24 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use cortex_application::CoreSettings;
 use cortex_application::{
     Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
     CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
-    ProjectId, SessionId, SkillDecision, SkillId, TaskId, UpdateAgentRequest,
+    PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
+    SkillId, TaskId, UpdateAgentRequest,
 };
+use cortex_bootstrap::AppPreferences;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto, ErrorDto, HooksDto, ObjectiveDto,
-    OutputSliceDto, PendingAuthorizationDto, ProcessDto, ProjectDto, RuntimeDto, RuntimeSetupDto,
-    SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto,
+    ConversationDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
+    PendingAuthorizationDto,
+    PreferencesDto,
+    ProcessDto, ProjectDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto,
+    TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -37,10 +43,14 @@ pub struct NewAgent {
     interaction: InteractionMode,
 }
 
-/// What the UI edits of an existing Agent (ADR 0006): the mode, always named.
+/// What the UI edits of an existing Agent (ADR 0006): the mode, always named,
+/// and the model when it changes (QUAL-004): `""` goes back to the runtime's
+/// default, a name replaces it.
 #[derive(Debug, Deserialize)]
 pub struct AgentUpdate {
     interaction: InteractionMode,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +75,8 @@ pub struct NewTask {
     #[serde(default)]
     requirements: Vec<String>,
     max_retries: Option<u32>,
+    /// The model its turns run on (S13.1); absent: Cortex chooses.
+    model: Option<String>,
 }
 
 impl From<NewTask> for CreateTaskRequest {
@@ -78,7 +90,11 @@ impl From<NewTask> for CreateTaskRequest {
             depends_on: task.depends_on,
             assigned_agent_id: task.assigned_agent_id.map(AgentId::from_string),
             requirements: task.requirements,
+            outputs: Vec::new(),
+            paths: Vec::new(),
+            timeout_secs: None,
             max_retries: task.max_retries,
+            model: task.model,
         }
     }
 }
@@ -104,6 +120,20 @@ pub async fn switch_workspace<R: Runtime>(
 ) -> Result<WorkspaceSwitchDto, ErrorDto> {
     let path = PathBuf::from(path.trim().trim_matches('"'));
     state.switch_workspace(app, path).await
+}
+
+/// The Reset configuration of the startup error screen (QA-010): keeps the
+/// `config.json` that kept the Core from starting as `config.json.invalid`
+/// and starts a Core with default values. Only for `config.invalid`; the
+/// Core that failed was the one of the default data directory (`main`).
+#[tauri::command]
+pub async fn reset_configuration<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, CoreState>,
+) -> Result<CoreStatusDto, ErrorDto> {
+    state
+        .reset_configuration(app, cortex_bootstrap::BootOptions::default())
+        .await
 }
 
 #[tauri::command]
@@ -177,9 +207,10 @@ pub async fn create_agent(
         .await
 }
 
-/// Changes the interaction mode of an Agent. The Core refuses it with
-/// `agent.state_conflict` while the Agent may have a live Session, and with
-/// `runtime.capability_missing` for `terminal` on a runtime without a terminal.
+/// Changes the interaction mode of an Agent, and its model when asked. The
+/// Core refuses it with `agent.state_conflict` while the Agent may have a live
+/// Session, and with `runtime.capability_missing` for `terminal` on a runtime
+/// without a terminal.
 #[tauri::command]
 pub async fn update_agent_config(
     state: State<'_, CoreState>,
@@ -189,11 +220,29 @@ pub async fn update_agent_config(
     let agent_id = AgentId::from_string(agent_id);
     state
         .call(move |api| {
+            // The other entries of the config stay as they are.
+            let config = match request.model {
+                None => None,
+                Some(model) => {
+                    let mut config: BTreeMap<String, String> = api
+                        .get_agent(&agent_id)?
+                        .config()
+                        .iter()
+                        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                        .collect();
+                    if model.is_empty() {
+                        config.remove("model");
+                    } else {
+                        config.insert("model".to_owned(), model);
+                    }
+                    Some(config)
+                }
+            };
             api.update_agent_config(
                 &agent_id,
                 UpdateAgentRequest {
                     display_name: None,
-                    config: None,
+                    config,
                     interaction: Some(request.interaction),
                 },
             )
@@ -262,6 +311,31 @@ pub async fn list_processes(state: State<'_, CoreState>) -> Result<Vec<ProcessDt
         .await
 }
 
+/// Every conversation with the orchestrator, oldest first; the last one is
+/// the current chat.
+#[tauri::command]
+pub async fn list_conversations(
+    state: State<'_, CoreState>,
+) -> Result<Vec<ConversationDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_conversations()
+                .map(|conversations| conversations.iter().map(ConversationDto::from).collect())
+        })
+        .await
+}
+
+/// Starts a new conversation: the Objectives given from now on go to it.
+#[tauri::command]
+pub async fn create_conversation(state: State<'_, CoreState>) -> Result<ConversationDto, ErrorDto> {
+    state
+        .call(|api| {
+            api.create_conversation()
+                .map(|conversation| ConversationDto::from(&conversation))
+        })
+        .await
+}
+
 /// Every Objective with its Tasks, oldest first (ADR 0011).
 #[tauri::command]
 pub async fn list_objectives(state: State<'_, CoreState>) -> Result<Vec<ObjectiveDto>, ErrorDto> {
@@ -288,6 +362,89 @@ pub async fn create_objective(
                 tasks: request.tasks.into_iter().map(Into::into).collect(),
             })
             .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// Asks the planner for a plan and stores it as a pending proposal (ADR
+/// 0031). Nothing is created or run: only `approve_proposal` makes work. Up to
+/// 5 minutes, and a turn of the reference runtime each time.
+#[tauri::command]
+pub async fn propose_objective(
+    state: State<'_, CoreState>,
+    project_id: String,
+    goal: String,
+) -> Result<ProposalDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.propose_objective(&project_id, &goal)
+                .map(|proposal| ProposalDto::from(&proposal))
+        })
+        .await
+}
+
+/// The proposals, oldest first; only those of `project_id` when given.
+#[tauri::command]
+pub async fn list_proposals(
+    state: State<'_, CoreState>,
+    project_id: Option<String>,
+) -> Result<Vec<ProposalDto>, ErrorDto> {
+    let filter = ProposalFilter {
+        project_id: project_id.map(ProjectId::from_string),
+        ..ProposalFilter::default()
+    };
+    state
+        .call(move |api| {
+            api.list_proposals(&filter)
+                .map(|proposals| proposals.iter().map(ProposalDto::from).collect())
+        })
+        .await
+}
+
+/// The person's plan replaces a pending proposal as its next revision.
+#[tauri::command]
+pub async fn edit_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+    plan: PlanInput,
+) -> Result<ProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.edit_proposal(&proposal_id, plan)
+                .map(|proposal| ProposalDto::from(&proposal))
+        })
+        .await
+}
+
+/// The one step that turns a plan into an Objective, through the code of
+/// `create_objective`.
+#[tauri::command]
+pub async fn approve_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+) -> Result<ApprovedProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.approve_proposal(&proposal_id)
+                .map(|approved| ApprovedProposalDto::from(&approved))
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn reject_proposal(
+    state: State<'_, CoreState>,
+    proposal_id: String,
+    reason: Option<String>,
+) -> Result<ProposalDto, ErrorDto> {
+    let proposal_id = ProposalId::from_string(proposal_id);
+    state
+        .call(move |api| {
+            api.reject_proposal(&proposal_id, reason.as_deref())
+                .map(|proposal| ProposalDto::from(&proposal))
         })
         .await
 }
@@ -353,6 +510,60 @@ pub async fn cancel_objective(
         .call(move |api| {
             api.cancel_objective(&objective_id)
                 .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person pauses an Objective (S15, ADR 0033): nothing of it starts until it
+/// is resumed. `policy` is `drain` (default) or `interrupt`.
+#[tauri::command]
+pub async fn pause_objective(
+    state: State<'_, CoreState>,
+    objective_id: String,
+    policy: Option<PausePolicy>,
+    note: Option<String>,
+) -> Result<ObjectiveDto, ErrorDto> {
+    let objective_id = ObjectiveId::from_string(objective_id);
+    state
+        .call(move |api| {
+            api.pause_objective(&objective_id, policy.unwrap_or_default(), note.as_deref())
+                .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person resumes a paused Objective (S15, ADR 0033).
+#[tauri::command]
+pub async fn resume_objective(
+    state: State<'_, CoreState>,
+    objective_id: String,
+    note: Option<String>,
+) -> Result<ObjectiveDto, ErrorDto> {
+    let objective_id = ObjectiveId::from_string(objective_id);
+    state
+        .call(move |api| {
+            api.resume_objective(&objective_id, note.as_deref())
+                .map(|objective| ObjectiveDto::from(&objective))
+        })
+        .await
+}
+
+/// A person moves a Task that waits to another Agent, or to none (S15, ADR 0033).
+#[tauri::command]
+pub async fn reassign_task(
+    state: State<'_, CoreState>,
+    task_id: String,
+    to_agent_id: Option<String>,
+    execution_id: Option<String>,
+    note: Option<String>,
+) -> Result<TaskDto, ErrorDto> {
+    let task_id = TaskId::from_string(task_id);
+    let to = to_agent_id.map(AgentId::from_string);
+    let seen = execution_id.map(ExecutionId::from_string);
+    state
+        .call(move |api| {
+            api.reassign_task(&task_id, to.as_ref(), seen.as_ref(), note.as_deref())
+                .map(|task| TaskDto::from(&task))
         })
         .await
 }
@@ -510,6 +721,51 @@ pub async fn revoke_mcp_client(
         .await
 }
 
+/// Whether local MCP clients may use the user token (SEC-002); never its
+/// value. `mcp.disabled` while the MCP server is off.
+#[tauri::command]
+pub async fn local_token_status(state: State<'_, CoreState>) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(|api| api.local_token_status().map(LocalTokenDto::from))
+        .await
+}
+
+/// Turns the user token on or off for local MCP clients.
+#[tauri::command]
+pub async fn set_local_token_enabled(
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.set_local_token_enabled(enabled)
+                .map(LocalTokenDto::from)
+        })
+        .await
+}
+
+/// Replaces the user token; the old value stops working at once.
+#[tauri::command]
+pub async fn regenerate_local_token(
+    state: State<'_, CoreState>,
+) -> Result<LocalTokenDto, ErrorDto> {
+    state
+        .call(|api| api.regenerate_local_token().map(LocalTokenDto::from))
+        .await
+}
+
+/// The user token's value, for the MCP screen's Copy button: the only place
+/// it is shown.
+#[tauri::command]
+pub async fn reveal_local_token(state: State<'_, CoreState>) -> Result<String, ErrorDto> {
+    state
+        .call(|api| {
+            api.reveal_local_token()
+                .map(|token| token.expose().to_owned())
+        })
+        .await
+}
+
 /// The skills found in the global folder and in every Project, with the user's
 /// decision about each one. With `agent_id` the answer also has the skills that
 /// Agent would receive and why each one is or is not delivered; `agent.not_found`
@@ -618,6 +874,122 @@ pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), Err
     state.call(CortexApi::finish_runtime_setup).await
 }
 
+/// The settings the Core reads (S13.1, ADR 0030).
+#[tauri::command]
+pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto> {
+    state
+        .call(|api| api.settings().map(|view| SettingsDto::from(&view)))
+        .await
+}
+
+/// Replaces them: the next routing decision and permission request read the
+/// change; a request that already waits is left as it is.
+#[tauri::command]
+pub async fn update_settings(
+    state: State<'_, CoreState>,
+    automatic_decisions: bool,
+    default_model: String,
+) -> Result<SettingsDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.update_settings(CoreSettings {
+                automatic_decisions,
+                default_model,
+            })
+            .map(|view| SettingsDto::from(&view))
+        })
+        .await
+}
+
+/// The tool permission requests that wait for the user, then the latest
+/// decided ones.
+#[tauri::command]
+pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_approvals()
+                .map(|approvals| approvals.iter().map(ApprovalDto::from).collect())
+        })
+        .await
+}
+
+/// The user allows or denies a waiting request.
+#[tauri::command]
+pub async fn decide_approval(
+    state: State<'_, CoreState>,
+    approval_id: String,
+    allow: bool,
+) -> Result<ApprovalDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.decide_approval(&approval_id, allow)
+                .map(|view| ApprovalDto::from(&view))
+        })
+        .await
+}
+
+/// The desktop's per-user preferences (S13.1).
+#[tauri::command]
+pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto> {
+    state.preferences()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreferencesUpdate {
+    notify_task_completed: bool,
+    notify_task_failed: bool,
+    notify_approval_required: bool,
+    /// Blank or absent: the default workspace.
+    default_workspace: Option<String>,
+    card_width: u32,
+    card_height: u32,
+    launch_at_sign_in: bool,
+}
+
+#[tauri::command]
+pub async fn update_preferences(
+    state: State<'_, CoreState>,
+    preferences: PreferencesUpdate,
+) -> Result<PreferencesDto, ErrorDto> {
+    let default_workspace = preferences
+        .default_workspace
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    state.update_preferences(
+        AppPreferences {
+            notify_task_completed: preferences.notify_task_completed,
+            notify_task_failed: preferences.notify_task_failed,
+            notify_approval_required: preferences.notify_approval_required,
+            default_workspace,
+            card_width: preferences.card_width,
+            card_height: preferences.card_height,
+        }
+        .clamp_card_size(),
+        preferences.launch_at_sign_in,
+    )
+}
+
+/// Opens the logs folder of the workspace that runs in Explorer.
+#[tauri::command]
+pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    let not_opened = |reason: String| {
+        ErrorDto::system(
+            "diagnostics.not_opened",
+            format!("The logs folder could not be opened: {reason}"),
+            "Open it yourself from the path shown in Settings.",
+        )
+    };
+    let folder = state
+        .logs_dir()
+        .ok_or_else(|| not_opened("no workspace runs".to_owned()))?;
+    std::process::Command::new("explorer.exe")
+        .arg(&folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| not_opened(error.to_string()))
+}
+
 /// The commands that take an Agent id and answer with its new snapshot.
 async fn agent_call(
     state: &CoreState,
@@ -632,7 +1004,11 @@ async fn agent_call(
 
 /// The Agent's snapshot with its current work phase and progress.
 fn agent_dto(api: &CortexApi, agent: &Agent) -> AgentDto {
-    AgentDto::new(agent, &api.agent_work(agent.agent_id()))
+    AgentDto::new(
+        agent,
+        &api.agent_work(agent.agent_id()),
+        api.agent_terminal_prompt(agent.agent_id()),
+    )
 }
 
 #[cfg(test)]
@@ -760,6 +1136,8 @@ mod tests {
                 "task_id": null,
                 "updated_at": null,
             },
+            // QA-001: no terminal, so no question asked in it.
+            "terminal_prompt": null,
         });
         assert_eq!(serde_json::to_value(&agent).unwrap(), expected);
         let listed = block_on(list_agents(harness.state())).unwrap();
@@ -1024,6 +1402,7 @@ mod tests {
 
     fn new_task(key: &str) -> NewTask {
         NewTask {
+            model: None,
             key: key.to_owned(),
             title: format!("Task {key}"),
             description: format!("Do {key}"),
@@ -1036,8 +1415,181 @@ mod tests {
         }
     }
 
+    fn seeded_proposals(project_id: &str) -> Value {
+        json!({
+            "schema_version": 1,
+            "proposals": [{
+                "proposal_id": "prop-1",
+                "project_id": project_id,
+                "goal": "Add a login page.",
+                "revision": 1,
+                "plan": {
+                    "title": "Login",
+                    "tasks": [
+                        {"key": "page", "title": "Page", "description": "A form.",
+                         "type": "implementation", "priority": "high", "depends_on": [],
+                         "requirements": [], "estimate": "small"},
+                        {"key": "tests", "title": "Tests", "description": "",
+                         "type": "test", "priority": "normal", "depends_on": ["page"],
+                         "requirements": [], "estimate": null},
+                    ],
+                },
+                "source": {"kind": "planner", "runtime": "claude-code", "model": null},
+                "created_at": 1_000,
+                "correlation_id": "corr-1",
+                "state": "pending",
+            }],
+        })
+    }
+
+    /// The proposals the window reads are the contract of ADR 0031 (the MCP
+    /// tools answer the same fields); a proposal is data until it is approved.
+    #[test]
+    fn a_stored_proposal_is_listed_as_the_dto_contract_and_decided_only_by_a_person() {
+        let harness = Harness::start_with_config(|root| {
+            let data_dir = root.join("Cortex Data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::fs::write(
+                data_dir.join("proposals.json"),
+                seeded_proposals("nobody").to_string(),
+            )
+            .unwrap();
+            None
+        });
+
+        let listed = block_on(list_proposals(harness.state(), None)).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&listed).unwrap(),
+            json!([{
+                "proposal_id": "prop-1",
+                "project_id": "nobody",
+                "goal": "Add a login page.",
+                "revision": 1,
+                "previous": null,
+                "state": "pending",
+                "source": {"kind": "planner", "runtime": "claude-code", "model": null},
+                "created_at": "1970-01-01T00:00:01.000Z",
+                "plan": {
+                    "title": "Login",
+                    "tasks": [
+                        {"key": "page", "title": "Page", "description": "A form.",
+                         "type": "implementation", "priority": "high", "depends_on": [],
+                         "requirements": [], "estimate": "small"},
+                        {"key": "tests", "title": "Tests", "description": "",
+                         "type": "test", "priority": "normal", "depends_on": ["page"],
+                         "requirements": [], "estimate": null},
+                    ],
+                },
+                "resolution": null,
+            }])
+        );
+        assert!(
+            block_on(list_proposals(harness.state(), Some("other".to_owned())))
+                .unwrap()
+                .is_empty()
+        );
+        // Its project is gone, so approving it fails and creates nothing.
+        let error = block_on(approve_proposal(harness.state(), "prop-1".to_owned())).unwrap_err();
+        assert_eq!(error.code, "project.not_found");
+        assert_eq!(block_on(list_objectives(harness.state())).unwrap().len(), 0);
+
+        let rejected = block_on(reject_proposal(
+            harness.state(),
+            "prop-1".to_owned(),
+            Some("  no  ".to_owned()),
+        ))
+        .unwrap();
+
+        assert_eq!(rejected.state, "rejected");
+        let resolution = rejected.resolution.unwrap();
+        assert_eq!(
+            (resolution.by.as_str(), resolution.reason.as_deref()),
+            ("user", Some("no"))
+        );
+        let again = block_on(approve_proposal(harness.state(), "prop-1".to_owned())).unwrap_err();
+        assert_eq!(again.code, "proposal.already_decided");
+        assert_eq!(block_on(list_objectives(harness.state())).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn deciding_or_proposing_with_unknown_ids_and_bad_plans_fails_with_the_cores_codes() {
+        let harness = Harness::start();
+        let plan = |json: Value| serde_json::from_value::<PlanInput>(json).unwrap();
+
+        assert!(
+            block_on(list_proposals(harness.state(), None))
+                .unwrap()
+                .is_empty()
+        );
+        let unknown = block_on(edit_proposal(
+            harness.state(),
+            "ghost".to_owned(),
+            plan(json!({"title": "T", "tasks": [{"key": "a", "title": "A"}]})),
+        ))
+        .unwrap_err();
+        assert_eq!(unknown.code, "proposal.not_found");
+        for error in [
+            block_on(approve_proposal(harness.state(), "ghost".to_owned())).unwrap_err(),
+            block_on(reject_proposal(harness.state(), "ghost".to_owned(), None)).unwrap_err(),
+        ] {
+            assert_eq!(error.code, "proposal.not_found");
+        }
+        let missing_project = block_on(propose_objective(
+            harness.state(),
+            "nobody".to_owned(),
+            "Add a login page.".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(missing_project.code, "project.not_found");
+        // A plan that names a field the planner may not choose never reaches the Core.
+        assert!(
+            serde_json::from_value::<PlanInput>(json!({
+                "title": "T",
+                "tasks": [{"key": "a", "title": "A", "paths": ["src"]}],
+            }))
+            .is_err()
+        );
+    }
+
     /// The JSON the UI receives is the contract of ADR 0011 (the MCP tools
     /// answer the same shape): ids, the derived status, and no attempts yet.
+    #[test]
+    fn a_new_conversation_is_listed_after_the_earlier_ones_and_takes_the_next_objective() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let first = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id.clone(),
+                title: "First".to_owned(),
+                tasks: vec![new_task("a")],
+            },
+        ))
+        .unwrap();
+        let started = block_on(create_conversation(harness.state())).unwrap();
+
+        let listed = block_on(list_conversations(harness.state())).unwrap();
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|conversation| conversation.conversation_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [first.conversation_id.as_deref().unwrap(), started.conversation_id.as_str()]
+        );
+        let next = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id.clone(),
+                title: "Next".to_owned(),
+                tasks: vec![new_task("b")],
+            },
+        ))
+        .unwrap();
+        assert_eq!(next.conversation_id.as_deref(), Some(started.conversation_id.as_str()));
+    }
+
     #[test]
     fn an_objective_is_created_listed_and_cancelled_as_the_dto_contract() {
         let harness = Harness::start();
@@ -1064,8 +1616,17 @@ mod tests {
             json!({
                 "objective_id": created.objective_id,
                 "project_id": project.project_id,
+                "conversation_id": created.conversation_id,
                 "title": "Ship it",
                 "status": "RUNNING",
+                "flow": {
+                    "state": "RUNNING",
+                    "generation": 0,
+                    "policy": null,
+                    "reason": null,
+                    "decided_by": null,
+                    "changed_at": null,
+                },
                 "created_at": created.created_at,
                 "tasks": [{
                     "task_id": task.task_id,
@@ -1077,6 +1638,10 @@ mod tests {
                     "priority": "normal",
                     "dependencies": [],
                     "requirements": [],
+                    "outputs": [],
+                    "paths": [],
+                    "timeout_secs": null,
+                    "model": null,
                     "assigned_agent_id": null,
                     "max_retries": 1,
                     "attempts": [],
@@ -1084,6 +1649,8 @@ mod tests {
                     "waiting": task.waiting.as_ref().map(|waiting| json!({
                         "code": waiting.code,
                         "message": waiting.message,
+                        // The project has no agent, so the Router excluded none.
+                        "excluded": [],
                     })),
                     "cause": null,
                     "not_before": null,
@@ -1091,6 +1658,8 @@ mod tests {
                     "started_at": null,
                     "finished_at": null,
                     "decisions": [],
+                    "reassignments": [],
+                    "integration": null,
                 }],
             })
         );
@@ -1161,6 +1730,330 @@ mod tests {
             },
         ));
         assert_eq!(no_project.unwrap_err().code, "project.not_found");
+    }
+
+    /// One `tools/call` over HTTP as the user: whether it failed, and its
+    /// structured result.
+    fn mcp_call(port: u16, token: &str, tool: &str, arguments: Value) -> (bool, Value) {
+        use std::io::{Read, Write};
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        })
+        .to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Authorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a complete response");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{body}");
+        let response: Value = serde_json::from_str(body).unwrap();
+        let result = &response["result"];
+        (
+            result["isError"].as_bool().unwrap(),
+            result["structuredContent"].clone(),
+        )
+    }
+
+    fn full_task(key: &str, depends_on: &[&str]) -> CreateTaskRequest {
+        CreateTaskRequest {
+            key: key.to_owned(),
+            title: format!("Task {key}"),
+            description: format!("Do {key}"),
+            task_type: None,
+            priority: None,
+            depends_on: depends_on.iter().map(|key| (*key).to_owned()).collect(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            outputs: vec![format!("out/{key}.txt")],
+            paths: vec![format!("src/{key}")],
+            timeout_secs: Some(600),
+            max_retries: Some(2),
+            model: None,
+        }
+    }
+
+    /// What the window lists, as JSON, without the one field only it has: the
+    /// conversation an Objective was given in.
+    fn window_objectives(harness: &Harness) -> Value {
+        let mut listed =
+            serde_json::to_value(block_on(list_objectives(harness.state())).unwrap()).unwrap();
+        for objective in listed.as_array_mut().unwrap() {
+            objective.as_object_mut().unwrap().remove("conversation_id");
+        }
+        listed
+    }
+
+    fn mcp_objectives(port: u16, token: &str) -> Value {
+        let (failed, listed) = mcp_call(port, token, "list_tasks", json!({}));
+        assert!(!failed, "{listed}");
+        listed["objectives"].clone()
+    }
+
+    /// S16: the window and the MCP tools are two views of one Core, so the
+    /// same Objectives come out of both field for field, whichever of them
+    /// decided what the other sees.
+    #[test]
+    fn the_window_and_the_mcp_tools_show_the_same_objectives_whoever_decided() {
+        let harness =
+            Harness::start_with_config(|_| Some(json!({"schema_version": 1, "mcp": {"port": 0}})));
+        let (port, token) = harness.mcp();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let created = harness
+            .api()
+            .create_objective(CreateObjectiveRequest {
+                project_id: ProjectId::from_string(project.project_id.clone()),
+                title: "Parity".to_owned(),
+                tasks: vec![full_task("a", &[]), full_task("b", &["a"])],
+            })
+            .unwrap();
+        let objective_id = created.objective.objective_id().to_string();
+        let task_a = created.tasks[0].task.task_id().to_string();
+        let same = |what: &str| {
+            let window = window_objectives(&harness);
+            assert_eq!(window, mcp_objectives(port, &token), "{what}");
+            window
+        };
+
+        let fresh = same("a new objective");
+        assert_eq!(fresh[0]["tasks"][0]["outputs"], json!(["out/a.txt"]));
+        assert_eq!(fresh[0]["tasks"][0]["paths"], json!(["src/a"]));
+        assert_eq!(fresh[0]["tasks"][0]["timeout_secs"], 600);
+        assert_eq!(fresh[0]["tasks"][1]["dependencies"], json!([task_a]));
+        assert_eq!(fresh[0]["flow"]["generation"], 0);
+
+        // The MCP client pauses it...
+        let (failed, paused) = mcp_call(
+            port,
+            &token,
+            "pause_objective",
+            json!({"objective_id": objective_id, "policy": "interrupt", "note": "lunch"}),
+        );
+        assert!(!failed, "{paused}");
+        assert_eq!(paused["objective"]["status"], "PAUSED");
+        let after_pause = same("paused over MCP");
+        assert_eq!(after_pause[0]["flow"]["generation"], 1);
+        assert_eq!(after_pause[0]["flow"]["policy"], "interrupt");
+        assert_eq!(after_pause[0]["flow"]["reason"], "lunch");
+        assert_eq!(after_pause[0]["flow"]["decided_by"]["origin"], "mcp");
+        assert_eq!(
+            after_pause[0]["tasks"][0]["waiting"]["code"],
+            "waiting.objective_paused"
+        );
+
+        // ...moves a Task...
+        let (failed, moved) = mcp_call(
+            port,
+            &token,
+            "reassign_task",
+            json!({"task_id": task_a, "to_agent_id": agent.agent_id, "note": "closer"}),
+        );
+        assert!(!failed, "{moved}");
+        let after_move = same("moved over MCP");
+        assert_eq!(
+            after_move[0]["tasks"][0]["assigned_agent_id"],
+            agent.agent_id
+        );
+        assert_eq!(
+            after_move[0]["tasks"][0]["reassignments"][0]["reason"],
+            "closer"
+        );
+        assert_eq!(
+            after_move[0]["tasks"][0]["reassignments"][0]["to"],
+            agent.agent_id
+        );
+
+        // ...and the window resumes it.
+        let resumed = block_on(resume_objective(
+            harness.state(),
+            objective_id.clone(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(resumed.status, "RUNNING");
+        let after_resume = same("resumed in the window");
+        assert_eq!(after_resume[0]["flow"]["generation"], 2);
+        assert_eq!(after_resume[0]["flow"]["decided_by"]["origin"], "desktop");
+
+        // Both ends of a repeat are the same repeat.
+        let (failed, _) = mcp_call(
+            port,
+            &token,
+            "resume_objective",
+            json!({"objective_id": objective_id}),
+        );
+        assert!(!failed);
+        assert_eq!(same("a repeated resume")[0]["flow"]["generation"], 2);
+
+        // Cancelled in the window, the MCP client sees the cause, and refuses
+        // to pause what has ended with the code the window gets.
+        block_on(cancel_objective(harness.state(), objective_id.clone())).unwrap();
+        let ended = same("cancelled in the window");
+        assert_eq!(ended[0]["status"], "CANCELLED");
+        assert_eq!(ended[0]["tasks"][0]["cause"]["code"], "task.cancelled");
+        let (failed, refusal) = mcp_call(
+            port,
+            &token,
+            "pause_objective",
+            json!({"objective_id": objective_id}),
+        );
+        assert!(failed);
+        let window_refusal =
+            block_on(pause_objective(harness.state(), objective_id, None, None)).unwrap_err();
+        assert_eq!(refusal["error"]["code"], window_refusal.code);
+        assert_eq!(window_refusal.code, "objective.state_conflict");
+    }
+
+    #[test]
+    fn the_flow_commands_return_the_objective_and_the_task_as_the_dto_contract() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let created = block_on(create_objective(
+            harness.state(),
+            NewObjective {
+                project_id: project.project_id,
+                title: "Flow".to_owned(),
+                tasks: vec![new_task("a")],
+            },
+        ))
+        .unwrap();
+
+        let paused = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+            Some("lunch".to_owned()),
+        ))
+        .unwrap();
+        assert_eq!(paused.status, "PAUSED");
+        let flow = serde_json::to_value(&paused).unwrap()["flow"].clone();
+        assert!(is_rfc3339(flow["changed_at"].as_str().unwrap()));
+        assert_eq!(
+            flow,
+            json!({
+                "state": "PAUSED",
+                "generation": 1,
+                "policy": "drain",
+                "reason": "lunch",
+                "decided_by": {"origin": "desktop", "caller": "user"},
+                "changed_at": flow["changed_at"],
+            })
+        );
+        assert_eq!(
+            paused.tasks[0].waiting.as_ref().map(|waiting| waiting.code),
+            Some("waiting.objective_paused")
+        );
+        // The same decision again is a repeat, and `interrupt` tightens it once.
+        let again = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(again.flow["generation"], 1);
+        let tightened = block_on(pause_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            Some(PausePolicy::Interrupt),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(tightened.flow["generation"], 2);
+        assert_eq!(tightened.flow["policy"], "interrupt");
+
+        let resumed = block_on(resume_objective(
+            harness.state(),
+            created.objective_id.clone(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(resumed.status, "RUNNING");
+        assert_eq!(resumed.flow["state"], "RUNNING");
+        assert_eq!(resumed.flow["generation"], 3);
+        assert_eq!(resumed.flow["policy"], Value::Null);
+
+        let moved = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some(agent.agent_id.clone()),
+            None,
+            Some("closer".to_owned()),
+        ))
+        .unwrap();
+        assert_eq!(
+            moved.assigned_agent_id.as_deref(),
+            Some(agent.agent_id.as_str())
+        );
+        assert_eq!(moved.status, "READY");
+        let record = &moved.reassignments[0];
+        assert_eq!(record["from"], Value::Null);
+        assert_eq!(record["to"], agent.agent_id);
+        assert_eq!(record["reason"], "closer");
+        assert!(is_rfc3339(record["decided_at"].as_str().unwrap()));
+        // The same move again changes nothing.
+        let same_move = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some(agent.agent_id),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(same_move.reassignments.as_array().map(Vec::len), Some(1));
+
+        assert_eq!(
+            block_on(pause_objective(
+                harness.state(),
+                "missing".to_owned(),
+                None,
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "objective.not_found"
+        );
+        assert_eq!(
+            block_on(resume_objective(
+                harness.state(),
+                "missing".to_owned(),
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "objective.not_found"
+        );
+        assert_eq!(
+            block_on(reassign_task(
+                harness.state(),
+                "missing".to_owned(),
+                None,
+                None,
+                None
+            ))
+            .unwrap_err()
+            .code,
+            "task.not_found"
+        );
+        let stranger = block_on(reassign_task(
+            harness.state(),
+            created.tasks[0].task_id.clone(),
+            Some("missing".to_owned()),
+            None,
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(stranger.code, "agent.not_found");
     }
 
     #[test]
@@ -1236,16 +2129,13 @@ mod tests {
         );
     }
 
-    /// The mode is the only thing the request carries and it is never implied.
+    /// The mode is always named, never implied; the model only when it changes.
     #[test]
     fn update_agent_config_switches_the_mode_of_a_created_agent_and_back() {
         let update = |value: Value| serde_json::from_value::<AgentUpdate>(value);
-        assert_eq!(
-            update(json!({"interaction": "terminal"}))
-                .unwrap()
-                .interaction,
-            InteractionMode::Terminal
-        );
+        let mode_only = update(json!({"interaction": "terminal"})).unwrap();
+        assert_eq!(mode_only.interaction, InteractionMode::Terminal);
+        assert_eq!(mode_only.model, None);
         assert!(update(json!({})).is_err());
         assert!(update(json!({"interaction": "tty"})).is_err());
 
@@ -1256,7 +2146,10 @@ mod tests {
             block_on(update_agent_config(
                 harness.state(),
                 agent.agent_id.clone(),
-                AgentUpdate { interaction: mode },
+                AgentUpdate {
+                    interaction: mode,
+                    model: None,
+                },
             ))
         };
 
@@ -1273,11 +2166,33 @@ mod tests {
         let fetched = block_on(get_agent(harness.state(), agent.agent_id.clone())).unwrap();
         assert_eq!(fetched.interaction, "structured");
 
+        // QUAL-004: the model changes with the mode, and "" goes back to the
+        // runtime's default.
+        let set_model = |model: &str| {
+            block_on(update_agent_config(
+                harness.state(),
+                agent.agent_id.clone(),
+                AgentUpdate {
+                    interaction: InteractionMode::Structured,
+                    model: Some(model.to_owned()),
+                },
+            ))
+        };
+        let haiku = set_model("haiku").unwrap();
+        assert_eq!(haiku.config.get("model").map(String::as_str), Some("haiku"));
+        let default = set_model("").unwrap();
+        assert!(
+            !default.config.contains_key("model"),
+            "{:?}",
+            default.config
+        );
+
         let unknown = block_on(update_agent_config(
             harness.state(),
             "missing".to_owned(),
             AgentUpdate {
                 interaction: InteractionMode::Structured,
+                model: None,
             },
         ));
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
@@ -1305,6 +2220,7 @@ mod tests {
                 structured.agent_id.clone(),
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
+                    model: None,
                 },
             ))
             .unwrap();
@@ -1626,6 +2542,51 @@ mod tests {
         assert_eq!(revoke.code, "oauth.client_not_found");
         assert_eq!(revoke.category, ErrorCategoryDto::User);
         assert!(revoke.remediation.is_some());
+    }
+
+    /// QA-010: a Core that runs is never reset; nothing is set aside.
+    #[test]
+    fn reset_configuration_is_refused_while_the_core_runs() {
+        let harness = Harness::start();
+
+        let refused = block_on(reset_configuration(
+            harness.app.handle().clone(),
+            harness.state(),
+        ))
+        .unwrap_err();
+
+        assert_eq!(refused.code, "config.reset_refused");
+        assert!(harness.data_dir().join("config.json").exists());
+        assert!(!harness.data_dir().join("config.json.invalid").exists());
+    }
+
+    /// SEC-002 from the window: the token starts off, turns on, is copied,
+    /// and a regenerated one keeps the switch; the status never carries it.
+    #[test]
+    fn the_local_token_is_off_turns_on_and_regenerates_from_the_window() {
+        let off = Harness::start();
+        let refused = block_on(local_token_status(off.state())).unwrap_err();
+        assert_eq!(refused.code, "mcp.disabled");
+        let harness =
+            Harness::start_with_config(|_| Some(json!({"schema_version": 1, "mcp": {"port": 0}})));
+
+        let status = block_on(local_token_status(harness.state())).unwrap();
+        assert_eq!(serde_json::to_value(&status).unwrap(), json!({"enabled": false}));
+        let on = block_on(set_local_token_enabled(harness.state(), true)).unwrap();
+        assert!(on.enabled);
+        let first = block_on(reveal_local_token(harness.state())).unwrap();
+        assert_eq!(first.len(), 64);
+
+        let regenerated = block_on(regenerate_local_token(harness.state())).unwrap();
+        assert!(regenerated.enabled);
+        let second = block_on(reveal_local_token(harness.state())).unwrap();
+        assert_ne!(first, second);
+        assert!(
+            harness
+                .api()
+                .authenticate(cortex_application::Origin::Mcp, Some(&first))
+                .is_err()
+        );
     }
 
     /// The whole desktop side of ADR 0010 against a real Core: a request shows
@@ -2069,6 +3030,7 @@ mod tests {
                 "a".to_owned(),
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
+                    model: None,
                 },
             ))
             .map(drop),
@@ -2113,6 +3075,10 @@ mod tests {
             )),
             block_on(list_mcp_clients(state())).map(drop),
             block_on(revoke_mcp_client(state(), "c".to_owned())),
+            block_on(local_token_status(state())).map(drop),
+            block_on(set_local_token_enabled(state(), true)).map(drop),
+            block_on(regenerate_local_token(state())).map(drop),
+            block_on(reveal_local_token(state())).map(drop),
             block_on(list_skills(state(), None)).map(drop),
             block_on(set_skill_enabled(state(), "global/s".to_owned(), None)),
         ];
@@ -2271,5 +3237,160 @@ mod tests {
         }
         let error = switch(&harness, &harness.data_dir()).unwrap_err();
         assert_eq!(error.code, "workspace.closing");
+    }
+
+    /// The Settings the Core reads (S13.1): defaults, the registry's models,
+    /// the router's state, and a change applied and kept.
+    #[test]
+    fn settings_serialize_as_the_screen_reads_them_and_a_change_is_kept() {
+        let harness = Harness::start();
+
+        let settings = block_on(get_settings(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            json!({
+                "automatic_decisions": false,
+                "default_model": "sonnet",
+                // Claude Code is the runtime that switches models.
+                "models": ["sonnet", "opus", "haiku"],
+                "router": {
+                    "name": null,
+                    "state": "not_configured",
+                    "detail": "No model router is configured in config.json.",
+                },
+                "problem": null,
+            })
+        );
+
+        let changed = block_on(update_settings(harness.state(), true, "opus".to_owned())).unwrap();
+        assert!(changed.automatic_decisions);
+        assert_eq!(changed.default_model, "opus");
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(harness.data_dir().join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            stored,
+            json!({"schema_version": 1, "automatic_decisions": true, "default_model": "opus"})
+        );
+
+        let error =
+            block_on(update_settings(harness.state(), false, "gpt-5".to_owned())).unwrap_err();
+        assert_eq!(error.code, "settings.invalid");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+    }
+
+    #[test]
+    fn approvals_start_empty_and_an_unknown_one_is_a_user_error() {
+        let harness = Harness::start();
+
+        assert!(
+            block_on(list_approvals(harness.state()))
+                .unwrap()
+                .is_empty()
+        );
+        let error = block_on(decide_approval(
+            harness.state(),
+            "approval-missing".to_owned(),
+            true,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "approval.not_found");
+    }
+
+    fn preferences(default_workspace: Option<String>) -> PreferencesUpdate {
+        PreferencesUpdate {
+            notify_task_completed: false,
+            notify_task_failed: true,
+            notify_approval_required: true,
+            default_workspace,
+            card_width: 320,
+            card_height: 300,
+            launch_at_sign_in: false,
+        }
+    }
+
+    /// The per-user preferences (S13.1): kept beside the workspace history,
+    /// a default workspace checked and never opened, and the sign-in entry
+    /// read back from the registry (a test key, never the real `Run`).
+    #[test]
+    fn preferences_are_kept_beside_the_history_and_a_bad_default_workspace_changes_nothing() {
+        let harness = Harness::start();
+
+        let initial = block_on(get_preferences(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&initial).unwrap(),
+            json!({
+                "notify_task_completed": true,
+                "notify_task_failed": true,
+                "notify_approval_required": true,
+                "default_workspace": null,
+                "default_workspace_missing": false,
+                "card_width": 320,
+                "card_height": 300,
+                "launch_at_sign_in": false,
+                "remembered": true,
+                "logs_dir": harness.data_dir().join("logs").to_string_lossy(),
+            })
+        );
+
+        let next = harness.project_dir().with_file_name("Next Workspace");
+        let saved = block_on(update_preferences(
+            harness.state(),
+            preferences(Some(next.to_string_lossy().into_owned())),
+        ))
+        .unwrap();
+        assert!(!saved.notify_task_completed);
+        assert_eq!(saved.default_workspace.as_deref(), next.to_str());
+        assert!(!saved.launch_at_sign_in);
+        assert!(!next.exists(), "the default workspace is not opened now");
+        assert!(saved.default_workspace_missing, "QUAL-006: Settings says so");
+        assert_eq!(
+            harness.state().status().data_dir.as_deref(),
+            harness.data_dir().to_str(),
+            "the workspace that runs stays"
+        );
+        assert_eq!(
+            block_on(get_preferences(harness.state()))
+                .unwrap()
+                .default_workspace,
+            saved.default_workspace
+        );
+
+        // A folder with a project in it is not a workspace.
+        let project = harness.project_dir();
+        std::fs::write(project.join("main.rs"), "").unwrap();
+        let error = block_on(update_preferences(
+            harness.state(),
+            preferences(Some(project.to_string_lossy().into_owned())),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "preferences.invalid_workspace");
+        assert_eq!(
+            block_on(get_preferences(harness.state()))
+                .unwrap()
+                .default_workspace,
+            saved.default_workspace,
+            "nothing changed"
+        );
+
+        // Blank clears it.
+        let cleared = block_on(update_preferences(
+            harness.state(),
+            preferences(Some("  ".to_owned())),
+        ))
+        .unwrap();
+        assert_eq!(cleared.default_workspace, None);
+
+        // A card size outside the range the Settings page offers is kept inside it.
+        let narrow = block_on(update_preferences(
+            harness.state(),
+            PreferencesUpdate {
+                card_width: 10,
+                ..preferences(None)
+            },
+        ))
+        .unwrap();
+        assert_eq!((narrow.card_width, narrow.card_height), (280, 300));
     }
 }

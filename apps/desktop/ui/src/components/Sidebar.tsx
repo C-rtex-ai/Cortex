@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { CoreStatusDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
 import { NOT_AVAILABLE } from "../notAvailable";
@@ -20,21 +22,33 @@ const ICONS: Record<string, string> = {
   Hooks: "M6 3v6a3 3 0 1 0 6 0V8M4.5 3h3",
   Behaviours:
     "M4 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM4 6v4M4 10a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 6c0 3-4 2-8 4",
+  Approvals: "M8 2.5l5 2v3.5c0 3-2.2 5-5 6c-2.8-1-5-3-5-6V4.5zM5.8 8l1.6 1.6L10.5 6.5",
 };
 
 const SECTIONS: { label: string; items: string[] }[] = [
-  { label: "CORE", items: ["Agents", "Tasks", "Context"] },
+  { label: "CORE", items: ["Agents", "Tasks", "Approvals", "Context"] },
   { label: "SYSTEM", items: ["Processes", "Runtimes", "Resources", "Events"] },
   { label: "EXTENSIONS", items: ["MCP", "Tools"] },
   { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
 ];
 
-export type Screen = "agents" | "tasks" | "processes" | "runtimes" | "mcp" | "skills" | "hooks" | "behaviours";
+export type Screen =
+  | "agents"
+  | "tasks"
+  | "approvals"
+  | "processes"
+  | "runtimes"
+  | "mcp"
+  | "skills"
+  | "hooks"
+  | "behaviours"
+  | "settings";
 
 /** Only these items have a screen; the others are placeholders until their Core part exists. */
 const SCREENS: Record<string, Screen> = {
   Agents: "agents",
   Tasks: "tasks",
+  Approvals: "approvals",
   Processes: "processes",
   Runtimes: "runtimes",
   MCP: "mcp",
@@ -49,12 +63,22 @@ interface SidebarProps {
   onNavigate: (screen: Screen) => void;
   /** Remote MCP authorization requests waiting for the user; the MCP item shows the count while it is not zero. */
   pendingAuthorizations?: number;
+  /** Permission requests waiting for the user (S13.1); the Approvals item shows the count while it is not zero. */
+  pendingApprovals?: number;
   /** Opens the workspace switch (ADR 0017); without it the WORKSPACE has no button. */
   onSwitchWorkspace?: () => void;
 }
 
-export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, onSwitchWorkspace }: SidebarProps) {
+export function Sidebar({
+  core,
+  screen,
+  onNavigate,
+  pendingAuthorizations = 0,
+  pendingApprovals = 0,
+  onSwitchWorkspace,
+}: SidebarProps) {
   const ready = core.phase === "READY";
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
   return (
     <nav className={styles.sidebar} aria-label="Primary">
       {/* The left end of the title bar: it drags the window. */}
@@ -65,8 +89,15 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, o
       <div className={styles.sections}>
         {SECTIONS.map((section) => (
           <div key={section.label}>
-            <div className={styles.sectionLabel}>{section.label}</div>
-            {section.items.map((name) => {
+            <button
+              type="button"
+              className={styles.sectionLabel}
+              aria-expanded={!closed[section.label]}
+              onClick={() => setClosed((prev) => ({ ...prev, [section.label]: !prev[section.label] }))}
+            >
+              {section.label}
+            </button>
+            {closed[section.label] ? null : section.items.map((name) => {
               const target = SCREENS[name];
               const available = target !== undefined;
               const current = target === screen;
@@ -76,7 +107,8 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, o
                   type="button"
                   className={`${styles.item} ${current ? styles.selected : available ? styles.link : styles.unavailable}`}
                   aria-current={current ? "page" : undefined}
-                  aria-disabled={available ? undefined : true}
+                  // Really disabled, so it takes no click and says so (QA-009).
+                  disabled={!available}
                   title={available ? undefined : NOT_AVAILABLE}
                   onClick={available ? () => onNavigate(target) : undefined}
                 >
@@ -107,6 +139,18 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, o
                       </span>
                     </>
                   ) : null}
+                  {name === "Approvals" && pendingApprovals > 0 ? (
+                    <>
+                      {" "}
+                      <span
+                        className={styles.badge}
+                        role="img"
+                        aria-label={`${pendingApprovals} pending approval ${pendingApprovals === 1 ? "request" : "requests"}`}
+                      >
+                        {pendingApprovals}
+                      </span>
+                    </>
+                  ) : null}
                 </button>
               );
             })}
@@ -114,6 +158,28 @@ export function Sidebar({ core, screen, onNavigate, pendingAuthorizations = 0, o
         ))}
       </div>
       <div className={styles.footer}>
+        <button
+          type="button"
+          className={styles.settings}
+          aria-label="Settings"
+          title="Settings"
+          aria-current={screen === "settings" ? "page" : undefined}
+          onClick={() => onNavigate("settings")}
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
+          </svg>
+        </button>
         <div className={styles.workspace}>
           <div className={styles.workspaceHead}>
             <span className={styles.footerLabel}>WORKSPACE</span>

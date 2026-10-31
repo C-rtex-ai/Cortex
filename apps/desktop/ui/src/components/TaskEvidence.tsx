@@ -1,5 +1,14 @@
-import type { DecisionDto, OutputTailDto, TaskDto, VerificationDto } from "../api/types";
-import { lastAttempt } from "../taskView";
+import type {
+  AgentDto,
+  AttemptDto,
+  DecisionDto,
+  EvidenceDto,
+  OutputTailDto,
+  ReassignmentDto,
+  TaskDto,
+  VerificationDto,
+} from "../api/types";
+import { lastAttempt, routedAgentLabel } from "../taskView";
 import styles from "./TaskEvidence.module.css";
 
 const STATUS_TEXT: Record<VerificationDto["status"], string> = {
@@ -48,6 +57,39 @@ function Tail({ title, tail }: { title: string; tail: OutputTailDto | null }) {
   );
 }
 
+/** Why a Task is complete: the check that passed, or the person who approved it. */
+function evidenceLine(evidence: EvidenceDto): string {
+  return evidence.kind === "verification"
+    ? `verification passed (exit ${evidence.exit_code})`
+    : `approved by ${evidence.approver.caller} (${evidence.approver.origin}) · ${formatTime(evidence.decided_at)}`;
+}
+
+/** What the attempt that handed over published: its artifacts, what was refused, or why there was nothing. */
+function handoffLines(attempt: AttemptDto): string[] {
+  const handoff = attempt.handoff;
+  if (!handoff) return [];
+  const { outcome } = handoff;
+  if (outcome.status !== "completed") {
+    return [`attempt ${attempt.attempt_number} handed over nothing: ${outcome.status}${outcome.cause ? ` (${outcome.cause.code})` : ""}`];
+  }
+  return [
+    `attempt ${attempt.attempt_number}: ${outcome.summary || "no message"}`,
+    ...(outcome.artifacts ?? []).map((artifact) => `${artifact.path} · ${artifact.bytes} bytes`),
+    ...(outcome.refused ?? []).map((refused) => `${refused.path} not handed over: ${refused.reason}`),
+  ];
+}
+
+function reassignmentLine(move: ReassignmentDto, agents: AgentDto[]): string {
+  const side = (id: string | null) => (id === null ? "any eligible agent" : routedAgentLabel(id, agents));
+  const parts = [
+    `${side(move.from)} → ${side(move.to)}`,
+    `${move.decided_by.origin} · ${move.decided_by.caller}`,
+    formatTime(move.decided_at),
+  ];
+  if (move.reason) parts.push(move.reason);
+  return parts.join(" · ");
+}
+
 function decisionLine(decision: DecisionDto): string {
   const parts = [
     decision.decision,
@@ -63,12 +105,18 @@ function decisionLine(decision: DecisionDto): string {
  * (command, exit code, the redacted tails of its output, the result the agent reported) and the decisions
  * recorded about it. The line says what the check did; the disclosure has the rest.
  */
-export function TaskEvidence({ task }: { task: TaskDto }) {
+export function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto[] }) {
   const verification = lastAttempt(task)?.verification ?? null;
-  const { decisions } = task;
+  const { decisions, reassignments } = task;
+  const evidence = task.result?.evidence ?? null;
+  const handed = task.attempts.flatMap(handoffLines);
+  const workspace = [...task.attempts].reverse().find((attempt) => attempt.workspace !== null)?.workspace ?? null;
   const summary = [
+    evidence ? `Evidence · ${evidenceLine(evidence)}` : null,
     verification ? `Verification · ${resultLine(verification)}` : null,
+    handed.length > 0 ? "Handed over" : null,
     decisions.length > 0 ? `${decisions.length} decision${decisions.length === 1 ? "" : "s"}` : null,
+    reassignments.length > 0 ? `${reassignments.length} move${reassignments.length === 1 ? "" : "s"}` : null,
   ].filter((part): part is string => part !== null);
   const candidate = verification?.candidate_result ?? null;
 
@@ -76,6 +124,12 @@ export function TaskEvidence({ task }: { task: TaskDto }) {
     <details className={styles.details}>
       <summary className={styles.summary}>{summary.join(" · ")}</summary>
       <dl className={styles.body}>
+        {evidence ? (
+          <>
+            <dt className={styles.key}>Evidence</dt>
+            <dd className={styles.value}>{evidenceLine(evidence)}</dd>
+          </>
+        ) : null}
         {verification?.spec ? (
           <>
             <dt className={styles.key}>Command</dt>
@@ -102,6 +156,38 @@ export function TaskEvidence({ task }: { task: TaskDto }) {
             <dd className={styles.value}>
               {candidate.text ? <pre className={styles.text}>{candidate.text}</pre> : "Nothing: it ended without a final message."}
               {candidate.truncated ? <span className={styles.note}>cut by the Core</span> : null}
+            </dd>
+          </>
+        ) : null}
+        {handed.length > 0 ? (
+          <>
+            <dt className={styles.key}>Handoff</dt>
+            <dd className={styles.value}>
+              <ul className={styles.list}>
+                {handed.map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        ) : null}
+        {workspace ? (
+          <>
+            <dt className={styles.key}>Worktree</dt>
+            <dd className={`${styles.value} ${styles.mono}`}>
+              {[workspace.branch, workspace.path].filter(Boolean).join(" · ")}
+            </dd>
+          </>
+        ) : null}
+        {reassignments.length > 0 ? (
+          <>
+            <dt className={styles.key}>Moves</dt>
+            <dd className={styles.value}>
+              <ul className={styles.list}>
+                {reassignments.map((move, index) => (
+                  <li key={index}>{reassignmentLine(move, agents)}</li>
+                ))}
+              </ul>
             </dd>
           </>
         ) : null}

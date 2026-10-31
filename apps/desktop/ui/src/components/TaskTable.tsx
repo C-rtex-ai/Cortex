@@ -10,13 +10,16 @@ import {
   hasEvidence,
   isApprovable,
   isOpenTask,
+  isReassignable,
   lastAttempt,
   routedAttempts,
   taskDetail,
+  taskLinks,
+  type TaskLinks,
 } from "../taskView";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
-import { RoutingDecision } from "./RoutingDecision";
+import { RoutingDecision, WaitingExclusions } from "./RoutingDecision";
 import { TaskEvidence } from "./TaskEvidence";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
@@ -30,11 +33,37 @@ function attemptsLabel(task: TaskDto, agents: AgentDto[], loaded: boolean): stri
   return `${task.attempts.length} · ${last.outcome ?? "RUNNING"} · ${agentName(last.agent_id, agents, loaded)}`;
 }
 
+/** "Step 2 · after Setup (COMPLETED) · unblocks Tests": where the Task stands in the graph of its Objective. */
+function graphLine(links: TaskLinks): string {
+  const named = (tasks: TaskDto[]) => tasks.map((task) => `${task.title} (${task.status})`).join(", ");
+  return [
+    `Step ${links.step}`,
+    links.after.length > 0 ? `after ${named(links.after)}` : null,
+    links.unblocks.length > 0 ? `unblocks ${named(links.unblocks)}` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
+
 /** The Tasks screen body: every Task of every Objective, oldest first, with its attempts and what it reported. */
 export function TaskTable() {
-  const { objectives, error, cancelling, cancelTask, approveTask, retryTask } = useTasks();
+  const { objectives, error, cancelling, cancelTask, approveTask, retryTask, reassignTask } = useTasks();
   const { state } = useAgents();
   const [actionError, setActionError] = useState<ErrorDto | null>(null);
+  // The Task whose "move to another Agent" form is open, and the Agent chosen in it ("" is any eligible Agent).
+  const [moving, setMoving] = useState<{ taskId: string; target: string } | null>(null);
+
+  /** Moves `task` as of the attempt shown; a refusal shows above the table, and the form stays open. */
+  const move = async (task: TaskDto) => {
+    if (moving === null) return;
+    setActionError(null);
+    try {
+      await reassignTask(task.task_id, moving.target === "" ? null : moving.target, lastAttempt(task)?.execution_id);
+      setMoving(null);
+    } catch (reason) {
+      setActionError(toErrorDto(reason));
+    }
+  };
 
   /** Runs a decision about `task`, as of the attempt shown; a refusal shows above the table. */
   const decide = async (action: (taskId: string, executionId?: string) => Promise<void>, task: TaskDto) => {
@@ -46,9 +75,15 @@ export function TaskTable() {
     }
   };
 
-  const rows = (objectives ?? []).flatMap((objective: ObjectiveDto) =>
-    objective.tasks.map((task) => ({ objective, task })),
-  );
+  const rows = (objectives ?? []).flatMap((objective: ObjectiveDto) => {
+    const links = taskLinks(objective);
+    return objective.tasks.map((task) => ({
+      objective,
+      task,
+      // A Task alone in its Objective has no graph to show.
+      graph: objective.tasks.length > 1 ? links.get(task.task_id)! : null,
+    }));
+  });
 
   let empty: string | null = null;
   if (objectives === null) empty = error ? null : "Loading tasks…";
@@ -73,7 +108,7 @@ export function TaskTable() {
           ))}
           <span role="columnheader" aria-label="Actions" />
         </div>
-        {rows.map(({ objective, task }) => {
+        {rows.map(({ objective, task, graph }) => {
           const detail = taskDetail(task);
           const attempts = attemptsLabel(task, state.agents, state.loaded);
           return (
@@ -120,6 +155,23 @@ export function TaskTable() {
                       Retry
                     </Button>
                   ) : null}
+                  {isReassignable(task) ? (
+                    <Button
+                      size="sm"
+                      aria-label={`Move task ${task.title} to another agent`}
+                      aria-expanded={moving?.taskId === task.task_id}
+                      disabled={cancelling.has(task.task_id)}
+                      onClick={() =>
+                        setMoving(
+                          moving?.taskId === task.task_id
+                            ? null
+                            : { taskId: task.task_id, target: task.assigned_agent_id ?? "" },
+                        )
+                      }
+                    >
+                      Move
+                    </Button>
+                  ) : null}
                   {isOpenTask(task) ? (
                     <Button
                       size="sm"
@@ -133,10 +185,56 @@ export function TaskTable() {
                   ) : null}
                 </span>
               </div>
+              {graph ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6} className={styles.graph}>
+                    {graphLine(graph)}
+                  </div>
+                </div>
+              ) : null}
+              {moving?.taskId === task.task_id ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6} className={styles.move}>
+                    <select
+                      className={styles.select}
+                      aria-label={`Agent for task ${task.title}`}
+                      value={moving.target}
+                      onChange={(event) => setMoving({ taskId: task.task_id, target: event.target.value })}
+                    >
+                      <option value="">Any eligible agent</option>
+                      {state.agents
+                        .filter((agent) => agent.project_id === objective.project_id)
+                        .map((agent) => (
+                          <option key={agent.agent_id} value={agent.agent_id}>
+                            {agent.display_name}
+                          </option>
+                        ))}
+                    </select>
+                    <Button
+                      size="sm"
+                      aria-label={`Confirm the move of task ${task.title}`}
+                      disabled={cancelling.has(task.task_id)}
+                      onClick={() => void move(task)}
+                    >
+                      Confirm
+                    </Button>
+                    <Button size="sm" aria-label={`Close the move of task ${task.title}`} onClick={() => setMoving(null)}>
+                      Close
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
               {hasEvidence(task) ? (
                 <div role="row" className={styles.detailRow}>
                   <div role="cell" aria-colspan={6}>
-                    <TaskEvidence task={task} />
+                    <TaskEvidence task={task} agents={state.agents} />
+                  </div>
+                </div>
+              ) : null}
+              {detail?.kind === "waiting" && task.waiting && task.waiting.excluded.length > 0 ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <WaitingExclusions excluded={task.waiting.excluded} agents={state.agents} />
                   </div>
                 </div>
               ) : null}

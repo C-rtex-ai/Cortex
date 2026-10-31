@@ -1,44 +1,45 @@
 # crates/cortex-domain/src/terminal_session.rs
 
-- STOP_GRACE · constant · L34-L34 — const STOP_GRACE: Duration = Duration::from_secs(5);
-- TerminalCli · struct · L38-L43 — pub struct TerminalCli
-- start_terminal_session · function · L48-L64 — pub fn start_terminal_session(
-- Readiness · enum · L68-L72 — enum Readiness
-- Console · struct · L75-L79 — struct Console
-- new · function · L82-L88 — fn new(events: Arc<dyn RuntimeEventSink>) -> Self
-- settle · function · L91-L97 — fn settle(&self, outcome: Readiness)
-- on_output · function · L102-L102 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
-- on_terminal_output · function · L107-L110 — fn on_terminal_output(&self, bytes: &[u8])
-- on_exit · function · L112-L115 — fn on_exit(&self, exit: &ProcessExit)
-- TerminalSession · struct · L118-L122 — struct TerminalSession
-- process_id · function · L125-L127 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L129-L165 — fn wait_ready(
-- send · function · L167-L169 — fn send(&self, _input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- interrupt · function · L171-L173 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- terminal · function · L175-L177 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
-- stop · function · L179-L181 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- write · function · L185-L187 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize · function · L189-L195 — fn resize(
-- lock · function · L198-L200 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L203-L498 — mod tests
-- CLI · constant · L211-L214 — const CLI: TerminalCli = TerminalCli
-- cid · function · L216-L218 — fn cid() -> CorrelationId
-- RecordingSink · struct · L221-L221 — struct RecordingSink(Mutex<Vec<RuntimeEvent>>);
-- events · function · L224-L226 — fn events(&self) -> Vec<RuntimeEvent>
-- on_event · function · L230-L232 — fn on_event(&self, event: RuntimeEvent)
-- Spawn · type · L235-L241 — type Spawn = dyn Fn(
-- ScriptedPort · struct · L244-L244 — struct ScriptedPort(Box<Spawn>);
-- spawn · function · L247-L254 — fn spawn(
-- processes · function · L256-L258 — fn processes(&self) -> Vec<ProcessSnapshot>
-- reconcile_orphans · function · L260-L265 — fn reconcile_orphans(
-- spec · function · L268-L281 — fn spec() -> ProcessSpec
-- start · function · L283-L291 — fn start(
-- running · function · L293-L297 — fn running() -> FakeProcessPort
-- the_cli_runs_in_a_console_of_the_requested_size_whatever_the_spec_said · function · L300-L312 — fn the_cli_runs_in_a_console_of_the_requested_size_whatever_the_spec_said()
-- a_failed_launch_is_the_process_managers_error · function · L315-L337 — fn a_failed_launch_is_the_process_managers_error()
-- it_is_ready_on_the_first_bytes_and_they_reach_the_core_in_order_as_raw_bytes · function · L340-L359 — fn it_is_ready_on_the_first_bytes_and_they_reach_the_core_in_order_as_raw_bytes()
-- a_console_that_prints_nothing_fails_the_start_after_the_timeout_with_how_to_run_the_cli · function · L362-L393 — fn a_console_that_prints_nothing_fails_the_start_after_the_timeout_with_how_to_run_the_cli()
-- a_console_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L396-L419 — fn a_console_that_exits_before_drawing_fails_the_start_with_its_exit_code()
-- it_types_and_resizes_through_the_process_and_takes_no_structured_input · function · L422-L443 — fn it_types_and_resizes_through_the_process_and_takes_no_structured_input()
-- stop_ends_the_process_reports_the_exit_once_last_and_leaves_a_terminal_that_takes_nothing · function · L446-L469 — fn stop_ends_the_process_reports_the_exit_once_last_and_leaves_a_terminal_that_takes_nothing()
-- a_crash_after_drawing_is_reported_once_last_and_the_session_stays_ready · function · L472-L497 — fn a_crash_after_drawing_is_reported_once_last_and_the_session_stays_ready()
+- STOP_GRACE · constant · L35-L35 — const STOP_GRACE: Duration = Duration::from_secs(5);
+- TerminalCli · struct · L39-L44 — pub struct TerminalCli
+- start_terminal_session · function · L49-L65 — pub fn start_terminal_session(
+- Readiness · enum · L69-L73 — enum Readiness
+- Console · struct · L76-L80 — struct Console
+- new · function · L83-L89 — fn new(events: Arc<dyn RuntimeEventSink>) -> Self
+- settle · function · L92-L98 — fn settle(&self, outcome: Readiness)
+- on_output · function · L103-L103 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
+- on_terminal_output · function · L108-L111 — fn on_terminal_output(&self, bytes: &[u8])
+- on_exit · function · L113-L116 — fn on_exit(&self, exit: &ProcessExit)
+- TerminalSession · struct · L119-L123 — struct TerminalSession
+- process_id · function · L126-L128 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L130-L166 — fn wait_ready(
+- send · function · L168-L170 — fn send(&self, _input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- interrupt · function · L172-L174 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- terminal · function · L176-L178 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
+- stop · function · L180-L182 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- abort · function · L184-L186 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- write · function · L190-L192 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize · function · L194-L200 — fn resize(
+- lock · function · L203-L205 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L208-L503 — mod tests
+- CLI · constant · L216-L219 — const CLI: TerminalCli = TerminalCli
+- cid · function · L221-L223 — fn cid() -> CorrelationId
+- RecordingSink · struct · L226-L226 — struct RecordingSink(Mutex<Vec<RuntimeEvent>>);
+- events · function · L229-L231 — fn events(&self) -> Vec<RuntimeEvent>
+- on_event · function · L235-L237 — fn on_event(&self, event: RuntimeEvent)
+- Spawn · type · L240-L246 — type Spawn = dyn Fn(
+- ScriptedPort · struct · L249-L249 — struct ScriptedPort(Box<Spawn>);
+- spawn · function · L252-L259 — fn spawn(
+- processes · function · L261-L263 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L265-L270 — fn reconcile_orphans(
+- spec · function · L273-L286 — fn spec() -> ProcessSpec
+- start · function · L288-L296 — fn start(
+- running · function · L298-L302 — fn running() -> FakeProcessPort
+- the_cli_runs_in_a_console_of_the_requested_size_whatever_the_spec_said · function · L305-L317 — fn the_cli_runs_in_a_console_of_the_requested_size_whatever_the_spec_said()
+- a_failed_launch_is_the_process_managers_error · function · L320-L342 — fn a_failed_launch_is_the_process_managers_error()
+- it_is_ready_on_the_first_bytes_and_they_reach_the_core_in_order_as_raw_bytes · function · L345-L364 — fn it_is_ready_on_the_first_bytes_and_they_reach_the_core_in_order_as_raw_bytes()
+- a_console_that_prints_nothing_fails_the_start_after_the_timeout_with_how_to_run_the_cli · function · L367-L398 — fn a_console_that_prints_nothing_fails_the_start_after_the_timeout_with_how_to_run_the_cli()
+- a_console_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L401-L424 — fn a_console_that_exits_before_drawing_fails_the_start_with_its_exit_code()
+- it_types_and_resizes_through_the_process_and_takes_no_structured_input · function · L427-L448 — fn it_types_and_resizes_through_the_process_and_takes_no_structured_input()
+- stop_ends_the_process_reports_the_exit_once_last_and_leaves_a_terminal_that_takes_nothing · function · L451-L474 — fn stop_ends_the_process_reports_the_exit_once_last_and_leaves_a_terminal_that_takes_nothing()
+- a_crash_after_drawing_is_reported_once_last_and_the_session_stays_ready · function · L477-L502 — fn a_crash_after_drawing_is_reported_once_last_and_the_session_stays_ready()

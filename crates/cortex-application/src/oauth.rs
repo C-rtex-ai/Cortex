@@ -40,8 +40,13 @@ const DECISION_TTL_MILLIS: i64 = 120_000;
 const ACCESS_TTL_SECS: u64 = 3600;
 const REFRESH_TTL_MILLIS: i64 = 30 * 24 * 3600 * 1000;
 
-/// Registered clients nobody approved yet; the oldest leaves for a new one.
+/// Registered clients nobody approved yet. A full table refuses newcomers
+/// rather than pushing out a registration someone may be about to approve
+/// (SEC-003); only one idle for [`REGISTRATION_TTL_MILLIS`] makes room.
 const MAX_REGISTERED_CLIENTS: usize = 32;
+/// How long a registration with no authorization request in progress keeps
+/// its place in a full table. A client authorizes right after it registers.
+const REGISTRATION_TTL_MILLIS: i64 = 10 * 60 * 1000;
 /// Authorization requests, decided ones (whose code can still be exchanged)
 /// included; the oldest leaves for a new one.
 const MAX_REQUESTS: usize = 16;
@@ -276,6 +281,9 @@ struct ClientData {
     redirect_uris: Vec<String>,
     auth_method: ClientAuthMethod,
     client_secret: Option<Secret>,
+    /// When it registered; for an approved client, when it was approved.
+    /// Only an unapproved registration expires by it.
+    registered_at: Timestamp,
 }
 
 impl ClientData {
@@ -286,6 +294,7 @@ impl ClientData {
             redirect_uris: client.redirect_uris.clone(),
             auth_method: client.auth_method,
             client_secret: client.client_secret.clone(),
+            registered_at: client.authorized_at,
         }
     }
 
@@ -341,8 +350,8 @@ impl CortexApi {
 
     /// `POST /register` (RFC 7591): registers a client. It keeps no access
     /// until the user approves a request of it. Memory only: a client nobody
-    /// approved is forgotten at a restart and when 32 others registered
-    /// after it.
+    /// approved is forgotten at a restart, or once it has been idle for 10
+    /// minutes and the table of 32 is full; until then a newcomer is refused.
     pub fn register_oauth_client(
         &self,
         registration: ClientRegistration,
@@ -354,25 +363,29 @@ impl CortexApi {
             let client_secret = auth_method.has_secret().then(|| self.secrets.new_secret());
             let issued_at = self.clock.now();
             {
-                let mut inner = self.oauth.lock();
+                let mut guard = self.oauth.lock();
+                let inner = &mut *guard;
                 if inner.registered.len() >= MAX_REGISTERED_CLIENTS {
-                    // The oldest client with no request in progress leaves; a
-                    // client that is being authorized stays.
+                    // Only a stale registration leaves: one idle for the TTL,
+                    // with no request in progress. A recent one stays even if
+                    // anyone who reaches the URL keeps registering.
+                    let now = issued_at.as_unix_millis();
                     let requests = &inner.requests;
-                    let idle = inner.registered.iter().position(|client| {
-                        !requests
-                            .iter()
-                            .any(|request| request.client.client_id == client.client_id)
+                    inner.registered.retain(|client| {
+                        now - client.registered_at.as_unix_millis() < REGISTRATION_TTL_MILLIS
+                            || requests.iter().any(|request| {
+                                request.client.client_id == client.client_id
+                                    && request.expires_at > issued_at
+                            })
                     });
-                    let Some(index) = idle else {
+                    if inner.registered.len() >= MAX_REGISTERED_CLIENTS {
                         return Err(user_error(
                             "oauth.temporarily_unavailable",
-                            "Too many clients are being registered now",
+                            "Too many clients are waiting for approval",
                             "Try again in a few minutes.",
                             cid,
                         ));
-                    };
-                    inner.registered.remove(index);
+                    }
                 }
                 inner.registered.push(ClientData {
                     client_id: client_id.clone(),
@@ -380,6 +393,7 @@ impl CortexApi {
                     redirect_uris: redirect_uris.clone(),
                     auth_method,
                     client_secret: client_secret.clone(),
+                    registered_at: issued_at,
                 });
             }
             // Anyone who reaches the URL can register: at most one record

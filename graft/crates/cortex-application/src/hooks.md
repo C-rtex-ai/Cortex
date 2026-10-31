@@ -43,9 +43,9 @@
 - run · function · L695-L724 — fn run(self, sender: &mpsc::Sender<ActionOutcome>)
 - list_hooks · function · L731-L733 — pub fn list_hooks(&self) -> Result<HooksView, CortexError>
 - trigger_facts · function · L739-L808 — pub(crate) fn trigger_facts(&self, event: &Event) -> TriggerFacts
-- run_hook_action · function · L813-L864 — fn run_hook_action(
-- task_of · function · L868-L874 — fn task_of<'a>(objectives: &'a [Objective], execution_id: &ExecutionId) -> Option<&'a Task>
-- millis · function · L876-L878 — fn millis(duration: Duration) -> u64
-- panic_message · function · L880-L886 — fn panic_message(panic: &(dyn std::any::Any + Send)) -> String
-- lock · function · L888-L890 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L893-L893 — mod tests;
+- run_hook_action · function · L813-L868 — fn run_hook_action(
+- task_of · function · L872-L878 — fn task_of<'a>(objectives: &'a [Objective], execution_id: &ExecutionId) -> Option<&'a Task>
+- millis · function · L880-L882 — fn millis(duration: Duration) -> u64
+- panic_message · function · L884-L890 — fn panic_message(panic: &(dyn std::any::Any + Send)) -> String
+- lock · function · L892-L894 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L897-L897 — mod tests;

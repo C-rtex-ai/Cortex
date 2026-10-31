@@ -9,15 +9,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::conversation::Conversation;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::ids::{AgentId, CorrelationId, ObjectiveId, ProcessId, ProjectId, RuntimeId};
+use crate::message::MessageLog;
 use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
+use crate::proposal::ProposalLog;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
+use crate::settings::CoreSettings;
 use crate::skill::{SkillApproval, SkillCatalog};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
@@ -69,11 +73,66 @@ pub trait IdPort: Send + Sync {
     fn new_id(&self) -> String;
 }
 
+/// Source of the jitter a retry's backoff is spread with (S12, ADR 0028),
+/// injected so a test fixes it. Not a secret: nothing depends on its being
+/// unpredictable.
+pub trait JitterPort: Send + Sync {
+    /// A fresh value from 0 to 1000, in thousandths of the most a jitter may
+    /// take off a wait.
+    fn permille(&self) -> u32;
+}
+
+/// No jitter: every wait is its whole backoff.
+pub struct NoJitter;
+
+impl JitterPort for NoJitter {
+    fn permille(&self) -> u32 {
+        0
+    }
+}
+
 /// Source of fresh secrets (tokens, credentials): unpredictable and unique,
 /// from a cryptographically secure generator, injected so the Core is
 /// deterministic in tests.
 pub trait SecretPort: Send + Sync {
     fn new_secret(&self) -> Secret;
+}
+
+/// The user token of the MCP surface (ADR 0008). Whoever presents it acts as
+/// the user, and any process of the user can read the data directory, so a
+/// local client may use it only once the user turned it on (SEC-002).
+#[derive(Debug, Clone)]
+pub struct UserToken {
+    pub token: Secret,
+    pub enabled: bool,
+}
+
+/// Where the user token is kept between runs (the `mcp` record).
+pub trait UserTokenStore: Send + Sync {
+    fn save(&self, token: &UserToken, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Each Agent's console output kept between runs of Cortex (QA-002): its
+/// latest lines, already redacted, oldest first. It never fails a use case:
+/// a line it cannot keep is its own to log, and the console goes on.
+pub trait TranscriptStore: Send + Sync {
+    fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str);
+    fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)>;
+    fn remove(&self, agent_id: &AgentId);
+}
+
+/// Keeps nothing: no console output outlives the run.
+#[derive(Debug, Default)]
+pub struct NoTranscripts;
+
+impl TranscriptStore for NoTranscripts {
+    fn append(&self, _agent_id: &AgentId, _stream: OutputStream, _text: &str) {}
+
+    fn load(&self, _agent_id: &AgentId) -> Vec<(OutputStream, String)> {
+        Vec::new()
+    }
+
+    fn remove(&self, _agent_id: &AgentId) {}
 }
 
 /// Severity of a log record, from most to least severe.
@@ -278,6 +337,43 @@ pub trait ObjectiveRepository: Send + Sync {
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>;
 }
 
+/// Persistence of the conversations with the orchestrator, oldest first.
+pub trait ConversationRepository: Send + Sync {
+    /// Fails if a conversation with the same id exists.
+    fn insert(
+        &self,
+        conversation: &Conversation,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+    /// Oldest first; the last one is the current chat.
+    fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>;
+}
+
+/// Persistence of the Message Bus (ADR 0025): the whole log, read and
+/// replaced whole. Only the bus writes, one change at a time.
+pub trait MessageRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>;
+    fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Persistence of the plan proposals (ADR 0031): the whole log, read and
+/// replaced whole. Only the proposal use cases write, one change at a time.
+pub trait ProposalRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>;
+    fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+}
+
+/// Where a planner's answers come from, as far as it can tell (ADR 0031):
+/// the runtime and the model that wrote them. A field it does not know is
+/// `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlannerOrigin {
+    pub runtime: Option<String>,
+    pub model: Option<String>,
+}
+
 /// The planner of F14 (ADR 0021): asks the reference runtime, with no person
 /// in the loop, to split a goal into the Tasks of an Objective of `project`.
 /// It creates nothing and checks nothing: it returns the runtime's raw
@@ -292,10 +388,97 @@ pub trait PlannerPort: Send + Sync {
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError>;
 
+    /// Where its answers come from, recorded with each proposal (ADR 0031).
+    fn origin(&self) -> PlannerOrigin {
+        PlannerOrigin::default()
+    }
+
     /// The Core is stopping: every `propose` in progress returns
     /// `planner.cancelled` and ends its runtime session, and later ones fail
     /// at once.
     fn stop(&self);
+}
+
+/// The `settings` record (S13.1, ADR 0030).
+pub trait SettingsRepository: Send + Sync {
+    /// `Ok(None)` when none was saved yet; an unreadable record is an error.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>;
+    fn save(
+        &self,
+        settings: &CoreSettings,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// The local model that picks the model of a Task's turns (S13.1, ADR 0030).
+/// It only answers a question: nothing it says authorizes anything.
+pub trait ModelRouterPort: Send + Sync {
+    /// Asks `request` (the `department` question of
+    /// [`crate::model_routing::router_request`]) and returns the option the
+    /// router chose, as it named it. `router.not_configured` when there is no
+    /// router, `router.unavailable` when it cannot answer. May block: the
+    /// Core bounds it with [`Self::timeout`] and never calls it holding a lock.
+    fn route(&self, request: &Value, correlation_id: &CorrelationId)
+    -> Result<String, CortexError>;
+
+    /// How long the Core waits for an answer.
+    fn timeout(&self) -> Duration;
+
+    /// What the router is now, for people.
+    fn status(&self) -> RouterStatus;
+
+    /// Automatic Decisions is on: start what the router needs to answer,
+    /// without waiting for it. Nothing for a router that needs nothing.
+    fn warm(&self) {}
+
+    /// The Core is stopping: whatever the router runs ends.
+    fn stop(&self) {}
+}
+
+/// The state of the model router, for the Settings screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouterStatus {
+    /// The router's name for people, e.g. `KEV-4B`; `None` when none is
+    /// configured.
+    pub name: Option<String>,
+    /// `not_configured`, `starting`, `ready` or `unavailable`.
+    pub state: &'static str,
+    /// Why it is not ready, for people.
+    pub detail: Option<String>,
+}
+
+/// No router configured: every Task with Automatic Decisions on falls back to
+/// the Default Model with `router.not_configured`.
+pub struct NoRouter;
+
+impl ModelRouterPort for NoRouter {
+    fn route(
+        &self,
+        _request: &Value,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        Err(CortexError::new(
+            "router.not_configured",
+            ErrorCategory::User,
+            "No model router is configured",
+            correlation_id,
+        )
+        .with_remediation(
+            "Configure `router` in Cortex's config.json, or turn Automatic Decisions off.",
+        ))
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn status(&self) -> RouterStatus {
+        RouterStatus {
+            name: None,
+            state: "not_configured",
+            detail: Some("No model router is configured in config.json.".to_owned()),
+        }
+    }
 }
 
 /// Finds skill folders (ADR 0014): the global skills directory and the
