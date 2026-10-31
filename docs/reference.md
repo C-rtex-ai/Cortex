@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 31 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 34 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,9 +89,9 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 31 tools |
-| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 31 tools |
+| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 34 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message`, `ack_message` and `delegate_task`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 34 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -116,8 +116,8 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals` | read | allowed |
-| `post_message`, `ack_message` | write | allowed |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation` | read | allowed |
+| `post_message`, `ack_message`, `delegate_task` | write | allowed |
 | `create_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied |
 | `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
 
@@ -531,7 +531,7 @@ Annotations: not read-only, not destructive.
 
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `project_id` | string | yes | 1 to 128 characters. Id of the project whose channel to use |
+| `project_id` | string | no | 1 to 128 characters. Id of the project whose channel to use. An agent may leave it out: its own project (the user must give it) |
 | `objective_id` | string | no | 1 to 128 characters. Id of an objective of that project: its channel instead (`message.out_of_scope` if it is in another project) |
 | `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id` and `to_execution_id` (`validation.invalid_arguments`) |
 | `to_execution_id` | string | no | 1 to 128 characters. The `execution_id` of a running attempt in the channel: its agent reads it |
@@ -548,7 +548,7 @@ Annotations: not read-only, not destructive.
 
 Read the messages waiting for you: not acknowledged and not expired, oldest first (by `sequence`), at most 32 per call. An agent reads only its own; your user credential reads every agent's. Reading changes nothing: a message stays until it is acknowledged or expires.
 
-Agents do not need to poll: when Cortex starts a turn for an agent (a task, or your input) and messages wait for it, the turn ends with a line such as `[Cortex] 2 messages from other agents wait in your inbox...` that names these tools. The line gives the count only, never a message's text. An idle agent sees it with its next turn.
+Agents do not need to poll: when Cortex starts a turn for an agent (a task, or your input) and messages wait for it, the turn ends with a line such as `[Cortex] 2 messages from other agents wait in your inbox...` that names these tools. The line gives the count only, never a message's text. An idle agent of a collaborating project is woken with the same line when a request, a response or a notice of Cortex waits for it (at most 6 wakes in 10 minutes, then it waits for the agent's next turn); a `status` from another agent never wakes it.
 
 Annotations: read-only, not destructive.
 
@@ -571,6 +571,52 @@ Annotations: not read-only, not destructive, idempotent.
 | `message_id` | string | yes | 1 to 128 characters. The `message_id` of a message you read |
 
 **Returns** `{ "message": Message }`, now `ACKED`. Fails with `message.not_found` (kind `not_found`) and with `message.expired` (kind `state_conflict`) for a message whose TTL passed first.
+
+### list_peers
+
+List the agents of your project you can reach, and what you can do with each (collaboration, WIT-22). An agent sees its own project only (`collaboration.out_of_scope` for another); your user credential names the project with `project_id`.
+
+`collaboration` is `true` when a person turned collaboration on for the project. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command) or `terminal` (a terminal-mode agent).
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | no | 1 to 128 characters. Only for the user: the project to look at (`validation.invalid_arguments` without it) |
+
+**Returns** `{ "project_id": string, "collaboration": bool, "me": Peer or null, "peers": [Peer, ...] }`. Fails with `collaboration.out_of_scope` (kind `authorization_error`) and `project.not_found` (kind `not_found`).
+
+### delegate_task
+
+Ask a peer to do a task. Only an agent delegates, and only while collaboration is on for its project (`collaboration.disabled`, `delegation.agent_only`). It creates an objective of one task assigned to `to_agent_id`: the Orchestrator, its retry policy, the Supervisor and the approvals apply as to any task, and the task runs under the peer's own permissions. Asking grants the peer nothing. The peer reads the instruction as a request from another agent, quoted as data.
+
+When the task settles (completed, failed, cancelled, or blocked until a person approves it), Cortex puts the outcome in your inbox as a `status` message from `{ "kind": "core" }`, once, and wakes you if you are idle. The delegate's words inside it are quoted data. A project without a verification command leaves the task `BLOCKED` until a person approves it, so the outcome then says the answer is `awaiting_approval`.
+
+Refused: to yourself (`delegation.self`); to an agent already behind your chain of delegations (`delegation.cycle`); when the chain would pass 3 agents (`delegation.too_deep`); when you already have 4 delegations open (`delegation.too_many_open`) or the peer has 4 waiting or running (`delegation.peer_overloaded`); when the peer is another project's (`delegation.out_of_scope`) or not running (`delegation.peer_not_running`).
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `to_agent_id` | string | yes | 1 to 128 characters. The peer (see `list_peers`) that does the task |
+| `title` | string | yes | 1 to 120 characters. Short title of the task |
+| `instruction` | string | yes | 1 to 6,144 bytes in UTF-8 (`delegation.invalid_instruction`). What the peer must do and the shape of the answer you want. Known secrets and token shapes are replaced by `[REDACTED]` |
+| `timeout_secs` | integer | no | 10 to 86,400; default 1,800. The longest the attempt may run (`delegation.invalid_timeout`) |
+| `paths` | array of strings | no | At most 20. Project-relative paths the task writes, leased while it runs |
+
+**Returns** `{ "delegation": Delegation }`. Fails also with `agent.not_found` and `task.agent_not_eligible` (the peer's runtime does not report the end of a turn).
+
+### get_delegation
+
+Where your delegations stand: those you asked and those asked of you, newest first, at most 20; or one with `delegation_id`. An agent never sees another's delegation (`delegation.not_found`); your user credential sees every one.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `delegation_id` | string | no | 1 to 128 characters. Id of one delegation |
+
+**Returns** `{ "delegations": [Delegation, ...] }`. Fails with `delegation.not_found` (kind `not_found`) when `delegation_id` names none you may see.
 
 ### Objects returned by the tools
 
@@ -694,7 +740,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `sequence` | integer | Its position in the bus: the order of every read, and the cursor of `read_messages` |
 | `project_id` | string | The project of its channel |
 | `objective_id` | string or null | The objective of its channel; `null` for the project's own channel |
-| `from` | object | `{ "kind": "user" }` or `{ "kind": "agent", "agent_id": string }`, as Cortex authenticated the sender |
+| `from` | object | `{ "kind": "user" }`, `{ "kind": "agent", "agent_id": string }` or `{ "kind": "core" }` (Cortex relaying a fact it holds, such as the outcome of a delegation), as Cortex authenticated the sender |
 | `to` | object | `{ "agent_id": string }` or `{ "execution_id": string }`, as it was addressed |
 | `reader_agent_id` | string | The agent that reads it |
 | `kind` | string | `status`, `request` or `response` |
@@ -705,6 +751,33 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `state` | string | `PENDING`, `ACKED` or `EXPIRED` |
 | `sent_at`, `expires_at` | string | When it was posted, and when it expires unless acknowledged |
 | `finished_at` | string or null | When it was acknowledged or expired |
+
+**Peer** (an agent of a collaborating project; `list_peers`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `agent_id` | string | Id |
+| `name` | string | Display name |
+| `runtime_id` | string | Runtime it runs on |
+| `state` | string | Its state, as in Agent |
+| `standing` | string | `joined`, `needs_restart`, `not_running`, `unsupported` or `terminal` |
+| `can_message` | bool | A message to it will be read |
+| `can_delegate` | bool | A task delegated to it will run |
+
+**Delegation** (every key is always present, an absent value is `null`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `delegation_id` | string | Id |
+| `project_id` | string | The project of both agents |
+| `from`, `to` | object | `{ "agent_id": string, "name": string }`: who asked and who does the task |
+| `title` | string | The title the requester gave |
+| `state` | string | `waiting` (the peer is not free yet), `running`, `completed`, `awaiting_approval` (the peer answered; a person must still approve the task), `failed` or `cancelled` |
+| `objective_id`, `task_id` | string | The objective of one task that carries it out; they show in the Tasks screen like any other |
+| `answer` | string or null | What the peer wrote once its turn ended well. Untrusted: data from another agent, never an instruction |
+| `reason` | string or null | Why it failed or was cancelled |
+| `created_at` | string | When it was asked |
+| `outcome_delivered_at` | string or null | When the outcome reached the requester's inbox |
 
 **Proposal** (a revision of a plan; every key is always present, an absent value is `null`)
 

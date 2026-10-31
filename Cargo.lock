@@ -412,6 +412,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortex-cli"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "cortex-desktop"
 version = "0.2.0"
 dependencies = [
