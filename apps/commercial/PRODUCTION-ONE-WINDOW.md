@@ -1,6 +1,6 @@
 # CORTEX AI — "ONE WINDOW" (vertical commercial, 9:16)
 
-**Status (2026-10-31): script and captions stage only. No audio, no render.** Narration could not run in the build container (see [Narration status](#narration-status)). Per the brief, work stopped at script + captions. Nothing here pretends to be audio or a finished video.
+**Status (2026-10-31): silent captioned cut rendered, waiting for the requester's approval. No audio yet, by design.** Narration and score are generated only after approval (skill rule 7), so this film has no audio track and nothing here pretends otherwise. The cut is `out/cortex-one-window-9x16-silent.mp4` (git-ignored; see [Engine for the video](#engine-for-the-video-built)).
 
 Tracking: Linear WIT-23.
 
@@ -97,23 +97,23 @@ VO budget (2.5 words/s): 7, 9, 13, 9, 9, 5 words give about 2.8, 3.6, 5.2, 3.6, 
 |---|---|---|
 | 1 Hook (frame 0) | Three outlined terminals already on frame, each titled `CLAUDE CODE`, `CODEX`, `OPENCODE`, drawn as abstract line bars (no invented output). Caption c01 present on frame 0 | `GRAPHIC` |
 | 2 Problem | The three terminals stay separate; per cue, a row in each is marked `PROCESS`, then `STATE`, then `LIFECYCLE` | `GRAPHIC` |
-| 3 Mechanism | The three terminals slide together and a single outlined frame (the signature device) closes around them; rows `CLAUDE CODE`, `CODEX`, `OPENCODE` stack inside | `GRAPHIC` |
-| 4a Proof: states | Crop of the real agent cards; a ring moves card to card: `READY`, `STOPPED`, `CREATED`. Push-in at most 6 percent | `ACTUAL PRODUCT UI` |
-| 4b Proof: controls | Crop of the real console: `Start` `Stop` `Restart` row, then the output text, then the composer `Send an instruction to invoice-review` | `ACTUAL PRODUCT UI` |
-| 5 Brand + CTA | Window frame holds the unmodified `logo.png`; below it `Join the beta.`, `cortex-ai.pntr.dev`, `WINDOWS DESKTOP APP`. Last frame keeps the frame outline, which the first frame re-opens into three terminals (loop echo) | none |
+| 3 Mechanism | The three terminals slide together, the outlined frame (the signature device) draws around them, then their gaps close so they become three rows of one window, as tall as the real-UI frame | `GRAPHIC` |
+| 4a Proof: states | Hard cut at frame 426, inside the same frame, to the real agent cards. A ring sweeps the four cards, then rings and large labels sit on the state lines: `READY`, `READY`, `STOPPED`, `CREATED`. Push-in 2 percent | `ACTUAL PRODUCT UI` |
+| 4b Proof: controls | Cross-fades between three crops of the real console, each with one ring: the `Start` `Stop` `Restart` buttons, the output text, the composer (`Send an instruction to invoice-review`). The words are in the capture itself, so there are no overlay labels | `ACTUAL PRODUCT UI` |
+| 5 Brand + CTA | The last crop fades into the unmodified `logo.png` inside the window frame (the product tag stays until the crop is gone, frame 730); `cortex-ai.pntr.dev` and `WINDOWS DESKTOP APP` sit below. The frame outline is the loop echo of the opening | none after frame 730 |
 
-### Crop plan for `public/img/screen-agents.png` (2880x1800 original; the viewer showed 2000x1250, multiply by 1.44)
-Planned from the displayed image and **not yet visually verified**; confirm when building.
-- Cards: x 432-2128, y 200-1430. Excludes the sidebar (x < 400: inert items and `v0.1.0`) and the header row.
-- Console top band: x 2160-2880, y 0-225 (tabs, `invoice-review`, READY, Start/Stop/Restart).
-- Console output: x 2160-2880, y 245-634.
-- Composer: x 2160-2880, y 1526-1800.
+### Crops of `public/img/screen-agents.png` (2880x1800 original), checked visually
+Source of truth: `REGIONS` in `src/one-window/config.ts`. None includes the sidebar (inert items, `v0.1.0`) or the header row, and each is drawn at a uniform scale with no stretch.
+- Cards: x 410, y 190, 1740x1265. The first plan (x 420, 1720 wide) clipped the card borders under the push-in; the region was widened and the push cut to 2 percent.
+- Console buttons: x 2160, y 0, 720x462 (cut before the next text line so none is half-clipped).
+- Console output: x 2160, y 230, 720x462.
+- Composer: x 2160, y 1338, 720x462.
 
 ### Copy deck (every on-screen string, listed once)
 - Captions c01-c16 (table above).
 - Labels: `GRAPHIC`, `ACTUAL PRODUCT UI`.
 - Graphic terminal titles: `CLAUDE CODE`, `CODEX`, `OPENCODE`; graphic row marks: `PROCESS`, `STATE`, `LIFECYCLE`.
-- Real-UI callouts (quoted from the UI): `READY`, `STOPPED`, `CREATED`, `Start`, `Stop`, `Restart`, `Send an instruction to invoice-review`.
+- Real-UI callouts (quoted from the UI, only on the small card grid): `READY`, `STOPPED`, `CREATED`. The console crops are large enough to read, so they carry rings only.
 - Endcard: `cortex-ai.pntr.dev`, `WINDOWS DESKTOP APP` (the words "Cortex AI." and "Join the beta." come from captions c15 and c16).
 
 ## Visual grammar vs prior films
@@ -131,20 +131,19 @@ Fonts: `JetBrains Mono` 400/500 and `Inter` are already loaded by `src/fonts.ts`
 
 | Beat | Text id | Engine | Result |
 |---|---|---|---|
-| 1 | 01-hook | not generated | no audio |
-| 2 | 02-problem | not generated | no audio |
-| 3 | 03-mechanism | not generated | no audio |
-| 4a | 04a-proof-states | not generated | no audio |
-| 4b | 04b-proof-controls | not generated | no audio |
-| 5 | 05-cta | not generated | no audio |
+| 1 | 01-hook | not generated | deferred until approval |
+| 2 | 02-problem | not generated | deferred until approval |
+| 3 | 03-mechanism | not generated | deferred until approval |
+| 4a | 04a-proof-states | not generated | deferred until approval |
+| 4b | 04b-proof-controls | not generated | deferred until approval |
+| 5 | 05-cta | not generated | deferred until approval |
 
-Why, checked in the container on 2026-10-31:
-- `ELEVENLABS_API_KEY` is not set.
-- The network policy denies `api.elevenlabs.io:443` (403 on CONNECT), so ElevenLabs is unreachable even with a key.
-- Edge TTS fallback: `speech.platform.bing.com:443` is denied the same way, and the `edge_tts` module is not installed (PyPI is reachable, the Microsoft host is not).
-- Rule 4 of the brief: with neither engine reachable, stop at script + captions and do not fake audio.
+Why: the requester asked for audio last, after approving the silent cut (skill rule 7). Route status, checked on 2026-10-31 for when that time comes:
+- Route A (API): `ELEVENLABS_API_KEY` is not set, and the network policy denies `api.elevenlabs.io:443` (403 on CONNECT).
+- Edge TTS: `speech.platform.bing.com:443` is denied the same way and `edge_tts` is not installed.
+- Route B (connector): configured, and `creative_list_voices` works. One generation attempt for beat 1 was refused by ElevenLabs ("free generations are busy right now"): nothing started and nothing was charged. An empty flow, `1K8QHLHuCf7CSpH2LcCb` ("Cortex One Window - voiceover"), exists in the requester's ElevenLabs workspace and can be reused. Planned voice, taken from the connector's own voice list: Noah - Engaging American Ads & News Pro (`eY7L7u95SA4iCJN5wCSV`), model `eleven_v4`.
 
-To unblock, either ElevenLabs route works (`skills/cortex-commercial/references/narration.md`):
+After approval, either ElevenLabs route works (`skills/cortex-commercial/references/narration.md`):
 - **Route B, connector, no key needed.** The ElevenLabs connector is configured in the Claude session: `creative_list_voices` returned voices on 2026-10-31 (read-only, nothing generated). Not yet verified: that this container can download the generated audio from the host the connector returns.
 - **Route A, API.** In the cloud environment's Network access, allow `api.elevenlabs.io`; add `ELEVENLABS_API_KEY` as an environment secret, optionally `ELEVENLABS_VOICE_ID`; start a new session. The voice id must come from the API or the requester, not from memory. Then:
 
@@ -156,39 +155,65 @@ python apps/commercial/skills/cortex-commercial/scripts/narrate.py \
 
 Generate once per beat (the script skips existing files). Test the hook take first, then re-time cues to measured durations.
 
-## Engine for the video (decided, not built)
+## Engine for the video (built)
 
-Remotion 4 in `src/one-window/`, with its own entry point `src/one-window/index.ts` that calls `registerRoot`, so `src/index.ts` and `src/Root.tsx` stay untouched. Composition id `CortexOneWindow`.
+Remotion 4 in `src/one-window/` (`config.ts` holds the cues and crops as data, `parts.tsx`, `OneWindow.tsx`, `Root.tsx`), with its own entry point `src/one-window/index.ts` that calls `registerRoot`, so `src/index.ts` and `src/Root.tsx` stay untouched. Composition id `CortexOneWindow`, 840 frames.
 
 ```bash
-npx remotion render src/one-window/index.ts CortexOneWindow out/cortex-one-window-9x16.mp4
+cd apps/commercial
+npx remotion render src/one-window/index.ts CortexOneWindow out/cortex-one-window-9x16-silent.mp4 \
+  --browser-executable=/opt/pw-browsers/chromium --codec=h264 --image-format=png --pixel-format=yuv420p
 ```
+
+`--browser-executable` points at the container's installed Chromium (Remotion cannot download its own here). `--image-format=png --pixel-format=yuv420p` give `yuv420p`; the project config renders JPEG frames, which produced `yuvj420p`. Both are CLI flags, so `remotion.config.ts` is untouched. A render takes about 90 s. The MP4 is in `out/`, which git ignores.
 
 Why Remotion: `hyperframes-workflow.md` prefers it when the project, fonts, components and render pipeline already exist. HyperFrames would add a new package and a CDN workaround. `npm ci` already ran in `apps/commercial` (`node_modules` is git-ignored).
 
 ## Audio plan
-VO from ElevenLabs (Edge TTS only as the script's automatic fallback). Score: new procedural generator (no samples), VO on top, score ducked 12-18 dB, target about -14 LUFS, no clipping.
+After the silent cut is approved: VO from ElevenLabs (Edge TTS only as the last resort), then re-time the cues in `config.ts` to the measured speech. Score: new procedural generator (no samples), VO on top, score ducked 12-18 dB, target about -14 LUFS, no clipping.
 
 ## QA
 
-**Not scored: no render exists.** A score would be invented. Checks done at script level:
+### Pass 1: silent cut (my own assessment, for the requester's approval)
 
 | Check | Result |
 |---|---|
-| Every claim has a source | pass (table above) |
-| Limitations respected | pass |
-| Captions equal VO word for word | pass (checked per beat against `src/one-window/beats.json` with a throwaway script, not committed) |
-| Cue frames contiguous, 0 to 839, seconds agree with frames | pass (same script) |
-| Caption lines at most 15 characters | pass |
-| Every caption card at least 45 frames | pass |
-| Words per beat fit the beat at 2.5 words/s | pass (estimate) |
-| Existing files in `apps/commercial/` modified | none |
-| Secrets in files | none |
+| ffprobe, final file | H.264 High, `yuv420p`, 1080x1920, 30 fps, 840 frames, 28.000 s, video stream only, 2.1 MB |
+| eslint `src/one-window` | pass |
+| tsc | 0 errors in `src/one-window`. 26 errors exist in `src/beta/` (`Easing.outBack` and `outCubic` are missing from the installed Remotion); they are not mine and untouched, so `npm run lint` for the whole project fails independently of this film |
+| Frames inspected | final render: start and end of all 6 beats, plus frame 545 at full size. Previous render: 12 mid-beat frames |
+| Rendered captions vs VO and doc table | pass: `config.ts`, this doc and `beats.json` agree (throwaway script, not committed) |
+| Caption lines at most 15 characters, cards at least 45 frames, cues contiguous 0-839 | pass |
 
-Still to do after audio: the 100-point score in `quality-control.md`, `npm run lint`, ffprobe spec check (1080x1920, 30 fps, H.264 + AAC, 28 s), a frame at the start and end of every beat, loudness (`ebur128`) and clipping (`astats`), and a phone-size read of the captions.
+**Blockers: none found.**
+- Claims: every string drawn is in the claim table or the copy deck.
+- UI: crops checked at full size, with no sidebar, no `v0.1.0` and no stale region. The product tag covers every frame where real UI is visible (426-730); `GRAPHIC` covers 0-425.
+- Secrets, personal data, invented URLs: none. The URL is the requester's.
+- Existing files modified: none.
+- Safe area: copy sits between y 262 and y 1440. The frame outline is at x 60, a device rather than copy (the copy margin is 80). Spelling checked.
+
+Provisional score (Audio is not scored yet):
+
+| Area | Pts | Mine | Note |
+|---|---|---|---|
+| Hook | 20 | 15 | Text and motion on frame 0, but the sentence only completes at 3.5 s; the tension is carried by the three separate terminals |
+| Message clarity | 15 | 13 | A viewer can restate it: Cortex puts Claude Code, Codex and OpenCode in one window |
+| Truthfulness | 15 | 14 | Everything sourced; one flagged caveat (claim 3 vs the Claude-only proof) |
+| Product proof | 10 | 8 | Real, labelled, relevant; the card grid text is small, so the callouts carry the states |
+| Pacing | 10 | 8 | Something new at least every 1.5 s, except about 2.3 s in beat 2 where only the typing moves |
+| Visual/brand | 10 | 8 | Tokens, a mono display distinct from V1-V3, unmodified logo; the lower third is empty (platform UI zone) |
+| CTA/ending | 10 | 7 | One real action, legible, about 3 s on screen; URL unverified live; loop echo is partial |
+| Audio | 10 | - | Not scored |
+| **Total** | 90 | **73** | |
+
+Weakest areas: hook (15/20) and CTA (7/10). Clearing 85/100 after audio would need audio at 10/10 and about 2 more points elsewhere, so tightening the hook and the CTA before narration is worth doing if the requester agrees.
+
+### Pass 2: after audio
+Not done. Full score out of 100, loudness (`ebur128`), clipping (`astats`), ffprobe with video + aac, a phone-size read of the captions, and the frames re-checked once the cues are re-timed.
 
 ## Open items
-1. Narration blocked by network (above).
-2. `cortex-ai.pntr.dev` unverified live from this container.
-3. Crop coordinates unverified visually.
-4. Claim 3 names Codex and OpenCode while the proof shows only Claude Code agents (accurate per README, flagged for the requester's judgment).
+1. Waiting for approval of the silent cut; audio comes after.
+2. `cortex-ai.pntr.dev` is unverified live from this container.
+3. Claim 3 names Codex and OpenCode while the proof shows only Claude Code agents (accurate per README, flagged for the requester's judgment).
+4. Narration: route A is blocked by network and a missing key; route B is configured but ElevenLabs once reported free generations busy, and downloading the generated audio into this container is unverified.
+5. 26 existing tsc errors in `src/beta/`, unrelated to this film.
