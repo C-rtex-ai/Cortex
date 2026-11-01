@@ -4,15 +4,22 @@ rem Instala a versao mais recente do Cortex a partir do codigo no GitHub (origin
 rem O GitHub do Cortex nao publica instalador (sem Release, sem artefato de workflow), entao o setup e gerado aqui.
 rem Passos: 1 atualiza este clone (fast-forward), 2 gera o instalador, 3 faz backup dos dados, 4 instala,
 rem 5 pergunta se o backup deve ser excluido antes de terminar.
-rem Backup: a pasta de dados do Cortex (CORTEX_DATA_DIR ou %LOCALAPPDATA%\Cortex) copiada para <pasta>-backup-<data>.
+rem Backup: a pasta de dados do Cortex (CORTEX_DATA_DIR ou %LOCALAPPDATA%\Cortex) copiada para PASTA-backup-DATA.
 rem Na instalacao padrao essa pasta tambem guarda o cortex-desktop.exe, que entra no backup.
-rem Exige git, Node.js e Rust, e que este clone esteja na branch main, sem nada que bloqueie o fast-forward.
+rem Exige git, Node.js e Rust. Este arquivo pode ficar na raiz do clone ou em uma pasta dentro dele (comandos).
+rem Precisa de quebras de linha CRLF: com LF o cmd erra ao procurar os rotulos (goto).
 
 if /i "%~1"=="--copia" goto :main
 
+rem Raiz do clone.
+set "ROOT=%~dp0.."
+if exist "%~dp0apps\desktop\ui\package.json" set "ROOT=%~dp0"
+for %%I in ("%ROOT%") do set "ROOT=%%~fI"
+if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+if not exist "%ROOT%\apps\desktop\ui\package.json" goto :not_repo
+
 rem O git pode alterar este proprio arquivo ao atualizar, e o cmd le o .bat do disco linha a linha:
 rem o trabalho roda de uma copia em %TEMP%.
-for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 copy /y "%~f0" "%TEMP%\cortex-instalar-ultima-versao.bat" >nul
 if errorlevel 1 goto :fail
 call "%TEMP%\cortex-instalar-ultima-versao.bat" --copia "%ROOT%"
@@ -21,6 +28,7 @@ exit /b %ERRORLEVEL%
 :main
 set "ROOT=%~2"
 set "BACKUP="
+set "STEP=conferindo as ferramentas"
 
 where git >nul 2>&1
 if errorlevel 1 goto :no_git
@@ -29,15 +37,25 @@ if errorlevel 1 goto :no_npm
 where cargo >nul 2>&1
 if errorlevel 1 goto :no_cargo
 
+set "STEP=conferindo se o Cortex esta fechado"
 call :ensure_closed
 
+set "STEP=entrando na pasta do clone"
 cd /d "%ROOT%"
 if errorlevel 1 goto :fail
 
+set "STEP=conferindo a branch"
 set "BRANCH="
 for /f "delims=" %%B in ('git branch --show-current') do set "BRANCH=%%B"
-if /i not "%BRANCH%"=="main" goto :wrong_branch
+if /i "%BRANCH%"=="main" goto :update
+echo Este clone esta na branch "%BRANCH%", e a atualizacao usa a main.
+choice /c SN /n /m "Mudar para a main agora? [S/N] "
+if errorlevel 2 goto :wrong_branch
+git checkout main
+if errorlevel 1 goto :git_blocked
 
+:update
+set "STEP=atualizando o clone com git fetch e git merge"
 echo [1/5] Buscando a versao mais recente no GitHub, origin/main...
 for /f "delims=" %%H in ('git rev-parse --short HEAD') do set "BEFORE=%%H"
 git fetch origin main
@@ -49,6 +67,7 @@ if "%BEFORE%"=="%AFTER%" echo O clone ja estava em %AFTER%, a versao mais recent
 if not "%BEFORE%"=="%AFTER%" echo Atualizado: %BEFORE% -^> %AFTER%
 
 echo.
+set "STEP=gerando o instalador com npm ci e npm run installer"
 echo [2/5] Gerando o instalador: UI, build release do host e empacotamento NSIS...
 cd /d "%ROOT%\apps\desktop\ui"
 if errorlevel 1 goto :fail
@@ -65,6 +84,7 @@ set "SETUP=%ROOT%\target\release\bundle\nsis\%INSTALLER%"
 echo Instalador: %SETUP%
 
 echo.
+set "STEP=backup dos dados"
 echo [3/5] Backup dos dados do Cortex...
 call :ensure_closed
 set "DATA=%CORTEX_DATA_DIR%"
@@ -85,6 +105,7 @@ echo Nao ha pasta de dados em %DATA%: primeira instalacao, sem backup.
 
 :install
 echo.
+set "STEP=instalacao"
 echo [4/5] Instalando. Conclua o assistente do instalador.
 start "" /wait "%SETUP%"
 if errorlevel 1 goto :fail_install
@@ -122,6 +143,11 @@ echo O Cortex esta aberto. Feche-o e pressione uma tecla para continuar.
 pause >nul
 goto :ensure_closed
 
+:not_repo
+echo Nao encontrei o repositorio do Cortex a partir de %~dp0
+echo Deixe este arquivo na raiz do clone ou em uma pasta dentro dele, como comandos.
+goto :fail
+
 :no_git
 echo git nao foi encontrado. Instale o Git e tente de novo.
 goto :fail
@@ -135,11 +161,12 @@ echo cargo nao foi encontrado. Instale o Rust e tente de novo.
 goto :fail
 
 :wrong_branch
-echo Este clone esta na branch "%BRANCH%", e a atualizacao usa a main. Rode: git switch main
+echo Nada foi alterado. Rode git checkout main e tente de novo.
 goto :fail
 
 :git_blocked
-echo Nao foi possivel avancar para origin/main sem perder alteracoes locais ou historico. Resolva no git e tente de novo.
+echo O git recusou a operacao: alteracoes locais que seriam sobrescritas, ou a main local divergiu do GitHub.
+echo Veja a mensagem do git acima, resolva e tente de novo. Nada foi instalado.
 goto :fail
 
 :no_installer
@@ -160,6 +187,7 @@ if defined BACKUP echo Seu backup foi mantido em: %BACKUP%
 
 :fail
 echo.
+if defined STEP echo Etapa que falhou: %STEP%
 echo Nao foi possivel instalar a versao mais recente. Veja a mensagem acima.
 pause
 exit /b 1
