@@ -63,6 +63,16 @@ Os erros da própria CLI usam `cli.usage` (`usage_error`) e `cli.unreachable` (`
 
 `cortex orchestrator message` **não foi criado**. Nenhum agent tem o papel, e inventá-lo aqui duplicaria o WIT-26 e mudaria a definição existente. A skill diz ao agent que peça à pessoa, ou a um par com `--kind request`. Quando o WIT-26 criar `AgentRole::Orchestrator`, o comando passa a ser uma linha de `SPECS` que resolve o orquestrador do projeto e chama `post_message`, sem regra nova na CLI.
 
+### 7. Agents de terminal entram na colaboração (substitui o ADR 0035, "Agents em modo terminal ficam fora")
+
+Pedido do usuário na mesma sessão. Nada técnico impedia: a sessão de terminal já recebia `CORTEX_MCP_URL` e `CORTEX_MCP_TOKEN`, e o adapter do Claude Code já entregava skills nos dois modos. Bastou tirar o modo da condição de `joining`, e o mesmo caminho de início de sessão dá a skill e o `PATH`. `Standing::Terminal` deixou de existir.
+
+Duas diferenças ficam explícitas:
+- **Aprovação.** Quem pergunta é o próprio CLI, no console, como para qualquer comando nesse modo. O `approval.cortex_cli` do Cortex não participa, porque o Cortex não vê essas perguntas.
+- **Sem despertar.** Acordar é entregar uma entrada, e no terminal a entrada é o console da pessoa: o texto se misturaria ao que ela digita, e o Core já recusa entrada para esse modo (`runtime.unsupported_in_terminal_mode`). `wake_idle_agents` pula esses agents antes de tentar, para não gerar `collaboration.wake_failed` a cada rodada. O participante leva `woken_when_idle: false`, que a janela mostra como "Terminal · not woken" e `cortex agents peers` como `not woken (terminal)`. A skill avisa os dois lados.
+
+Só runtimes com `cortex_cli` entram (hoje, Claude Code). O OpenCode em terminal poderia rodar o comando, porque a pessoa aprova no console, mas a capacidade é por runtime e ficou como está.
+
 ## Alternativas descartadas
 
 - **Segundo `cortex-cli` a partir do `main`.** Criaria dois desenhos concorrentes, que o WIT-22 já proibia.
@@ -74,6 +84,7 @@ Os erros da própria CLI usam `cli.usage` (`usage_error`) e `cli.unreachable` (`
 
 - **Só local.** A CLI recusa endpoint fora do loopback e não faz OAuth. Cliente remoto usa MCP.
 - **Runtimes.** Só sessões Claude Code de projeto colaborativo recebem o comando no `PATH` (capacidade `cortex_cli`). A política do OpenCode nega shell. Codex não foi verificado (ADR 0035 §8). Para um runtime cujo sandbox bloqueie o comando, a evolução é registrar o MCP na configuração do runtime.
+- **Agents de terminal** não são acordados e pedem aprovação no próprio console a cada `cortex`. Isso não foi exercitado com o CLI real (pseudoconsole só no Windows); a lógica está coberta por testes da Application.
 - **Fora de projeto colaborativo**, o comando não está no `PATH`. Quem quiser usa o caminho do executável e as variáveis da sessão.
 - **Windows.** O código usa só a biblioteca padrão e `cortex.exe` é um `.exe` real. Os testes desta sessão rodaram no Linux. Os testes que dependem de verificação por processo (Job Objects) continuam exigindo Windows.
 
@@ -82,3 +93,4 @@ Os erros da própria CLI usam `cli.usage` (`usage_error`) e `cli.unreachable` (`
 - `cargo test -p cortex-cli`: 24 testes. Leitura de cada comando, apelidos, erros de uso, JSON, achar agent por nome, agent parado, recusa, inalcançável, `tools call`, marcas de dado, `--file`.
 - `cargo test -p cortex-bootstrap --test cli`: 9 testes com Core, servidor MCP e binário reais. Conversa de duas sessões (descoberta → pedido → leitura → resposta → leitura), remetente não forjável, permissões negadas a agents, ciclo de vida pelo usuário, agent parado e credencial encerrada, concorrência e dedupe, paridade com `tools/list`, Core parado, `PATH`.
 - `cortex-domain`: a regra de aprovação aceita os novos nomes e recusa `tools call --args '<json>'`.
+- Agents de terminal (decisão 7): três testes da Application. Um agent de terminal entra com skill, `PATH` e credencial, e aparece como `joined` com `woken_when_idle: false`. Um agent estruturado aparece com `true`. Um agent de terminal com pedido esperando não é acordado: nada é digitado no console, não há evento de despertar nem `collaboration.wake_failed`, e a mensagem continua na caixa. Mutação: sem o pulo em `wake_idle_agents`, o último teste falha. Vitest: a janela mostra "Terminal · not woken".

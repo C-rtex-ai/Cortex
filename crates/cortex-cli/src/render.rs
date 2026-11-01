@@ -269,7 +269,7 @@ fn peers(found: &Value) -> String {
     }
     for peer in found["peers"].as_array().into_iter().flatten() {
         text.push_str(&format!(
-            "- {} | id {} | {} | {} | message: {} | delegate: {}{}\n",
+            "- {} | id {} | {} | {} | message: {} | delegate: {}{}{}\n",
             field(peer, "name"),
             field(peer, "agent_id"),
             field(peer, "runtime_id"),
@@ -279,7 +279,13 @@ fn peers(found: &Value) -> String {
             match peer["standing"].as_str() {
                 Some("joined") | None => String::new(),
                 Some(standing) => format!(" | {standing}"),
-            }
+            },
+            // A terminal agent reads its inbox itself: an answer may take a while.
+            if peer["woken_when_idle"] == false {
+                " | not woken (terminal)"
+            } else {
+                ""
+            },
         ));
     }
     text

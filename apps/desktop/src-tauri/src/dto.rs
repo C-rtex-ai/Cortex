@@ -2167,10 +2167,12 @@ pub struct ParticipantDto {
     pub display_name: String,
     pub runtime_id: String,
     pub state: &'static str,
-    /// `joined`, `needs_restart`, `not_running`, `unsupported` or `terminal`.
+    /// `joined`, `needs_restart`, `not_running` or `unsupported`.
     pub standing: &'static str,
     pub can_message: bool,
     pub can_delegate: bool,
+    /// Cortex wakes it when a request waits; `false` for a terminal agent.
+    pub woken_when_idle: bool,
 }
 
 impl From<&Participant> for ParticipantDto {
@@ -2183,6 +2185,7 @@ impl From<&Participant> for ParticipantDto {
             standing: participant.standing.as_str(),
             can_message: participant.can_message,
             can_delegate: participant.can_delegate,
+            woken_when_idle: participant.woken_when_idle,
         }
     }
 }

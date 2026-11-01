@@ -13,6 +13,7 @@ use cortex_domain::ids::TaskId;
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::message::{MessageState, Posted, Sender};
 use cortex_domain::ports::CollaborationRepository;
+use cortex_domain::runtime::RuntimeCapabilities;
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::settings::CoreSettings;
 use cortex_domain::task::TaskState;
@@ -399,27 +400,127 @@ fn a_runtime_without_the_command_and_a_session_with_a_failed_skill_start_as_they
     assert_eq!(standing_of(&view, &a), Standing::NeedsRestart);
 }
 
-#[test]
-fn a_terminal_agent_does_not_join() {
-    let fixture = Fixture::with_mcp_runtimes(registry().with_terminal("term"));
-    turn_on(&fixture);
-    let terminal = fixture
+const TERM: &str = "collab-terminal";
+
+/// A collaborating runtime whose agents may also run in a terminal.
+fn with_terminal_collaborator() -> Fixture {
+    let capabilities = FakeRuntime::collaborating(TERM).capabilities();
+    Fixture::with_mcp_runtimes(registry().with_runtime(FakeRuntime::declaring(
+        TERM,
+        RuntimeCapabilities {
+            interactive_terminal: true,
+            ..capabilities
+        },
+    )))
+}
+
+fn terminal_agent(fixture: &Fixture, name: &str) -> Agent {
+    fixture
         .api
         .create_agent(CreateAgentRequest {
-            display_name: "Console".to_owned(),
+            display_name: name.to_owned(),
             project_id: fixture.project().project_id().clone(),
-            runtime_id: "term".to_owned(),
+            runtime_id: TERM.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Terminal,
         })
+        .unwrap()
+}
+
+#[test]
+fn a_terminal_agent_joins_with_the_skill_and_the_command_and_is_told_apart() {
+    let fixture = with_terminal_collaborator();
+    turn_on(&fixture);
+    let console = terminal_agent(&fixture, "Console");
+
+    let before = fixture
+        .api
+        .get_collaboration_as(&user(), fixture.project().project_id())
         .unwrap();
+    assert_eq!(standing_of(&before, &console), Standing::NotRunning);
+
+    fixture.api.start_agent(console.agent_id()).unwrap();
+
+    let runtime = fixture.runtimes.fake(TERM);
+    let environment = &runtime.environments()[0];
+    assert!(
+        environment
+            .iter()
+            .any(|(name, value)| name == "PATH" && value == r"C:\fake\bin"),
+        "{environment:?}"
+    );
+    assert!(
+        environment
+            .iter()
+            .any(|(name, _)| name == "CORTEX_MCP_TOKEN")
+    );
+    assert_eq!(runtime.skills()[0][0].name, "cortex-collaboration");
+    let view = fixture
+        .api
+        .get_collaboration_as(&user(), fixture.project().project_id())
+        .unwrap();
+    let participant = view
+        .participants
+        .iter()
+        .find(|participant| participant.agent_id == *console.agent_id())
+        .unwrap();
+    assert_eq!(participant.standing, Standing::Joined);
+    assert!(participant.can_message);
+    assert!(!participant.woken_when_idle, "its console is the person's");
+}
+
+#[test]
+fn a_structured_agent_is_woken_when_idle_and_says_so() {
+    let fixture = fixture();
+    turn_on(&fixture);
+    let a = started(&fixture, "A");
 
     let view = fixture
         .api
         .get_collaboration_as(&user(), fixture.project().project_id())
         .unwrap();
 
-    assert_eq!(standing_of(&view, &terminal), Standing::Terminal);
+    assert_eq!(standing_of(&view, &a), Standing::Joined);
+    assert!(view.participants[0].woken_when_idle);
+}
+
+#[test]
+fn a_joined_terminal_agent_is_never_woken_and_reads_its_inbox_itself() {
+    let fixture = with_terminal_collaborator();
+    turn_on(&fixture);
+    let console = terminal_agent(&fixture, "Console");
+    let console = fixture.api.start_agent(console.agent_id()).unwrap();
+    let a = started(&fixture, "A");
+
+    fixture
+        .api
+        .post_message_as(
+            &as_agent(&a),
+            request(&fixture, &console, MessageKind::Request, "please"),
+        )
+        .unwrap();
+    fixture.api.collaborators.wake();
+    settle(&fixture);
+
+    assert!(
+        fixture.runtimes.fake(TERM).sessions()[0]
+            .inputs()
+            .is_empty(),
+        "nothing is typed into its console"
+    );
+    assert!(events(&fixture, event_types::COLLABORATION_WOKE).is_empty());
+    assert!(events(&fixture, event_types::COLLABORATION_WAKE_HELD).is_empty());
+    assert!(
+        !fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "collaboration.wake_failed"),
+        "it is skipped, not tried and refused"
+    );
+    let waiting = inbox(&fixture, &console);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].body(), "please");
 }
 
 // --- discovery --------------------------------------------------------------

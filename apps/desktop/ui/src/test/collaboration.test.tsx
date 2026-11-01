@@ -17,6 +17,7 @@ function participant(agentId: string, name: string, overrides: Partial<Participa
     standing: "joined",
     can_message: true,
     can_delegate: true,
+    woken_when_idle: true,
     ...overrides,
   };
 }
@@ -111,6 +112,24 @@ describe("Collaboration section of the Orchestrator panel", () => {
     expect(agents.getByText("Joins when started")).toBeInTheDocument();
     expect(agents.getByText("Runtime not supported")).toBeInTheDocument();
     expect(agents.queryByRole("button", { name: /Restart/ })).toBeNull();
+  });
+
+  it("says a joined terminal agent is not woken by Cortex", async () => {
+    const { core, planner, reviewer } = twoAgents();
+    core.collaboration.set("project-1", {
+      enabled: true,
+      participants: [
+        participant(planner.agent_id, "Planner"),
+        participant(reviewer.agent_id, "Reviewer", { woken_when_idle: false }),
+      ],
+    });
+    await renderApp(core);
+
+    const agents = within(await section().findByLabelText("Agents of the collaboration"));
+
+    expect(await section().findByText("On · 2 of 2 joined")).toBeInTheDocument();
+    expect(agents.getAllByText("Joined")).toHaveLength(2);
+    expect(agents.getAllByText("Terminal · not woken")).toHaveLength(1);
   });
 
   it("turns off with one click and hides the agents", async () => {

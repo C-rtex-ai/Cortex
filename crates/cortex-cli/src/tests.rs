@@ -1002,3 +1002,25 @@ fn the_endpoint_comes_from_the_environment_and_must_be_on_this_machine() {
         assert!(error.contains(problem), "{url:?}: {error}");
     }
 }
+
+#[test]
+fn a_terminal_peer_is_marked_as_not_woken() {
+    let cortex = FakeCortex::serving(vec![ok(json!({
+        "project_id": "p1", "collaboration": true,
+        "me": {"agent_id": "a1", "name": "Planner"},
+        "peers": [
+            {"agent_id": "a2", "name": "Console", "runtime_id": "claude-code", "state": "READY",
+             "standing": "joined", "can_message": true, "can_delegate": true, "woken_when_idle": false},
+            {"agent_id": "a3", "name": "Reviewer", "runtime_id": "claude-code", "state": "READY",
+             "standing": "joined", "can_message": true, "can_delegate": true, "woken_when_idle": true},
+        ],
+    }))]);
+
+    let text = cortex.run("agents peers").stdout;
+
+    assert!(text.contains("- Console | id a2 | claude-code | READY | message: yes | delegate: yes | not woken (terminal)\n"), "{text}");
+    assert!(
+        text.contains("- Reviewer | id a3 | claude-code | READY | message: yes | delegate: yes\n"),
+        "{text}"
+    );
+}

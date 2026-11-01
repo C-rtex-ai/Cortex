@@ -1149,6 +1149,7 @@ export class FakeCore implements CortexClient {
           standing: running(agent.state) ? ("needs_restart" as const) : ("not_running" as const),
           can_message: false,
           can_delegate: running(agent.state),
+          woken_when_idle: agent.interaction !== "terminal",
         })),
       delegations: [],
       messages: [],

@@ -44,6 +44,6 @@ What the CLI adds, all presentation: finding an agent by exact name (through `li
 ## Limits of each
 
 - Neither exposes what is desktop-only: tool-request approvals, the process list, enabling skills, hooks and behaviors, the MCP and collaboration settings, the orchestrator conversation. Agent pause, restart and remove do not exist yet (WIT-26). No agent holds an Orchestrator role yet (WIT-26).
-- The CLI is local only (no OAuth, no public URL), and on a collaborating project only Claude Code sessions get it on their `PATH` (`cortex_cli` capability). OpenCode's adapter denies shell commands and Codex is unverified (ADR 0035 §8).
+- The CLI is local only (no OAuth, no public URL), and on a collaborating project only Claude Code sessions get it on their `PATH` (`cortex_cli` capability), structured or terminal. A terminal session's CLI asks the person in its console before each call, and Cortex never wakes it (`woken_when_idle: false`). OpenCode's adapter denies shell commands and Codex is unverified (ADR 0035 §8).
 - A joined agent's plain `cortex …` call runs without a click (`approval.cortex_cli`); `tools call --args '<json>'` contains quotes and waits for the person, like any shell command.
 - MCP has no event stream: both poll (`poll_agent_events`, `read_messages`).

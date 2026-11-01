@@ -23,7 +23,6 @@ const STANDING: Record<CollaborationStanding, string> = {
   needs_restart: "Restart to join",
   not_running: "Joins when started",
   unsupported: "Runtime not supported",
-  terminal: "Terminal mode, not eligible",
 };
 
 const DELEGATION: Record<DelegationState, string> = {
@@ -75,6 +74,14 @@ function Participant({
       <span className={participant.standing === "joined" ? styles.joined : styles.standing}>
         {waitingToJoin && blocked ? "Cannot join yet" : STANDING[participant.standing]}
       </span>
+      {participant.woken_when_idle ? null : (
+        <span
+          className={styles.meta}
+          title="A terminal agent is not woken by Cortex: it reads its inbox when it works, or when you ask it to"
+        >
+          Terminal · not woken
+        </span>
+      )}
       {waitingToJoin && !blocked ? (
         <Button
           size="sm"

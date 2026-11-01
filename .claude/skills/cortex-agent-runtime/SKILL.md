@@ -403,6 +403,7 @@ Rules that keep it safe (enforced by the Core, not by the command):
 - **Permissions** are the session's. An agent may read its own project, post, read and acknowledge messages, and delegate; `agents create|start|stop|interrupt|prompt`, objectives, proposals and task decisions are `permission.denied`. Knowing another agent's id grants nothing.
 - **Delivery** is the message bus of ADR 0025: persisted, ordered by `sequence`, deduplicated by `--dedupe`, TTL 1 s to 24 h, 32 waiting per inbox. A message to a stopped agent waits for its next session; the command says so. There is no priority.
 - **Approval**: a joined agent's plain `cortex …` call (single-quoted text, no shell metacharacters, `--file` inside the project) runs without a click (`approval.cortex_cli`); any other shape waits for the person. Only `--file` may read a file.
+- **Terminal agents** join like structured ones (skill and `PATH`), but their approvals are their CLI's own, in the console, and Cortex never wakes them: their input is the person's console. `list_peers` says so with `woken_when_idle: false`.
 - **Orchestrator**: no agent holds that role yet (WIT-26). Do not build a workaround; agents ask the person, or a peer with `--kind request`.
 
 Failure handling: exit 1 is a refusal of the Core (follow `remediation`, do not retry blindly), 2 is a usage error (nothing was sent), 3 means Cortex is unreachable or the session ended (tell the person once, carry on).

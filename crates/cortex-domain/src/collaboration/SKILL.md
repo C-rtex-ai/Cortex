@@ -52,6 +52,10 @@ Reviewed: no panics found.
 ```
 
 A message to an agent that is not running waits in its inbox until it expires; the answer says so.
+An agent in a terminal session is never woken by Cortex (`not woken (terminal)` in `cortex agents peers`):
+it reads its inbox when it works, so its answer may take longer. If you run in a terminal session yourself,
+Cortex does not wake you either: check `cortex agents inbox` when you finish a step, and your own CLI asks
+the person before each `cortex` command.
 
 ## Delegating a task
 

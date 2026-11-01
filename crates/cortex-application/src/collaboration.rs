@@ -68,8 +68,6 @@ pub enum Standing {
     NotRunning,
     /// Its runtime does not run the `cortex` command.
     Unsupported,
-    /// A terminal-mode Agent: its approvals happen in its own console.
-    Terminal,
 }
 
 impl Standing {
@@ -79,7 +77,6 @@ impl Standing {
             Self::NeedsRestart => "needs_restart",
             Self::NotRunning => "not_running",
             Self::Unsupported => "unsupported",
-            Self::Terminal => "terminal",
         }
     }
 }
@@ -97,6 +94,10 @@ pub struct Participant {
     /// A Task delegated to it will run: it is running and its runtime runs
     /// Tasks. It need not be joined for that.
     pub can_delegate: bool,
+    /// Cortex wakes it, idle, when a request waits: a structured Agent. A
+    /// terminal Agent's console is the person's, so Cortex types nothing into
+    /// it; it reads its inbox itself.
+    pub woken_when_idle: bool,
 }
 
 /// A delegation and where it stands, from the Task that carries it out.
@@ -652,9 +653,10 @@ impl CortexApi {
 
     /// What the session of `agent` gets when its project collaborates: the
     /// skill, checked against the text Cortex ships, and the `PATH` that finds
-    /// the `cortex` command. `None` when it does not collaborate, or cannot
-    /// (the MCP server is off, the runtime does not run the command, the
-    /// Agent is in terminal mode); the session then starts as it always did.
+    /// the `cortex` command, in either mode: a terminal session runs it too,
+    /// and its CLI asks the person in its own console. `None` when it does not
+    /// collaborate, or cannot (the MCP server is off, the runtime does not run
+    /// the command); the session then starts as it always did.
     pub(crate) fn joining(
         &self,
         agent: &Agent,
@@ -662,11 +664,7 @@ impl CortexApi {
         correlation_id: &CorrelationId,
     ) -> Option<Joining> {
         let capabilities = runtime.capabilities();
-        if self.mcp.is_none()
-            || !capabilities.cortex_cli
-            || !capabilities.skills
-            || agent.interaction() != InteractionMode::Structured
-        {
+        if self.mcp.is_none() || !capabilities.cortex_cli || !capabilities.skills {
             return None;
         }
         let enabled = self
@@ -872,9 +870,7 @@ impl CortexApi {
                 .unwrap_or_default();
             let active = matches!(agent.state(), AgentState::Ready | AgentState::Busy);
             let joined = self.is_joined(agent.agent_id());
-            let standing = if agent.interaction() == InteractionMode::Terminal {
-                Standing::Terminal
-            } else if !capabilities.cortex_cli || !capabilities.skills {
+            let standing = if !capabilities.cortex_cli || !capabilities.skills {
                 Standing::Unsupported
             } else if joined {
                 Standing::Joined
@@ -895,6 +891,7 @@ impl CortexApi {
                 standing,
                 can_message: active && standing == Standing::Joined,
                 can_delegate,
+                woken_when_idle: agent.interaction() == InteractionMode::Structured,
             });
         }
         Ok(participants)
@@ -1229,9 +1226,10 @@ impl CortexApi {
         Ok(())
     }
 
-    /// Wakes every idle, joined Agent of a collaborating project that has
-    /// messages waiting and may be woken now; returns how long until the
-    /// nearest held wake may go.
+    /// Wakes every idle, joined, structured Agent of a collaborating project
+    /// that has messages waiting and may be woken now; returns how long until
+    /// the nearest held wake may go. A terminal Agent is never woken: its
+    /// input is the person's console.
     fn wake_idle_agents(
         &self,
         correlation_id: &CorrelationId,
@@ -1246,6 +1244,7 @@ impl CortexApi {
         for agent in self.agents.list(correlation_id)? {
             if !log.is_enabled(agent.project_id())
                 || agent.state() != AgentState::Ready
+                || agent.interaction() != InteractionMode::Structured
                 || !self.is_joined(agent.agent_id())
             {
                 continue;

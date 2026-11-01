@@ -1833,6 +1833,7 @@ fn participant(participant: &Participant) -> Value {
         "standing": participant.standing.as_str(),
         "can_message": participant.can_message,
         "can_delegate": participant.can_delegate,
+        "woken_when_idle": participant.woken_when_idle,
     })
 }
 

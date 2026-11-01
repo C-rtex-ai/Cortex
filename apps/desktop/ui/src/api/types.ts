@@ -884,7 +884,7 @@ export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" |
 // ------------------------------------------------------------ collaboration --
 
 /** How an Agent stands in the collaboration of its project (WIT-22). */
-export type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported" | "terminal";
+export type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported";
 
 /** An Agent of the project and what can be done with it. */
 export interface ParticipantDto {
@@ -897,6 +897,8 @@ export interface ParticipantDto {
   can_message: boolean;
   /** Running, on a runtime that runs Tasks. */
   can_delegate: boolean;
+  /** Cortex wakes it when a request waits; false for a terminal agent, which reads its inbox itself. */
+  woken_when_idle: boolean;
 }
 
 export type DelegationState = "waiting" | "running" | "completed" | "awaiting_approval" | "failed" | "cancelled";
