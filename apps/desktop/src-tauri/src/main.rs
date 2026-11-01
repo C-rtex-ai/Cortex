@@ -112,6 +112,8 @@ fn main() -> ExitCode {
                 commands::start_agent,
                 commands::stop_agent,
                 commands::restart_agent,
+                commands::pause_agent,
+                commands::resume_agent,
                 commands::remove_agent,
                 commands::list_runtime_models,
                 commands::list_processes,

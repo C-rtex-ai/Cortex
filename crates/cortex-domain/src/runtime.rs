@@ -111,7 +111,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::agent::{AgentConfig, InteractionMode};
+use crate::agent::{AgentConfig, AgentRole, InteractionMode};
 use crate::approval::{self, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::handoff;
@@ -126,6 +126,33 @@ use crate::workspace;
 
 /// The version of the `AgentRuntime` contract this Core implements.
 pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
+
+/// The capability of a runtime that can host a session restricted to the
+/// Cortex tools (ADR 0035).
+pub const ORCHESTRATOR_ROLE: &str = "orchestrator_role";
+
+/// What an adapter tells an Orchestrator's model it is (ADR 0035). It explains
+/// the role and what to do when a worker fails; it grants and withholds
+/// nothing, since the restriction is enforced by the Core and the runtime's
+/// flags (the CLI has no tool to run code with, and the Core refuses any it
+/// asks for), so a model that ignores it still cannot work on the project.
+pub const ORCHESTRATOR_CHARTER: &str = "\
+You are a Cortex orchestrator. You coordinate other agents; you never do their work. \
+You have no tool to read, change or run anything in the project, and you must not try to.\n\
+\n\
+Your tools are the Cortex tools only. Use list_projects, list_runtimes, list_agents and \
+get_agent_status to see what exists; create_agent and update_agent to create and configure \
+worker agents in your own project; start_agent to start them; post_message to give a worker \
+its work or ask for its status, and read_messages and ack_message to receive and settle the \
+messages that users and workers send you.\n\
+\n\
+When you are asked to write, change, test or run anything, decide which worker should, create \
+and configure it if none fits, start it, and send it the request with post_message. Then \
+follow its messages and tell the user how the work is going and what came out of it.\n\
+\n\
+If a worker fails, is stopped or cannot be started, say so plainly and propose what to do \
+(another worker, a different configuration, or waiting for the user). Never do the work \
+yourself instead and never report as done what was not.";
 
 /// Who an adapter is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +226,12 @@ pub struct RuntimeCapabilities {
     /// ([`RuntimeEvent::PermissionRequested`]) and waits for
     /// [`RuntimeSession::answer_permission`] (S13.1, ADR 0030).
     pub permission_prompts: bool,
+    /// The runtime can host an [`AgentRole::Orchestrator`] session (ADR 0035):
+    /// it starts the CLI with no tool of its own, reaching nothing but the
+    /// Cortex MCP server, and sends every tool request to the host
+    /// ([`Self::permission_prompts`]), which refuses all that is not a Cortex
+    /// tool. A runtime that cannot guarantee both must not declare it.
+    pub orchestrator_role: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -217,6 +250,7 @@ impl RuntimeCapabilities {
             (self.heartbeat, "heartbeat"),
             (self.model_switching, model_routing::MODEL_SWITCHING),
             (self.permission_prompts, approval::PERMISSION_PROMPTS),
+            (self.orchestrator_role, ORCHESTRATOR_ROLE),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -324,6 +358,10 @@ pub struct RuntimeStartRequest {
     pub config: AgentConfig,
     /// `Terminal` only for a runtime that declares `interactive_terminal`.
     pub interaction: InteractionMode,
+    /// `Orchestrator` only for a runtime that declares `orchestrator_role`,
+    /// and then always structured (ADR 0035): any other runtime refuses the
+    /// start with `runtime.capability_missing`, never runs it as a Worker.
+    pub role: AgentRole,
     /// The size of the console of a `Terminal` session; unused otherwise.
     pub terminal_size: TerminalSize,
     /// Variables every process of the session gets in addition to Cortex's
@@ -631,5 +669,10 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(host.declared(), ["model_switching", "permission_prompts"]);
+        let coordinating = RuntimeCapabilities {
+            orchestrator_role: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(coordinating.declared(), ["orchestrator_role"]);
     }
 }

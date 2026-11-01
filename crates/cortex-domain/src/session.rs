@@ -212,6 +212,10 @@ struct Entry {
     /// on it any more, so nothing that comes after the decision is lost when
     /// it closes.
     releasing: bool,
+    /// A pause holds the session (ADR 0035): no input, turn or attempt starts
+    /// on it, and no idle release claims it, until the hold is released. Only
+    /// an idle structured session is held, so nothing is cut midway.
+    held: bool,
     /// The question the terminal asks before the CLI takes input (QA-001),
     /// until the user answers it there.
     terminal_prompt: Option<TerminalPrompt>,
@@ -311,6 +315,7 @@ impl SessionRegistry {
                 last_activity: self.clock.now(),
                 heartbeat: None,
                 releasing: false,
+                held: false,
                 terminal_prompt: None,
                 _reservation: reservation,
             },
@@ -610,6 +615,9 @@ impl SessionRegistry {
         if entry.releasing {
             return Err(being_released(agent_id, correlation_id));
         }
+        if entry.held {
+            return Err(being_held(agent_id, correlation_id));
+        }
         let runtime = entry
             .runtime
             .clone()
@@ -626,7 +634,8 @@ impl SessionRegistry {
         entry.turns_in_flight += 1;
         entry.last_activity = now;
         entry.turn_correlation = Some(correlation_id.clone());
-        entry.terminal_turn = for_execution.is_some() && entry.interaction == InteractionMode::Terminal;
+        entry.terminal_turn =
+            for_execution.is_some() && entry.interaction == InteractionMode::Terminal;
         let ticket = TurnTicket {
             session_id: entry.session_id.clone(),
             runtime,
@@ -694,6 +703,7 @@ impl SessionRegistry {
                 entry.state == SessionState::Active
                     && entry.execution.is_none()
                     && !entry.releasing
+                    && !entry.held
             })
             .ok_or_else(|| no_active_session(agent_id, correlation_id))?;
         let runtime = entry
@@ -780,6 +790,7 @@ impl SessionRegistry {
                 && entry.execution.is_none()
                 && entry.turns_in_flight == 0
                 && !entry.releasing
+                && !entry.held
         })
     }
 
@@ -811,6 +822,38 @@ impl SessionRegistry {
         }
         entry.releasing = true;
         true
+    }
+
+    /// Holds the Agent's session for a pause (ADR 0035) if it is an idle
+    /// structured one (see [`Self::is_idle`]); whether it did. From then on
+    /// the session takes no input, turn or attempt and no idle release claims
+    /// it, so an operation that arrives after the decision is refused instead
+    /// of lost. The Agent Manager calls it under its lock (`request_pause`),
+    /// which makes it atomic with the claim of a Task;
+    /// [`Self::release_hold`] undoes it.
+    pub fn hold_if_idle(&self, agent_id: &AgentId) -> bool {
+        let mut registry = self.lock();
+        let Some(entry) = registry.sessions.get_mut(agent_id) else {
+            return false;
+        };
+        if entry.interaction != InteractionMode::Structured || !is_unused(entry) {
+            return false;
+        }
+        entry.held = true;
+        true
+    }
+
+    /// Gives back the hold [`Self::hold_if_idle`] took, on a resume or when
+    /// `PAUSED` could not be stored. The session counts as used now, so the
+    /// time it was held does not make it idle for the release.
+    pub fn release_hold(&self, agent_id: &AgentId) {
+        let now = self.clock.now();
+        if let Some(entry) = self.lock().sessions.get_mut(agent_id)
+            && entry.held
+        {
+            entry.held = false;
+            entry.last_activity = now;
+        }
     }
 
     /// Gives back a release [`Self::claim_idle_release`] claimed and the stop
@@ -1411,12 +1454,24 @@ fn no_active_session(agent_id: &AgentId, correlation_id: &CorrelationId) -> Cort
     .with_remediation("Start the agent and wait until it is READY.")
 }
 
-/// `ACTIVE`, no attempt bound, no turn in flight and no release claimed.
+/// `ACTIVE`, no attempt bound, no turn in flight, no release claimed and not
+/// held by a pause.
 fn is_unused(entry: &Entry) -> bool {
     entry.state == SessionState::Active
         && entry.execution.is_none()
         && entry.turns_in_flight == 0
         && !entry.releasing
+        && !entry.held
+}
+
+fn being_held(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!("Agent {agent_id} is paused and takes no input"),
+        correlation_id,
+    )
+    .with_remediation("Resume the agent first.")
 }
 
 fn being_released(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError {
@@ -2382,12 +2437,17 @@ mod tests {
         );
 
         clock.set(2_000);
-        registry.begin_turn(&agent, Some(&execution), &cid()).unwrap();
+        registry
+            .begin_turn(&agent, Some(&execution), &cid())
+            .unwrap();
         clock.set(5_000);
         let quiet = registry
             .terminal_turn_of(&agent, &execution, clock.now())
             .unwrap();
-        assert_eq!((quiet.session_id.clone(), quiet.quiet_ms), (session.clone(), 3_000));
+        assert_eq!(
+            (quiet.session_id.clone(), quiet.quiet_ms),
+            (session.clone(), 3_000)
+        );
 
         clock.set(6_000);
         registry.record_terminal(&agent, &session, b"working");
@@ -2395,7 +2455,10 @@ mod tests {
         let quiet = registry
             .terminal_turn_of(&agent, &execution, clock.now())
             .unwrap();
-        assert_eq!(quiet.quiet_ms, 1_000, "a printed byte restarts the quiet period");
+        assert_eq!(
+            quiet.quiet_ms, 1_000,
+            "a printed byte restarts the quiet period"
+        );
 
         registry.record_turn(&agent, &session, &completed(), &quiet.correlation_id);
         assert!(
@@ -2606,6 +2669,86 @@ mod tests {
             "a session with a turn in flight is never claimed"
         );
         registry.record_turn(&agent, &session, &completed(), &cid());
+    }
+
+    /// ADR 0035: a pause holds only an idle structured session, and while it
+    /// is held nothing starts on it and no idle release can claim it.
+    #[test]
+    fn a_hold_is_taken_only_by_an_idle_session_and_then_fences_every_new_use() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = active_session(&registry, &agent);
+
+        registry.begin_turn(&agent, None, &cid()).unwrap();
+        assert!(!registry.hold_if_idle(&agent), "a turn is running");
+        registry.record_turn(&agent, &session, &completed(), &cid());
+
+        assert!(registry.hold_if_idle(&agent));
+        assert!(
+            !registry.hold_if_idle(&agent),
+            "a held session is not idle, so it is held once"
+        );
+        assert!(
+            !registry.is_idle(&agent),
+            "the dispatcher sees no free Agent"
+        );
+        let input = registry.begin_turn(&agent, None, &cid()).err().unwrap();
+        assert_eq!(input.code(), "agent.state_conflict");
+        assert!(input.message().contains("paused"), "{}", input.message());
+        assert!(
+            registry
+                .bind_execution(&agent, &ExecutionId::from_string("exec-1"), &task(), &cid())
+                .is_err(),
+            "a Task cannot bind to a held session"
+        );
+        clock.advance(10 * 60_000);
+        assert_eq!(
+            registry.idle_since(&agent),
+            None,
+            "a held session is never idle"
+        );
+        assert!(
+            !registry.claim_idle_release(&agent, 60_000, clock.now()),
+            "no idle release claims a paused Agent, however long it stays so"
+        );
+    }
+
+    #[test]
+    fn releasing_a_hold_makes_the_session_usable_and_counts_as_use_now() {
+        let (registry, clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        active_session(&registry, &agent);
+        assert!(registry.hold_if_idle(&agent));
+
+        clock.advance(30 * 60_000);
+        registry.release_hold(&agent);
+
+        assert!(registry.is_idle(&agent));
+        assert_eq!(
+            registry.idle_since(&agent),
+            Some(clock.now()),
+            "the pause is not idle time: a resumed Agent is not released at once"
+        );
+        assert!(!registry.claim_idle_release(&agent, 60_000, clock.now()));
+        registry.begin_turn(&agent, None, &cid()).unwrap();
+
+        // Releasing what is not held, or of an Agent without a session, is a no-op.
+        registry.release_hold(&agent);
+        registry.release_hold(&AgentId::from_string("nobody"));
+        assert!(!registry.hold_if_idle(&AgentId::from_string("nobody")));
+    }
+
+    #[test]
+    fn a_terminal_session_is_never_held() {
+        let (registry, _clock, _slots) = clocked_registry();
+        let agent = AgentId::from_string("agent-1");
+        active_terminal_session(&registry, &agent);
+
+        assert!(
+            !registry.hold_if_idle(&agent),
+            "the user types into a terminal session: Cortex cannot hold it"
+        );
+        assert!(registry.is_idle(&agent));
     }
 
     #[test]

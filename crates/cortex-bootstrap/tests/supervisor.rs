@@ -103,6 +103,7 @@ fn a_held_turn_is_ended_at_its_declared_deadline_and_the_core_still_shuts_down_a
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     core.api().start_agent(agent.agent_id()).unwrap();

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use cortex_domain::agent::{AgentConfig, AgentDraft, InteractionMode};
-use cortex_domain::agent_manager::AgentManager;
+use cortex_domain::agent::{AgentConfig, AgentDraft, AgentRole, InteractionMode};
+use cortex_domain::agent_manager::{AgentDefinitionUpdate, AgentManager};
 use cortex_domain::error::CortexError;
 use cortex_domain::event::{Event, Subscription};
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
@@ -82,6 +82,7 @@ fn draft() -> AgentDraft {
         )
         .unwrap(),
         interaction: InteractionMode::Structured,
+        role: Default::default(),
     }
 }
 
@@ -178,5 +179,110 @@ fn events_reach_a_subscriber_through_the_real_bus_with_their_correlation_id() {
             "to": "STARTING",
             "reason": "start",
         })
+    );
+}
+
+/// ADR 0035: the role is part of the Agent's record, so it survives a restart
+/// and an edit, a Worker's file is what it always was, and a file written
+/// before the role existed reads as Workers.
+#[test]
+fn the_orchestrator_role_survives_a_restart_and_a_workers_record_carries_no_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let stack = Stack::start(dir.path(), 1_000);
+    let conductor = stack
+        .manager
+        .create(
+            AgentDraft {
+                role: AgentRole::Orchestrator,
+                ..draft()
+            },
+            &cid(),
+        )
+        .unwrap();
+    let worker = stack.manager.create(draft(), &cid()).unwrap();
+    let promoted = stack
+        .manager
+        .update_definition(
+            worker.agent_id(),
+            AgentDefinitionUpdate {
+                display_name: None,
+                config: None,
+                interaction: None,
+                role: Some(AgentRole::Orchestrator),
+            },
+            &cid(),
+        )
+        .unwrap();
+    drop(stack);
+
+    // On disk: only an Orchestrator names its role.
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("agents.json")).unwrap())
+            .unwrap();
+    let records = stored["agents"].as_array().unwrap();
+    assert_eq!(records[0]["role"], "orchestrator");
+    assert_eq!(records[1]["role"], "orchestrator", "the edit was written");
+
+    let restarted = Stack::start(dir.path(), 9_000);
+    assert_eq!(
+        restarted
+            .manager
+            .get(conductor.agent_id(), &cid())
+            .unwrap()
+            .role(),
+        AgentRole::Orchestrator
+    );
+    let reloaded = restarted.manager.get(worker.agent_id(), &cid()).unwrap();
+    assert_eq!(reloaded, promoted);
+    // And back: demoting writes a Worker's record again, with no role.
+    restarted
+        .manager
+        .update_definition(
+            worker.agent_id(),
+            AgentDefinitionUpdate {
+                display_name: None,
+                config: None,
+                interaction: None,
+                role: Some(AgentRole::Worker),
+            },
+            &cid(),
+        )
+        .unwrap();
+    drop(restarted);
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("agents.json")).unwrap())
+            .unwrap();
+    assert!(stored["agents"][1].get("role").is_none());
+    assert_eq!(
+        stored["schema_version"], 1,
+        "the schema version is unchanged"
+    );
+}
+
+#[test]
+fn an_agents_file_written_before_the_role_existed_loads_as_workers_and_a_paused_agent_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let stack = Stack::start(dir.path(), 1_000);
+    let created = stack.manager.create(draft(), &cid()).unwrap();
+    for state in [AgentState::Starting, AgentState::Ready, AgentState::Paused] {
+        stack
+            .manager
+            .transition(created.agent_id(), state, "seed", &cid())
+            .unwrap();
+    }
+    drop(stack);
+
+    // The file as an older Cortex wrote it: no `role` anywhere.
+    let path = dir.path().join("agents.json");
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(!stored.contains("\"role\""));
+
+    let restarted = Stack::start(dir.path(), 9_000);
+    let loaded = restarted.manager.get(created.agent_id(), &cid()).unwrap();
+    assert_eq!(loaded.role(), AgentRole::Worker);
+    assert_eq!(
+        loaded.state(),
+        AgentState::Paused,
+        "PAUSED is a persisted state"
     );
 }

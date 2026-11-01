@@ -124,6 +124,7 @@ fn real_codex_remembers_across_turns_runs_no_process_between_them_and_stops_clea
             runtime_id: RUNTIME_ID.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     let id = agent.agent_id();

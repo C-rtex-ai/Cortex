@@ -88,10 +88,7 @@ impl CortexApi {
             self.sessions
                 .seed_output(agent.agent_id(), self.transcripts.load(agent.agent_id()));
             let from = agent.state();
-            if !matches!(
-                from,
-                AgentState::Starting | AgentState::Ready | AgentState::Busy | AgentState::Stopping
-            ) {
+            if !from.has_live_session() {
                 continue;
             }
             let cause = CortexError::new(
@@ -177,6 +174,7 @@ mod tests {
                     runtime_id: RuntimeId::parse(RUNTIME, &cid()).unwrap(),
                     config: AgentConfig::default(),
                     interaction: InteractionMode::Structured,
+                    role: Default::default(),
                 },
                 &cid(),
             )
@@ -186,6 +184,7 @@ mod tests {
             AgentState::Starting => &[AgentState::Starting],
             AgentState::Ready => &[AgentState::Starting, AgentState::Ready],
             AgentState::Busy => &[AgentState::Starting, AgentState::Ready, AgentState::Busy],
+            AgentState::Paused => &[AgentState::Starting, AgentState::Ready, AgentState::Paused],
             AgentState::Stopping => &[AgentState::Starting, AgentState::Stopping],
             AgentState::Stopped => &[
                 AgentState::Starting,
@@ -259,6 +258,7 @@ mod tests {
         let active = [
             left_in(&fixture, "Starting", AgentState::Starting),
             left_in(&fixture, "Ready", AgentState::Ready),
+            left_in(&fixture, "Paused", AgentState::Paused),
             left_in(&fixture, "Stopping", AgentState::Stopping),
         ];
         let resting = [
@@ -290,7 +290,10 @@ mod tests {
                 process_records_dropped: 3,
             }
         );
-        for (agent, from) in active.iter().zip(["STARTING", "READY", "STOPPING"]) {
+        for (agent, from) in active
+            .iter()
+            .zip(["STARTING", "READY", "PAUSED", "STOPPING"])
+        {
             let crashed = stored(&fixture, agent);
             assert_eq!(crashed.state(), AgentState::Crashed);
             let failure = crashed.last_failure().unwrap();

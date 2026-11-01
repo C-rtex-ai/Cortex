@@ -80,6 +80,7 @@ fn create_agent(
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect::<BTreeMap<_, _>>(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }
@@ -470,6 +471,7 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
             runtime_id: "claude-code".to_owned(),
             config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
             interaction: InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
     let id = agent.agent_id();
@@ -522,6 +524,7 @@ fn real_terminal_comes_up_resizes_and_stops(runtime_id: &str, drawn: impl Fn(&[u
             runtime_id: runtime_id.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
     let id = agent.agent_id();

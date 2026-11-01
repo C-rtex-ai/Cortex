@@ -306,6 +306,8 @@ pub struct AgentDto {
     pub config: BTreeMap<String, String>,
     /// `structured` or `terminal` (ADR 0006).
     pub interaction: &'static str,
+    /// `worker` or `orchestrator` (ADR 0035).
+    pub role: &'static str,
     pub state: &'static str,
     /// The attempt of a Task the Agent hosts; set exactly while it is `BUSY`.
     pub current_execution_id: Option<String>,
@@ -378,6 +380,7 @@ impl AgentDto {
                 InteractionMode::Structured => "structured",
                 InteractionMode::Terminal => "terminal",
             },
+            role: agent.role().as_str(),
             state: agent.state().as_str(),
             current_execution_id: agent.current_execution_id().map(ToString::to_string),
             created_at: agent.created_at().to_rfc3339(),

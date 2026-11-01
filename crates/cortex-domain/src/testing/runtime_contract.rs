@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::agent::InteractionMode;
+use crate::agent::{AgentRole, InteractionMode};
 use crate::ids::{CorrelationId, SessionId};
 use crate::process::{EnvVar, ProcessExit, ProcessOwner, ProcessState};
 use crate::runtime::{
@@ -147,6 +147,13 @@ pub fn run<H: RuntimeContractHarness>(new_harness: impl Fn() -> H) {
     if capabilities.interactive_terminal {
         serves_a_terminal_session_from_start_to_stop(&new_harness());
         a_terminal_session_that_crashes_reports_its_exit_once_and_last(&new_harness());
+    }
+    if capabilities.orchestrator_role {
+        if capabilities.interactive_terminal {
+            an_orchestrator_is_never_hosted_in_a_terminal(&new_harness());
+        }
+    } else {
+        an_orchestrator_is_refused_without_the_capability(&new_harness());
     }
 }
 
@@ -424,6 +431,51 @@ pub fn a_failing_start_leaves_no_process(harness: &dyn RuntimeContractHarness) {
     }
 
     assert_eq!(harness.live_processes(), 0, "a failed start leaves nothing");
+}
+
+/// A runtime that does not declare `orchestrator_role` never hosts an
+/// Orchestrator (ADR 0035): it refuses with `runtime.capability_missing` and
+/// launches nothing, instead of running it as a Worker with every tool.
+pub fn an_orchestrator_is_refused_without_the_capability(harness: &dyn RuntimeContractHarness) {
+    let sink = Arc::new(RecordingSink::default());
+    let orchestrator = RuntimeStartRequest {
+        role: AgentRole::Orchestrator,
+        ..request(harness)
+    };
+
+    let refused = match harness.runtime().start(orchestrator, sink, &cid()) {
+        Err(error) => error,
+        Ok(session) => {
+            let _ = session.stop(&cid());
+            panic!("a runtime without `orchestrator_role` started an Orchestrator");
+        }
+    };
+
+    assert_eq!(refused.code(), "runtime.capability_missing");
+    assert!(
+        refused.message().contains("orchestrator_role"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(harness.live_processes(), 0, "nothing was launched");
+}
+
+/// A terminal session is the CLI's own interface, which the Core cannot
+/// restrict: even a runtime that hosts Orchestrators does not host one there.
+pub fn an_orchestrator_is_never_hosted_in_a_terminal(harness: &dyn RuntimeContractHarness) {
+    let sink = Arc::new(RecordingSink::default());
+    let orchestrator = RuntimeStartRequest {
+        role: AgentRole::Orchestrator,
+        ..harness.start_request(
+            SessionId::from_string("contract-session"),
+            InteractionMode::Terminal,
+        )
+    };
+
+    let outcome = harness.runtime().start(orchestrator, sink, &cid());
+
+    assert!(outcome.is_err(), "an Orchestrator never runs in a terminal");
+    assert_eq!(harness.live_processes(), 0, "nothing was launched");
 }
 
 /// The process of a persistent session ending unasked is `CRASHED`, reported
@@ -931,6 +983,7 @@ mod tests {
                 terminal_size: TerminalSize::default(),
                 environment: Vec::new(),
                 skills: Vec::new(),
+                role: Default::default(),
             }
         }
 

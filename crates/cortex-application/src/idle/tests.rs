@@ -286,6 +286,7 @@ fn typing_into_a_terminal_is_activity() {
             runtime_id: TERMINAL_RUNTIME.to_owned(),
             config: std::collections::BTreeMap::new(),
             interaction: crate::InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(agent.agent_id()).unwrap();
@@ -426,6 +427,7 @@ fn typing_after_a_release_claimed_the_terminal_is_refused_before_it_reaches_the_
             runtime_id: TERMINAL_RUNTIME.to_owned(),
             config: std::collections::BTreeMap::new(),
             interaction: crate::InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(agent.agent_id()).unwrap();
@@ -476,4 +478,36 @@ fn a_removed_agent_is_nothing_to_release() {
             .all(|record| record.level != LogLevel::Error && record.event != "api.command_failed"),
         "not an error"
     );
+}
+
+/// ADR 0035: a pause keeps the session, so the idle release (which would end
+/// it) must never take a paused agent, however long the pause lasts; and the
+/// time spent paused is not idle time once it is resumed.
+#[test]
+fn a_paused_agent_is_never_released_and_its_idle_time_starts_again_at_the_resume() {
+    let fixture = fixture(global_idle(), PROCESS_LIMIT);
+    let agent = start(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    fixture.api.pause_agent(agent.agent_id()).unwrap();
+    fixture.bus.clear();
+
+    fixture.clock.advance(10 * LIMIT_MS);
+    let next = fixture.api.release_idle_agents();
+
+    assert_eq!(next, None, "a paused agent is not watched");
+    assert_eq!(state(&fixture, &agent), AgentState::Paused);
+    assert!(fixture.bus.published().is_empty(), "nothing was stopped");
+
+    fixture.api.resume_agent(agent.agent_id()).unwrap();
+    fixture.api.idle_monitor.wait_quiet();
+    fixture.bus.clear();
+    // Ten limits passed while it was held, and none of that counts.
+    assert_eq!(
+        fixture.api.release_idle_agents(),
+        Some(Duration::from_millis(LIMIT_MS as u64)),
+        "a full limit remains from the resume"
+    );
+    assert_eq!(state(&fixture, &agent), AgentState::Ready);
+    fixture.clock.advance(LIMIT_MS);
+    fixture.api.release_idle_agents();
+    assert_eq!(state(&fixture, &agent), AgentState::Stopped);
 }

@@ -104,6 +104,37 @@ pub enum AgentOrigin {
     User,
 }
 
+/// What an Agent is for (ADR 0035). A `Worker` does the work: it reads and
+/// changes the project, runs commands and takes Tasks. An `Orchestrator` only
+/// coordinates: it creates and configures Workers and exchanges messages, and
+/// has no tool to read, change or run anything in the project. The restriction
+/// is enforced by the Core (the permission policy, the answer to every tool
+/// request) and by the runtime's own flags, never by a prompt alone. Absent in
+/// records written before it existed (`Worker`), so `schema_version` is
+/// unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    #[default]
+    Worker,
+    Orchestrator,
+}
+
+impl AgentRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Orchestrator => "orchestrator",
+        }
+    }
+
+    /// For `skip_serializing_if`: a Worker's record carries no `role`, so the
+    /// file of an installation that never uses the role does not change.
+    pub fn is_worker(&self) -> bool {
+        *self == Self::Worker
+    }
+}
+
 /// How an Agent's runtime is driven (ADR 0006). `Structured` is the protocol of
 /// the S4 runtime: Cortex sends messages and reads normalized output.
 /// `Terminal` runs the CLI's own interactive interface in a pseudoconsole,
@@ -170,6 +201,7 @@ pub struct AgentDraft {
     pub runtime_id: RuntimeId,
     pub config: AgentConfig,
     pub interaction: InteractionMode,
+    pub role: AgentRole,
 }
 
 /// Immutable snapshot of an Agent. Holders cannot change it: the next state or
@@ -187,6 +219,9 @@ pub struct Agent {
     /// `schema_version` is unchanged.
     #[serde(default)]
     interaction: InteractionMode,
+    /// Absent in records written before it existed and in a Worker's.
+    #[serde(default, skip_serializing_if = "AgentRole::is_worker")]
+    role: AgentRole,
     state: AgentState,
     lifecycle_policy: LifecyclePolicy,
     origin: AgentOrigin,
@@ -211,6 +246,7 @@ impl Agent {
             runtime_id: draft.runtime_id,
             config: draft.config,
             interaction: draft.interaction,
+            role: draft.role,
             state: AgentState::Created,
             lifecycle_policy: LifecyclePolicy::default(),
             origin: AgentOrigin::default(),
@@ -254,6 +290,10 @@ impl Agent {
 
     pub fn interaction(&self) -> InteractionMode {
         self.interaction
+    }
+
+    pub fn role(&self) -> AgentRole {
+        self.role
     }
 
     pub fn state(&self) -> AgentState {
@@ -311,6 +351,7 @@ impl Agent {
         display_name: Option<DisplayName>,
         config: Option<AgentConfig>,
         interaction: Option<InteractionMode>,
+        role: Option<AgentRole>,
         now: Timestamp,
     ) -> Self {
         let mut next = self.clone();
@@ -322,6 +363,9 @@ impl Agent {
         }
         if let Some(interaction) = interaction {
             next.interaction = interaction;
+        }
+        if let Some(role) = role {
+            next.role = role;
         }
         next.updated_at = now;
         next
@@ -363,6 +407,7 @@ mod tests {
             runtime_id: RuntimeId::parse("test-runtime", &correlation_id()).unwrap(),
             config: AgentConfig::parse(entries([("model", "fast")]), &correlation_id()).unwrap(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         }
     }
 
@@ -429,6 +474,7 @@ mod tests {
             Some(name("Renamed")),
             None,
             None,
+            None,
             Timestamp::from_unix_millis(3_000),
         );
 
@@ -444,8 +490,13 @@ mod tests {
     fn replacing_only_the_config_keeps_the_name() {
         let config = AgentConfig::parse(entries([("model", "deep")]), &correlation_id()).unwrap();
 
-        let after =
-            agent().with_definition(None, Some(config), None, Timestamp::from_unix_millis(3_000));
+        let after = agent().with_definition(
+            None,
+            Some(config),
+            None,
+            None,
+            Timestamp::from_unix_millis(3_000),
+        );
 
         assert_eq!(after.display_name().as_str(), "Reviewer");
         assert_eq!(after.config().get("model"), Some("deep"));
@@ -514,6 +565,7 @@ mod tests {
             None,
             None,
             Some(InteractionMode::Terminal),
+            None,
             Timestamp::from_unix_millis(3_000),
         );
         assert_eq!(switched.interaction(), InteractionMode::Terminal);
@@ -529,6 +581,70 @@ mod tests {
             "a record written before the field existed is structured"
         );
         assert!(serde_json::from_str::<InteractionMode>(r#""pty""#).is_err());
+    }
+
+    #[test]
+    fn an_agent_is_a_worker_unless_created_or_updated_as_an_orchestrator() {
+        let worker = agent();
+        assert_eq!(worker.role(), AgentRole::Worker);
+
+        let orchestrator = Agent::create(
+            AgentId::from_string("agent-3"),
+            AgentDraft {
+                role: AgentRole::Orchestrator,
+                ..draft()
+            },
+            Timestamp::from_unix_millis(1_000),
+        );
+        assert_eq!(orchestrator.role(), AgentRole::Orchestrator);
+
+        let promoted = worker.with_definition(
+            None,
+            None,
+            None,
+            Some(AgentRole::Orchestrator),
+            Timestamp::from_unix_millis(3_000),
+        );
+        assert_eq!(promoted.role(), AgentRole::Orchestrator);
+        assert_eq!(promoted.display_name(), worker.display_name());
+        let kept =
+            promoted.with_definition(None, None, None, None, Timestamp::from_unix_millis(4_000));
+        assert_eq!(kept.role(), AgentRole::Orchestrator, "None keeps the role");
+        assert_eq!(
+            worker.role(),
+            AgentRole::Worker,
+            "the old snapshot is unchanged"
+        );
+    }
+
+    /// ADR 0035: a Worker's record is what it was before the role existed, so
+    /// an installation that never uses it keeps its file as it is; an
+    /// Orchestrator's carries the role, and a record without one is a Worker.
+    #[test]
+    fn the_role_is_persisted_only_for_an_orchestrator_and_a_record_without_one_is_a_worker() {
+        let worker_json = serde_json::to_value(agent()).unwrap();
+        assert!(worker_json.get("role").is_none());
+        assert_eq!(
+            serde_json::from_value::<Agent>(worker_json).unwrap().role(),
+            AgentRole::Worker
+        );
+
+        let orchestrator = agent().with_definition(
+            None,
+            None,
+            None,
+            Some(AgentRole::Orchestrator),
+            Timestamp::from_unix_millis(3_000),
+        );
+        let json = serde_json::to_value(&orchestrator).unwrap();
+        assert_eq!(json["role"], "orchestrator");
+        assert_eq!(serde_json::from_value::<Agent>(json).unwrap(), orchestrator);
+
+        for role in [AgentRole::Worker, AgentRole::Orchestrator] {
+            let json = serde_json::to_string(&role).unwrap();
+            assert_eq!(json, format!("\"{}\"", role.as_str()));
+        }
+        assert!(serde_json::from_str::<AgentRole>(r#""coder""#).is_err());
     }
 
     #[test]

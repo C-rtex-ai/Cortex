@@ -12,8 +12,10 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
-use cortex_domain::agent_manager::{AgentManager, StartRequest, StopRequest};
+use cortex_domain::agent::{Agent, AgentFailure, AgentRole, InteractionMode};
+use cortex_domain::agent_manager::{
+    AgentManager, PauseRequest, ResumeRequest, StartRequest, StopRequest,
+};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::lifecycle::AgentState;
@@ -33,7 +35,7 @@ use cortex_domain::permission::Action;
 use cortex_domain::process::EnvVar;
 use cortex_domain::secret::Secret;
 
-use crate::agent::{project_not_found, runtime_not_registered};
+use crate::agent::{ensure_orchestrator_capable, project_not_found, runtime_not_registered};
 use crate::approvals::Approvals;
 use crate::context::CallContext;
 use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
@@ -70,6 +72,10 @@ impl CortexApi {
         agent_id: &AgentId,
     ) -> Result<Agent, CortexError> {
         self.run_use_case_as(context, Action::StartAgent, |correlation_id| {
+            // An Orchestrator starts the Agents of its own project only.
+            if context.is_orchestrator() {
+                self.ensure_in_scope(context, agent_id, correlation_id)?;
+            }
             self.start_session(agent_id, "start requested", correlation_id)
         })
     }
@@ -174,10 +180,12 @@ impl CortexApi {
                     ),
                     correlation_id,
                 )
-                .with_remediation(if agent.state() == AgentState::Busy {
-                    "The agent is working on a task: wait until it ends, or cancel the task."
-                } else {
-                    "Start the agent and wait until it is READY."
+                .with_remediation(match agent.state() {
+                    AgentState::Busy => {
+                        "The agent is working on a task: wait until it ends, or cancel the task."
+                    }
+                    AgentState::Paused => "The agent is paused: resume it first.",
+                    _ => "Start the agent and wait until it is READY.",
                 }));
             }
             // The Session counts the turn, so the Orchestrator never binds a
@@ -189,6 +197,62 @@ impl CortexApi {
                 // The Agent may be free for a Task again.
                 self.dispatcher.wake();
             })
+        })
+    }
+
+    /// Pauses the Agent (ADR 0035): an idle `READY` Agent becomes `PAUSED`.
+    /// Its process and session stay alive, so nothing is lost, but Cortex hands
+    /// it nothing (no Task, no console input, no idle release) until
+    /// [`Self::resume_agent`]. Only an idle Agent is paused, so no turn or
+    /// attempt is ever suspended midway: an Agent that is replying or hosting
+    /// a Task is refused with `agent.state_conflict`, and so is any state but
+    /// `READY`. Idempotent for a `PAUSED` Agent. A terminal Agent is refused
+    /// with `agent.pause_unsupported`: the user types into its CLI directly,
+    /// which Cortex cannot hold.
+    pub fn pause_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
+        self.run_use_case("pause_agent", Access::Write, |correlation_id| {
+            let agent = self.agents.get(agent_id, correlation_id)?;
+            if agent.interaction() == InteractionMode::Terminal {
+                return Err(CortexError::new(
+                    "agent.pause_unsupported",
+                    ErrorCategory::User,
+                    "A terminal agent cannot be paused",
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Its CLI takes the keys typed in its terminal; stop the agent instead.",
+                ));
+            }
+            match self.agents.request_pause(
+                agent_id,
+                "pause requested",
+                correlation_id,
+                || self.sessions.hold_if_idle(agent_id),
+                || self.sessions.release_hold(agent_id),
+            )? {
+                PauseRequest::Paused(agent) | PauseRequest::AlreadyPaused(agent) => Ok(agent),
+            }
+        })
+    }
+
+    /// Resumes a `PAUSED` Agent: it is `READY` again, and a waiting Task can
+    /// reach it. Idempotent for a `READY` Agent; any other state is refused
+    /// with `agent.state_conflict`.
+    pub fn resume_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError> {
+        self.run_use_case("resume_agent", Access::Write, |correlation_id| {
+            match self.agents.request_resume(
+                agent_id,
+                "resume requested",
+                correlation_id,
+                || self.sessions.release_hold(agent_id),
+            )? {
+                ResumeRequest::Resumed(agent) => {
+                    // A Task may have waited for an Agent.
+                    self.dispatcher.wake();
+                    Ok(agent)
+                }
+                ResumeRequest::NotPaused(agent) => Ok(agent),
+            }
         })
     }
 
@@ -465,7 +529,14 @@ impl CortexApi {
             .runtimes
             .runtime(agent.runtime_id())
             .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
-        if agent.interaction() == InteractionMode::Terminal {
+        if agent.role() == AgentRole::Orchestrator {
+            // Checked again at every start: the role was chosen at another
+            // time, and an Orchestrator is never run as a Worker instead.
+            ensure_orchestrator_capable(runtime.as_ref(), agent.interaction(), correlation_id)?;
+            if self.mcp.is_none() {
+                return Err(orchestrator_needs_mcp(correlation_id));
+            }
+        } else if agent.interaction() == InteractionMode::Terminal {
             ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
         }
         let project = self
@@ -478,7 +549,12 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
-        let skills = self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?;
+        // An Orchestrator has no tool to read a skill's files, so it gets none.
+        let skills = if agent.role() == AgentRole::Orchestrator {
+            Vec::new()
+        } else {
+            self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?
+        };
         // Admission and `STARTING` are one step: the session, which takes the
         // process slot, opens under the Agent's lock, so a duplicate start
         // never reaches it and a refused one changes nothing.
@@ -510,6 +586,7 @@ impl CortexApi {
             agent_id: agent_id.clone(),
             session_id: session_id.clone(),
             interaction: agent.interaction(),
+            role: agent.role(),
             correlation_id: correlation_id.clone(),
             sessions: Arc::clone(&self.sessions),
             agents: Arc::clone(&self.agents),
@@ -533,6 +610,7 @@ impl CortexApi {
                         terminal_size: TerminalSize::default(),
                         environment,
                         skills,
+                        role: agent.role(),
                     },
                     events,
                     correlation_id,
@@ -706,6 +784,9 @@ struct SessionEvents {
     agent_id: AgentId,
     session_id: SessionId,
     interaction: InteractionMode,
+    /// The Agent's role when the session started, which cannot change during
+    /// it: it decides how the session's tool requests are answered.
+    role: AgentRole,
     /// The start's, which caused the session.
     correlation_id: CorrelationId,
     sessions: Arc<SessionRegistry>,
@@ -764,6 +845,7 @@ impl RuntimeEventSink for SessionEvents {
                 self.approvals.requested(
                     &self.agent_id,
                     &self.session_id,
+                    self.role,
                     request,
                     &self.correlation_id,
                 );
@@ -824,11 +906,16 @@ impl SessionEvents {
         // STARTING first: the start may not have stored READY yet, and
         // checking READY first could miss the crash if it does so in between.
         // Nothing moves the Agent back to STARTING while this session exists.
-        // From READY it may become BUSY (a Task) and back, so both are tried,
-        // each only if the Agent is still there; the session is LOST, so no
-        // new Task can bind to it meanwhile.
+        // From READY it may become BUSY (a Task) or PAUSED and back, so each is
+        // tried, each only if the Agent is still there; the session is LOST,
+        // so no new Task can bind to it meanwhile.
         let mut crashed = Ok(None);
-        for from in [AgentState::Starting, AgentState::Ready, AgentState::Busy] {
+        for from in [
+            AgentState::Starting,
+            AgentState::Ready,
+            AgentState::Busy,
+            AgentState::Paused,
+        ] {
             crashed = self.agents.transition_from(
                 &self.agent_id,
                 from,
@@ -895,6 +982,19 @@ impl SessionEvents {
             }
         }
     }
+}
+
+/// An Orchestrator reaches Cortex only through the MCP server: without it, it
+/// would be an agent that can do nothing, and Cortex does not start it as
+/// anything else.
+fn orchestrator_needs_mcp(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "mcp.disabled",
+        ErrorCategory::User,
+        "An orchestrator needs the MCP server, which is off",
+        correlation_id,
+    )
+    .with_remediation("Set mcp.enabled to true in config.json and restart Cortex.")
 }
 
 /// A runtime problem no caller receives (shutdown, cleanup, a crash noticed

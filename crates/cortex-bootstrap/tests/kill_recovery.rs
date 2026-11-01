@@ -567,6 +567,7 @@ fn new_agent(core: &RunningCore, project: &Project, name: &str, shape: Shape) ->
             } else {
                 InteractionMode::Structured
             },
+            role: Default::default(),
         })
         .unwrap()
 }

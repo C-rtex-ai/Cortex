@@ -13,6 +13,10 @@
 //! person; every other one waits for the user, and so does every request with
 //! it off. A request that waits is denied when its time runs out or its turn
 //! ends.
+//!
+//! An Orchestrator (ADR 0035) is not assessed at all: [`orchestrator_answer`]
+//! allows the Cortex tools and denies everything else at once, with nobody to
+//! override it, so no instruction to an Orchestrator can make it run code.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -24,6 +28,10 @@ use serde_json::Value;
 pub const PERMISSION_PROMPTS: &str = "permission_prompts";
 /// How long a request waits for a person before it is denied.
 pub const APPROVAL_TIMEOUT_SECS: u64 = 600;
+/// What a runtime calls the tools of the Cortex MCP server: `mcp__<server>__<tool>`
+/// (Claude Code's naming), the server being registered as `cortex`. The adapter
+/// of a runtime that hosts an Orchestrator registers no other server.
+pub const CORTEX_TOOL_PREFIX: &str = "mcp__cortex__";
 
 /// Tools that only read, and the input fields that name their paths.
 const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
@@ -176,6 +184,31 @@ pub fn assess(request: &ToolRequest, roots: &[PathBuf]) -> Assessment {
     }
 }
 
+/// The Core's answer to a tool request of an Orchestrator (ADR 0035): a tool
+/// of the Cortex MCP server is allowed, and the permission policy of that
+/// server then decides what the call may do; every other tool, shell, file
+/// and web tools included, is denied with the reason the model is told. It
+/// does not depend on the tool's input, on Automatic Decisions or on the
+/// user, and a name that only looks like a Cortex tool is not one.
+pub fn orchestrator_answer(tool: &str) -> PermissionAnswer {
+    let is_cortex_tool = tool.strip_prefix(CORTEX_TOOL_PREFIX).is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    if is_cortex_tool {
+        PermissionAnswer::Allow
+    } else {
+        PermissionAnswer::Deny {
+            message: "This agent is an orchestrator: it coordinates other agents and cannot read, \
+                      change or run anything in the project. Use the Cortex tools to create or \
+                      configure an agent, or to send a message, and let a worker agent do the work."
+                .to_owned(),
+        }
+    }
+}
+
 fn high(reason: &'static str) -> Assessment {
     Assessment {
         risk: Risk::High,
@@ -254,6 +287,73 @@ fn absolute_paths(command: &str) -> impl Iterator<Item = &str> {
             .map_or(command.len(), |offset| at + offset);
         Some(&command[at..end])
     })
+}
+
+#[cfg(test)]
+mod orchestrator_tests {
+    use super::*;
+
+    #[test]
+    fn cortex_tools_are_allowed_and_nothing_else_is() {
+        for tool in [
+            "mcp__cortex__create_agent",
+            "mcp__cortex__post_message",
+            "mcp__cortex__x1",
+        ] {
+            assert_eq!(orchestrator_answer(tool), PermissionAnswer::Allow, "{tool}");
+        }
+        for tool in [
+            "Bash",
+            "PowerShell",
+            "Edit",
+            "MultiEdit",
+            "Write",
+            "NotebookEdit",
+            "Read",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+            "Task",
+            "TodoWrite",
+            // Another MCP server, or a name that only resembles a Cortex tool.
+            "mcp__other__create_agent",
+            "mcp__cortex",
+            "mcp__cortex__",
+            "mcp__cortex__create-agent",
+            "mcp__cortex__Create",
+            "mcp__cortex__a/../b",
+            "mcp__cortex__a b",
+            " mcp__cortex__create_agent",
+            "MCP__cortex__create_agent",
+            "mcp__cortexx__create_agent",
+            "",
+        ] {
+            let PermissionAnswer::Deny { message } = orchestrator_answer(tool) else {
+                panic!("{tool:?} must be denied");
+            };
+            assert!(message.contains("orchestrator"), "{message}");
+        }
+    }
+
+    /// The decision is a function of the tool alone: the same shell command a
+    /// Worker would be allowed is refused to an Orchestrator.
+    #[test]
+    fn what_a_worker_may_do_automatically_an_orchestrator_may_not() {
+        let edit = ToolRequest {
+            request_id: "r1".to_owned(),
+            tool: "Edit".to_owned(),
+            input: serde_json::json!({"file_path": "src/main.rs"}),
+            blocked_path: None,
+            description: None,
+        };
+        let roots = [PathBuf::from("/project")];
+        assert_eq!(assess(&edit, &roots).risk, Risk::Low);
+        assert!(matches!(
+            orchestrator_answer(&edit.tool),
+            PermissionAnswer::Deny { .. }
+        ));
+    }
 }
 
 #[cfg(test)]

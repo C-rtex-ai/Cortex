@@ -33,10 +33,9 @@ use cortex_domain::testing::{
     FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
     FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
     InMemoryAgentRepository, InMemoryConversationRepository, InMemoryMessageRepository,
-    InMemoryOAuthStore,
-    InMemoryObjectiveRepository, InMemoryProjectRepository, InMemoryProposalRepository,
-    InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals, RecordingEventBus,
-    ScriptedSealer, SequentialIds,
+    InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectRepository,
+    InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals,
+    RecordingEventBus, ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -54,6 +53,10 @@ pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
 pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
 /// A fourth one, like the third but with one process per turn.
 pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
+/// A fifth one, which can host an Orchestrator (ADR 0035); only the fixtures
+/// of [`Fixture::orchestrating`] register it, so the others list the runtimes
+/// they always did.
+pub(crate) const ORCHESTRATOR_RUNTIME: &str = "orchestrator-runtime";
 /// `max_active_processes` of a fixture that does not say otherwise.
 pub(crate) const PROCESS_LIMIT: usize = 6;
 /// `max_parallel_tasks` of a fixture that does not say otherwise.
@@ -503,6 +506,21 @@ impl Fixture {
         Self::ready_over(Self::build(directories, limit, mcp, oauth))
     }
 
+    /// Like `new`, with `ORCHESTRATOR_RUNTIME` registered besides the standard
+    /// runtimes and the MCP server on or off, as `mcp` says.
+    pub(crate) fn orchestrating(mcp: bool) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            if mcp { Mcp::Local } else { Mcp::Off },
+            Arc::default(),
+            standard_runtimes().with_runtime(FakeRuntime::orchestrating(ORCHESTRATOR_RUNTIME)),
+            Policies::default(),
+            DEFAULT_LIMITS,
+            Routing::default(),
+        ))
+    }
+
     /// Like `new`, over `runtimes` instead of the standard ones.
     pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self {
         Self::ready_over(Self::build_over(
@@ -610,7 +628,48 @@ impl Fixture {
                 runtime_id: runtime_id.to_owned(),
                 config: BTreeMap::new(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
+            .unwrap()
+    }
+
+    /// A new structured Orchestrator in the fixture's Project, created as the
+    /// user does.
+    pub(crate) fn orchestrator(&self) -> Agent {
+        let project = self.project();
+        self.api
+            .create_agent(CreateAgentRequest {
+                display_name: "Orchestrator".to_owned(),
+                project_id: project.project_id().clone(),
+                runtime_id: ORCHESTRATOR_RUNTIME.to_owned(),
+                config: BTreeMap::new(),
+                interaction: InteractionMode::Structured,
+                role: cortex_domain::agent::AgentRole::Orchestrator,
+            })
+            .unwrap()
+    }
+
+    /// Starts `agent` and authenticates the credential its runtime was given,
+    /// as the MCP server does with each request: the context of that Agent,
+    /// with the role the Core reads for it. The fixture needs the MCP server.
+    pub(crate) fn caller_of(&self, agent: &Agent) -> crate::CallContext {
+        let started = self.api.start_agent(agent.agent_id()).unwrap();
+        assert_eq!(started.state(), cortex_domain::lifecycle::AgentState::Ready);
+        let token = self
+            .runtimes
+            .fake(agent.runtime_id().as_str())
+            .environments()
+            .into_iter()
+            .last()
+            .and_then(|environment| {
+                environment
+                    .into_iter()
+                    .find(|(name, _)| name == crate::credentials::MCP_TOKEN_ENV)
+            })
+            .map(|(_, value)| value)
+            .expect("the runtime got a session credential");
+        self.api
+            .authenticate(crate::Origin::Mcp, Some(&token))
             .unwrap()
     }
 

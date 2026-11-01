@@ -5,6 +5,8 @@
 //! policy of V1.5 (a matrix of caller kind × class of action); the Permission
 //! System of S23 replaces the implementation behind the same port.
 
+use crate::agent::AgentRole;
+
 /// A use case a surface can ask for. `as_str` is the name the use case runs
 /// (and is logged) under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +16,7 @@ pub enum Action {
     GetAgent,
     ReadAgentEvents,
     CreateAgent,
+    UpdateAgent,
     SendToAgent,
     StartAgent,
     StopAgent,
@@ -45,12 +48,13 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
         Self::ReadAgentEvents,
         Self::CreateAgent,
+        Self::UpdateAgent,
         Self::SendToAgent,
         Self::StartAgent,
         Self::StopAgent,
@@ -93,6 +97,7 @@ impl Action {
             Self::GetAgent => "get_agent",
             Self::ReadAgentEvents => "agent_events",
             Self::CreateAgent => "create_agent",
+            Self::UpdateAgent => "update_agent",
             Self::SendToAgent => "send_to_agent",
             Self::StartAgent => "start_agent",
             Self::StopAgent => "stop_agent",
@@ -139,9 +144,12 @@ impl Action {
             | Self::ListConversations => ActionClass::Read,
             // A new chat stores a record and reaches no runtime.
             Self::CreateConversation => ActionClass::Write,
-            // Creating an Agent is administrative; sending reaches a runtime.
-            // An Objective's Tasks reach runtimes through the dispatcher.
-            Self::CreateAgent | Self::SendToAgent | Self::CreateObjective => ActionClass::Write,
+            // Creating or reconfiguring an Agent is administrative; sending
+            // reaches a runtime. An Objective's Tasks reach runtimes through
+            // the dispatcher.
+            Self::CreateAgent | Self::UpdateAgent | Self::SendToAgent | Self::CreateObjective => {
+                ActionClass::Write
+            }
             // Interrupting ends the runtime's current work (ADR 0009), and so
             // does cancelling a running Task (ADR 0011).
             Self::StartAgent
@@ -212,14 +220,26 @@ pub enum CallerKind {
     /// A hook the user configured (TODO 11.1), running one of its typed
     /// actions.
     Hook,
+    /// An Agent with the Orchestrator role (ADR 0035), through the credential
+    /// of its Session: it coordinates Workers and has no other power.
+    Orchestrator,
 }
 
 impl CallerKind {
+    /// The kind of an Agent caller with `role` (ADR 0035).
+    pub fn for_agent(role: AgentRole) -> Self {
+        match role {
+            AgentRole::Worker => Self::Agent,
+            AgentRole::Orchestrator => Self::Orchestrator,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Agent => "agent",
             Self::Hook => "hook",
+            Self::Orchestrator => "orchestrator",
         }
     }
 }
@@ -242,16 +262,34 @@ pub trait PermissionCheck: Send + Sync {
 /// Agents are denied `send_to_agent` because a message from one Agent to
 /// another would bypass the Message Bus (S9). A hook may read and do what its
 /// typed actions need (`send_to_agent`, `create_objective`), never a control
-/// action nor `create_agent` (TODO 11.4): it grants nothing on its own.
+/// action nor `create_agent` (TODO 11.4): it grants nothing on its own. An
+/// Orchestrator (ADR 0035) may read, create and reconfigure Agents, start
+/// them and use the Message Bus: the capabilities of coordinating, and no
+/// action that stops, interrupts, feeds, plans for or removes anything.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BasicPermissions;
+
+/// What an Orchestrator may do besides reading.
+const ORCHESTRATOR_ACTIONS: [Action; 5] = [
+    Action::CreateAgent,
+    Action::UpdateAgent,
+    Action::StartAgent,
+    Action::PostMessage,
+    Action::AckMessage,
+];
 
 impl PermissionCheck for BasicPermissions {
     fn check(&self, caller: CallerKind, action: Action) -> Decision {
         match (caller, action.class()) {
-            (CallerKind::User, _) | (CallerKind::Agent | CallerKind::Hook, ActionClass::Read) => {
+            (CallerKind::User, _)
+            | (
+                CallerKind::Agent | CallerKind::Hook | CallerKind::Orchestrator,
+                ActionClass::Read,
+            ) => Decision::Allow,
+            (CallerKind::Orchestrator, _) if ORCHESTRATOR_ACTIONS.contains(&action) => {
                 Decision::Allow
             }
+            (CallerKind::Orchestrator, _) => Decision::Deny,
             (CallerKind::Agent, _)
                 if matches!(action, Action::PostMessage | Action::AckMessage) =>
             {
@@ -279,6 +317,7 @@ mod tests {
             (Action::GetAgent, "get_agent", ActionClass::Read),
             (Action::ReadAgentEvents, "agent_events", ActionClass::Read),
             (Action::CreateAgent, "create_agent", ActionClass::Write),
+            (Action::UpdateAgent, "update_agent", ActionClass::Write),
             (Action::SendToAgent, "send_to_agent", ActionClass::Write),
             (Action::StartAgent, "start_agent", ActionClass::Control),
             (Action::StopAgent, "stop_agent", ActionClass::Control),
@@ -345,8 +384,16 @@ mod tests {
                 ActionClass::Control,
             ),
             (Action::ReassignTask, "reassign_task", ActionClass::Control),
-            (Action::ListConversations, "list_conversations", ActionClass::Read),
-            (Action::CreateConversation, "create_conversation", ActionClass::Write),
+            (
+                Action::ListConversations,
+                "list_conversations",
+                ActionClass::Read,
+            ),
+            (
+                Action::CreateConversation,
+                "create_conversation",
+                ActionClass::Write,
+            ),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -398,6 +445,86 @@ mod tests {
             BasicPermissions.check(CallerKind::Agent, Action::ListAgents),
             Decision::Allow
         );
+    }
+
+    /// ADR 0035: the Orchestrator's power is exactly reading, creating and
+    /// reconfiguring Agents, starting them and the Message Bus.
+    #[test]
+    fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else() {
+        let allowed_writes = [
+            Action::CreateAgent,
+            Action::UpdateAgent,
+            Action::StartAgent,
+            Action::PostMessage,
+            Action::AckMessage,
+        ];
+        for action in Action::ALL {
+            let expected =
+                if action.class() == ActionClass::Read || allowed_writes.contains(&action) {
+                    Decision::Allow
+                } else {
+                    Decision::Deny
+                };
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Orchestrator, action),
+                expected,
+                "{action:?}"
+            );
+        }
+        // Naming what must stay out of reach, so widening the allow-list above
+        // cannot go unnoticed: nothing that ends a runtime, feeds an Agent
+        // directly, spends a planner turn, or decides what a person decides.
+        for denied in [
+            Action::StopAgent,
+            Action::InterruptAgent,
+            Action::SendToAgent,
+            Action::CreateObjective,
+            Action::CancelTask,
+            Action::CancelObjective,
+            Action::ApproveTask,
+            Action::RetryTask,
+            Action::PlanObjective,
+            Action::ProposeObjective,
+            Action::ApproveProposal,
+            Action::IntegrateTask,
+            Action::PauseObjective,
+            Action::ResumeObjective,
+            Action::ReassignTask,
+            Action::EditProposal,
+            Action::RejectProposal,
+        ] {
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Orchestrator, denied),
+                Decision::Deny,
+                "{denied:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so() {
+        assert_eq!(CallerKind::for_agent(AgentRole::Worker), CallerKind::Agent);
+        assert_eq!(
+            CallerKind::for_agent(AgentRole::Orchestrator),
+            CallerKind::Orchestrator
+        );
+        assert_eq!(CallerKind::Orchestrator.as_str(), "orchestrator");
+    }
+
+    #[test]
+    fn a_worker_agent_still_cannot_create_or_reconfigure_agents() {
+        for action in [Action::CreateAgent, Action::UpdateAgent, Action::StartAgent] {
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Agent, action),
+                Decision::Deny,
+                "{action:?}"
+            );
+            assert_eq!(
+                BasicPermissions.check(CallerKind::Hook, action),
+                Decision::Deny,
+                "{action:?}"
+            );
+        }
     }
 
     #[test]

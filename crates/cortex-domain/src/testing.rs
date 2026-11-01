@@ -8,9 +8,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::agent::{Agent, InteractionMode};
-use crate::conversation::Conversation;
+use crate::agent::{Agent, AgentRole, InteractionMode};
 use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
+use crate::conversation::Conversation;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
@@ -21,9 +21,9 @@ use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
     AgentRepository, ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort,
     JitterPort, MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle,
-    ProcessObserver,
-    ProcessPort, ProjectRepository, ProposalRepository, RouterStatus, RuntimeRegistryPort,
-    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    ProcessObserver, ProcessPort, ProjectRepository, ProposalRepository, RouterStatus,
+    RuntimeRegistryPort, SettingsRepository, SetupRecordRepository, SkillApprovalRepository,
+    SkillSourcePort,
 };
 use crate::process::{
     OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
@@ -1012,6 +1012,7 @@ pub struct FakeRuntime {
     sessions: Mutex<Vec<Arc<FakeRuntimeSession>>>,
     environments: Mutex<Vec<Vec<(String, String)>>>,
     skills: Mutex<Vec<Vec<SkillRef>>>,
+    roles: Mutex<Vec<AgentRole>>,
     peak_running: AtomicUsize,
     setup: Mutex<Option<RuntimeSetup>>,
     model_options: ModelOptions,
@@ -1044,6 +1045,7 @@ impl FakeRuntime {
             sessions: Mutex::default(),
             environments: Mutex::default(),
             skills: Mutex::default(),
+            roles: Mutex::default(),
             peak_running: AtomicUsize::new(0),
             setup: Mutex::new(None),
             model_options: ModelOptions::None,
@@ -1128,6 +1130,20 @@ impl FakeRuntime {
         .with_models(ModelOptions::Fixed(&["sonnet", "opus", "haiku"]))
     }
 
+    /// A persistent fake that can host an Orchestrator (ADR 0035): it reports
+    /// turn ends, interrupts, and sends its tool permission requests to the
+    /// host, like Claude Code.
+    pub fn orchestrating(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                permission_prompts: true,
+                orchestrator_role: true,
+                ..Self::turn_capabilities(ProcessStrategy::Persistent)
+            },
+        )
+    }
+
     fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities {
         RuntimeCapabilities {
             interrupt: true,
@@ -1195,6 +1211,12 @@ impl FakeRuntime {
     /// The skills each start request carried, oldest first.
     pub fn skills(&self) -> Vec<Vec<SkillRef>> {
         lock(&self.skills).clone()
+    }
+
+    /// The role each start request carried, oldest first, also for the
+    /// starts that were refused.
+    pub fn roles(&self) -> Vec<AgentRole> {
+        lock(&self.roles).clone()
     }
 
     /// Pretend processes alive: one per persistent session that has not
@@ -1279,6 +1301,16 @@ impl AgentRuntime for FakeRuntime {
                 .collect(),
         );
         lock(&self.skills).push(request.skills.clone());
+        lock(&self.roles).push(request.role);
+        // The contract (ADR 0035): a runtime that does not declare the
+        // capability never runs an Orchestrator, not even as a Worker.
+        if request.role == AgentRole::Orchestrator && !self.capabilities.orchestrator_role {
+            return Err(crate::runtime::capability_missing(
+                self.runtime_id.as_str(),
+                crate::runtime::ORCHESTRATOR_ROLE,
+                correlation_id,
+            ));
+        }
         if start == FakeStart::FailToLaunch {
             return Err(CortexError::new(
                 "runtime.not_installed",

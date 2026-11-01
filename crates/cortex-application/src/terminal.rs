@@ -281,6 +281,7 @@ mod tests {
             runtime_id: runtime.to_owned(),
             config: BTreeMap::new(),
             interaction,
+            role: Default::default(),
         })
     }
 
@@ -336,6 +337,7 @@ mod tests {
                     runtime_id: RuntimeId::parse(runtime, &cid()).unwrap(),
                     config: AgentConfig::default(),
                     interaction: InteractionMode::Terminal,
+                    role: Default::default(),
                 },
                 &cid(),
             )
@@ -461,6 +463,7 @@ mod tests {
                     display_name: None,
                     config: None,
                     interaction: Some(interaction),
+                    role: None,
                 },
             )
         };

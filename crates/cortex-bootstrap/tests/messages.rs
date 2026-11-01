@@ -103,6 +103,7 @@ impl Harness {
                 runtime_id: RUNTIME.to_owned(),
                 config: Default::default(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap();
         let agent = self.core.api().start_agent(agent.agent_id()).unwrap();

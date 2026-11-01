@@ -237,7 +237,7 @@ impl CortexApi {
             },
             Caller::Hook { .. } => {
                 return Err(permission_denied(
-                    context.caller(),
+                    context,
                     Action::PostMessage,
                     correlation_id,
                 ));
@@ -473,10 +473,12 @@ impl CortexApi {
             )
             .with_remediation("Name a Cortex tool (get_task_status...), or none.")
         })?;
-        if self.permissions.check(context.caller().kind(), action) == Decision::Deny {
-            return Err(permission_denied(context.caller(), action, correlation_id));
+        if self.permissions.check(context.kind(), action) == Decision::Deny {
+            return Err(permission_denied(context, action, correlation_id));
         }
-        if self.permissions.check(CallerKind::Agent, action) == Decision::Deny {
+        // The reader is judged as what it is: a Worker or an Orchestrator.
+        let reader_kind = CallerKind::for_agent(self.agents.get(reader, correlation_id)?.role());
+        if self.permissions.check(reader_kind, action) == Decision::Deny {
             return Err(CortexError::new(
                 "permission.denied",
                 ErrorCategory::User,
@@ -503,7 +505,7 @@ fn reader_of(
     match context.caller() {
         Caller::User | Caller::Client { .. } => Ok(Reader::User),
         Caller::Agent { agent_id, .. } => Ok(Reader::Agent(agent_id.clone())),
-        Caller::Hook { .. } => Err(permission_denied(context.caller(), action, correlation_id)),
+        Caller::Hook { .. } => Err(permission_denied(context, action, correlation_id)),
     }
 }
 

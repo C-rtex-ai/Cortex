@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use cortex_application::CoreSettings;
 use cortex_application::{
-    Agent, AgentId, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
+    Agent, AgentId, AgentRole, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
     CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
     PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
     SkillId, TaskId, UpdateAgentRequest,
@@ -17,12 +17,11 @@ use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::dto::{
-    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, CoreStatusDto,
-    ConversationDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto,
-    PreferencesDto,
-    ProcessDto, ProjectDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto,
-    TaskDto, TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, ConversationDto,
+    CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
+    PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto, ProposalDto, RuntimeDto,
+    RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto,
+    WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -41,6 +40,9 @@ pub struct NewAgent {
     /// Absent means `structured`, the mode of every Agent before ADR 0006.
     #[serde(default)]
     interaction: InteractionMode,
+    /// Absent means `worker`, the role of every Agent before ADR 0035.
+    #[serde(default)]
+    role: AgentRole,
 }
 
 /// What the UI edits of an existing Agent (ADR 0006): the mode, always named,
@@ -51,6 +53,9 @@ pub struct AgentUpdate {
     interaction: InteractionMode,
     #[serde(default)]
     model: Option<String>,
+    /// The role when it changes (ADR 0035); absent keeps it.
+    #[serde(default)]
+    role: Option<AgentRole>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +206,7 @@ pub async fn create_agent(
                 runtime_id: request.runtime_id,
                 config: request.config,
                 interaction: request.interaction,
+                role: request.role,
             })
             .map(|agent| agent_dto(api, &agent))
         })
@@ -244,6 +250,7 @@ pub async fn update_agent_config(
                     display_name: None,
                     config,
                     interaction: Some(request.interaction),
+                    role: request.role,
                 },
             )
             .map(|agent| agent_dto(api, &agent))
@@ -276,6 +283,27 @@ pub async fn restart_agent(
     agent_id: String,
 ) -> Result<AgentDto, ErrorDto> {
     agent_call(&state, agent_id, CortexApi::restart_agent).await
+}
+
+/// Holds an idle `READY` structured Agent (ADR 0035): it keeps its session and
+/// process but is handed nothing until `resume_agent`. The Core refuses it with
+/// `agent.state_conflict` unless the Agent is `READY` with no turn running, and
+/// with `agent.pause_unsupported` for a terminal Agent.
+#[tauri::command]
+pub async fn pause_agent(
+    state: State<'_, CoreState>,
+    agent_id: String,
+) -> Result<AgentDto, ErrorDto> {
+    agent_call(&state, agent_id, CortexApi::pause_agent).await
+}
+
+/// Takes a `PAUSED` Agent back to `READY`.
+#[tauri::command]
+pub async fn resume_agent(
+    state: State<'_, CoreState>,
+    agent_id: String,
+) -> Result<AgentDto, ErrorDto> {
+    agent_call(&state, agent_id, CortexApi::resume_agent).await
 }
 
 /// Removes an Agent for good. The Core refuses it with `agent.state_conflict`
@@ -1075,6 +1103,7 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
             interaction,
+            role: Default::default(),
         };
         block_on(create_agent(harness.state(), request))
     }
@@ -1120,6 +1149,8 @@ mod tests {
             "runtime_id": "claude-code",
             "config": {"model": "sonnet"},
             "interaction": "structured",
+            // ADR 0035: a Worker unless the user made it an orchestrator.
+            "role": "worker",
             "state": "CREATED",
             "current_execution_id": null,
             "created_at": agent.created_at,
@@ -1400,6 +1431,127 @@ mod tests {
         assert_eq!(again.unwrap_err().code, "agent.not_found");
     }
 
+    /// ADR 0035: the role travels in the request and the DTO. An orchestrator is
+    /// created where the runtime declares it can host one (Claude Code), is
+    /// refused where it cannot (Codex) or in a terminal, can be edited back and
+    /// forth while stopped, and a request without a role is a worker.
+    #[test]
+    fn an_agent_is_created_and_edited_as_an_orchestrator_only_where_it_can_be_kept_to_coordinating()
+    {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let make = |runtime: &str, interaction: InteractionMode| {
+            block_on(create_agent(
+                harness.state(),
+                NewAgent {
+                    display_name: "Conductor".to_owned(),
+                    project_id: project.project_id.clone(),
+                    runtime_id: runtime.to_owned(),
+                    config: BTreeMap::new(),
+                    interaction,
+                    role: AgentRole::Orchestrator,
+                },
+            ))
+        };
+
+        let conductor = make("claude-code", InteractionMode::Structured).unwrap();
+        assert_eq!(conductor.role, "orchestrator");
+        assert_eq!(conductor.state, "CREATED");
+        let fetched = block_on(get_agent(harness.state(), conductor.agent_id.clone())).unwrap();
+        assert_eq!(fetched.role, "orchestrator");
+        let listed = block_on(list_agents(harness.state())).unwrap();
+        assert_eq!(listed[0].role, "orchestrator");
+
+        let codex = make("codex", InteractionMode::Structured).unwrap_err();
+        assert_eq!(codex.code, "runtime.capability_missing");
+        let terminal = make("claude-code", InteractionMode::Terminal).unwrap_err();
+        assert_eq!(terminal.code, "agent.orchestrator_needs_structured");
+        assert_eq!(
+            block_on(list_agents(harness.state())).unwrap().len(),
+            1,
+            "a refused creation stores nothing"
+        );
+
+        // A request that names no role is a worker, as before the role existed.
+        let request: NewAgent = serde_json::from_value(json!({
+            "display_name": "Plain", "project_id": project.project_id,
+            "runtime_id": "claude-code", "config": {},
+        }))
+        .unwrap();
+        assert_eq!(request.role, AgentRole::Worker);
+        let plain = block_on(create_agent(harness.state(), request)).unwrap();
+        assert_eq!(plain.role, "worker");
+
+        let edit = |agent: &AgentDto, role: Option<AgentRole>, mode: InteractionMode| {
+            block_on(update_agent_config(
+                harness.state(),
+                agent.agent_id.clone(),
+                AgentUpdate {
+                    interaction: mode,
+                    model: None,
+                    role,
+                },
+            ))
+        };
+        let promoted = edit(
+            &plain,
+            Some(AgentRole::Orchestrator),
+            InteractionMode::Structured,
+        )
+        .unwrap();
+        assert_eq!(promoted.role, "orchestrator");
+        assert_eq!(
+            edit(&promoted, None, InteractionMode::Terminal)
+                .unwrap_err()
+                .code,
+            "agent.orchestrator_needs_structured",
+            "an orchestrator never becomes a terminal agent"
+        );
+        let kept = edit(&promoted, None, InteractionMode::Structured).unwrap();
+        assert_eq!(
+            kept.role, "orchestrator",
+            "an edit that names no role keeps it"
+        );
+        let demoted = edit(&kept, Some(AgentRole::Worker), InteractionMode::Terminal).unwrap();
+        assert_eq!(demoted.role, "worker");
+        assert_eq!(demoted.interaction, "terminal");
+    }
+
+    /// `pause_agent` and `resume_agent` are the Core's: an Agent that is not
+    /// running cannot be paused or resumed, and the refusal reaches the UI as
+    /// the Core's own error. (The happy path needs a runnable CLI; the Core
+    /// tests drive it over a fake runtime.)
+    #[test]
+    fn pause_and_resume_report_the_cores_refusal_for_an_agent_that_is_not_running() {
+        let harness = without_claude_code();
+        let project = new_project(&harness);
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+
+        let paused = block_on(pause_agent(harness.state(), agent.agent_id.clone())).unwrap_err();
+        let resumed = block_on(resume_agent(harness.state(), agent.agent_id.clone())).unwrap_err();
+
+        for error in [&paused, &resumed] {
+            assert_eq!(error.code, "agent.state_conflict");
+            assert!(error.remediation.is_some());
+        }
+        let terminal = new_agent_in(
+            &harness,
+            &project,
+            "claude-code",
+            &[],
+            InteractionMode::Terminal,
+        )
+        .unwrap();
+        let unsupported = block_on(pause_agent(harness.state(), terminal.agent_id)).unwrap_err();
+        assert_eq!(unsupported.code, "agent.pause_unsupported");
+        let unknown = block_on(pause_agent(harness.state(), "missing".to_owned())).unwrap_err();
+        assert_eq!(unknown.code, "agent.not_found");
+        let unknown = block_on(resume_agent(harness.state(), "missing".to_owned())).unwrap_err();
+        assert_eq!(unknown.code, "agent.not_found");
+        let still = block_on(get_agent(harness.state(), agent.agent_id)).unwrap();
+        assert_eq!(still.state, "CREATED", "nothing changed");
+    }
+
     fn new_task(key: &str) -> NewTask {
         NewTask {
             model: None,
@@ -1576,7 +1728,10 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [first.conversation_id.as_deref().unwrap(), started.conversation_id.as_str()]
+            [
+                first.conversation_id.as_deref().unwrap(),
+                started.conversation_id.as_str()
+            ]
         );
         let next = block_on(create_objective(
             harness.state(),
@@ -1587,7 +1742,10 @@ mod tests {
             },
         ))
         .unwrap();
-        assert_eq!(next.conversation_id.as_deref(), Some(started.conversation_id.as_str()));
+        assert_eq!(
+            next.conversation_id.as_deref(),
+            Some(started.conversation_id.as_str())
+        );
     }
 
     #[test]
@@ -2149,6 +2307,7 @@ mod tests {
                 AgentUpdate {
                     interaction: mode,
                     model: None,
+                    role: None,
                 },
             ))
         };
@@ -2175,6 +2334,7 @@ mod tests {
                 AgentUpdate {
                     interaction: InteractionMode::Structured,
                     model: Some(model.to_owned()),
+                    role: None,
                 },
             ))
         };
@@ -2193,6 +2353,7 @@ mod tests {
             AgentUpdate {
                 interaction: InteractionMode::Structured,
                 model: None,
+                role: None,
             },
         ));
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
@@ -2221,6 +2382,7 @@ mod tests {
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
                     model: None,
+                    role: None,
                 },
             ))
             .unwrap();
@@ -2571,7 +2733,10 @@ mod tests {
             Harness::start_with_config(|_| Some(json!({"schema_version": 1, "mcp": {"port": 0}})));
 
         let status = block_on(local_token_status(harness.state())).unwrap();
-        assert_eq!(serde_json::to_value(&status).unwrap(), json!({"enabled": false}));
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({"enabled": false})
+        );
         let on = block_on(set_local_token_enabled(harness.state(), true)).unwrap();
         assert!(on.enabled);
         let first = block_on(reveal_local_token(harness.state())).unwrap();
@@ -2857,6 +3022,7 @@ mod tests {
                 runtime_id: "claude-code".to_owned(),
                 config: BTreeMap::new(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap();
         let behaviors = serde_json::to_value(
@@ -3031,6 +3197,7 @@ mod tests {
                 AgentUpdate {
                     interaction: InteractionMode::Terminal,
                     model: None,
+                    role: None,
                 },
             ))
             .map(drop),
@@ -3344,7 +3511,10 @@ mod tests {
         assert_eq!(saved.default_workspace.as_deref(), next.to_str());
         assert!(!saved.launch_at_sign_in);
         assert!(!next.exists(), "the default workspace is not opened now");
-        assert!(saved.default_workspace_missing, "QUAL-006: Settings says so");
+        assert!(
+            saved.default_workspace_missing,
+            "QUAL-006: Settings says so"
+        );
         assert_eq!(
             harness.state().status().data_dir.as_deref(),
             harness.data_dir().to_str(),

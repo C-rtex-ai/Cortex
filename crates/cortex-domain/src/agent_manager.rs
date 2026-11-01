@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentConfig, AgentDraft, AgentFailure, InteractionMode};
+use crate::agent::{Agent, AgentConfig, AgentDraft, AgentFailure, AgentRole, InteractionMode};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, Outbox, agent_state_event_type, event_types};
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId};
@@ -22,6 +22,7 @@ pub struct AgentDefinitionUpdate {
     pub display_name: Option<DisplayName>,
     pub config: Option<AgentConfig>,
     pub interaction: Option<InteractionMode>,
+    pub role: Option<AgentRole>,
 }
 
 /// Outcome of [`AgentManager::request_start`].
@@ -30,7 +31,26 @@ pub enum StartRequest {
     /// The Agent is now `STARTING`: the caller owns the start.
     Admitted(Agent),
     /// The Agent already was `STARTING`, `READY` or `BUSY`: nothing was done.
+    /// (`PAUSED` is not this: a paused Agent is resumed, not started.)
     AlreadyActive(Agent),
+}
+
+/// Outcome of [`AgentManager::request_pause`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum PauseRequest {
+    /// The Agent is now `PAUSED`: the caller's hold on its session stands.
+    Paused(Agent),
+    /// The Agent already was `PAUSED`: nothing was done.
+    AlreadyPaused(Agent),
+}
+
+/// Outcome of [`AgentManager::request_resume`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResumeRequest {
+    /// The Agent is `READY` again and its session is released.
+    Resumed(Agent),
+    /// The Agent was not `PAUSED` but `READY`: nothing was done.
+    NotPaused(Agent),
 }
 
 /// Outcome of [`AgentManager::request_stop`].
@@ -142,6 +162,7 @@ impl AgentManager {
             update.display_name,
             update.config,
             update.interaction,
+            update.role,
             self.clock.now(),
         );
         self.agents.update(&updated, correlation_id)?;
@@ -171,8 +192,8 @@ impl AgentManager {
     }
 
     /// The user's start. Under the mutation lock: `STARTING`, `READY` or
-    /// `BUSY` is `AlreadyActive` (idempotent, `admit` is not called); `STOPPING` is
-    /// `agent.state_conflict`; from `CREATED`, `STOPPED`, `FAILED` or `CRASHED`
+    /// `BUSY` is `AlreadyActive` (idempotent, `admit` is not called); `PAUSED`
+    /// and `STOPPING` are `agent.state_conflict`; from `CREATED`, `STOPPED`, `FAILED` or `CRASHED`
     /// it calls `admit` and only then applies `STARTING`, so a refused
     /// admission leaves the Agent as it was. The application passes a closure
     /// that opens the Session, which reserves the process slot (Plan §46.2.5).
@@ -194,7 +215,7 @@ impl AgentManager {
                 AgentState::Starting | AgentState::Ready | AgentState::Busy => {
                     return Ok(StartRequest::AlreadyActive(current));
                 }
-                AgentState::Stopping => {
+                AgentState::Paused | AgentState::Stopping => {
                     return Err(state_conflict(&current, correlation_id));
                 }
                 AgentState::Created
@@ -216,8 +237,8 @@ impl AgentManager {
         Ok(StartRequest::Admitted(updated))
     }
 
-    /// The user's stop. Under the mutation lock: `STARTING`, `READY` or `BUSY`
-    /// moves to `STOPPING` (`Stopping`: this caller owns the stop; from `BUSY`
+    /// The user's stop. Under the mutation lock: `STARTING`, `READY`, `PAUSED` or
+    /// `BUSY` moves to `STOPPING` (`Stopping`: this caller owns the stop; from `BUSY`
     /// the event names the execution the stop interrupts); `STOPPING` is
     /// `AlreadyStopping`; any other state is `Inactive`. Neither of the last
     /// two changes anything.
@@ -231,7 +252,10 @@ impl AgentManager {
             let _guard = lock(&self.mutation);
             let current = self.get(agent_id, correlation_id)?;
             match current.state() {
-                AgentState::Starting | AgentState::Ready | AgentState::Busy => self.apply(
+                AgentState::Starting
+                | AgentState::Ready
+                | AgentState::Busy
+                | AgentState::Paused => self.apply(
                     current,
                     AgentState::Stopping,
                     reason,
@@ -268,7 +292,10 @@ impl AgentManager {
                 return Ok(StopRequest::Inactive(current));
             }
             match current.state() {
-                AgentState::Starting | AgentState::Ready | AgentState::Busy => self.apply(
+                AgentState::Starting
+                | AgentState::Ready
+                | AgentState::Busy
+                | AgentState::Paused => self.apply(
                     current,
                     AgentState::Stopping,
                     reason,
@@ -285,6 +312,89 @@ impl AgentManager {
         };
         self.flush();
         Ok(StopRequest::Stopping(updated))
+    }
+
+    /// The user's hold (ADR 0035). Under the mutation lock: `PAUSED` is
+    /// `AlreadyPaused` (idempotent, `hold` is not called); any state but
+    /// `READY` is `agent.state_conflict`; from `READY`, `hold` claims the
+    /// Agent's session and says whether it was idle (no turn, no attempt), and
+    /// only then is `PAUSED` stored, so a turn that started a moment earlier
+    /// keeps the Agent `READY` and the request is refused. `hold` runs under
+    /// the lock: it must not block nor call back into the manager. If storing
+    /// `PAUSED` fails after `hold` succeeded, `unhold` gives the hold back
+    /// before the error is returned, so a failed pause leaves the Agent
+    /// `READY` and its session usable.
+    pub fn request_pause(
+        &self,
+        agent_id: &AgentId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+        hold: impl FnOnce() -> bool,
+        unhold: impl FnOnce(),
+    ) -> Result<PauseRequest, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            match current.state() {
+                AgentState::Paused => return Ok(PauseRequest::AlreadyPaused(current)),
+                AgentState::Ready => {}
+                _ => return Err(cannot_pause(&current, correlation_id)),
+            }
+            if !hold() {
+                return Err(replying(&current, correlation_id));
+            }
+            match self.apply(
+                current,
+                AgentState::Paused,
+                reason,
+                None,
+                None,
+                correlation_id,
+            ) {
+                Ok(paused) => paused,
+                Err(error) => {
+                    unhold();
+                    return Err(error);
+                }
+            }
+        };
+        self.flush();
+        Ok(PauseRequest::Paused(updated))
+    }
+
+    /// The user's resume. Under the mutation lock: `PAUSED → READY`, and only
+    /// once `READY` is stored does `release` give the session back, so a
+    /// failed write leaves the Agent `PAUSED` and still held. `READY` is
+    /// `NotPaused` (idempotent); any other state is `agent.state_conflict`.
+    /// `release` runs under the lock with the rules of `hold`.
+    pub fn request_resume(
+        &self,
+        agent_id: &AgentId,
+        reason: &str,
+        correlation_id: &CorrelationId,
+        release: impl FnOnce(),
+    ) -> Result<ResumeRequest, CortexError> {
+        let updated = {
+            let _guard = lock(&self.mutation);
+            let current = self.get(agent_id, correlation_id)?;
+            match current.state() {
+                AgentState::Paused => {}
+                AgentState::Ready => return Ok(ResumeRequest::NotPaused(current)),
+                _ => return Err(cannot_resume(&current, correlation_id)),
+            }
+            let ready = self.apply(
+                current,
+                AgentState::Ready,
+                reason,
+                None,
+                None,
+                correlation_id,
+            )?;
+            release();
+            ready
+        };
+        self.flush();
+        Ok(ResumeRequest::Resumed(updated))
     }
 
     /// The Orchestrator gives the Agent the attempt `execution_id` (TODO 8.4).
@@ -559,7 +669,62 @@ fn state_conflict(agent: &Agent, correlation_id: &CorrelationId) -> CortexError 
         ),
         correlation_id,
     )
-    .with_remediation("Wait until the agent stops, then start it again.")
+    .with_remediation(if agent.state() == AgentState::Paused {
+        "Resume the agent, or stop it and start it again."
+    } else {
+        "Wait until the agent stops, then start it again."
+    })
+}
+
+/// A pause of an Agent that is not `READY`.
+fn cannot_pause(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Agent \"{}\" ({}) is {} and cannot be paused",
+            agent.display_name(),
+            agent.agent_id(),
+            agent.state().as_str(),
+        ),
+        correlation_id,
+    )
+    .with_remediation(if agent.state() == AgentState::Busy {
+        "The agent is working on a task: pause it once the task ends, or cancel the task."
+    } else {
+        "Only a READY agent can be paused."
+    })
+}
+
+/// A pause of a `READY` Agent whose session is not idle.
+fn replying(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Agent \"{}\" ({}) is replying and cannot be paused",
+            agent.display_name(),
+            agent.agent_id(),
+        ),
+        correlation_id,
+    )
+    .with_remediation("Pause it once the reply ends, or interrupt the reply first.")
+}
+
+/// A resume of an Agent that is neither `PAUSED` nor `READY`.
+fn cannot_resume(agent: &Agent, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "agent.state_conflict",
+        ErrorCategory::User,
+        format!(
+            "Agent \"{}\" ({}) is {} and cannot be resumed",
+            agent.display_name(),
+            agent.agent_id(),
+            agent.state().as_str(),
+        ),
+        correlation_id,
+    )
+    .with_remediation("Only a PAUSED agent can be resumed.")
 }
 
 /// The Orchestrator asked for an Agent that is not `READY`.
@@ -616,11 +781,12 @@ mod tests {
     use crate::ids::{ProjectId, RuntimeId};
     use crate::testing::{FakeClock, InMemoryAgentRepository, RecordingEventBus, SequentialIds};
 
-    const ALL_STATES: [AgentState; 8] = [
+    const ALL_STATES: [AgentState; 9] = [
         AgentState::Created,
         AgentState::Starting,
         AgentState::Ready,
         AgentState::Busy,
+        AgentState::Paused,
         AgentState::Stopping,
         AgentState::Stopped,
         AgentState::Failed,
@@ -656,6 +822,7 @@ mod tests {
             runtime_id: RuntimeId::parse("test-runtime", &cid()).unwrap(),
             config: AgentConfig::parse(BTreeMap::new(), &cid()).unwrap(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         }
     }
 
@@ -858,6 +1025,7 @@ mod tests {
                     display_name: Some(DisplayName::try_from("New name".to_owned()).unwrap()),
                     config: None,
                     interaction: None,
+                    role: None,
                 },
                 &cid(),
             )
@@ -888,6 +1056,7 @@ mod tests {
                     display_name: None,
                     config: Some(config.clone()),
                     interaction: Some(InteractionMode::Terminal),
+                    role: None,
                 },
                 &cid(),
             );
@@ -955,6 +1124,7 @@ mod tests {
                         display_name: None,
                         config: None,
                         interaction: None,
+                        role: None,
                     },
                     &cid(),
                 )
@@ -1003,6 +1173,7 @@ mod tests {
                         display_name: Some(DisplayName::try_from("Other".to_owned()).unwrap()),
                         config: None,
                         interaction: None,
+                        role: None,
                     },
                     &cid(),
                 )
@@ -1475,11 +1646,17 @@ mod tests {
                 assert_eq!(admitted, 0, "an active agent admits nothing");
                 assert!(fixture.bus.published().is_empty());
             } else {
-                let error = result.expect_err("the agent is stopping");
+                // STOPPING, or PAUSED, which is resumed rather than started.
+                let error = result.expect_err("the agent is stopping or paused");
                 assert_eq!(error.code(), "agent.state_conflict");
                 assert_eq!(error.category(), ErrorCategory::User);
                 assert!(error.message().contains(from.as_str()));
-                assert!(error.remediation().is_some());
+                let remediation = error.remediation().expect("a way out");
+                assert_eq!(
+                    remediation.contains("Resume"),
+                    from == AgentState::Paused,
+                    "{from:?}: {remediation}"
+                );
                 assert_eq!(admitted, 0);
                 assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
                 assert!(fixture.bus.published().is_empty());
@@ -1580,7 +1757,10 @@ mod tests {
                 .unwrap();
 
             match from {
-                AgentState::Starting | AgentState::Ready | AgentState::Busy => {
+                AgentState::Starting
+                | AgentState::Ready
+                | AgentState::Busy
+                | AgentState::Paused => {
                     let StopRequest::Stopping(updated) = result else {
                         panic!("{from:?} is stopped by this call");
                     };
@@ -1604,6 +1784,236 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// ADR 0035: only a `READY` Agent is held; `PAUSED` is idempotent; every
+    /// other state is refused, and nothing is claimed, stored or published
+    /// unless the pause happens.
+    #[test]
+    fn a_pause_holds_a_ready_agent_is_idempotent_when_paused_and_refused_in_every_other_state() {
+        for from in ALL_STATES {
+            let fixture = Fixture::new();
+            let seeded = fixture.seed(from);
+            let mut holds = 0;
+            let mut unholds = 0;
+
+            let result = fixture.manager.request_pause(
+                seeded.agent_id(),
+                "user",
+                &cid(),
+                || {
+                    holds += 1;
+                    true
+                },
+                || unholds += 1,
+            );
+
+            match from {
+                AgentState::Ready => {
+                    let PauseRequest::Paused(updated) = result.unwrap() else {
+                        panic!("READY is paused by this call");
+                    };
+                    assert_eq!(updated.state(), AgentState::Paused);
+                    assert_eq!(updated.current_execution_id(), None);
+                    assert_eq!((holds, unholds), (1, 0));
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
+                    assert_eq!(
+                        fixture.event_types(),
+                        ["agent.state_changed", "agent.paused"]
+                    );
+                }
+                AgentState::Paused => {
+                    assert_eq!(result.unwrap(), PauseRequest::AlreadyPaused(seeded.clone()));
+                    assert_eq!((holds, unholds), (0, 0), "a paused agent claims nothing");
+                    assert!(fixture.bus.published().is_empty());
+                }
+                _ => {
+                    let error = result.expect_err("only READY is paused");
+                    assert_eq!(error.code(), "agent.state_conflict", "{from:?}");
+                    assert_eq!(error.category(), ErrorCategory::User);
+                    assert!(error.message().contains(from.as_str()));
+                    assert!(error.remediation().is_some());
+                    assert_eq!((holds, unholds), (0, 0), "{from:?}");
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+                    assert!(fixture.bus.published().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pause_is_refused_while_the_session_is_not_idle_and_changes_nothing() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Ready);
+        let mut unholds = 0;
+
+        let error = fixture
+            .manager
+            .request_pause(seeded.agent_id(), "user", &cid(), || false, || unholds += 1)
+            .expect_err("a reply is running");
+
+        assert_eq!(error.code(), "agent.state_conflict");
+        assert!(error.message().contains("replying"), "{}", error.message());
+        assert_eq!(unholds, 0, "nothing was claimed, so nothing is given back");
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn a_pause_that_cannot_be_stored_gives_the_hold_back_and_leaves_the_agent_ready() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Ready);
+        fixture.repository.fail_writes(true);
+        let mut unholds = 0;
+
+        let error = fixture
+            .manager
+            .request_pause(seeded.agent_id(), "user", &cid(), || true, || unholds += 1)
+            .unwrap_err();
+
+        assert_eq!(error.code(), "storage.write_failed");
+        assert_eq!(unholds, 1, "the session is usable again");
+        fixture.repository.fail_writes(false);
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+        assert!(fixture.bus.published().is_empty());
+    }
+
+    #[test]
+    fn a_resume_returns_a_paused_agent_to_ready_and_releases_its_session_after_the_write() {
+        for from in ALL_STATES {
+            let fixture = Fixture::new();
+            let seeded = fixture.seed(from);
+            let mut released = 0;
+
+            let result = fixture
+                .manager
+                .request_resume(seeded.agent_id(), "user", &cid(), || released += 1);
+
+            match from {
+                AgentState::Paused => {
+                    let ResumeRequest::Resumed(updated) = result.unwrap() else {
+                        panic!("PAUSED is resumed by this call");
+                    };
+                    assert_eq!(updated.state(), AgentState::Ready);
+                    assert_eq!(released, 1);
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(updated));
+                    assert_eq!(
+                        fixture.event_types(),
+                        ["agent.state_changed", "agent.ready"]
+                    );
+                }
+                AgentState::Ready => {
+                    assert_eq!(result.unwrap(), ResumeRequest::NotPaused(seeded.clone()));
+                    assert_eq!(released, 0);
+                    assert!(fixture.bus.published().is_empty());
+                }
+                _ => {
+                    let error = result.expect_err("only PAUSED is resumed");
+                    assert_eq!(error.code(), "agent.state_conflict", "{from:?}");
+                    assert_eq!(released, 0);
+                    assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+                    assert!(fixture.bus.published().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_resume_that_cannot_be_stored_keeps_the_agent_paused_and_held() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Paused);
+        fixture.repository.fail_writes(true);
+        let mut released = 0;
+
+        let error = fixture
+            .manager
+            .request_resume(seeded.agent_id(), "user", &cid(), || released += 1)
+            .unwrap_err();
+
+        assert_eq!(error.code(), "storage.write_failed");
+        assert_eq!(released, 0, "the session stays held while PAUSED stands");
+        fixture.repository.fail_writes(false);
+        assert_eq!(fixture.stored(seeded.agent_id()), Some(seeded));
+    }
+
+    /// A paused Agent keeps its process and session: it is stopped (or
+    /// restarted) like a live one, and nothing that needs it free binds to it.
+    #[test]
+    fn a_paused_agent_takes_no_task_and_cannot_be_started_edited_or_removed() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Paused);
+        let id = &seeded.agent_id().clone();
+
+        let busy = fixture
+            .manager
+            .request_busy(
+                id,
+                &ExecutionId::from_string("exec-1"),
+                "task",
+                &cid(),
+                |_| Ok(()),
+            )
+            .expect_err("a paused agent takes no task");
+        assert_eq!(busy.code(), "agent.state_conflict");
+
+        let started = fixture
+            .manager
+            .request_start(id, "user", &cid(), || Ok(()))
+            .expect_err("a paused agent is resumed, not started");
+        assert_eq!(started.code(), "agent.state_conflict");
+
+        for refused in [
+            fixture
+                .manager
+                .update_definition(
+                    id,
+                    AgentDefinitionUpdate {
+                        display_name: None,
+                        config: None,
+                        interaction: None,
+                        role: Some(AgentRole::Orchestrator),
+                    },
+                    &cid(),
+                )
+                .map(|_| ()),
+            fixture.manager.remove(id, &cid()),
+        ] {
+            let error = refused.expect_err("a live session blocks it");
+            assert_eq!(error.code(), "agent.state_conflict");
+        }
+        assert_eq!(fixture.stored(id), Some(seeded));
+
+        let StopRequest::Stopping(stopping) =
+            fixture.manager.request_stop(id, "user", &cid()).unwrap()
+        else {
+            panic!("a paused agent is stopped");
+        };
+        assert_eq!(stopping.state(), AgentState::Stopping);
+    }
+
+    #[test]
+    fn a_runtime_fact_can_crash_a_paused_agent() {
+        let fixture = Fixture::new();
+        let seeded = fixture.seed(AgentState::Paused);
+
+        let crashed = fixture
+            .manager
+            .transition_from(
+                seeded.agent_id(),
+                AgentState::Paused,
+                AgentState::Crashed,
+                "runtime process ended",
+                Some(failure("runtime.exited_unexpectedly")),
+                &cid(),
+            )
+            .unwrap()
+            .expect("the agent was still paused");
+
+        assert_eq!(crashed.state(), AgentState::Crashed);
+        assert_eq!(
+            crashed.last_failure().map(AgentFailure::code),
+            Some("runtime.exited_unexpectedly")
+        );
     }
 
     #[test]

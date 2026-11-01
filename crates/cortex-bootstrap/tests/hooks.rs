@@ -158,6 +158,7 @@ fn hooks_and_behaviors_from_the_data_directory_run_through_the_real_core() {
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     core.api().start_agent(agent.agent_id()).unwrap();
@@ -319,6 +320,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
                 runtime_id: "claude-code".to_owned(),
                 config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap()
     };

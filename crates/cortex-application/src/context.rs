@@ -2,6 +2,7 @@
 //! The Core resolves the caller from a credential and decides what it may do;
 //! a surface only passes the context along.
 
+use cortex_domain::agent::AgentRole;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::hook::HookOrigin;
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
@@ -76,6 +77,12 @@ impl Caller {
 pub struct CallContext {
     origin: Origin,
     caller: Caller,
+    /// The role of the Agent behind an `Agent` caller, read when its
+    /// credential is authenticated (ADR 0035). A Session's credential lives
+    /// only while the Agent has a live session, and an Agent's role cannot
+    /// change then, so it is as current as the credential. `Worker` for every
+    /// other caller.
+    agent_role: AgentRole,
 }
 
 impl CallContext {
@@ -83,10 +90,21 @@ impl CallContext {
     pub(crate) const DESKTOP: Self = Self {
         origin: Origin::Desktop,
         caller: Caller::User,
+        agent_role: AgentRole::Worker,
     };
 
     pub(crate) fn new(origin: Origin, caller: Caller) -> Self {
-        Self { origin, caller }
+        Self {
+            origin,
+            caller,
+            agent_role: AgentRole::Worker,
+        }
+    }
+
+    /// The context of an Agent caller whose Agent has `role`.
+    pub(crate) fn with_agent_role(mut self, role: AgentRole) -> Self {
+        self.agent_role = role;
+        self
     }
 
     /// The context of a hook's action: its caller has the `hook` permissions
@@ -95,6 +113,7 @@ impl CallContext {
         Self {
             origin: Origin::Hook,
             caller: Caller::Hook { origin },
+            agent_role: AgentRole::Worker,
         }
     }
 
@@ -112,6 +131,20 @@ impl CallContext {
 
     pub fn caller(&self) -> &Caller {
         &self.caller
+    }
+
+    /// What the permission policy sees: the caller's kind, an Orchestrator for
+    /// an Agent with that role.
+    pub fn kind(&self) -> CallerKind {
+        match self.caller {
+            Caller::Agent { .. } => CallerKind::for_agent(self.agent_role),
+            Caller::User | Caller::Client { .. } | Caller::Hook { .. } => self.caller.kind(),
+        }
+    }
+
+    /// Whether the caller is an Agent with the Orchestrator role.
+    pub fn is_orchestrator(&self) -> bool {
+        self.kind() == CallerKind::Orchestrator
     }
 }
 

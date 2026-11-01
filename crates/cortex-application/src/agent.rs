@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use cortex_domain::agent::{Agent, AgentConfig, AgentDraft, InteractionMode};
+use cortex_domain::agent::{Agent, AgentConfig, AgentDraft, AgentRole, InteractionMode};
 use cortex_domain::agent_manager::AgentDefinitionUpdate;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::name::DisplayName;
+use cortex_domain::runtime::{AgentRuntime, ORCHESTRATOR_ROLE, capability_missing};
 
 use cortex_domain::permission::Action;
 
@@ -21,6 +22,9 @@ pub struct CreateAgentRequest {
     pub config: BTreeMap<String, String>,
     /// `Terminal` needs a runtime that supports the interactive terminal.
     pub interaction: InteractionMode,
+    /// `Orchestrator` needs a runtime that declares `orchestrator_role` and the
+    /// structured mode (ADR 0035). An Orchestrator creates Workers only.
+    pub role: AgentRole,
 }
 
 /// Raw input of `update_agent_config`; `None` keeps the current value. The
@@ -30,6 +34,8 @@ pub struct UpdateAgentRequest {
     pub display_name: Option<String>,
     pub config: Option<BTreeMap<String, String>>,
     pub interaction: Option<InteractionMode>,
+    /// Only the user changes a role.
+    pub role: Option<AgentRole>,
 }
 
 impl CortexApi {
@@ -38,13 +44,25 @@ impl CortexApi {
         self.create_agent_as(&CallContext::DESKTOP, request)
     }
 
-    /// `create_agent` for `context`, an administrative (write) action.
+    /// `create_agent` for `context`, an administrative (write) action. An
+    /// Orchestrator creates Workers, in its own project, and nothing else
+    /// (ADR 0035): it cannot make another Orchestrator, so the role cannot
+    /// spread, nor reach another project's folder.
     pub fn create_agent_as(
         &self,
         context: &CallContext,
         request: CreateAgentRequest,
     ) -> Result<Agent, CortexError> {
         self.run_use_case_as(context, Action::CreateAgent, |correlation_id| {
+            if context.is_orchestrator() {
+                if request.role != AgentRole::Worker {
+                    return Err(orchestrators_create_workers_only(correlation_id));
+                }
+                if self.read_scope(context, correlation_id)?.as_ref() != Some(&request.project_id) {
+                    // Another project reads as not found (SEC-001).
+                    return Err(project_not_found(&request.project_id, correlation_id));
+                }
+            }
             let display_name =
                 DisplayName::parse(&request.display_name, "display_name", correlation_id)?;
             let runtime_id = RuntimeId::parse(&request.runtime_id, correlation_id)?;
@@ -60,7 +78,9 @@ impl CortexApi {
                 .runtimes
                 .runtime(&runtime_id)
                 .ok_or_else(|| runtime_not_registered(&runtime_id, correlation_id))?;
-            if request.interaction == InteractionMode::Terminal {
+            if request.role == AgentRole::Orchestrator {
+                ensure_orchestrator_capable(runtime.as_ref(), request.interaction, correlation_id)?;
+            } else if request.interaction == InteractionMode::Terminal {
                 ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
             }
             self.agents.create(
@@ -70,6 +90,7 @@ impl CortexApi {
                     runtime_id,
                     config,
                     interaction: request.interaction,
+                    role: request.role,
                 },
                 correlation_id,
             )
@@ -132,40 +153,96 @@ impl CortexApi {
 
     /// The whole update is refused with `agent.state_conflict` while the Agent
     /// may have a live Session, and with `runtime.capability_missing` when it
-    /// would make the Agent a terminal one on a runtime without a terminal.
+    /// would make the Agent a terminal one on a runtime without a terminal, or
+    /// an Orchestrator where that cannot be kept to coordinating (ADR 0035).
     pub fn update_agent_config(
         &self,
         agent_id: &AgentId,
         request: UpdateAgentRequest,
     ) -> Result<Agent, CortexError> {
         self.run_use_case("update_agent_config", Access::Write, |correlation_id| {
-            let display_name = request
-                .display_name
-                .as_deref()
-                .map(|name| DisplayName::parse(name, "display_name", correlation_id))
-                .transpose()?;
-            let config = request
-                .config
-                .map(|entries| AgentConfig::parse(entries, correlation_id))
-                .transpose()?;
-            if request.interaction == Some(InteractionMode::Terminal) {
-                let agent = self.agents.get(agent_id, correlation_id)?;
-                let runtime = self
-                    .runtimes
-                    .runtime(agent.runtime_id())
-                    .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
+            self.apply_agent_update(&CallContext::DESKTOP, agent_id, request, correlation_id)
+        })
+    }
+
+    /// `update_agent_config` for `context`, an administrative (write) action
+    /// (the MCP `update_agent`). An Orchestrator reconfigures the Agents of its
+    /// own project, never their role.
+    pub fn update_agent_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+        request: UpdateAgentRequest,
+    ) -> Result<Agent, CortexError> {
+        self.run_use_case_as(context, Action::UpdateAgent, |correlation_id| {
+            self.apply_agent_update(context, agent_id, request, correlation_id)
+        })
+    }
+
+    fn apply_agent_update(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+        request: UpdateAgentRequest,
+        correlation_id: &CorrelationId,
+    ) -> Result<Agent, CortexError> {
+        if context.is_orchestrator() {
+            self.ensure_in_scope(context, agent_id, correlation_id)?;
+            if request.role.is_some() {
+                return Err(roles_are_the_users(correlation_id));
+            }
+        }
+        let display_name = request
+            .display_name
+            .as_deref()
+            .map(|name| DisplayName::parse(name, "display_name", correlation_id))
+            .transpose()?;
+        let config = request
+            .config
+            .map(|entries| AgentConfig::parse(entries, correlation_id))
+            .transpose()?;
+        if request.interaction.is_some() || request.role.is_some() {
+            let agent = self.agents.get(agent_id, correlation_id)?;
+            let interaction = request.interaction.unwrap_or_else(|| agent.interaction());
+            let role = request.role.unwrap_or_else(|| agent.role());
+            let runtime = self
+                .runtimes
+                .runtime(agent.runtime_id())
+                .ok_or_else(|| runtime_not_registered(agent.runtime_id(), correlation_id))?;
+            if role == AgentRole::Orchestrator {
+                ensure_orchestrator_capable(runtime.as_ref(), interaction, correlation_id)?;
+            } else if request.interaction == Some(InteractionMode::Terminal) {
                 ensure_terminal_capable(runtime.as_ref(), correlation_id)?;
             }
-            self.agents.update_definition(
-                agent_id,
-                AgentDefinitionUpdate {
-                    display_name,
-                    config,
-                    interaction: request.interaction,
-                },
-                correlation_id,
-            )
-        })
+        }
+        self.agents.update_definition(
+            agent_id,
+            AgentDefinitionUpdate {
+                display_name,
+                config,
+                interaction: request.interaction,
+                role: request.role,
+            },
+            correlation_id,
+        )
+    }
+
+    /// Refuses, as not found, an Agent outside the project of an Agent caller
+    /// (SEC-001); nothing for any other caller.
+    pub(crate) fn ensure_in_scope(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let Some(project) = self.read_scope(context, correlation_id)? else {
+            return Ok(());
+        };
+        if self.agents.get(agent_id, correlation_id)?.project_id() == &project {
+            Ok(())
+        } else {
+            Err(Agent::not_found_error(agent_id, correlation_id))
+        }
     }
 
     /// Refused with `agent.state_conflict` while the Agent may have a live
@@ -178,6 +255,59 @@ impl CortexApi {
             Ok(())
         })
     }
+}
+
+/// Refuses an Orchestrator on a runtime or in a mode where it cannot be kept
+/// to coordinating (ADR 0035). It is checked when the role is chosen and again
+/// when the Agent starts, and it never falls back to a Worker: the runtime
+/// must declare `orchestrator_role` and the session must be structured, since
+/// a terminal session is the CLI's own interface and cannot be restricted by
+/// the Core.
+pub(crate) fn ensure_orchestrator_capable(
+    runtime: &dyn AgentRuntime,
+    interaction: InteractionMode,
+    correlation_id: &CorrelationId,
+) -> Result<(), CortexError> {
+    if !runtime.capabilities().orchestrator_role {
+        return Err(capability_missing(
+            runtime.runtime_id().as_str(),
+            ORCHESTRATOR_ROLE,
+            correlation_id,
+        ));
+    }
+    if interaction != InteractionMode::Structured {
+        return Err(CortexError::new(
+            "agent.orchestrator_needs_structured",
+            ErrorCategory::User,
+            "An orchestrator runs in the structured mode only",
+            correlation_id,
+        )
+        .with_remediation(
+            "In a terminal session the CLI's own interface takes input and tools that Cortex \
+             cannot restrict. Use the structured interaction mode.",
+        ));
+    }
+    Ok(())
+}
+
+fn orchestrators_create_workers_only(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "permission.denied",
+        ErrorCategory::User,
+        "An orchestrator creates worker agents only",
+        correlation_id,
+    )
+    .with_remediation("Create the agent as a worker; only the user makes an orchestrator.")
+}
+
+fn roles_are_the_users(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "permission.denied",
+        ErrorCategory::User,
+        "An orchestrator may not change the role of an agent",
+        correlation_id,
+    )
+    .with_remediation("Only the user changes a role: ask them to do it in Cortex.")
 }
 
 pub(crate) fn project_not_found(
@@ -226,6 +356,7 @@ mod tests {
             runtime_id: runtime_id.to_owned(),
             config,
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         }
     }
 
@@ -359,6 +490,7 @@ mod tests {
                     display_name: Some("Planner".to_owned()),
                     config: Some(config(&[("model", "slow")])),
                     interaction: None,
+                    role: None,
                 },
             )
             .unwrap();
@@ -370,6 +502,7 @@ mod tests {
                     display_name: None,
                     config: Some(BTreeMap::new()),
                     interaction: None,
+                    role: None,
                 },
             )
             .unwrap();
@@ -404,6 +537,7 @@ mod tests {
                     display_name: Some(String::new()),
                     config: Some(config(&[("model", "slow")])),
                     interaction: None,
+                    role: None,
                 },
             )
             .unwrap_err();
@@ -415,6 +549,7 @@ mod tests {
                     display_name: Some("Planner".to_owned()),
                     config: Some(config(&[("BAD KEY", "x")])),
                     interaction: None,
+                    role: None,
                 },
             )
             .unwrap_err();
@@ -455,6 +590,7 @@ mod tests {
                 display_name: Some("Planner".to_owned()),
                 config: Some(config(&[("model", "slow")])),
                 interaction: None,
+                role: None,
             };
 
             let update_error = fixture.api.update_agent_config(id, rename()).unwrap_err();
@@ -500,6 +636,7 @@ mod tests {
                         display_name: Some("Planner".to_owned()),
                         config: None,
                         interaction: None,
+                        role: None,
                     },
                 )
                 .unwrap_err(),
@@ -514,5 +651,450 @@ mod tests {
         let events = fixture.bus.published();
         let types: Vec<_> = events.iter().map(|event| event.event_type).collect();
         assert_eq!(types, ["agent.created", "agent.removed"]);
+    }
+
+    // --- The Orchestrator role (ADR 0035) -----------------------------------
+
+    use cortex_domain::lifecycle::AgentState as State;
+
+    use crate::fixture::{ORCHESTRATOR_RUNTIME, TERMINAL_RUNTIME};
+
+    fn orchestrator_request(project_id: &ProjectId, runtime_id: &str) -> CreateAgentRequest {
+        CreateAgentRequest {
+            role: AgentRole::Orchestrator,
+            ..request("Conductor", project_id, runtime_id, BTreeMap::new())
+        }
+    }
+
+    fn unchanged(fixture: &Fixture, agents: usize) {
+        assert_eq!(fixture.api.list_agents().unwrap().len(), agents);
+    }
+
+    #[test]
+    fn an_orchestrator_is_created_only_where_the_runtime_declares_the_role_and_in_the_structured_mode()
+     {
+        let fixture = Fixture::orchestrating(false);
+        let project_id = fixture.project().project_id().clone();
+
+        let no_capability = fixture
+            .api
+            .create_agent(orchestrator_request(&project_id, RUNTIME))
+            .unwrap_err();
+        assert_eq!(no_capability.code(), "runtime.capability_missing");
+        assert!(no_capability.message().contains("orchestrator_role"));
+        assert_eq!(no_capability.category(), ErrorCategory::User);
+
+        let terminal = fixture
+            .api
+            .create_agent(CreateAgentRequest {
+                interaction: InteractionMode::Terminal,
+                ..orchestrator_request(&project_id, ORCHESTRATOR_RUNTIME)
+            })
+            .unwrap_err();
+        assert_eq!(terminal.code(), "agent.orchestrator_needs_structured");
+        assert!(terminal.remediation().is_some());
+        let terminal_with_role = fixture
+            .api
+            .create_agent(CreateAgentRequest {
+                interaction: InteractionMode::Terminal,
+                ..orchestrator_request(&project_id, TERMINAL_RUNTIME)
+            })
+            .unwrap_err();
+        assert_eq!(terminal_with_role.code(), "runtime.capability_missing");
+        unchanged(&fixture, 0);
+
+        let created = fixture
+            .api
+            .create_agent(orchestrator_request(&project_id, ORCHESTRATOR_RUNTIME))
+            .unwrap();
+        assert_eq!(created.role(), AgentRole::Orchestrator);
+        assert_eq!(created.state(), State::Created);
+        assert_eq!(
+            fixture.api.get_agent(created.agent_id()).unwrap().role(),
+            AgentRole::Orchestrator
+        );
+
+        let worker = fixture
+            .api
+            .create_agent(valid_request("Worker", &project_id))
+            .unwrap();
+        assert_eq!(worker.role(), AgentRole::Worker, "the default is unchanged");
+    }
+
+    #[test]
+    fn the_role_changes_only_while_the_agent_has_no_live_session_and_only_where_it_can_be_kept() {
+        let fixture = Fixture::orchestrating(true);
+        let project_id = fixture.project().project_id().clone();
+        let role = |role| UpdateAgentRequest {
+            display_name: None,
+            config: None,
+            interaction: None,
+            role: Some(role),
+        };
+        let elsewhere = fixture
+            .api
+            .create_agent(valid_request("Elsewhere", &project_id))
+            .unwrap();
+        let refused = fixture
+            .api
+            .update_agent_config(elsewhere.agent_id(), role(AgentRole::Orchestrator))
+            .unwrap_err();
+        assert_eq!(refused.code(), "runtime.capability_missing");
+        assert_eq!(
+            fixture.api.get_agent(elsewhere.agent_id()).unwrap().role(),
+            AgentRole::Worker
+        );
+
+        let at_home = fixture
+            .api
+            .create_agent(request(
+                "Home",
+                &project_id,
+                ORCHESTRATOR_RUNTIME,
+                BTreeMap::new(),
+            ))
+            .unwrap();
+        let promoted = fixture
+            .api
+            .update_agent_config(at_home.agent_id(), role(AgentRole::Orchestrator))
+            .unwrap();
+        assert_eq!(promoted.role(), AgentRole::Orchestrator);
+
+        // An Orchestrator never becomes a terminal agent.
+        let terminal = fixture
+            .api
+            .update_agent_config(
+                at_home.agent_id(),
+                UpdateAgentRequest {
+                    display_name: None,
+                    config: None,
+                    interaction: Some(InteractionMode::Terminal),
+                    role: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(terminal.code(), "agent.orchestrator_needs_structured");
+
+        // Renaming it needs no re-check, and a live one cannot change at all.
+        fixture.api.start_agent(at_home.agent_id()).unwrap();
+        let live = fixture
+            .api
+            .update_agent_config(at_home.agent_id(), role(AgentRole::Worker))
+            .unwrap_err();
+        assert_eq!(live.code(), "agent.state_conflict");
+        fixture.api.stop_agent(at_home.agent_id()).unwrap();
+        let demoted = fixture
+            .api
+            .update_agent_config(at_home.agent_id(), role(AgentRole::Worker))
+            .unwrap();
+        assert_eq!(demoted.role(), AgentRole::Worker);
+    }
+
+    #[test]
+    fn an_orchestrator_is_started_with_its_role_and_never_without_the_mcp_server_or_the_capability()
+    {
+        // MCP off: the Orchestrator would reach nothing, so it does not start.
+        let off = Fixture::orchestrating(false);
+        let stuck = off.orchestrator();
+        let error = off.api.start_agent(stuck.agent_id()).unwrap_err();
+        assert_eq!(error.code(), "mcp.disabled");
+        assert_eq!(
+            off.api.get_agent(stuck.agent_id()).unwrap().state(),
+            State::Created,
+            "a refused start changes nothing"
+        );
+        assert!(
+            off.runtimes.fake(ORCHESTRATOR_RUNTIME).roles().is_empty(),
+            "the runtime was never asked"
+        );
+
+        let on = Fixture::orchestrating(true);
+        let conductor = on.orchestrator();
+        let started = on.api.start_agent(conductor.agent_id()).unwrap();
+        assert_eq!(started.state(), State::Ready);
+        assert_eq!(
+            on.runtimes.fake(ORCHESTRATOR_RUNTIME).roles(),
+            [AgentRole::Orchestrator],
+            "the runtime is told what it hosts"
+        );
+        assert!(
+            on.runtimes.fake(ORCHESTRATOR_RUNTIME).skills()[0].is_empty(),
+            "it has no tool to read a skill"
+        );
+
+        // A stored Orchestrator whose runtime cannot host one is not run as a
+        // Worker instead: the record is forged here, as an older config could be.
+        let project_id = on.project().project_id().clone();
+        let forged = on
+            .agents
+            .create(
+                AgentDraft {
+                    display_name: DisplayName::parse("Forged", "display_name", &cid()).unwrap(),
+                    project_id,
+                    runtime_id: RuntimeId::parse(RUNTIME, &cid()).unwrap(),
+                    config: AgentConfig::default(),
+                    interaction: InteractionMode::Structured,
+                    role: AgentRole::Orchestrator,
+                },
+                &cid(),
+            )
+            .unwrap();
+        let refused = on.api.start_agent(forged.agent_id()).unwrap_err();
+        assert_eq!(refused.code(), "runtime.capability_missing");
+        assert!(on.runtimes.fake(RUNTIME).roles().is_empty());
+        assert_eq!(
+            on.api.get_agent(forged.agent_id()).unwrap().state(),
+            State::Created
+        );
+    }
+
+    fn cid() -> CorrelationId {
+        CorrelationId::generate(&SequentialIds::new("test"))
+    }
+
+    #[test]
+    fn an_authenticated_session_credential_carries_the_role_of_its_agent() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let worker = fixture.agent_on(RUNTIME);
+
+        let as_orchestrator = fixture.caller_of(&conductor);
+        let as_worker = fixture.caller_of(&worker);
+
+        assert!(as_orchestrator.is_orchestrator());
+        assert!(!as_worker.is_orchestrator());
+        assert_eq!(
+            as_orchestrator.kind(),
+            cortex_domain::permission::CallerKind::Orchestrator
+        );
+        assert_eq!(
+            as_worker.kind(),
+            cortex_domain::permission::CallerKind::Agent
+        );
+    }
+
+    #[test]
+    fn an_orchestrator_creates_configures_and_starts_workers_of_its_own_project() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        let project_id = conductor.project_id().clone();
+
+        let created = fixture
+            .api
+            .create_agent_as(&context, valid_request("Builder", &project_id))
+            .unwrap();
+        assert_eq!(created.role(), AgentRole::Worker);
+        assert_eq!(created.state(), State::Created);
+
+        let renamed = fixture
+            .api
+            .update_agent_as(
+                &context,
+                created.agent_id(),
+                UpdateAgentRequest {
+                    display_name: Some("Builder 2".to_owned()),
+                    config: Some(config(&[("model", "fast")])),
+                    interaction: None,
+                    role: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(renamed.display_name().as_str(), "Builder 2");
+        assert_eq!(renamed.config().get("model"), Some("fast"));
+
+        let started = fixture
+            .api
+            .start_agent_as(&context, created.agent_id())
+            .unwrap();
+        assert_eq!(started.state(), State::Ready);
+        // The log names the Agent that did it, like any external write.
+        let caller = format!("agent:{}", conductor.agent_id());
+        assert!(
+            fixture.log.records().iter().any(|record| {
+                record.event == "permission.granted"
+                    && record.fields.contains(&(
+                        "operation",
+                        cortex_domain::ports::LogValue::from("create_agent"),
+                    ))
+                    && record.fields.contains(&(
+                        "caller",
+                        cortex_domain::ports::LogValue::from(caller.clone()),
+                    ))
+            }),
+            "the grant is recorded"
+        );
+    }
+
+    #[test]
+    fn an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        let own = conductor.project_id().clone();
+        let other = fixture.api.create_project("Other", &fixture.root).unwrap();
+        let foreign = fixture
+            .api
+            .create_agent(valid_request("Foreign", other.project_id()))
+            .unwrap();
+        let own_worker = fixture
+            .api
+            .create_agent(valid_request("Own", &own))
+            .unwrap();
+        let before = fixture.api.list_agents().unwrap().len();
+
+        let spread = fixture
+            .api
+            .create_agent_as(&context, orchestrator_request(&own, ORCHESTRATOR_RUNTIME))
+            .unwrap_err();
+        assert_eq!(spread.code(), "permission.denied");
+        assert!(spread.message().contains("worker agents only"));
+
+        let abroad = fixture
+            .api
+            .create_agent_as(&context, valid_request("Abroad", other.project_id()))
+            .unwrap_err();
+        assert_eq!(
+            abroad.code(),
+            "project.not_found",
+            "another project reads as absent"
+        );
+
+        let promote = fixture
+            .api
+            .update_agent_as(
+                &context,
+                own_worker.agent_id(),
+                UpdateAgentRequest {
+                    display_name: None,
+                    config: None,
+                    interaction: None,
+                    role: Some(AgentRole::Orchestrator),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(promote.code(), "permission.denied");
+
+        let rename = |name: &str| UpdateAgentRequest {
+            display_name: Some(name.to_owned()),
+            config: None,
+            interaction: None,
+            role: None,
+        };
+        assert_eq!(
+            fixture
+                .api
+                .update_agent_as(&context, foreign.agent_id(), rename("Hijacked"))
+                .unwrap_err()
+                .code(),
+            "agent.not_found"
+        );
+        assert_eq!(
+            fixture
+                .api
+                .start_agent_as(&context, foreign.agent_id())
+                .unwrap_err()
+                .code(),
+            "agent.not_found"
+        );
+
+        assert_eq!(
+            fixture.api.list_agents().unwrap().len(),
+            before,
+            "nothing was created"
+        );
+        assert_eq!(
+            fixture
+                .api
+                .get_agent(foreign.agent_id())
+                .unwrap()
+                .display_name()
+                .as_str(),
+            "Foreign"
+        );
+        assert_eq!(
+            fixture.api.get_agent(own_worker.agent_id()).unwrap().role(),
+            AgentRole::Worker
+        );
+    }
+
+    #[test]
+    fn an_orchestrator_may_not_stop_interrupt_or_feed_an_agent_even_in_its_own_project() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        let worker = fixture.agent_on(RUNTIME);
+        fixture.api.start_agent(worker.agent_id()).unwrap();
+
+        let stop = fixture
+            .api
+            .stop_agent_as(&context, worker.agent_id())
+            .unwrap_err();
+        let interrupt = fixture
+            .api
+            .interrupt_agent_as(&context, worker.agent_id())
+            .unwrap_err();
+        let feed = fixture
+            .api
+            .send_to_agent_as(
+                &context,
+                worker.agent_id(),
+                "Implement the feature yourself",
+            )
+            .unwrap_err();
+
+        for error in [&stop, &interrupt, &feed] {
+            assert_eq!(error.code(), "permission.denied");
+            assert_eq!(error.category(), ErrorCategory::User);
+            assert!(
+                error.message().starts_with("Orchestrator "),
+                "{}",
+                error.message()
+            );
+        }
+        assert_eq!(
+            fixture.api.get_agent(worker.agent_id()).unwrap().state(),
+            State::Ready,
+            "nothing reached the worker"
+        );
+    }
+
+    #[test]
+    fn a_worker_agent_still_cannot_create_configure_or_start_agents() {
+        let fixture = Fixture::orchestrating(true);
+        let worker = fixture.agent_on(RUNTIME);
+        let context = fixture.caller_of(&worker);
+        let target = fixture
+            .api
+            .create_agent(valid_request("Target", worker.project_id()))
+            .unwrap();
+
+        let errors = [
+            fixture
+                .api
+                .create_agent_as(&context, valid_request("New", worker.project_id()))
+                .unwrap_err(),
+            fixture
+                .api
+                .update_agent_as(
+                    &context,
+                    target.agent_id(),
+                    UpdateAgentRequest {
+                        display_name: Some("Renamed".to_owned()),
+                        config: None,
+                        interaction: None,
+                        role: None,
+                    },
+                )
+                .unwrap_err(),
+            fixture
+                .api
+                .start_agent_as(&context, target.agent_id())
+                .unwrap_err(),
+        ];
+        for error in &errors {
+            assert_eq!(error.code(), "permission.denied");
+            assert!(error.message().starts_with("Agent "), "{}", error.message());
+        }
     }
 }

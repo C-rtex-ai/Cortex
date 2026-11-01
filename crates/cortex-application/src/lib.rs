@@ -19,10 +19,9 @@ use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
     ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
     LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
-    ProcessPort,
-    ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort, SettingsRepository,
-    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort, TranscriptStore,
-    VerificationCommandPort,
+    ProcessPort, ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort,
+    SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
+    TranscriptStore, VerificationCommandPort,
 };
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
@@ -79,22 +78,23 @@ pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
 pub use context::{CallContext, Caller, Origin};
-pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, InteractionMode};
+pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, AgentRole, InteractionMode};
 pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
 };
+pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
+pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
     AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
     TaskId,
 };
-pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::lifecycle::AgentState;
 pub use cortex_domain::message::{
     Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
@@ -103,7 +103,6 @@ pub use cortex_domain::message::{
     Recipient as MessageRecipient, Sender as MessageSender,
 };
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
-pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
 pub use cortex_domain::ports::RouterStatus;
@@ -681,8 +680,8 @@ impl CortexApi {
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
         let caller = context.caller();
-        match self.permissions.check(caller.kind(), action) {
-            Decision::Deny => Err(permission_denied(caller, action, correlation_id)),
+        match self.permissions.check(context.kind(), action) {
+            Decision::Deny => Err(permission_denied(context, action, correlation_id)),
             Decision::Allow => {
                 if context.origin() != Origin::Desktop && action.class() != ActionClass::Read {
                     self.log.log(
@@ -936,15 +935,21 @@ fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError {
 }
 
 fn permission_denied(
-    caller: &Caller,
+    context: &CallContext,
     action: Action,
     correlation_id: &CorrelationId,
 ) -> CortexError {
+    let caller = context.caller();
     // An Agent is told to ask the user, never where a stronger credential is.
     let (who, remediation) = match caller {
         Caller::User => (
             "The user".to_owned(),
             "The permission policy denies this action to every caller.",
+        ),
+        Caller::Agent { agent_id, .. } if context.is_orchestrator() => (
+            format!("Orchestrator {agent_id}"),
+            "An orchestrator only reads, creates, configures and starts worker agents and \
+             exchanges messages. Ask a worker agent, or the user, to do this.",
         ),
         Caller::Agent { agent_id, .. } => (
             format!("Agent {agent_id}"),
@@ -1176,6 +1181,7 @@ mod tests {
                     runtime_id: RuntimeId::parse(RUNTIME, &correlation_id).unwrap(),
                     config: AgentConfig::default(),
                     interaction: InteractionMode::Structured,
+                    role: Default::default(),
                 },
                 &correlation_id,
             )
@@ -1214,6 +1220,7 @@ mod tests {
                             runtime_id: RUNTIME.to_owned(),
                             config: BTreeMap::new(),
                             interaction: InteractionMode::Structured,
+                            role: Default::default(),
                         })
                         .map(drop),
                 ),
@@ -1227,6 +1234,7 @@ mod tests {
                                 display_name: Some("Renamed".to_owned()),
                                 config: None,
                                 interaction: None,
+                                role: None,
                             },
                         )
                         .map(drop),

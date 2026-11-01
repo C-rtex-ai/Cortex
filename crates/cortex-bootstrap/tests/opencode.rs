@@ -84,6 +84,7 @@ impl Setup {
                 runtime_id: RUNTIME.to_owned(),
                 config: BTreeMap::from([("model".to_owned(), MODEL.to_owned())]),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap();
         (core, project, agent)

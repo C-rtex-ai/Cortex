@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use cortex_domain::agent::InteractionMode;
+use cortex_domain::agent::{AgentRole, InteractionMode};
 use cortex_domain::ids::{AgentId, SessionId};
-use cortex_domain::process::{OrphanReconciliation, ProcessSnapshot, ProcessState};
+use cortex_domain::process::{EnvVar, OrphanReconciliation, ProcessSnapshot, ProcessState};
 use cortex_domain::runtime::ProcessStrategy;
+use cortex_domain::secret::Secret;
+use cortex_domain::skill::SkillRef;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::runtime_contract::{self, RuntimeContractHarness, TurnScript};
 use cortex_domain::testing::{FixedLocator, SequentialIds};
@@ -208,6 +210,7 @@ impl Fixture {
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
             skills: Vec::new(),
+            role: Default::default(),
         }
     }
 
@@ -945,6 +948,7 @@ impl RuntimeContractHarness for ClaudeCodeHarness {
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
             skills: Vec::new(),
+            role: Default::default(),
         }
     }
 
@@ -1025,6 +1029,9 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             // its permission prompts to Cortex (S13.1, ADR 0030).
             model_switching: true,
             permission_prompts: true,
+            // Hosts an Orchestrator (ADR 0035): no built-in tool, the Cortex
+            // MCP server only, and every tool request answered by the Core.
+            orchestrator_role: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );
@@ -2176,5 +2183,144 @@ fn a_permission_request_without_its_id_or_tool_is_kept_as_text() {
             r#"{"type":"control_request","request_id":"x","request":{"subtype":"hook_callback"}}"#
         ),
         Translated::Nothing
+    );
+}
+
+// --- The Orchestrator role (ADR 0035) -------------------------------------------
+
+fn orchestrator_request(fixture: &Fixture, interaction: InteractionMode) -> RuntimeStartRequest {
+    RuntimeStartRequest {
+        role: AgentRole::Orchestrator,
+        ..fixture.request_in(&[("model", "haiku")], interaction)
+    }
+}
+
+#[test]
+fn an_orchestrator_session_has_no_builtin_tool_only_the_cortex_server_and_the_charter() {
+    let fixture = Fixture::new();
+    let mut request = orchestrator_request(&fixture, InteractionMode::Structured);
+    request.environment = vec![
+        EnvVar {
+            name: "CORTEX_MCP_URL".to_owned(),
+            value: Secret::new("http://127.0.0.1:47821/mcp"),
+        },
+        EnvVar {
+            name: "CORTEX_MCP_TOKEN".to_owned(),
+            value: Secret::new("session-credential-1234"),
+        },
+    ];
+    // Skills would need a tool to read them: none is delivered.
+    request.skills = vec![SkillRef {
+        name: "review".to_owned(),
+        description: "reviews".to_owned(),
+        content_path: fixture
+            .dir
+            .path()
+            .join("skills")
+            .join("review")
+            .join("SKILL.md"),
+        version: "1".to_owned(),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let launched = fixture.processes.launched();
+    let args = &launched[0].spec.args;
+    // The structured session's flags are untouched and come first.
+    assert_eq!(
+        args[..12],
+        [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompts",
+            "host",
+            "--permission-prompt-tool",
+            "stdio",
+            "--model",
+            "haiku",
+        ]
+    );
+    assert_eq!(args[12..14], ["--tools", ""], "no built-in tool at all");
+    assert_eq!(args[14], "--strict-mcp-config");
+    assert_eq!(args[15], "--mcp-config");
+    let servers: serde_json::Value = serde_json::from_str(&args[16]).unwrap();
+    assert_eq!(
+        servers,
+        json!({"mcpServers": {"cortex": {
+            "type": "http",
+            "url": "${CORTEX_MCP_URL}",
+            "headers": {"Authorization": "Bearer ${CORTEX_MCP_TOKEN}"},
+        }}}),
+        "the Cortex server is the only one, and the CLI expands the placeholders"
+    );
+    assert_eq!(args[17], "--append-system-prompt");
+    assert_eq!(args[18], ORCHESTRATOR_CHARTER);
+    assert_eq!(args.len(), 19, "no skill folder, nothing else: {args:?}");
+
+    // The credential travels in the environment, never on the command line.
+    let command_line = args.join(" ");
+    assert!(!command_line.contains("session-credential-1234"));
+    assert!(!command_line.contains("127.0.0.1"));
+    assert_eq!(launched[0].spec.environment.len(), 2);
+}
+
+#[test]
+fn an_orchestrator_is_never_started_in_a_terminal_and_a_worker_gets_none_of_these_flags() {
+    let fixture = Fixture::new();
+
+    let refused = fixture
+        .runtime
+        .start(
+            orchestrator_request(&fixture, InteractionMode::Terminal),
+            fixture.sink.clone(),
+            &cid(),
+        )
+        .err()
+        .expect("a terminal is the CLI's own interface");
+    assert_eq!(refused.code(), "runtime.invalid_config");
+    assert!(
+        fixture.processes.launched().is_empty(),
+        "nothing was launched"
+    );
+
+    fixture
+        .runtime
+        .start(
+            fixture.request(&[("model", "haiku")]),
+            fixture.sink.clone(),
+            &cid(),
+        )
+        .unwrap();
+    let launched = fixture.processes.launched();
+    let worker_args = &launched[0].spec.args;
+    for flag in ["--tools", "--strict-mcp-config", "--mcp-config"] {
+        assert!(
+            !worker_args.iter().any(|arg| arg == flag),
+            "a worker keeps its tools and MCP configuration: {flag}"
+        );
+    }
+    assert!(!worker_args.iter().any(|arg| arg == ORCHESTRATOR_CHARTER));
+}
+
+#[test]
+fn the_runtime_declares_the_role_and_names_the_cortex_server_as_the_core_expects() {
+    let fixture = Fixture::new();
+
+    assert!(fixture.runtime.capabilities().orchestrator_role);
+    assert!(
+        fixture.runtime.capabilities().permission_prompts,
+        "the role is only hostable where the Core answers every tool request"
+    );
+    assert_eq!(
+        format!("mcp__{CORTEX_SERVER}__"),
+        cortex_domain::approval::CORTEX_TOOL_PREFIX,
+        "the Core allows exactly the tools of the server this adapter registers"
     );
 }

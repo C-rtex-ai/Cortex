@@ -345,3 +345,113 @@ fn an_unknown_approval_is_refused_and_the_summary_is_redacted() {
     );
     assert_eq!(approval.risk, Risk::High);
 }
+
+// --- The Orchestrator role (ADR 0035) --------------------------------------
+
+use crate::fixture::ORCHESTRATOR_RUNTIME;
+
+/// A started Orchestrator over a runtime that sends its permission requests to
+/// the host, with Automatic Decisions as `automatic` says.
+fn orchestrator_session(fixture: &Fixture, automatic: bool) -> (Agent, Arc<FakeRuntimeSession>) {
+    fixture
+        .api
+        .update_settings(settings(automatic))
+        .expect("settings are saved");
+    let agent = fixture.orchestrator();
+    let started = fixture.api.start_agent(agent.agent_id()).unwrap();
+    let session = fixture.runtimes.fake(ORCHESTRATOR_RUNTIME).sessions()[0].clone();
+    (started, session)
+}
+
+#[test]
+fn an_orchestrator_is_denied_every_tool_but_the_cortex_ones_at_once_whatever_automatic_decisions_say()
+ {
+    for automatic in [true, false] {
+        let fixture = Fixture::orchestrating(true);
+        let (agent, session) = orchestrator_session(&fixture, automatic);
+        let file = inside(&fixture, "src/a.rs");
+
+        // What Automatic Decisions would allow a Worker at once.
+        ask(&session, "r1", "Edit", json!({ "file_path": file }));
+        ask(&session, "r2", "Read", json!({ "file_path": file }));
+        ask(&session, "r3", "Bash", json!({ "command": "cargo build" }));
+        ask(&session, "r4", "mcp__other__thing", json!({}));
+        ask(
+            &session,
+            "r5",
+            "mcp__cortex__create_agent",
+            json!({ "name": "x" }),
+        );
+        ask(&session, "r6", "mcp__cortex__post_message", json!({}));
+
+        let answers = session.permission_answers();
+        let by_id = |id: &str| {
+            answers
+                .iter()
+                .find(|(request, _)| request == id)
+                .unwrap_or_else(|| panic!("{id} was not answered: {answers:?}"))
+                .1
+                .clone()
+        };
+        for denied in ["r1", "r2", "r3", "r4"] {
+            let PermissionAnswer::Deny { message } = by_id(denied) else {
+                panic!("{denied} must be denied (automatic: {automatic})");
+            };
+            assert!(message.contains("orchestrator"), "{message}");
+        }
+        assert_eq!(by_id("r5"), PermissionAnswer::Allow);
+        assert_eq!(by_id("r6"), PermissionAnswer::Allow);
+        assert_eq!(answers.len(), 6, "every request was answered, none waits");
+
+        // The refusals are on the screen, decided by the role, and nothing waits.
+        let listed = fixture.api.list_approvals().unwrap();
+        assert_eq!(
+            listed.len(),
+            4,
+            "the Cortex tools are not approvals: {listed:?}"
+        );
+        for view in &listed {
+            assert_eq!(view.state, ApprovalState::Denied);
+            assert_eq!(view.decided_by, Some(DecidedBy::Role));
+            assert_eq!(view.risk, Risk::High);
+            assert_eq!(view.reason, "approval.orchestrator_not_permitted");
+            assert_eq!(view.agent_id, *agent.agent_id());
+        }
+        // Nobody can reverse it afterwards.
+        let reversed = fixture
+            .api
+            .decide_approval(&listed[0].approval_id, true)
+            .unwrap_err();
+        assert_eq!(reversed.code(), "approval.already_decided");
+        assert_eq!(session.permission_answers().len(), 6, "no new answer");
+    }
+}
+
+#[test]
+fn a_worker_on_the_same_runtime_is_still_judged_by_the_assessment() {
+    let fixture = Fixture::orchestrating(true);
+    fixture.api.update_settings(settings(true)).unwrap();
+    // A Worker on a runtime that declares the capability: the role, not the
+    // runtime, is what changes the answer.
+    let project = fixture.project();
+    let worker = fixture
+        .api
+        .create_agent(crate::CreateAgentRequest {
+            display_name: "Worker".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: ORCHESTRATOR_RUNTIME.to_owned(),
+            config: Default::default(),
+            interaction: cortex_domain::agent::InteractionMode::Structured,
+            role: Default::default(),
+        })
+        .unwrap();
+    fixture.api.start_agent(worker.agent_id()).unwrap();
+    let session = fixture.runtimes.fake(ORCHESTRATOR_RUNTIME).sessions()[0].clone();
+
+    ask(&session, "w1", "Edit", json!({ "file_path": "src/b.rs" }));
+
+    assert_eq!(
+        session.permission_answers(),
+        [("w1".to_owned(), PermissionAnswer::Allow)]
+    );
+}

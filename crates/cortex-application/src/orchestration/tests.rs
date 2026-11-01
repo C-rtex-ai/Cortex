@@ -131,7 +131,10 @@ fn an_objective_joins_the_current_conversation_and_a_new_one_starts_another() {
 
     let started = fixture.api.create_conversation().unwrap();
     let later = objective(&fixture, vec![task("c", &[])]);
-    assert_eq!(later.objective.conversation_id(), Some(started.conversation_id()));
+    assert_eq!(
+        later.objective.conversation_id(),
+        Some(started.conversation_id())
+    );
     let listed: Vec<ConversationId> = fixture
         .api
         .list_conversations()
@@ -1195,6 +1198,7 @@ fn an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project() {
             runtime_id: TURN_RUNTIME.to_owned(),
             config: std::collections::BTreeMap::new(),
             interaction: crate::InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     let theirs = fixture
@@ -1314,6 +1318,7 @@ fn the_boot_recovery_crashes_a_busy_agent_and_requeues_its_task_once() {
         runtime_id: cortex_domain::ids::RuntimeId::parse(TURN_RUNTIME, &startup).unwrap(),
         config: cortex_domain::agent::AgentConfig::default(),
         interaction: InteractionMode::Structured,
+        role: Default::default(),
     };
     let agent = fixture.agents.create(draft, &startup).unwrap();
     for next in [AgentState::Starting, AgentState::Ready, AgentState::Busy] {
@@ -3415,4 +3420,81 @@ fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_de
         1,
         "one attempt, from the second decision"
     );
+}
+
+// --- Pause and the Orchestrator role (ADR 0035) -----------------------------
+
+#[test]
+fn a_paused_agent_is_given_no_task_until_it_is_resumed() {
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    fixture.api.pause_agent(agent.agent_id()).unwrap();
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert_eq!(
+        view.waiting.expect("it says why it waits").code,
+        "waiting.no_available_agent",
+        "the paused agent is not free"
+    );
+    assert!(session_of(&fixture, TURN_RUNTIME, 0).inputs().is_empty());
+    assert_eq!(agent_state(&fixture, &agent), AgentState::Paused);
+
+    fixture.api.resume_agent(agent.agent_id()).unwrap();
+
+    wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(session_of(&fixture, TURN_RUNTIME, 0).inputs().len(), 1);
+    assert_eq!(agent_state(&fixture, &agent), AgentState::Ready);
+}
+
+#[test]
+fn an_orchestrator_is_never_given_a_task_even_when_it_is_the_only_agent_that_could_run_one() {
+    let fixture = Fixture::orchestrating(true);
+    let conductor = fixture.orchestrator();
+    fixture.api.start_agent(conductor.agent_id()).unwrap();
+    let conducting = fixture.runtimes.fake(crate::fixture::ORCHESTRATOR_RUNTIME);
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+
+    // Its runtime reports the end of a turn and it is READY and idle: it would
+    // be chosen if its role did not say it only coordinates.
+    let view = fixture.api.get_task(&id).unwrap();
+    assert_eq!(view.task.status(), TaskState::Ready);
+    assert_eq!(view.waiting.unwrap().code, "waiting.no_eligible_agent");
+    assert!(conducting.sessions()[0].inputs().is_empty());
+    assert_eq!(agent_state(&fixture, &conductor), AgentState::Ready);
+
+    // A Worker that appears takes the Task; the Orchestrator still gets nothing.
+    let worker = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    wait_status(&fixture, &id, TaskState::Completed);
+    assert_eq!(session_of(&fixture, TURN_RUNTIME, 0).inputs().len(), 1);
+    assert!(conducting.sessions()[0].inputs().is_empty());
+    assert_eq!(agent_state(&fixture, &worker), AgentState::Ready);
+}
+
+#[test]
+fn a_task_cannot_be_assigned_to_an_orchestrator() {
+    let fixture = Fixture::orchestrating(true);
+    let conductor = fixture.orchestrator();
+    let mut assigned = task("a", &[]);
+    assigned.assigned_agent_id = Some(conductor.agent_id().clone());
+
+    let refused = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project(&fixture).project_id().clone(),
+            title: "x".to_owned(),
+            tasks: vec![assigned],
+        })
+        .unwrap_err();
+
+    assert_eq!(refused.code(), "task.agent_not_eligible");
+    assert!(
+        refused.message().contains("orchestrator role"),
+        "{}",
+        refused.message()
+    );
+    assert!(fixture.api.list_objectives().unwrap().is_empty());
 }

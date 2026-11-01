@@ -43,6 +43,7 @@ Click New agent (header, or the empty state). The button is disabled until the a
 | Project | Shown only if a project exists; lists `name — folder` and "New project…". Defaults to the first project. |
 | Project name, Folder path | Shown for a new project. The folder must be an absolute path to an existing directory (typed; there is no folder picker). It is where the agent works. |
 | Runtime | Select one of the runtimes the Core lists (Claude Code, Codex, OpenCode). A runtime marked "(unavailable)" can be chosen, but its agent will not start until the runtime is installed. Terminal is offered only for a runtime that has an interactive terminal. |
+| Set orchestrator role | A checkbox, off by default. It makes the agent an orchestrator instead of a worker (see 4.7). It is available only for a runtime that can host one (Claude Code) and, once set, the interaction is Structured and cannot be changed. |
 | Interaction | Terminal (default where the runtime has one) or Structured. See 4.3. |
 | Model | Choose from the models the runtime offers. Default leaves the choice to the runtime. Claude Code offers `sonnet`, `opus` and `haiku`; OpenCode offers the `provider/model` names that `opencode models` lists; Codex offers only Default, because its CLI cannot list its models. |
 
@@ -58,6 +59,7 @@ Codex and OpenCode agents are created from the same dialog, or through the MCP `
 | STARTING | Runtime launching. A start waits up to 60 s for the runtime to report ready. |
 | READY | Running and idle. |
 | BUSY | Running a task from the Orchestrator (section 6). |
+| PAUSED | Held by you (see 4.6): its process and session are kept, but Cortex hands it nothing until you resume it. |
 | STOPPING / STOPPED | Shutting down / not running. |
 | FAILED | Start failed or was refused. The last failure (message and code) is shown on the card and in the Console. |
 | CRASHED | The runtime process ended unexpectedly, or Cortex ended abruptly while the agent was active. |
@@ -67,14 +69,17 @@ Buttons are enabled only by state:
 | Action | Allowed in |
 | --- | --- |
 | Start | CREATED, STOPPED, FAILED, CRASHED |
-| Stop | STARTING, READY, BUSY |
-| Restart | READY, BUSY, STOPPED, FAILED, CRASHED (a new session with the same identity and config) |
+| Pause | READY, structured mode, with no reply running |
+| Resume | PAUSED |
+| Stop | STARTING, READY, BUSY, PAUSED |
+| Restart | READY, BUSY, PAUSED, STOPPED, FAILED, CRASHED (a new session with the same identity and config) |
 | Send instruction | READY, structured mode only |
 | Edit | CREATED, STOPPED, FAILED, CRASHED |
+| Remove | CREATED, STOPPED, FAILED, CRASHED |
 
 While a command of an agent is in flight, Start and Restart are disabled; Stop stays available, so a start that hangs can be cancelled. Stopping or restarting a BUSY agent cancels the task attempt it runs; the task goes back to waiting for an agent.
 
-After a Cortex restart, agent definitions and projects are kept. A normal close stops the agents, so they come back STOPPED. If Cortex ended abruptly (crash, process killed, or a shutdown that did not finish), agents that were STARTING, READY, BUSY or STOPPING come back CRASHED with code `recovery.cortex_restart`. Start them again either way. Sessions are not resumed.
+After a Cortex restart, agent definitions and projects are kept. A normal close stops the agents, so they come back STOPPED. If Cortex ended abruptly (crash, process killed, or a shutdown that did not finish), agents that were STARTING, READY, BUSY, PAUSED or STOPPING come back CRASHED with code `recovery.cortex_restart`. Start them again either way. Sessions are not resumed.
 
 ### 4.3 Interaction modes
 
@@ -85,7 +90,7 @@ The terminal attaches while the agent is READY. When the session ends the last s
 
 ### 4.4 Edit agent
 
-Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for a runtime without an interactive terminal (all three shipped runtimes have one). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed.
+Card back, Edit button (the tooltip says "Stop the agent to edit it." when disabled). The dialog shows the name (read-only) and Interaction. Only the interaction mode can be changed from the window. Terminal is disabled for a runtime without an interactive terminal (all three shipped runtimes have one). The Core refuses the change while the agent has a live session and shows its error in the dialog. Model, name, project and runtime cannot be changed. The dialog also has the orchestrator checkbox (4.7): the role of an agent can be set or cleared here while the agent has no live session.
 
 ### 4.5 Agent cards
 
@@ -93,7 +98,25 @@ Cards are in a grid. Click a card (or focus it and press Enter/Space) to select 
 
 Front: state dot, name, last 8 characters of the agent ID, Stats button, a line `STATE · runtime · project · interaction`, the last failure if any, and the output area. For structured agents the output area is a read-only mini terminal with the last 9 lines (stderr lines carry a `stderr` tag); live cards refresh about once per second. For terminal agents it is the live terminal.
 
-Back (Stats button; the button on the back is labelled Terminal and flips back): state, pid, runtime, interaction, project, workdir, model, created, updated, last failure; plus Start, Stop, Restart and Edit. Command errors show here as well.
+Back (Stats button; the button on the back is labelled Terminal and flips back): state, pid, runtime, interaction, project, workdir, model, created, updated, last failure; plus Start, Stop, Restart and Edit. Command errors show here as well. The first button is Pause, or Resume while the agent is paused. A card of an orchestrator carries an Orchestrator tag next to its name.
+
+### 4.6 Context menu and Pause
+
+Right-click a card, on its front or its back, to open Cortex's own menu for that agent (the browser's menu is not used for an agent). With the keyboard, focus the card and press the context-menu key or Shift+F10. The right click also selects the card.
+
+The menu has six rows, always in this order: Pause (Resume while the agent is paused), Stop, Start, Edit, Restart and Remove. Each is enabled only when the Core would accept it, and a disabled row says why in its tooltip; Remove asks for a confirmation first. While a command of the agent is in flight everything but Stop is disabled. Choosing a row closes the menu; so do Escape, a click or a right click elsewhere, scrolling the wheel, resizing the window or switching to another window. The menu opens at the pointer and flips to stay inside the window. The arrow keys, Home and End move between the enabled rows, Enter or Space chooses one and Tab closes the menu.
+
+What each row does is what the same button does on the card back, with its result shown at the bottom of the window: a note while a Stop, Start or Restart is running, then `Stopped alpha`, `Started alpha`, or the Core's reason and what to do about it when it refuses. Remove is the only row that goes through a dialog: "Remove agent?" has Cancel (focused first) and Remove agent, and removal is final; the card back keeps its own two-step Remove button.
+
+Pause holds an idle agent: a READY, structured agent with no reply running becomes PAUSED, and Cortex keeps its process and session but sends it nothing (no instruction from the console, no task, and it is never released for being idle) until Resume brings it back to READY. A pause never interrupts work: an agent that is replying or running a task, or a terminal agent (whose CLI takes your keys directly), cannot be paused, and its row says so. A paused agent can be stopped or restarted; it cannot be started, edited or removed until then. If its process ends while it is paused it becomes CRASHED like any other.
+
+### 4.7 Orchestrator role
+
+An orchestrator coordinates other agents instead of doing their work. Tick Set orchestrator role when you add the agent, or in its Edit dialog while it is stopped. It is available for a runtime that can keep an orchestrator to coordinating (Claude Code today), and an orchestrator is always structured. The role is stored with the agent and survives a restart of Cortex.
+
+An orchestrator has no tool to read, change or run anything in your project, and the Core enforces that, not only its instructions. Every tool request it makes is answered by the Core: only the Cortex tools are allowed and everything else (shell, file and web tools) is refused at once, whatever you or Automatic Decisions would say, and listed in Approvals as decided by the role. Claude Code is also started with no built-in tools at all and with the Cortex server as its only MCP server. What an orchestrator can do with the Cortex tools is create and configure worker agents in its own project, start them, and read, send and acknowledge messages; it cannot stop, interrupt or message an agent directly, create objectives or tasks, make another orchestrator, or change a role. Tasks are never given to it.
+
+You talk to it in its Console, like any structured agent. It reaches workers through the message bus: a worker reads its inbox in its next turn, so a worker that is idle sees the message when it next receives a turn. If a worker fails or cannot start, the orchestrator can see it (`get_agent_status` shows the state and the last failure, and a refused `start_agent` returns the Core's reason), and its instructions tell it to report that to you and never to do the work itself. An orchestrator does not start if the MCP server is off or its runtime cannot host one.
 
 ## 5. Console tab (selected agent)
 
@@ -154,7 +177,7 @@ Each CLI that is not installed has a checkbox, checked by default. **Install sel
 Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
-- The server exposes 31 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`. Agents created over MCP are structured.
+- The server exposes 32 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `update_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`. Agents created over MCP are structured.
 - Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The sidebar MCP item shows the pending count.
@@ -225,11 +248,11 @@ These elements are drawn so the layout is complete. They are greyed, show the to
 
 - Sidebar items: Context, Resources, Events, Tools (disabled). Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
 - Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
-- Card back: the Pause button. Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
+- Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 
 ## 10. Not implemented
 
-Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, removing projects from the window, and a Pause action for an agent.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, and removing projects from the window.
 
 ## 11. Limitations
 
