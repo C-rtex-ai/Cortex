@@ -3,7 +3,7 @@ setlocal
 rem Inicia o Cortex desktop: build da UI, build do host Tauri e execução.
 rem Uso: iniciar-cortex.bat            (debug, com console mostrando a saída)
 rem      iniciar-cortex.bat release    (release, sem janela de console)
-
+cd /d "%~dp0"
 cd /d "%~dp0"
 
 set PROFILE=debug

@@ -57,6 +57,18 @@ const SCREENS: Record<string, Screen> = {
   Behaviours: "behaviours",
 };
 
+export const CONFIG_SECTIONS: { screen: Screen; label: string }[] = [
+  { screen: "settings", label: "General" },
+  { screen: "mcp", label: "MCP" },
+  { screen: "skills", label: "Skills" },
+  { screen: "hooks", label: "Hooks" },
+  { screen: "behaviours", label: "Behaviours" },
+];
+
+export function isConfigScreen(screen: Screen): boolean {
+  return CONFIG_SECTIONS.some((section) => section.screen === screen);
+}
+
 interface SidebarProps {
   core: CoreStatusDto;
   screen: Screen;
