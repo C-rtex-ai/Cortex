@@ -3,11 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import type { CortexClient, DesktopWindow } from "./api/client";
 import { toErrorDto } from "./api/errors";
 import type { CoreStatusDto, ErrorDto } from "./api/types";
+import { BetaActivation } from "./beta/BetaActivation";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
 import { BehavioursProvider } from "./state/BehavioursProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
+import { FeedbackSessionProvider } from "./feedback/FeedbackSession";
 import { FeedbackProvider } from "./state/FeedbackProvider";
 import { HooksProvider } from "./state/HooksProvider";
 import { McpProvider } from "./state/McpProvider";
@@ -66,9 +68,37 @@ function useCoreGate(client: CortexClient): [CoreGate, () => void] {
   return [gate, reload];
 }
 
+type Activation = "checking" | "required" | "active";
+
+/**
+ * Whether this install has its activation code. The first start asks for it, and a code that was kept is not asked for
+ * again. It is read once the Core is ready; a workspace switch does not read it again.
+ */
+function useActivation(client: CortexClient, ready: boolean): [Activation, () => void] {
+  const [activation, setActivation] = useState<Activation>("checking");
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    client
+      .betaAccessToken()
+      .then((token) => {
+        if (!cancelled) setActivation(token === null ? "required" : "active");
+      })
+      .catch(() => {
+        if (!cancelled) setActivation("required");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, ready]);
+  const activated = useCallback(() => setActivation("active"), []);
+  return [activation, activated];
+}
+
 /** `desktopWindow` is the host window; without one (tests) the UI draws no window controls. */
 export function App({ client, desktopWindow }: { client: CortexClient; desktopWindow?: DesktopWindow }) {
   const [gate, reload] = useCoreGate(client);
+  const [activation, activated] = useActivation(client, gate.kind === "ready");
   const resetConfiguration = useCallback(async () => {
     await client.resetConfiguration();
     reload();
@@ -77,13 +107,15 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
     gate.kind === "loading"
       ? { kind: "loading", note: gate.phase ? `Core is ${gate.phase.toLowerCase()}` : undefined }
       : gate.kind === "ready"
-        ? { kind: "ready" }
+        ? activation === "checking"
+          ? { kind: "loading", note: undefined }
+          : { kind: "ready" }
         : { kind: "failed", error: gate.error };
 
   return (
     <DesktopWindowProvider host={desktopWindow}>
       <WorkspaceProvider client={client} onSwitched={reload}>
-        {gate.kind === "ready" ? (
+        {gate.kind === "ready" && activation === "active" ? (
           <AgentsProvider client={client}>
             <ProcessesProvider client={client}>
               <TasksProvider client={client}>
@@ -94,7 +126,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                         <RuntimeSetupProvider client={client}>
                           <SettingsProvider client={client}>
                             <FeedbackProvider>
-                              <Shell core={gate.status} />
+                              <FeedbackSessionProvider client={client}>
+                                <Shell core={gate.status} />
+                              </FeedbackSessionProvider>
                             </FeedbackProvider>
                           </SettingsProvider>
                         </RuntimeSetupProvider>
@@ -105,6 +139,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
               </TasksProvider>
             </ProcessesProvider>
           </AgentsProvider>
+        ) : null}
+        {gate.kind === "ready" && activation === "required" ? (
+          <BetaActivation client={client} onActivated={activated} />
         ) : null}
       </WorkspaceProvider>
       <Loader state={loader} onReset={resetConfiguration} />

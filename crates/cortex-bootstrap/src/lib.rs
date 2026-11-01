@@ -40,6 +40,7 @@ use cortex_infrastructure::oauth_store::FileOAuthStore;
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
+pub use cortex_infrastructure::beta_access::BetaAccessStore;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::repositories::{
     self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
@@ -515,6 +516,11 @@ pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
 /// The desktop's per-user preferences, kept beside `history` (S13.1, ADR 0030).
 pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore {
     PreferencesStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// The beta access token of this install, kept beside `history` (the activation code of the beta page).
+pub fn beta_access_beside(history: &WorkspaceHistory) -> BetaAccessStore {
+    BetaAccessStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
 }
 
 /// Whether `path` may be the workspace the app opens at start (S13.1).

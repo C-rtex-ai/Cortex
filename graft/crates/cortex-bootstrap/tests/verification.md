@@ -7,20 +7,20 @@
 - new · function · L35-L48 — fn new(verification: Value) -> Self
 - data_dir · function · L50-L52 — fn data_dir(&self) -> PathBuf
 - project_dir · function · L55-L57 — fn project_dir(&self) -> PathBuf
-- boot · function · L60-L83 — fn boot(&self) -> (RunningCore, cortex_application::AgentId)
-- processes_record · function · L85-L90 — fn processes_record(&self) -> Value
-- task_of · function · L93-L118 — fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId
-- wait_for · function · L120-L133 — fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView
-- verification_of · function · L135-L140 — fn verification_of(view: &TaskView) -> Option<cortex_application::VerificationRecord>
-- processes_with · function · L144-L161 — fn processes_with(marker: &str) -> usize
-- wait_until · function · L163-L169 — fn wait_until(what: &str, done: impl Fn() -> bool)
-- a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process · function · L172-L204 — fn a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process()
-- a_failing_command_never_completes_the_task_and_a_person_approves_it · function · L207-L231 — fn a_failing_command_never_completes_the_task_and_a_person_approves_it()
-- a_batch_file_runs_through_the_layer_with_its_arguments_intact · function · L234-L251 — fn a_batch_file_runs_through_the_layer_with_its_arguments_intact()
-- the_command_inherits_nothing_of_the_cortex_environment · function · L254-L271 — fn the_command_inherits_nothing_of_the_cortex_environment()
-- npm_project · function · L276-L289 — fn npm_project(code: i32) -> Setup
-- npm_test_passing_completes_the_task · function · L292-L311 — fn npm_test_passing_completes_the_task()
-- npm_test_failing_blocks_the_task · function · L314-L334 — fn npm_test_failing_blocks_the_task()
-- hanging · function · L336-L338 — fn hanging(marker: &str) -> Value
-- cancelling_during_the_verification_leaves_no_process · function · L341-L366 — fn cancelling_during_the_verification_leaves_no_process()
-- a_shutdown_during_the_verification_cancels_it_and_leaves_no_process · function · L369-L392 — fn a_shutdown_during_the_verification_cancels_it_and_leaves_no_process()
+- boot · function · L60-L84 — fn boot(&self) -> (RunningCore, cortex_application::AgentId)
+- processes_record · function · L86-L91 — fn processes_record(&self) -> Value
+- task_of · function · L94-L119 — fn task_of(core: &RunningCore, max_retries: Option<u32>) -> TaskId
+- wait_for · function · L121-L134 — fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView
+- verification_of · function · L136-L141 — fn verification_of(view: &TaskView) -> Option<cortex_application::VerificationRecord>
+- processes_with · function · L145-L162 — fn processes_with(marker: &str) -> usize
+- wait_until · function · L164-L170 — fn wait_until(what: &str, done: impl Fn() -> bool)
+- a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process · function · L173-L205 — fn a_passing_command_completes_the_task_with_its_evidence_and_leaves_no_process()
+- a_failing_command_never_completes_the_task_and_a_person_approves_it · function · L208-L232 — fn a_failing_command_never_completes_the_task_and_a_person_approves_it()
+- a_batch_file_runs_through_the_layer_with_its_arguments_intact · function · L235-L252 — fn a_batch_file_runs_through_the_layer_with_its_arguments_intact()
+- the_command_inherits_nothing_of_the_cortex_environment · function · L255-L272 — fn the_command_inherits_nothing_of_the_cortex_environment()
+- npm_project · function · L277-L290 — fn npm_project(code: i32) -> Setup
+- npm_test_passing_completes_the_task · function · L293-L312 — fn npm_test_passing_completes_the_task()
+- npm_test_failing_blocks_the_task · function · L315-L335 — fn npm_test_failing_blocks_the_task()
+- hanging · function · L337-L339 — fn hanging(marker: &str) -> Value
+- cancelling_during_the_verification_leaves_no_process · function · L342-L367 — fn cancelling_during_the_verification_leaves_no_process()
+- a_shutdown_during_the_verification_cancels_it_and_leaves_no_process · function · L370-L393 — fn a_shutdown_during_the_verification_cancels_it_and_leaves_no_process()

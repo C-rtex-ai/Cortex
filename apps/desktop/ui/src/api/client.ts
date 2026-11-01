@@ -177,6 +177,14 @@ export interface CortexClient {
   getPreferences(): Promise<PreferencesDto>;
   /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */
   updatePreferences(preferences: PreferencesUpdate): Promise<PreferencesDto>;
+  /** Whether this launch invites feedback. Asked once per launch: any later question answers false. */
+  feedbackInvitationDue(): Promise<boolean>;
+  /** Records a feedback entry the beta backend confirmed; the invitation never returns after it. */
+  recordFeedbackSubmitted(): Promise<void>;
+  /** The activation code of this install, or null before the first start asked for it. */
+  betaAccessToken(): Promise<string | null>;
+  /** Keeps the activation code the beta service accepted; `beta.token_invalid` for a malformed one. */
+  storeBetaAccessToken(token: string): Promise<void>;
   /** Opens the logs folder of the workspace in Explorer. */
   openLogsFolder(): Promise<void>;
   /** Resolves to the function that cancels the subscription. */

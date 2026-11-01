@@ -1354,6 +1354,26 @@ export class FakeCore implements CortexClient {
   };
   /** The permission requests, oldest pending first; `askApproval` adds one and announces it. */
   approvals: ApprovalDto[] = [];
+  /** What the next launch question answers; the Core answers it once per launch. */
+  feedbackDue = false;
+  /** Set when a feedback entry was confirmed, which the Core keeps for good. */
+  feedbackSubmitted = false;
+  /** The activation code of this install; a valid-looking one by default, so an install is not gated in tests. */
+  betaToken: string | null = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
+
+  async betaAccessToken() {
+    this.record("betaAccessToken");
+    return this.betaToken;
+  }
+
+  async storeBetaAccessToken(token: string) {
+    this.record("storeBetaAccessToken", token);
+    if (this.storeFails) throw errorDto("beta.not_saved", "The activation code cannot be kept on this computer.");
+    this.betaToken = token;
+  }
+
+  /** Makes the next storeBetaAccessToken refuse, for tests of that failure. */
+  storeFails = false;
   preferences: PreferencesDto = {
     notify_task_completed: true,
     notify_task_failed: true,
@@ -1405,6 +1425,20 @@ export class FakeCore implements CortexClient {
     Object.assign(approval, { state: allow ? "allowed" : "denied", decided_by: "user", decided_at: tick() });
     this.emit("approval.decided", { approval_id: approvalId, state: approval.state });
     return { ...approval };
+  }
+
+  async feedbackInvitationDue() {
+    this.record("feedbackInvitationDue");
+    const due = this.feedbackDue && !this.feedbackSubmitted;
+    // Asked once per launch, as the Core answers it.
+    this.feedbackDue = false;
+    return due;
+  }
+
+  async recordFeedbackSubmitted() {
+    this.record("recordFeedbackSubmitted");
+    this.feedbackDue = false;
+    this.feedbackSubmitted = true;
   }
 
   async getPreferences() {

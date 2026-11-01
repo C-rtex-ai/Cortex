@@ -3,6 +3,7 @@
 //! configuration). It depends only on the Domain.
 
 pub mod artifacts;
+pub mod beta_access;
 pub mod clock;
 pub mod commands;
 pub mod config;

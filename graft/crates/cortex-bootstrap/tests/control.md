@@ -8,70 +8,70 @@
 - project_dir · function · L58-L62 — fn project_dir(&self) -> PathBuf
 - boot · function · L64-L67 — fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore
 - logged · function · L70-L77 — fn logged(&self, event: &str) -> Vec<Value>
-- create_agent · function · L80-L90 — fn create_agent(core: &RunningCore, project: &Project, runtime_id: &str, name: &str) -> Agent
-- a_cortex_that_did_not_shut_down_leaves_its_active_agents_crashed_with_the_cause · function · L93-L144 — fn a_cortex_that_did_not_shut_down_leaves_its_active_agents_crashed_with_the_cause()
-- recovering_twice_in_a_row_gives_the_same_state · function · L147-L170 — fn recovering_twice_in_a_row_gives_the_same_state()
-- a_process_record_of_a_dead_process_is_cleaned_at_boot · function · L176-L212 — fn a_process_record_of_a_dead_process_is_cleaned_at_boot()
-- a_partial_write_left_by_a_killed_cortex_is_removed_at_boot · function · L218-L235 — fn a_partial_write_left_by_a_killed_cortex_is_removed_at_boot()
-- the_temporary_file_of_the_workspace_history_is_left_alone · function · L240-L252 — fn the_temporary_file_of_the_workspace_history_is_left_alone()
-- a_partial_write_that_cannot_be_removed_never_stops_the_boot · function · L258-L280 — fn a_partial_write_that_cannot_be_removed_never_stops_the_boot()
-- a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory · function · L283-L301 — fn a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory()
-- the_process_limit_comes_from_the_configuration · function · L304-L338 — fn the_process_limit_comes_from_the_configuration()
-- FromTheFuture · struct · L341-L341 — struct FromTheFuture(FakeRuntime);
-- runtime_id · function · L344-L346 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L348-L350 — fn contract_version(&self) -> u32
-- identity · function · L352-L354 — fn identity(&self) -> RuntimeIdentity
-- health · function · L356-L358 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- start · function · L360-L367 — fn start(
-- an_adapter_of_another_contract_version_is_skipped_and_the_core_still_starts · function · L371-L405 — fn an_adapter_of_another_contract_version_is_skipped_and_the_core_still_starts()
-- a_duplicate_start_of_a_running_agent_does_not_depend_on_its_project_folder · function · L410-L428 — fn a_duplicate_start_of_a_running_agent_does_not_depend_on_its_project_folder()
-- real_processes · module · L434-L976 — mod real_processes
-- PING_RUNTIME · constant · L449-L449 — const PING_RUNTIME: &str = "ping-runtime";
-- GRACE · constant · L450-L450 — const GRACE: Duration = Duration::from_secs(4);
-- PingRuntime · struct · L452-L455 — struct PingRuntime
-- runtime_id · function · L458-L460 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L462-L464 — fn contract_version(&self) -> u32
-- identity · function · L466-L473 — fn identity(&self) -> RuntimeIdentity
-- health · function · L475-L480 — fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- start · function · L482-L510 — fn start(
-- ForwardExit · struct · L513-L513 — struct ForwardExit(Arc<dyn RuntimeEventSink>);
-- on_output · function · L516-L516 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
-- on_terminal_output · function · L518-L518 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L520-L522 — fn on_exit(&self, exit: &ProcessExit)
-- PingSession · struct · L525-L525 — struct PingSession(Box<dyn ProcessHandle>);
-- process_id · function · L528-L530 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L532-L538 — fn wait_ready(
-- send · function · L540-L542 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L544-L546 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- pid_is_running · function · L550-L562 — fn pid_is_running(pid: u32) -> bool
-- closing_cortex_with_two_agents_on_real_processes_leaves_no_child_and_no_record · function · L567-L627 — fn closing_cortex_with_two_agents_on_real_processes_leaves_no_child_and_no_record()
-- CONSOLE_RUNTIME · constant · L629-L629 — const CONSOLE_RUNTIME: &str = "console-runtime";
-- WAIT · constant · L630-L630 — const WAIT: Duration = Duration::from_secs(20);
-- ConsoleRuntime · struct · L635-L638 — struct ConsoleRuntime
-- runtime_id · function · L641-L643 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L645-L647 — fn contract_version(&self) -> u32
-- identity · function · L649-L656 — fn identity(&self) -> RuntimeIdentity
-- health · function · L658-L663 — fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- capabilities · function · L665-L670 — fn capabilities(&self) -> RuntimeCapabilities
-- start · function · L672-L702 — fn start(
-- Drawn · struct · L707-L710 — struct Drawn
-- ConsoleObserver · struct · L712-L715 — struct ConsoleObserver
-- on_output · function · L718-L718 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
-- on_terminal_output · function · L720-L724 — fn on_terminal_output(&self, bytes: &[u8])
-- on_exit · function · L726-L728 — fn on_exit(&self, exit: &ProcessExit)
-- ConsoleSession · struct · L731-L734 — struct ConsoleSession
-- process_id · function · L737-L739 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L741-L761 — fn wait_ready(
-- send · function · L763-L765 — fn send(&self, _input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- terminal · function · L767-L769 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
-- stop · function · L771-L773 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- write · function · L777-L779 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize · function · L781-L787 — fn resize(
-- boot_with_console · function · L790-L798 — fn boot_with_console(setup: &Setup) -> RunningCore
-- terminal_agent · function · L800-L810 — fn terminal_agent(core: &RunningCore, project: &Project) -> Agent
-- read_until · function · L813-L837 — fn read_until(
-- wait_for_state · function · L839-L848 — fn wait_for_state(core: &RunningCore, agent: &Agent, state: AgentState)
-- records · function · L850-L856 — fn records(setup: &Setup) -> Value
-- a_terminal_agent_is_driven_through_the_api_over_a_real_console · function · L862-L918 — fn a_terminal_agent_is_driven_through_the_api_over_a_real_console()
-- leaving_the_console_from_its_own_terminal_stops_the_agent_without_a_crash · function · L923-L950 — fn leaving_the_console_from_its_own_terminal_stops_the_agent_without_a_crash()
-- closing_cortex_with_a_running_terminal_agent_leaves_no_process_and_no_record · function · L953-L975 — fn closing_cortex_with_a_running_terminal_agent_leaves_no_process_and_no_record()
+- create_agent · function · L80-L91 — fn create_agent(core: &RunningCore, project: &Project, runtime_id: &str, name: &str) -> Agent
+- a_cortex_that_did_not_shut_down_leaves_its_active_agents_crashed_with_the_cause · function · L94-L145 — fn a_cortex_that_did_not_shut_down_leaves_its_active_agents_crashed_with_the_cause()
+- recovering_twice_in_a_row_gives_the_same_state · function · L148-L171 — fn recovering_twice_in_a_row_gives_the_same_state()
+- a_process_record_of_a_dead_process_is_cleaned_at_boot · function · L177-L213 — fn a_process_record_of_a_dead_process_is_cleaned_at_boot()
+- a_partial_write_left_by_a_killed_cortex_is_removed_at_boot · function · L219-L236 — fn a_partial_write_left_by_a_killed_cortex_is_removed_at_boot()
+- the_temporary_file_of_the_workspace_history_is_left_alone · function · L241-L253 — fn the_temporary_file_of_the_workspace_history_is_left_alone()
+- a_partial_write_that_cannot_be_removed_never_stops_the_boot · function · L259-L281 — fn a_partial_write_that_cannot_be_removed_never_stops_the_boot()
+- a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory · function · L284-L302 — fn a_process_record_that_cannot_be_read_stops_the_boot_and_frees_the_data_directory()
+- the_process_limit_comes_from_the_configuration · function · L305-L339 — fn the_process_limit_comes_from_the_configuration()
+- FromTheFuture · struct · L342-L342 — struct FromTheFuture(FakeRuntime);
+- runtime_id · function · L345-L347 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L349-L351 — fn contract_version(&self) -> u32
+- identity · function · L353-L355 — fn identity(&self) -> RuntimeIdentity
+- health · function · L357-L359 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- start · function · L361-L368 — fn start(
+- an_adapter_of_another_contract_version_is_skipped_and_the_core_still_starts · function · L372-L407 — fn an_adapter_of_another_contract_version_is_skipped_and_the_core_still_starts()
+- a_duplicate_start_of_a_running_agent_does_not_depend_on_its_project_folder · function · L412-L430 — fn a_duplicate_start_of_a_running_agent_does_not_depend_on_its_project_folder()
+- real_processes · module · L436-L979 — mod real_processes
+- PING_RUNTIME · constant · L451-L451 — const PING_RUNTIME: &str = "ping-runtime";
+- GRACE · constant · L452-L452 — const GRACE: Duration = Duration::from_secs(4);
+- PingRuntime · struct · L454-L457 — struct PingRuntime
+- runtime_id · function · L460-L462 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L464-L466 — fn contract_version(&self) -> u32
+- identity · function · L468-L475 — fn identity(&self) -> RuntimeIdentity
+- health · function · L477-L482 — fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- start · function · L484-L512 — fn start(
+- ForwardExit · struct · L515-L515 — struct ForwardExit(Arc<dyn RuntimeEventSink>);
+- on_output · function · L518-L518 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
+- on_terminal_output · function · L520-L520 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L522-L524 — fn on_exit(&self, exit: &ProcessExit)
+- PingSession · struct · L527-L527 — struct PingSession(Box<dyn ProcessHandle>);
+- process_id · function · L530-L532 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L534-L540 — fn wait_ready(
+- send · function · L542-L544 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L546-L548 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- pid_is_running · function · L552-L564 — fn pid_is_running(pid: u32) -> bool
+- closing_cortex_with_two_agents_on_real_processes_leaves_no_child_and_no_record · function · L569-L629 — fn closing_cortex_with_two_agents_on_real_processes_leaves_no_child_and_no_record()
+- CONSOLE_RUNTIME · constant · L631-L631 — const CONSOLE_RUNTIME: &str = "console-runtime";
+- WAIT · constant · L632-L632 — const WAIT: Duration = Duration::from_secs(20);
+- ConsoleRuntime · struct · L637-L640 — struct ConsoleRuntime
+- runtime_id · function · L643-L645 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L647-L649 — fn contract_version(&self) -> u32
+- identity · function · L651-L658 — fn identity(&self) -> RuntimeIdentity
+- health · function · L660-L665 — fn health(&self, _correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- capabilities · function · L667-L672 — fn capabilities(&self) -> RuntimeCapabilities
+- start · function · L674-L704 — fn start(
+- Drawn · struct · L709-L712 — struct Drawn
+- ConsoleObserver · struct · L714-L717 — struct ConsoleObserver
+- on_output · function · L720-L720 — fn on_output(&self, _stream: OutputStream, _line: &str) {}
+- on_terminal_output · function · L722-L726 — fn on_terminal_output(&self, bytes: &[u8])
+- on_exit · function · L728-L730 — fn on_exit(&self, exit: &ProcessExit)
+- ConsoleSession · struct · L733-L736 — struct ConsoleSession
+- process_id · function · L739-L741 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L743-L763 — fn wait_ready(
+- send · function · L765-L767 — fn send(&self, _input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- terminal · function · L769-L771 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
+- stop · function · L773-L775 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- write · function · L779-L781 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize · function · L783-L789 — fn resize(
+- boot_with_console · function · L792-L800 — fn boot_with_console(setup: &Setup) -> RunningCore
+- terminal_agent · function · L802-L813 — fn terminal_agent(core: &RunningCore, project: &Project) -> Agent
+- read_until · function · L816-L840 — fn read_until(
+- wait_for_state · function · L842-L851 — fn wait_for_state(core: &RunningCore, agent: &Agent, state: AgentState)
+- records · function · L853-L859 — fn records(setup: &Setup) -> Value
+- a_terminal_agent_is_driven_through_the_api_over_a_real_console · function · L865-L921 — fn a_terminal_agent_is_driven_through_the_api_over_a_real_console()
+- leaving_the_console_from_its_own_terminal_stops_the_agent_without_a_crash · function · L926-L953 — fn leaving_the_console_from_its_own_terminal_stops_the_agent_without_a_crash()
+- closing_cortex_with_a_running_terminal_agent_leaves_no_process_and_no_record · function · L956-L978 — fn closing_cortex_with_a_running_terminal_agent_leaves_no_process_and_no_record()

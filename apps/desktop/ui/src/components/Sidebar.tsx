@@ -79,6 +79,8 @@ interface SidebarProps {
   pendingApprovals?: number;
   /** Opens the workspace switch (ADR 0017); without it the WORKSPACE has no button. */
   onSwitchWorkspace?: () => void;
+  /** Opens the feedback form. Without it the footer offers no feedback button. */
+  onSendFeedback?: () => void;
 }
 
 export function Sidebar({
@@ -88,6 +90,7 @@ export function Sidebar({
   pendingAuthorizations = 0,
   pendingApprovals = 0,
   onSwitchWorkspace,
+  onSendFeedback,
 }: SidebarProps) {
   const ready = core.phase === "READY";
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -192,6 +195,29 @@ export function Sidebar({
             <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
           </svg>
         </button>
+        {onSendFeedback ? (
+          <button
+            type="button"
+            className={styles.settings}
+            aria-label="Send feedback"
+            title="Send feedback"
+            onClick={onSendFeedback}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+            </svg>
+          </button>
+        ) : null}
         <div className={styles.workspace}>
           <div className={styles.workspaceHead}>
             <span className={styles.footerLabel}>WORKSPACE</span>

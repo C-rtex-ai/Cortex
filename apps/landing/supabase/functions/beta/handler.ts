@@ -27,9 +27,21 @@ export interface Deps {
 }
 
 const MAX_BODY_BYTES = 4096;
+/** A 4,000-character message with its JSON escapes and the other fields; the message itself is checked below. */
+const MAX_FEEDBACK_BODY_BYTES = 32_768;
+const FEEDBACK_MESSAGE_CHARS = 4000;
+const FEEDBACK_CATEGORIES = ["bug", "experience", "feature_request", "other"];
+const FEEDBACK_PLATFORMS = ["windows", "macos", "linux", "other"];
+const APP_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
 const DOWNLOAD_TTL_SECONDS = 120;
 /** file_size_limit of the private bucket beta-installers. */
 const MAX_INSTALLER_BYTES = 209_715_200;
+
+/**
+ * The origins of the desktop app's WebView, which send feedback directly. Windows (WebView2) serves the app as
+ * http://tauri.localhost, macOS and Linux as tauri://localhost. Exact origins only: nothing is allowed by pattern.
+ */
+export const DESKTOP_ORIGINS: readonly string[] = ["http://tauri.localhost", "tauri://localhost"];
 
 const ERROR_STATUS: Record<string, number> = {
   invalid_request: 400,
@@ -62,6 +74,7 @@ const ACTIONS: Record<string, "GET" | "POST"> = {
   verify: "POST",
   access: "POST",
   download: "POST",
+  feedback: "POST",
 };
 
 const pick = (source: Json, keys: readonly string[]): Json => {
@@ -125,13 +138,13 @@ function actionOf(url: string): string | null {
 
 type Body = { ok: true; value: Json } | { ok: false; error: string };
 
-async function readJson(req: Request): Promise<Body> {
+async function readJson(req: Request, limit: number): Promise<Body> {
   const type = req.headers.get("content-type") ?? "";
   if (!/^application\/json\b/i.test(type)) return { ok: false, error: "unsupported_media_type" };
   const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) return { ok: false, error: "payload_too_large" };
+  if (declared > limit) return { ok: false, error: "payload_too_large" };
   const text = await req.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return { ok: false, error: "payload_too_large" };
+  if (new TextEncoder().encode(text).length > limit) return { ok: false, error: "payload_too_large" };
   try {
     const value: unknown = JSON.parse(text);
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -255,11 +268,42 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         return respond(200, pick(result, ["ok", "capacity", "occupied", "held", "available"]), origin);
       }
 
-      const body = await readJson(req);
+      const body = await readJson(req, action === "feedback" ? MAX_FEEDBACK_BODY_BYTES : MAX_BODY_BYTES);
       if (!body.ok) return failure(body.error, origin);
       const input = body.value;
 
       switch (action) {
+        case "feedback": {
+          const token = field(input, "token", 128);
+          const category = field(input, "category", 32);
+          // Up to 4,000 code points is 8,000 UTF-16 units; the exact count is checked after the trim.
+          const message = field(input, "message", 2 * FEEDBACK_MESSAGE_CHARS);
+          const appVersion = field(input, "app_version", 64);
+          const platform = field(input, "platform", 16);
+          if (token === null || category === null || message === null || appVersion === null || platform === null) {
+            return failure("invalid_request", origin);
+          }
+          const text = message.trim();
+          if (
+            text.length === 0 || [...text].length > FEEDBACK_MESSAGE_CHARS ||
+            !FEEDBACK_CATEGORIES.includes(category) || !FEEDBACK_PLATFORMS.includes(platform) ||
+            !APP_VERSION.test(appVersion)
+          ) {
+            return failure("invalid_request", origin);
+          }
+          const result = await deps.rpc("beta_submit_feedback", {
+            p_program: program,
+            p_token: token,
+            p_category: category,
+            p_message: text,
+            p_app_version: appVersion,
+            p_platform: platform,
+            p_ip: ip,
+          });
+          if (result.ok !== true) return fromRpcError(action, result, origin);
+          // The participant and the stored row are not part of the answer.
+          return respond(200, { ok: true }, origin);
+        }
         case "register": {
           const name = field(input, "name", 200);
           const email = field(input, "email", 320);

@@ -49,6 +49,8 @@ const MSG = {
   installerCheckFailed: "Could not load the installer details. Try again in a moment.",
   copied: "SHA-256 copied.",
   copyFailed: "Could not copy automatically. The SHA-256 is selected; press Ctrl+C to copy it.",
+  codeCopied: "Activation code copied.",
+  codeCopyFailed: "Could not copy automatically. The activation code is selected; press Ctrl+C to copy it.",
 };
 
 let instances = 0;
@@ -561,6 +563,7 @@ export function createBeta(opts = {}) {
       buildTitle(restored ? "Access restored" : "Email confirmed"),
       lead,
       who,
+      activationBlock(),
       buildErrorSlot(),
       h("div", { class: "beta-actions" }, ui.download),
       ui.installNote,
@@ -586,6 +589,18 @@ export function createBeta(opts = {}) {
     );
     renderInstaller();
     return view;
+  }
+
+  // The activation code Cortex asks for the first time it starts: the access token, shown once here to copy.
+  function activationBlock() {
+    const codeEl = h("code", { class: "mono beta-hash" }, state.token ?? "");
+    const copy = copyButton(state.token ?? "", codeEl, { name: "activation code", copied: MSG.codeCopied, failed: MSG.codeCopyFailed });
+    return h(
+      "div",
+      { class: "beta-activation", role: "group", "aria-label": "Activation code" },
+      h("p", {}, "Cortex asks for this activation code the first time you start it."),
+      h("p", { class: "beta-hash-row" }, codeEl, copy),
+    );
   }
 
   // Fills the installer part of the success view from state.access, in place, so focus and the button stay put.
@@ -633,22 +648,22 @@ export function createBeta(opts = {}) {
     ui.hashCommand.textContent = `Get-FileHash .\\${installer ? installer.fileName : "<file>"} -Algorithm SHA256`;
   }
 
-  function copyButton(sha256, hashEl) {
+  function copyButton(value, valueEl, { name = "SHA-256", copied = MSG.copied, failed = MSG.copyFailed } = {}) {
     const clip = clipboard();
-    if (!clip) return null; // no Clipboard API: the hash stays selectable (one click selects all of it)
+    if (!clip) return null; // no Clipboard API: the value stays selectable (one click selects all of it)
     const label = h("span", {}, "Copy");
-    const button = h("button", { type: "button", class: "btn btn-sm beta-copy" }, label, h("span", { class: "sr-only" }, " SHA-256"));
+    const button = h("button", { type: "button", class: "btn btn-sm beta-copy" }, label, h("span", { class: "sr-only" }, ` ${name}`));
     button.addEventListener("click", async () => {
       try {
-        await clip.writeText(sha256);
+        await clip.writeText(value);
         label.textContent = "Copied";
-        setNotice(MSG.copied);
+        setNotice(copied);
         later(() => {
           label.textContent = "Copy";
         }, COPIED_MS);
       } catch {
-        selectText(hashEl);
-        setNotice(MSG.copyFailed);
+        selectText(valueEl);
+        setNotice(failed);
       }
     });
     return button;

@@ -68,40 +68,40 @@
 - load · function · L789-L815 — pub(crate) fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError>
 - modify · function · L819-L839 — pub(crate) fn modify(
 - corrupt · function · L841-L849 — fn corrupt(&self, problem: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L853-L2349 — mod tests
+- tests · module · L853-L2351 — mod tests
 - cid · function · L873-L875 — fn cid() -> CorrelationId
 - data_dir · function · L877-L882 — fn data_dir() -> TempDir
 - repositories · function · L884-L893 — fn repositories(dir: &Path) -> (FileProjectRepository, FileAgentRepository)
 - name · function · L895-L897 — fn name(raw: &str) -> DisplayName
 - project · function · L899-L906 — fn project(id: &str, project_name: &str) -> Project
-- agent_at · function · L908-L924 — fn agent_at(id: &str, display_name: &str, created_at: i64) -> Agent
-- agent · function · L926-L928 — fn agent(id: &str, display_name: &str) -> Agent
-- ids · function · L930-L935 — fn ids(agents: &[Agent]) -> Vec<&str>
-- write_record_file · function · L937-L941 — fn write_record_file(dir: &Path, key: &str, contents: &str) -> PathBuf
-- nothing_is_stored_until_the_first_insert · function · L944-L955 — fn nothing_is_stored_until_the_first_insert()
-- conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once · function · L958-L994 — fn conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once()
-- projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory · function · L997-L1025 — fn projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory()
-- a_duplicate_id_is_rejected_and_keeps_the_stored_entry · function · L1028-L1049 — fn a_duplicate_id_is_rejected_and_keeps_the_stored_entry()
-- update_replaces_in_place_and_remove_keeps_the_order_of_the_rest · function · L1052-L1074 — fn update_replaces_in_place_and_remove_keeps_the_order_of_the_rest()
-- updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing · function · L1077-L1100 — fn updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing()
-- records_are_stored_as_a_versioned_collection_per_aggregate · function · L1103-L1121 — fn records_are_stored_as_a_versioned_collection_per_aggregate()
-- an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path · function · L1124-L1152 — fn an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path()
-- an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path · function · L1155-L1169 — fn an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path()
-- a_record_that_is_not_json_or_lacks_the_collection_is_corrupt · function · L1172-L1185 — fn a_record_that_is_not_json_or_lacks_the_collection_is_corrupt()
-- a_record_that_repeats_an_id_is_corrupt_and_never_overwritten · function · L1190-L1209 — fn a_record_that_repeats_an_id_is_corrupt_and_never_overwritten()
-- a_record_with_another_schema_version_is_refused · function · L1212-L1228 — fn a_record_with_another_schema_version_is_refused()
-- concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection · function · L1231-L1272 — fn concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection()
-- WRITERS · constant · L1232-L1232 — const WRITERS: usize = 6;
-- PER_WRITER · constant · L1233-L1233 — const PER_WRITER: usize = 6;
-- objectives_stored_before_hooks_and_behaviors_still_load · function · L1277-L1342 — fn objectives_stored_before_hooks_and_behaviors_still_load()
-- objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository · function · L1345-L1506 — fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository()
-- a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither · function · L1509-L1646 — fn a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither()
-- a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept · function · L1649-L1736 — fn a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept()
-- objectives_v2 · function · L1743-L1812 — fn objectives_v2() -> Value
-- a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field · function · L1815-L1976 — fn a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field()
-- an_objectives_file_that_cannot_be_migrated_is_left_as_it_was · function · L1979-L2052 — fn an_objectives_file_that_cannot_be_migrated_is_left_as_it_was()
-- skill_approvals_replace_by_skill_and_survive_a_reload · function · L2055-L2098 — fn skill_approvals_replace_by_skill_and_survive_a_reload()
-- the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart · function · L2101-L2147 — fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart()
-- the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file · function · L2150-L2194 — fn the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file()
-- the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused · function · L2197-L2272 — fn the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused()
-- the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused · function · L2275-L2348 — fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused()
+- agent_at · function · L908-L925 — fn agent_at(id: &str, display_name: &str, created_at: i64) -> Agent
+- agent · function · L927-L929 — fn agent(id: &str, display_name: &str) -> Agent
+- ids · function · L931-L936 — fn ids(agents: &[Agent]) -> Vec<&str>
+- write_record_file · function · L938-L942 — fn write_record_file(dir: &Path, key: &str, contents: &str) -> PathBuf
+- nothing_is_stored_until_the_first_insert · function · L945-L956 — fn nothing_is_stored_until_the_first_insert()
+- conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once · function · L959-L996 — fn conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once()
+- projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory · function · L999-L1027 — fn projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory()
+- a_duplicate_id_is_rejected_and_keeps_the_stored_entry · function · L1030-L1051 — fn a_duplicate_id_is_rejected_and_keeps_the_stored_entry()
+- update_replaces_in_place_and_remove_keeps_the_order_of_the_rest · function · L1054-L1076 — fn update_replaces_in_place_and_remove_keeps_the_order_of_the_rest()
+- updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing · function · L1079-L1102 — fn updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing()
+- records_are_stored_as_a_versioned_collection_per_aggregate · function · L1105-L1123 — fn records_are_stored_as_a_versioned_collection_per_aggregate()
+- an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path · function · L1126-L1154 — fn an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path()
+- an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path · function · L1157-L1171 — fn an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path()
+- a_record_that_is_not_json_or_lacks_the_collection_is_corrupt · function · L1174-L1187 — fn a_record_that_is_not_json_or_lacks_the_collection_is_corrupt()
+- a_record_that_repeats_an_id_is_corrupt_and_never_overwritten · function · L1192-L1211 — fn a_record_that_repeats_an_id_is_corrupt_and_never_overwritten()
+- a_record_with_another_schema_version_is_refused · function · L1214-L1230 — fn a_record_with_another_schema_version_is_refused()
+- concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection · function · L1233-L1274 — fn concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection()
+- WRITERS · constant · L1234-L1234 — const WRITERS: usize = 6;
+- PER_WRITER · constant · L1235-L1235 — const PER_WRITER: usize = 6;
+- objectives_stored_before_hooks_and_behaviors_still_load · function · L1279-L1344 — fn objectives_stored_before_hooks_and_behaviors_still_load()
+- objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository · function · L1347-L1508 — fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository()
+- a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither · function · L1511-L1648 — fn a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither()
+- a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept · function · L1651-L1738 — fn a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept()
+- objectives_v2 · function · L1745-L1814 — fn objectives_v2() -> Value
+- a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field · function · L1817-L1978 — fn a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field()
+- an_objectives_file_that_cannot_be_migrated_is_left_as_it_was · function · L1981-L2054 — fn an_objectives_file_that_cannot_be_migrated_is_left_as_it_was()
+- skill_approvals_replace_by_skill_and_survive_a_reload · function · L2057-L2100 — fn skill_approvals_replace_by_skill_and_survive_a_reload()
+- the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart · function · L2103-L2149 — fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart()
+- the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file · function · L2152-L2196 — fn the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file()
+- the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused · function · L2199-L2274 — fn the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused()
+- the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused · function · L2277-L2350 — fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused()

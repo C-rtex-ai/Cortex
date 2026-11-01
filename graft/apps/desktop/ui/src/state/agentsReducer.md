@@ -1,6 +1,6 @@
 # apps/desktop/ui/src/state/agentsReducer.ts
 
-- CommandKind · type · L6-L6 — type CommandKind = "start" | "stop" | "restart" | "send" | "remove";
+- CommandKind · type · L6-L6 — type CommandKind = "start" | "stop" | "restart" | "pause" | "resume" | "send" | "remove";
 - AgentOutput · interface · L8-L14 — interface AgentOutput
 - AgentsState · interface · L16-L37 — interface AgentsState
 - AgentsAction · type · L39-L53 — type AgentsAction = | { type: "loadStarted" } | { type: "loaded"; projects: ProjectDto[]; runtimes: RuntimeDto[]; agents: AgentDto[] } | { type: "loadFailed"; error: ErrorDto } | { type: "syncFailed"; error: ErrorDto } | { type: "syncErrorDismissed" } | { type: "projectAdded"; project: ProjectDto } | { type: "agentUpserted"; agent: AgentDto } | { type: "agentRemoved"; agentId: string } | { type: "selected"; agentId: string | null } | { type: "commandStarted"; agentId: string; command: CommandKind } | { type: "commandFinished"; agentId: string; command: CommandKind; agent?: AgentDto; error?: ErrorDto } | { type: "commandErrorDismissed"; agentId: string } | { type: "outputRead"; agentId: string; slice: OutputSliceDto } | { type: "workChanged"; agentId: string; work: AgentWorkDto };

@@ -1,21 +1,26 @@
 # crates/cortex-domain/src/permission.rs
 
-- Action · enum · L11-L45 — pub enum Action
-- ALL · constant · L48-L82 — pub const ALL: [Self; 33] = [
-- from_name · function · L85-L87 — pub fn from_name(name: &str) -> Option<Self>
-- as_str · function · L89-L125 — pub fn as_str(self) -> &'static str
-- class · function · L127-L181 — pub fn class(self) -> ActionClass
-- ActionClass · enum · L186-L193 — pub enum ActionClass
-- as_str · function · L196-L202 — pub fn as_str(self) -> &'static str
-- CallerKind · enum · L207-L215 — pub enum CallerKind
-- as_str · function · L218-L224 — pub fn as_str(self) -> &'static str
-- Decision · enum · L228-L231 — pub enum Decision
-- PermissionCheck · interface · L236-L238 — pub trait PermissionCheck: Send + Sync
-- check · function · L237-L237 — fn check(&self, caller: CallerKind, action: Action) -> Decision;
-- BasicPermissions · struct · L247-L247 — pub struct BasicPermissions;
-- check · function · L250-L267 — fn check(&self, caller: CallerKind, action: Action) -> Decision
-- tests · module · L271-L440 — mod tests
-- actions_are_named_after_their_use_cases_and_classified · function · L275-L360 — fn actions_are_named_after_their_use_cases_and_classified()
-- the_user_may_do_everything · function · L363-L371 — fn the_user_may_do_everything()
-- an_agent_may_only_read_and_use_the_message_bus · function · L374-L401 — fn an_agent_may_only_read_and_use_the_message_bus()
-- a_hook_may_read_and_do_only_what_its_actions_need · function · L404-L439 — fn a_hook_may_read_and_do_only_what_its_actions_need()
+- Action · enum · L13-L48 — pub enum Action
+- ALL · constant · L51-L86 — pub const ALL: [Self; 34] = [
+- from_name · function · L89-L91 — pub fn from_name(name: &str) -> Option<Self>
+- as_str · function · L93-L130 — pub fn as_str(self) -> &'static str
+- class · function · L132-L189 — pub fn class(self) -> ActionClass
+- ActionClass · enum · L194-L201 — pub enum ActionClass
+- as_str · function · L204-L210 — pub fn as_str(self) -> &'static str
+- CallerKind · enum · L215-L226 — pub enum CallerKind
+- for_agent · function · L230-L235 — pub fn for_agent(role: AgentRole) -> Self
+- as_str · function · L237-L244 — pub fn as_str(self) -> &'static str
+- Decision · enum · L248-L251 — pub enum Decision
+- PermissionCheck · interface · L256-L258 — pub trait PermissionCheck: Send + Sync
+- check · function · L257-L257 — fn check(&self, caller: CallerKind, action: Action) -> Decision;
+- BasicPermissions · struct · L270-L270 — pub struct BasicPermissions;
+- ORCHESTRATOR_ACTIONS · constant · L273-L279 — const ORCHESTRATOR_ACTIONS: [Action; 5] = [
+- check · function · L282-L305 — fn check(&self, caller: CallerKind, action: Action) -> Decision
+- tests · module · L309-L567 — mod tests
+- actions_are_named_after_their_use_cases_and_classified · function · L313-L407 — fn actions_are_named_after_their_use_cases_and_classified()
+- the_user_may_do_everything · function · L410-L418 — fn the_user_may_do_everything()
+- an_agent_may_only_read_and_use_the_message_bus · function · L421-L448 — fn an_agent_may_only_read_and_use_the_message_bus()
+- an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else · function · L453-L502 — fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else()
+- an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so · function · L505-L512 — fn an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so()
+- a_worker_agent_still_cannot_create_or_reconfigure_agents · function · L515-L528 — fn a_worker_agent_still_cannot_create_or_reconfigure_agents()
+- a_hook_may_read_and_do_only_what_its_actions_need · function · L531-L566 — fn a_hook_may_read_and_do_only_what_its_actions_need()

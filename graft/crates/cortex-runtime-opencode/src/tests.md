@@ -22,140 +22,140 @@
 - on_event · function · L186-L188 — fn on_event(&self, event: RuntimeEvent)
 - Fixture · struct · L191-L197 — struct Fixture
 - new · function · L200-L215 — fn new() -> Self
-- request · function · L217-L232 — fn request(&self, config: &[(&str, &str)]) -> RuntimeStartRequest
-- start · function · L234-L237 — fn start(&self, config: &[(&str, &str)]) -> Result<Box<dyn RuntimeSession>, CortexError>
-- live · function · L240-L248 — fn live(&self, config: &[(&str, &str)]) -> Live
-- ready · function · L252-L266 — fn ready(&self, config: &[(&str, &str)]) -> Live
-- SESSION · constant · L269-L269 — const SESSION: &str = "ses_1";
-- Live · struct · L271-L275 — struct Live
-- reply · function · L278-L281 — fn reply(&self, message: Value)
-- stdin · function · L284-L292 — fn stdin(&self) -> Vec<Value>
-- prompt_id · function · L295-L303 — fn prompt_id(&self) -> u64
-- text · function · L305-L307 — fn text(&self, text: &str)
-- end_turn · function · L309-L314 — fn end_turn(&self)
-- result · function · L317-L319 — fn result(id: u64, result: Value) -> Value
-- failure · function · L321-L323 — fn failure(id: u64, code: i64, message: &str) -> Value
-- chunk · function · L325-L330 — fn chunk(session_id: &str, text: &str) -> Value
-- update · function · L332-L334 — fn update(session_id: &str, update: Value) -> Value
-- permission_request · function · L336-L347 — fn permission_request(id: Value, options: Value) -> Value
-- all_options · function · L349-L355 — fn all_options() -> Value
-- opencode_2_is_launched_as_acp_alone_in_the_project · function · L362-L385 — fn opencode_2_is_launched_as_acp_alone_in_the_project()
-- launches_the_documented_command_in_the_project_and_asks_to_initialize_first · function · L388-L417 — fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first()
-- the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission_rules · function · L420-L450 — fn the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission_rules()
-- active_skills_are_config_instructions_by_path_and_the_permission_rules_stay · function · L453-L492 — fn active_skills_are_config_instructions_by_path_and_the_permission_rules_stay()
-- the_users_own_config_variable_is_extended_never_replaced · function · L495-L534 — fn the_users_own_config_variable_is_extended_never_replaced()
-- a_permission_variable_in_the_request_is_not_overridden · function · L537-L553 — fn a_permission_variable_in_the_request_is_not_overridden()
-- a_config_entry_the_runtime_does_not_understand_is_refused_before_launching · function · L556-L566 — fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching()
-- request_in · function · L569-L578 — fn request_in(
-- start_terminal · function · L580-L589 — fn start_terminal(
-- console_launch · function · L592-L596 — fn console_launch(&self) -> ProcessSpec
-- permission_rules · function · L599-L601 — fn permission_rules() -> Value
-- opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag · function · L604-L627 — fn opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag()
-- opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running · function · L630-L648 — fn opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running()
-- opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills · function · L651-L701 — fn opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills()
-- opencode_2_terminal_without_a_model_leaves_the_users_own_choice · function · L704-L713 — fn opencode_2_terminal_without_a_model_leaves_the_users_own_choice()
-- opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched · function · L716-L732 — fn opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched()
-- the_size_of_the_console_is_the_one_the_core_asked_for · function · L735-L749 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
-- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L752-L763 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
-- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L766-L788 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
-- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L791-L815 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
-- a_structured_session_has_no_terminal · function · L818-L825 — fn a_structured_session_has_no_terminal()
-- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L828-L839 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
-- a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched · function · L842-L868 — fn a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched()
-- a_configured_script_is_not_an_executable · function · L871-L881 — fn a_configured_script_is_not_an_executable()
-- health_resolves_the_executable_without_launching_anything · function · L884-L891 — fn health_resolves_the_executable_without_launching_anything()
-- the_executable_is_the_first_opencode_exe_in_path · function · L894-L907 — fn the_executable_is_the_first_opencode_exe_in_path()
-- without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used · function · L910-L939 — fn without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used()
-- dirs · function · L941-L943 — fn dirs<const N: usize>(paths: [&Path; N]) -> Vec<PathBuf>
-- outside_path_the_npm_global_folder_is_found · function · L946-L964 — fn outside_path_the_npm_global_folder_is_found()
-- v2_bin · function · L968-L974 — fn v2_bin(prefix: &Path) -> PathBuf
-- v2_fixture · function · L977-L984 — fn v2_fixture() -> Fixture
-- opencode_2_from_npm_is_found_beside_the_shim_and_in_npms_global_folder · function · L987-L1027 — fn opencode_2_from_npm_is_found_beside_the_shim_and_in_npms_global_folder()
-- only_the_npm_layout_of_opencode_2_is_launched_as_opencode_2 · function · L1030-L1056 — fn only_the_npm_layout_of_opencode_2_is_launched_as_opencode_2()
-- opencode_2_is_launched_without_cwd_and_gets_the_permission_rules_in_its_config · function · L1059-L1100 — fn opencode_2_is_launched_without_cwd_and_gets_the_permission_rules_in_its_config()
-- opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched · function · L1103-L1151 — fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched()
-- opencode_2_with_a_config_that_cannot_carry_the_rules_is_not_launched · function · L1154-L1171 — fn opencode_2_with_a_config_that_cannot_carry_the_rules_is_not_launched()
-- a_handshake_from_the_other_opencode_is_refused_since_its_rules_were_not_read · function · L1174-L1211 — fn a_handshake_from_the_other_opencode_is_refused_since_its_rules_were_not_read()
-- setup_of_opencode_2_lists_its_integrations_on_a_private_server · function · L1214-L1248 — fn setup_of_opencode_2_lists_its_integrations_on_a_private_server()
-- setup_is_the_npm_package_and_providers_list_counts_credentials · function · L1251-L1280 — fn setup_is_the_npm_package_and_providers_list_counts_credentials()
-- ready_only_once_initialize_and_the_session_are_answered_and_the_cli_version_is_known · function · L1285-L1329 — fn ready_only_once_initialize_and_the_session_are_answered_and_the_cli_version_is_known()
-- the_configured_model_is_selected_before_the_session_is_ready · function · L1332-L1356 — fn the_configured_model_is_selected_before_the_session_is_ready()
-- an_unknown_model_is_an_invalid_config_with_the_cli_message · function · L1359-L1383 — fn an_unknown_model_is_an_invalid_config_with_the_cli_message()
-- Step · type · L1386-L1386 — type Step = &'static dyn Fn(&Live);
-- a_refused_handshake_step_is_a_start_failure_with_its_reason · function · L1389-L1436 — fn a_refused_handshake_step_is_a_start_failure_with_its_reason()
-- an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line · function · L1439-L1464 — fn an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line()
-- a_process_that_ends_at_launch_fails_the_start_with_its_reason_and_is_stopped · function · L1469-L1482 — fn a_process_that_ends_at_launch_fails_the_start_with_its_reason_and_is_stopped()
-- fragments_of_the_answer_are_lines_and_the_rest_comes_before_the_turn_end · function · L1487-L1514 — fn fragments_of_the_answer_are_lines_and_the_rest_comes_before_the_turn_end()
-- a_turn_that_said_nothing_completes_without_a_result · function · L1517-L1528 — fn a_turn_that_said_nothing_completes_without_a_result()
-- a_prompt_is_one_text_block_in_the_opened_session_and_each_has_its_own_id · function · L1531-L1554 — fn a_prompt_is_one_text_block_in_the_opened_session_and_each_has_its_own_id()
-- the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends · function · L1557-L1604 — fn the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends()
-- an_input_during_a_turn_is_refused_until_the_turn_ends · function · L1607-L1619 — fn an_input_during_a_turn_is_refused_until_the_turn_ends()
-- an_input_that_cannot_be_written_starts_no_turn · function · L1622-L1637 — fn an_input_that_cannot_be_written_starts_no_turn()
-- an_input_before_the_session_is_ready_is_refused · function · L1640-L1648 — fn an_input_before_the_session_is_ready_is_refused()
-- the_turn_is_released_before_its_end_is_reported · function · L1652-L1691 — fn the_turn_is_released_before_its_end_is_reported()
-- Chaining · struct · L1653-L1656 — struct Chaining
-- on_event · function · L1658-L1663 — fn on_event(&self, event: RuntimeEvent)
-- Forward · struct · L1694-L1694 — struct Forward(Arc<dyn RuntimeSession>);
-- process_id · function · L1697-L1699 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1701-L1703 — fn wait_ready(&self, timeout: Duration, cid: &CorrelationId) -> Result<(), CortexError>
-- send · function · L1705-L1707 — fn send(&self, input: &str, cid: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L1709-L1711 — fn stop(&self, cid: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- what_is_not_the_answer_of_the_opened_session_is_not_output · function · L1715-L1745 — fn what_is_not_the_answer_of_the_opened_session_is_not_output()
-- tool_started · function · L1749-L1754 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity
-- tool_finished · function · L1756-L1761 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity
-- execute · function · L1763-L1767 — fn execute(command: Option<&str>) -> ToolKind
-- activities_of · function · L1770-L1783 — fn activities_of(update_body: Value) -> Vec<RuntimeActivity>
-- tool_call_update_body · function · L1785-L1787 — fn tool_call_update_body(call_id: &str, status: &str) -> Value
-- activities · function · L1790-L1798 — fn activities(&self) -> Vec<RuntimeActivity>
-- tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order · function · L1802-L1850 — fn tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order()
-- every_kind_of_tool_call_is_the_kind_of_work_it_does · function · L1853-L1881 — fn every_kind_of_tool_call_is_the_kind_of_work_it_does()
-- a_command_is_known_only_when_the_tool_call_carries_it_as_text · function · L1884-L1922 — fn a_command_is_known_only_when_the_tool_call_carries_it_as_text()
-- a_shell_call_announced_without_its_command_is_started_again_once_with_it · function · L1925-L1972 — fn a_shell_call_announced_without_its_command_is_started_again_once_with_it()
-- a_tool_call_already_ended_when_announced_is_started_and_ended · function · L1975-L1992 — fn a_tool_call_already_ended_when_announced_is_started_and_ended()
-- a_plan_is_reported_whole_or_not_at_all · function · L1995-L2022 — fn a_plan_is_reported_whole_or_not_at_all()
-- a_malformed_update_reports_nothing_and_never_costs_the_output · function · L2025-L2055 — fn a_malformed_update_reports_nothing_and_never_costs_the_output()
-- a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied · function · L2058-L2104 — fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied()
-- interrupt_does_nothing_without_a_running_prompt · function · L2109-L2116 — fn interrupt_does_nothing_without_a_running_prompt()
-- interrupt_cancels_the_prompt_and_the_turn_ends_when_the_cli_says_so · function · L2119-L2140 — fn interrupt_cancels_the_prompt_and_the_turn_ends_when_the_cli_says_so()
-- interrupt_after_the_session_ended_or_with_a_closed_pipe_is_a_structured_error · function · L2143-L2162 — fn interrupt_after_the_session_ended_or_with_a_closed_pipe_is_a_structured_error()
-- a_permission_request_is_rejected_at_once_and_the_user_is_told · function · L2167-L2187 — fn a_permission_request_is_rejected_at_once_and_the_user_is_told()
-- opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it · function · L2190-L2232 — fn opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it()
-- the_id_of_a_request_is_answered_as_it_came_and_reject_always_is_the_fallback · function · L2235-L2251 — fn the_id_of_a_request_is_answered_as_it_came_and_reject_always_is_the_fallback()
-- without_a_reject_option_the_outcome_is_cancelled · function · L2254-L2268 — fn without_a_reject_option_the_outcome_is_cancelled()
-- a_permission_request_after_an_interrupt_is_cancelled_without_a_denial · function · L2271-L2284 — fn a_permission_request_after_an_interrupt_is_cancelled_without_a_denial()
-- any_other_request_of_the_cli_is_not_supported · function · L2287-L2304 — fn any_other_request_of_the_cli_is_not_supported()
-- stopping_closes_stdin_with_a_grace_period_through_the_process_manager · function · L2309-L2318 — fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager()
-- aborting_a_start_ends_the_process_after_the_short_grace · function · L2322-L2330 — fn aborting_a_start_ends_the_process_after_the_short_grace()
-- when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last · function · L2333-L2363 — fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last()
-- parse_tells_responses_updates_requests_and_noise_apart · function · L2368-L2423 — fn parse_tells_responses_updates_requests_and_noise_apart()
-- take_lines_keeps_the_unfinished_rest · function · L2426-L2435 — fn take_lines_keeps_the_unfinished_rest()
-- the_denial_line_names_what_was_asked · function · L2438-L2448 — fn the_denial_line_names_what_was_asked()
-- ScriptedProcesses · struct · L2457-L2466 — struct ScriptedProcesses
-- ScriptedProcess · struct · L2468-L2476 — struct ScriptedProcess
-- end · function · L2480-L2495 — fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit
-- is_alive · function · L2497-L2499 — fn is_alive(&self) -> bool
-- say · function · L2501-L2504 — fn say(&self, message: &Value)
-- spawn · function · L2508-L2541 — fn spawn(
-- processes · function · L2543-L2545 — fn processes(&self) -> Vec<ProcessSnapshot>
-- reconcile_orphans · function · L2547-L2552 — fn reconcile_orphans(
-- ScriptedHandle · struct · L2555-L2558 — struct ScriptedHandle
-- process_id · function · L2561-L2563 — fn process_id(&self) -> &ProcessId
-- write_stdin · function · L2565-L2609 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize_terminal · function · L2611-L2622 — fn resize_terminal(
-- stop · function · L2624-L2630 — fn stop(
-- OpenCodeHarness · struct · L2634-L2639 — struct OpenCodeHarness
-- new · function · L2642-L2656 — fn new() -> Self
-- runtime · function · L2660-L2662 — fn runtime(&self) -> &dyn AgentRuntime
-- start_request · function · L2664-L2679 — fn start_request(
-- launched_environment · function · L2681-L2684 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
-- launched_owners · function · L2686-L2688 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
-- live_processes · function · L2690-L2696 — fn live_processes(&self) -> usize
-- console_size · function · L2698-L2703 — fn console_size(&self) -> TerminalSize
-- fail_next_start · function · L2705-L2707 — fn fail_next_start(&self)
-- crash_latest_session · function · L2709-L2719 — fn crash_latest_session(&self)
-- set_turns · function · L2721-L2723 — fn set_turns(&self, script: TurnScript)
-- without_executable · function · L2725-L2730 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
-- the_adapter_satisfies_the_runtime_contract · function · L2734-L2736 — fn the_adapter_satisfies_the_runtime_contract()
-- the_adapter_declares_only_what_the_integration_provides · function · L2739-L2766 — fn the_adapter_declares_only_what_the_integration_provides()
-- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2771-L2799 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
-- the_model_list_keeps_only_the_provider_model_names · function · L2804-L2815 — fn the_model_list_keeps_only_the_provider_model_names()
+- request · function · L217-L233 — fn request(&self, config: &[(&str, &str)]) -> RuntimeStartRequest
+- start · function · L235-L238 — fn start(&self, config: &[(&str, &str)]) -> Result<Box<dyn RuntimeSession>, CortexError>
+- live · function · L241-L249 — fn live(&self, config: &[(&str, &str)]) -> Live
+- ready · function · L253-L267 — fn ready(&self, config: &[(&str, &str)]) -> Live
+- SESSION · constant · L270-L270 — const SESSION: &str = "ses_1";
+- Live · struct · L272-L276 — struct Live
+- reply · function · L279-L282 — fn reply(&self, message: Value)
+- stdin · function · L285-L293 — fn stdin(&self) -> Vec<Value>
+- prompt_id · function · L296-L304 — fn prompt_id(&self) -> u64
+- text · function · L306-L308 — fn text(&self, text: &str)
+- end_turn · function · L310-L315 — fn end_turn(&self)
+- result · function · L318-L320 — fn result(id: u64, result: Value) -> Value
+- failure · function · L322-L324 — fn failure(id: u64, code: i64, message: &str) -> Value
+- chunk · function · L326-L331 — fn chunk(session_id: &str, text: &str) -> Value
+- update · function · L333-L335 — fn update(session_id: &str, update: Value) -> Value
+- permission_request · function · L337-L348 — fn permission_request(id: Value, options: Value) -> Value
+- all_options · function · L350-L356 — fn all_options() -> Value
+- opencode_2_is_launched_as_acp_alone_in_the_project · function · L363-L386 — fn opencode_2_is_launched_as_acp_alone_in_the_project()
+- launches_the_documented_command_in_the_project_and_asks_to_initialize_first · function · L389-L418 — fn launches_the_documented_command_in_the_project_and_asks_to_initialize_first()
+- the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission_rules · function · L421-L451 — fn the_request_environment_is_forwarded_and_the_adapter_adds_only_its_permission_rules()
+- active_skills_are_config_instructions_by_path_and_the_permission_rules_stay · function · L454-L493 — fn active_skills_are_config_instructions_by_path_and_the_permission_rules_stay()
+- the_users_own_config_variable_is_extended_never_replaced · function · L496-L535 — fn the_users_own_config_variable_is_extended_never_replaced()
+- a_permission_variable_in_the_request_is_not_overridden · function · L538-L554 — fn a_permission_variable_in_the_request_is_not_overridden()
+- a_config_entry_the_runtime_does_not_understand_is_refused_before_launching · function · L557-L567 — fn a_config_entry_the_runtime_does_not_understand_is_refused_before_launching()
+- request_in · function · L570-L579 — fn request_in(
+- start_terminal · function · L581-L590 — fn start_terminal(
+- console_launch · function · L593-L597 — fn console_launch(&self) -> ProcessSpec
+- permission_rules · function · L600-L602 — fn permission_rules() -> Value
+- opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag · function · L605-L628 — fn opencode_1_terminal_session_runs_the_tui_in_a_console_with_no_acp_and_the_model_as_a_flag()
+- opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running · function · L631-L649 — fn opencode_1_terminal_edits_commands_and_fetches_ask_the_user_instead_of_running()
+- opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills · function · L652-L702 — fn opencode_2_terminal_runs_with_a_private_server_and_its_config_carries_model_rules_and_skills()
+- opencode_2_terminal_without_a_model_leaves_the_users_own_choice · function · L705-L714 — fn opencode_2_terminal_without_a_model_leaves_the_users_own_choice()
+- opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched · function · L717-L733 — fn opencode_2_terminal_with_a_config_that_cannot_carry_the_rules_is_not_launched()
+- the_size_of_the_console_is_the_one_the_core_asked_for · function · L736-L750 — fn the_size_of_the_console_is_the_one_the_core_asked_for()
+- a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core · function · L753-L764 — fn a_terminal_is_ready_on_the_first_bytes_it_prints_and_they_reach_the_core()
+- a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code · function · L767-L789 — fn a_terminal_that_exits_before_drawing_fails_the_start_with_its_exit_code()
+- a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input · function · L792-L816 — fn a_terminal_session_types_and_resizes_through_the_process_manager_and_takes_no_structured_input()
+- a_structured_session_has_no_terminal · function · L819-L826 — fn a_structured_session_has_no_terminal()
+- a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too · function · L829-L840 — fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_too()
+- a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched · function · L843-L869 — fn a_missing_executable_is_reported_with_how_to_fix_it_and_nothing_is_launched()
+- a_configured_script_is_not_an_executable · function · L872-L882 — fn a_configured_script_is_not_an_executable()
+- health_resolves_the_executable_without_launching_anything · function · L885-L892 — fn health_resolves_the_executable_without_launching_anything()
+- the_executable_is_the_first_opencode_exe_in_path · function · L895-L908 — fn the_executable_is_the_first_opencode_exe_in_path()
+- without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used · function · L911-L940 — fn without_an_exe_in_path_the_native_binary_beside_the_npm_shim_is_used()
+- dirs · function · L942-L944 — fn dirs<const N: usize>(paths: [&Path; N]) -> Vec<PathBuf>
+- outside_path_the_npm_global_folder_is_found · function · L947-L965 — fn outside_path_the_npm_global_folder_is_found()
+- v2_bin · function · L969-L975 — fn v2_bin(prefix: &Path) -> PathBuf
+- v2_fixture · function · L978-L985 — fn v2_fixture() -> Fixture
+- opencode_2_from_npm_is_found_beside_the_shim_and_in_npms_global_folder · function · L988-L1028 — fn opencode_2_from_npm_is_found_beside_the_shim_and_in_npms_global_folder()
+- only_the_npm_layout_of_opencode_2_is_launched_as_opencode_2 · function · L1031-L1057 — fn only_the_npm_layout_of_opencode_2_is_launched_as_opencode_2()
+- opencode_2_is_launched_without_cwd_and_gets_the_permission_rules_in_its_config · function · L1060-L1101 — fn opencode_2_is_launched_without_cwd_and_gets_the_permission_rules_in_its_config()
+- opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched · function · L1104-L1152 — fn opencode_2_config_carries_the_rules_over_the_users_own_or_nothing_is_launched()
+- opencode_2_with_a_config_that_cannot_carry_the_rules_is_not_launched · function · L1155-L1172 — fn opencode_2_with_a_config_that_cannot_carry_the_rules_is_not_launched()
+- a_handshake_from_the_other_opencode_is_refused_since_its_rules_were_not_read · function · L1175-L1212 — fn a_handshake_from_the_other_opencode_is_refused_since_its_rules_were_not_read()
+- setup_of_opencode_2_lists_its_integrations_on_a_private_server · function · L1215-L1249 — fn setup_of_opencode_2_lists_its_integrations_on_a_private_server()
+- setup_is_the_npm_package_and_providers_list_counts_credentials · function · L1252-L1281 — fn setup_is_the_npm_package_and_providers_list_counts_credentials()
+- ready_only_once_initialize_and_the_session_are_answered_and_the_cli_version_is_known · function · L1286-L1330 — fn ready_only_once_initialize_and_the_session_are_answered_and_the_cli_version_is_known()
+- the_configured_model_is_selected_before_the_session_is_ready · function · L1333-L1357 — fn the_configured_model_is_selected_before_the_session_is_ready()
+- an_unknown_model_is_an_invalid_config_with_the_cli_message · function · L1360-L1384 — fn an_unknown_model_is_an_invalid_config_with_the_cli_message()
+- Step · type · L1387-L1387 — type Step = &'static dyn Fn(&Live);
+- a_refused_handshake_step_is_a_start_failure_with_its_reason · function · L1390-L1437 — fn a_refused_handshake_step_is_a_start_failure_with_its_reason()
+- an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line · function · L1440-L1465 — fn an_exit_during_startup_explains_itself_with_the_code_and_the_last_stderr_line()
+- a_process_that_ends_at_launch_fails_the_start_with_its_reason_and_is_stopped · function · L1470-L1483 — fn a_process_that_ends_at_launch_fails_the_start_with_its_reason_and_is_stopped()
+- fragments_of_the_answer_are_lines_and_the_rest_comes_before_the_turn_end · function · L1488-L1515 — fn fragments_of_the_answer_are_lines_and_the_rest_comes_before_the_turn_end()
+- a_turn_that_said_nothing_completes_without_a_result · function · L1518-L1529 — fn a_turn_that_said_nothing_completes_without_a_result()
+- a_prompt_is_one_text_block_in_the_opened_session_and_each_has_its_own_id · function · L1532-L1555 — fn a_prompt_is_one_text_block_in_the_opened_session_and_each_has_its_own_id()
+- the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends · function · L1558-L1605 — fn the_stop_reason_and_the_cli_errors_decide_how_a_turn_ends()
+- an_input_during_a_turn_is_refused_until_the_turn_ends · function · L1608-L1620 — fn an_input_during_a_turn_is_refused_until_the_turn_ends()
+- an_input_that_cannot_be_written_starts_no_turn · function · L1623-L1638 — fn an_input_that_cannot_be_written_starts_no_turn()
+- an_input_before_the_session_is_ready_is_refused · function · L1641-L1649 — fn an_input_before_the_session_is_ready_is_refused()
+- the_turn_is_released_before_its_end_is_reported · function · L1653-L1692 — fn the_turn_is_released_before_its_end_is_reported()
+- Chaining · struct · L1654-L1657 — struct Chaining
+- on_event · function · L1659-L1664 — fn on_event(&self, event: RuntimeEvent)
+- Forward · struct · L1695-L1695 — struct Forward(Arc<dyn RuntimeSession>);
+- process_id · function · L1698-L1700 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1702-L1704 — fn wait_ready(&self, timeout: Duration, cid: &CorrelationId) -> Result<(), CortexError>
+- send · function · L1706-L1708 — fn send(&self, input: &str, cid: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L1710-L1712 — fn stop(&self, cid: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- what_is_not_the_answer_of_the_opened_session_is_not_output · function · L1716-L1746 — fn what_is_not_the_answer_of_the_opened_session_is_not_output()
+- tool_started · function · L1750-L1755 — fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity
+- tool_finished · function · L1757-L1762 — fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity
+- execute · function · L1764-L1768 — fn execute(command: Option<&str>) -> ToolKind
+- activities_of · function · L1771-L1784 — fn activities_of(update_body: Value) -> Vec<RuntimeActivity>
+- tool_call_update_body · function · L1786-L1788 — fn tool_call_update_body(call_id: &str, status: &str) -> Value
+- activities · function · L1791-L1799 — fn activities(&self) -> Vec<RuntimeActivity>
+- tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order · function · L1803-L1851 — fn tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order()
+- every_kind_of_tool_call_is_the_kind_of_work_it_does · function · L1854-L1882 — fn every_kind_of_tool_call_is_the_kind_of_work_it_does()
+- a_command_is_known_only_when_the_tool_call_carries_it_as_text · function · L1885-L1923 — fn a_command_is_known_only_when_the_tool_call_carries_it_as_text()
+- a_shell_call_announced_without_its_command_is_started_again_once_with_it · function · L1926-L1973 — fn a_shell_call_announced_without_its_command_is_started_again_once_with_it()
+- a_tool_call_already_ended_when_announced_is_started_and_ended · function · L1976-L1993 — fn a_tool_call_already_ended_when_announced_is_started_and_ended()
+- a_plan_is_reported_whole_or_not_at_all · function · L1996-L2023 — fn a_plan_is_reported_whole_or_not_at_all()
+- a_malformed_update_reports_nothing_and_never_costs_the_output · function · L2026-L2056 — fn a_malformed_update_reports_nothing_and_never_costs_the_output()
+- a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied · function · L2059-L2105 — fn a_denied_permission_is_reported_after_the_answer_is_written_and_only_when_denied()
+- interrupt_does_nothing_without_a_running_prompt · function · L2110-L2117 — fn interrupt_does_nothing_without_a_running_prompt()
+- interrupt_cancels_the_prompt_and_the_turn_ends_when_the_cli_says_so · function · L2120-L2141 — fn interrupt_cancels_the_prompt_and_the_turn_ends_when_the_cli_says_so()
+- interrupt_after_the_session_ended_or_with_a_closed_pipe_is_a_structured_error · function · L2144-L2163 — fn interrupt_after_the_session_ended_or_with_a_closed_pipe_is_a_structured_error()
+- a_permission_request_is_rejected_at_once_and_the_user_is_told · function · L2168-L2188 — fn a_permission_request_is_rejected_at_once_and_the_user_is_told()
+- opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it · function · L2191-L2233 — fn opencode_2_cancelling_the_turn_after_a_rejection_needs_the_user_and_says_who_ended_it()
+- the_id_of_a_request_is_answered_as_it_came_and_reject_always_is_the_fallback · function · L2236-L2252 — fn the_id_of_a_request_is_answered_as_it_came_and_reject_always_is_the_fallback()
+- without_a_reject_option_the_outcome_is_cancelled · function · L2255-L2269 — fn without_a_reject_option_the_outcome_is_cancelled()
+- a_permission_request_after_an_interrupt_is_cancelled_without_a_denial · function · L2272-L2285 — fn a_permission_request_after_an_interrupt_is_cancelled_without_a_denial()
+- any_other_request_of_the_cli_is_not_supported · function · L2288-L2305 — fn any_other_request_of_the_cli_is_not_supported()
+- stopping_closes_stdin_with_a_grace_period_through_the_process_manager · function · L2310-L2319 — fn stopping_closes_stdin_with_a_grace_period_through_the_process_manager()
+- aborting_a_start_ends_the_process_after_the_short_grace · function · L2323-L2331 — fn aborting_a_start_ends_the_process_after_the_short_grace()
+- when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last · function · L2334-L2364 — fn when_the_process_exits_mid_turn_the_rest_is_reported_and_the_exit_is_last()
+- parse_tells_responses_updates_requests_and_noise_apart · function · L2369-L2424 — fn parse_tells_responses_updates_requests_and_noise_apart()
+- take_lines_keeps_the_unfinished_rest · function · L2427-L2436 — fn take_lines_keeps_the_unfinished_rest()
+- the_denial_line_names_what_was_asked · function · L2439-L2449 — fn the_denial_line_names_what_was_asked()
+- ScriptedProcesses · struct · L2458-L2467 — struct ScriptedProcesses
+- ScriptedProcess · struct · L2469-L2477 — struct ScriptedProcess
+- end · function · L2481-L2496 — fn end(&self, state: ProcessState, exit_code: i32) -> ProcessExit
+- is_alive · function · L2498-L2500 — fn is_alive(&self) -> bool
+- say · function · L2502-L2505 — fn say(&self, message: &Value)
+- spawn · function · L2509-L2542 — fn spawn(
+- processes · function · L2544-L2546 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L2548-L2553 — fn reconcile_orphans(
+- ScriptedHandle · struct · L2556-L2559 — struct ScriptedHandle
+- process_id · function · L2562-L2564 — fn process_id(&self) -> &ProcessId
+- write_stdin · function · L2566-L2610 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L2612-L2623 — fn resize_terminal(
+- stop · function · L2625-L2631 — fn stop(
+- OpenCodeHarness · struct · L2635-L2640 — struct OpenCodeHarness
+- new · function · L2643-L2657 — fn new() -> Self
+- runtime · function · L2661-L2663 — fn runtime(&self) -> &dyn AgentRuntime
+- start_request · function · L2665-L2681 — fn start_request(
+- launched_environment · function · L2683-L2686 — fn launched_environment(&self) -> Option<Vec<(String, String)>>
+- launched_owners · function · L2688-L2690 — fn launched_owners(&self) -> Option<Vec<ProcessOwner>>
+- live_processes · function · L2692-L2698 — fn live_processes(&self) -> usize
+- console_size · function · L2700-L2705 — fn console_size(&self) -> TerminalSize
+- fail_next_start · function · L2707-L2709 — fn fail_next_start(&self)
+- crash_latest_session · function · L2711-L2721 — fn crash_latest_session(&self)
+- set_turns · function · L2723-L2725 — fn set_turns(&self, script: TurnScript)
+- without_executable · function · L2727-L2732 — fn without_executable(&self) -> Option<Box<dyn AgentRuntime>>
+- the_adapter_satisfies_the_runtime_contract · function · L2736-L2738 — fn the_adapter_satisfies_the_runtime_contract()
+- the_adapter_declares_only_what_the_integration_provides · function · L2741-L2768 — fn the_adapter_declares_only_what_the_integration_provides()
+- a_truncated_permission_request_is_still_answered_with_a_refusal · function · L2773-L2801 — fn a_truncated_permission_request_is_still_answered_with_a_refusal()
+- the_model_list_keeps_only_the_provider_model_names · function · L2806-L2821 — fn the_model_list_keeps_only_the_provider_model_names()

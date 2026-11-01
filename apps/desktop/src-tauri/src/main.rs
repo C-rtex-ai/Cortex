@@ -100,6 +100,10 @@ fn main() -> ExitCode {
             .manage(window_state)
             .invoke_handler(tauri::generate_handler![
                 commands::core_status,
+                commands::beta_access_token,
+                commands::store_beta_access_token,
+                commands::feedback_invitation_due,
+                commands::record_feedback_submitted,
                 commands::list_workspaces,
                 commands::switch_workspace,
                 commands::list_projects,

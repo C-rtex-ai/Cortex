@@ -1,48 +1,48 @@
 # crates/cortex-application/src/credentials.rs
 
-- REFUSAL_LOG_INTERVAL_MILLIS · constant · L22-L22 — const REFUSAL_LOG_INTERVAL_MILLIS: i64 = 10_000;
-- MCP_URL_ENV · constant · L25-L25 — pub const MCP_URL_ENV: &str = "CORTEX_MCP_URL";
-- MCP_TOKEN_ENV · constant · L27-L27 — pub const MCP_TOKEN_ENV: &str = "CORTEX_MCP_TOKEN";
-- MODULE · constant · L29-L29 — const MODULE: &str = "application.credentials";
-- LocalTokenStatus · struct · L33-L35 — pub struct LocalTokenStatus
-- McpAccess · struct · L39-L47 — pub struct McpAccess
-- new · function · L50-L62 — pub fn new(
-- local_token_matches · function · L65-L68 — fn local_token_matches(&self, credential: &str) -> bool
-- user_token_value · function · L71-L73 — pub(crate) fn user_token_value(&self) -> String
-- token · function · L75-L79 — fn token(&self) -> MutexGuard<'_, UserToken>
-- base_url · function · L82-L86 — pub fn base_url(&self) -> &str
-- resource · function · L89-L91 — pub fn resource(&self) -> String
-- resources · function · L95-L101 — pub(crate) fn resources(&self) -> Vec<String>
-- SessionCredentials · struct · L110-L110 — pub(crate) struct SessionCredentials(Mutex<Vec<Issued>>);
-- Issued · struct · L112-L116 — struct Issued
-- issue · function · L119-L133 — pub(crate) fn issue(
-- resolve · function · L138-L162 — pub(crate) fn resolve(
-- values · function · L167-L172 — pub(crate) fn values(&self) -> Vec<String>
-- lock · function · L174-L176 — fn lock(&self) -> MutexGuard<'_, Vec<Issued>>
-- LogThrottle · struct · L182-L182 — pub(crate) struct LogThrottle(Mutex<Refusals>);
-- Refusals · struct · L185-L188 — struct Refusals
-- record · function · L193-L205 — pub(crate) fn record(&self, now: Timestamp) -> Option<u64>
-- authenticate · function · L217-L251 — pub fn authenticate(
-- local_token_status · function · L255-L262 — pub fn local_token_status(&self) -> Result<LocalTokenStatus, CortexError>
-- set_local_token_enabled · function · L266-L288 — pub fn set_local_token_enabled(&self, enabled: bool) -> Result<LocalTokenStatus, CortexError>
-- regenerate_local_token · function · L292-L312 — pub fn regenerate_local_token(&self) -> Result<LocalTokenStatus, CortexError>
-- reveal_local_token · function · L316-L320 — pub fn reveal_local_token(&self) -> Result<Secret, CortexError>
-- mcp_on · function · L322-L332 — fn mcp_on(&self, correlation_id: &CorrelationId) -> Result<&McpAccess, CortexError>
-- log_refusal · function · L339-L348 — pub(crate) fn log_refusal(&self, operation: &str, origin: Origin, error: &CortexError)
-- credential_missing · function · L351-L359 — fn credential_missing(correlation_id: &CorrelationId) -> CortexError
-- credential_invalid · function · L361-L369 — fn credential_invalid(correlation_id: &CorrelationId) -> CortexError
-- tests · module · L374-L800 — mod tests
-- with_agent · function · L387-L394 — fn with_agent(fixture: Fixture) -> (Fixture, Agent)
-- request · function · L396-L404 — fn request(project_id: cortex_domain::ids::ProjectId, name: &str) -> CreateAgentRequest
-- runtime · function · L406-L408 — fn runtime(fixture: &Fixture) -> std::sync::Arc<FakeRuntime>
-- user · function · L410-L415 — fn user(fixture: &Fixture) -> CallContext
-- assert_no_credential_logged · function · L418-L425 — fn assert_no_credential_logged(fixture: &Fixture, credentials: &[&str])
-- a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it · function · L428-L471 — fn a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it()
-- the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on · function · L474-L486 — fn the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on()
-- the_user_token_works_only_while_it_is_on_and_a_new_one_retires_the_old · function · L491-L539 — fn the_user_token_works_only_while_it_is_on_and_a_new_one_retires_the_old()
-- the_user_token_cannot_be_changed_while_the_mcp_server_is_off · function · L542-L558 — fn the_user_token_cannot_be_changed_while_the_mcp_server_is_off()
-- each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent · function · L561-L582 — fn each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent()
-- without_the_mcp_server_a_session_gets_no_variable · function · L585-L591 — fn without_the_mcp_server_a_session_gets_no_variable()
-- the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one · function · L594-L628 — fn the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one()
-- an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged · function · L631-L719 — fn an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged()
-- the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded · function · L722-L799 — fn the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded()
+- REFUSAL_LOG_INTERVAL_MILLIS · constant · L23-L23 — const REFUSAL_LOG_INTERVAL_MILLIS: i64 = 10_000;
+- MCP_URL_ENV · constant · L26-L26 — pub const MCP_URL_ENV: &str = "CORTEX_MCP_URL";
+- MCP_TOKEN_ENV · constant · L28-L28 — pub const MCP_TOKEN_ENV: &str = "CORTEX_MCP_TOKEN";
+- MODULE · constant · L30-L30 — const MODULE: &str = "application.credentials";
+- LocalTokenStatus · struct · L34-L36 — pub struct LocalTokenStatus
+- McpAccess · struct · L40-L48 — pub struct McpAccess
+- new · function · L51-L63 — pub fn new(
+- local_token_matches · function · L66-L69 — fn local_token_matches(&self, credential: &str) -> bool
+- user_token_value · function · L72-L74 — pub(crate) fn user_token_value(&self) -> String
+- token · function · L76-L80 — fn token(&self) -> MutexGuard<'_, UserToken>
+- base_url · function · L83-L87 — pub fn base_url(&self) -> &str
+- resource · function · L90-L92 — pub fn resource(&self) -> String
+- resources · function · L96-L102 — pub(crate) fn resources(&self) -> Vec<String>
+- SessionCredentials · struct · L111-L111 — pub(crate) struct SessionCredentials(Mutex<Vec<Issued>>);
+- Issued · struct · L113-L117 — struct Issued
+- issue · function · L120-L134 — pub(crate) fn issue(
+- resolve · function · L139-L163 — pub(crate) fn resolve(
+- values · function · L168-L173 — pub(crate) fn values(&self) -> Vec<String>
+- lock · function · L175-L177 — fn lock(&self) -> MutexGuard<'_, Vec<Issued>>
+- LogThrottle · struct · L183-L183 — pub(crate) struct LogThrottle(Mutex<Refusals>);
+- Refusals · struct · L186-L189 — struct Refusals
+- record · function · L194-L206 — pub(crate) fn record(&self, now: Timestamp) -> Option<u64>
+- authenticate · function · L218-L257 — pub fn authenticate(
+- local_token_status · function · L261-L268 — pub fn local_token_status(&self) -> Result<LocalTokenStatus, CortexError>
+- set_local_token_enabled · function · L272-L294 — pub fn set_local_token_enabled(&self, enabled: bool) -> Result<LocalTokenStatus, CortexError>
+- regenerate_local_token · function · L298-L318 — pub fn regenerate_local_token(&self) -> Result<LocalTokenStatus, CortexError>
+- reveal_local_token · function · L322-L326 — pub fn reveal_local_token(&self) -> Result<Secret, CortexError>
+- mcp_on · function · L328-L338 — fn mcp_on(&self, correlation_id: &CorrelationId) -> Result<&McpAccess, CortexError>
+- log_refusal · function · L345-L354 — pub(crate) fn log_refusal(&self, operation: &str, origin: Origin, error: &CortexError)
+- credential_missing · function · L357-L365 — fn credential_missing(correlation_id: &CorrelationId) -> CortexError
+- credential_invalid · function · L367-L375 — fn credential_invalid(correlation_id: &CorrelationId) -> CortexError
+- tests · module · L380-L807 — mod tests
+- with_agent · function · L393-L400 — fn with_agent(fixture: Fixture) -> (Fixture, Agent)
+- request · function · L402-L411 — fn request(project_id: cortex_domain::ids::ProjectId, name: &str) -> CreateAgentRequest
+- runtime · function · L413-L415 — fn runtime(fixture: &Fixture) -> std::sync::Arc<FakeRuntime>
+- user · function · L417-L422 — fn user(fixture: &Fixture) -> CallContext
+- assert_no_credential_logged · function · L425-L432 — fn assert_no_credential_logged(fixture: &Fixture, credentials: &[&str])
+- a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it · function · L435-L478 — fn a_call_without_a_credential_or_with_an_unknown_one_is_refused_and_logged_without_it()
+- the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on · function · L481-L493 — fn the_user_token_identifies_the_user_and_only_while_the_mcp_server_is_on()
+- the_user_token_works_only_while_it_is_on_and_a_new_one_retires_the_old · function · L498-L546 — fn the_user_token_works_only_while_it_is_on_and_a_new_one_retires_the_old()
+- the_user_token_cannot_be_changed_while_the_mcp_server_is_off · function · L549-L565 — fn the_user_token_cannot_be_changed_while_the_mcp_server_is_off()
+- each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent · function · L568-L589 — fn each_session_gets_the_endpoint_and_a_credential_of_its_own_that_names_its_agent()
+- without_the_mcp_server_a_session_gets_no_variable · function · L592-L598 — fn without_the_mcp_server_a_session_gets_no_variable()
+- the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one · function · L601-L635 — fn the_credential_of_a_session_that_ended_is_refused_and_a_new_session_gets_a_new_one()
+- an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged · function · L638-L726 — fn an_agent_caller_may_read_and_nothing_else_and_every_denial_is_logged()
+- the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded · function · L729-L806 — fn the_user_through_mcp_gets_the_effect_of_the_desktop_and_its_writes_are_recorded()

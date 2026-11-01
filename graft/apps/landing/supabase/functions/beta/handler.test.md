@@ -8,3 +8,4 @@
 - req · function · L503-L503 — req = (headers: Record<string, string>)
 - answering · function · L529-L543 — answering = (...responses: (() => Response)[])
 - cause · function · L577-L580 — cause = async (status: number, text: string)
+- feedback · function · L612-L615 — feedback = (fields: Json = {}, headers: Record<string, string> = {})

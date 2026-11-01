@@ -1,102 +1,116 @@
 # crates/cortex-domain/src/agent_manager.rs
 
 - SOURCE · constant · L18-L18 — const SOURCE: &str = "AgentManager";
-- AgentDefinitionUpdate · struct · L21-L25 — pub struct AgentDefinitionUpdate
-- StartRequest · enum · L29-L34 — pub enum StartRequest
-- StopRequest · enum · L38-L46 — pub enum StopRequest
-- AgentManager · struct · L63-L70 — pub struct AgentManager
-- new · function · L73-L87 — pub fn new(
-- create · function · L90-L114 — pub fn create(
-- get · function · L116-L124 — pub fn get(
-- list · function · L126-L128 — pub fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
-- update_definition · function · L132-L149 — pub fn update_definition(
-- remove · function · L152-L171 — pub fn remove(
-- request_start · function · L183-L217 — pub fn request_start(
-- request_stop · function · L224-L251 — pub fn request_stop(
-- request_stop_if · function · L257-L288 — pub fn request_stop_if(
-- request_busy · function · L297-L323 — pub fn request_busy(
-- release_execution · function · L333-L364 — pub fn release_execution(
-- transition_from · function · L371-L388 — pub fn transition_from(
-- transition_if · function · L396-L415 — pub fn transition_if(
-- transition · function · L423-L441 — pub fn transition(
-- apply · function · L447-L510 — fn apply(
-- flush · function · L512-L514 — fn flush(&self)
-- enqueue · function · L518-L533 — fn enqueue(
-- lock · function · L536-L538 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- test_failure · function · L541-L548 — fn test_failure(correlation_id: &CorrelationId) -> CortexError
-- state_conflict · function · L550-L563 — fn state_conflict(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
-- not_available · function · L566-L579 — fn not_available(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
-- refuse_while_live · function · L581-L601 — fn refuse_while_live(
-- tests · module · L604-L1868 — mod tests
-- ALL_STATES · constant · L619-L628 — const ALL_STATES: [AgentState; 8] = [
-- cid · function · L630-L632 — fn cid() -> CorrelationId
-- failure · function · L634-L641 — fn failure(code: &'static str) -> AgentFailure
-- failure_for · function · L644-L646 — fn failure_for(state: AgentState) -> Option<AgentFailure>
-- execution_for · function · L648-L650 — fn execution_for(state: AgentState) -> Option<ExecutionId>
-- draft · function · L652-L660 — fn draft(name: &str) -> AgentDraft
-- Fixture · struct · L662-L667 — struct Fixture
-- new · function · L670-L686 — fn new() -> Self
-- seed · function · L689-L703 — fn seed(&self, state: AgentState) -> Agent
-- stored · function · L705-L707 — fn stored(&self, agent_id: &AgentId) -> Option<Agent>
-- event_types · function · L709-L711 — fn event_types(&self) -> Vec<&'static str>
-- create_stores_a_created_agent_and_publishes_only_agent_created · function · L715-L744 — fn create_stores_a_created_agent_and_publishes_only_agent_created()
-- list_returns_agents_in_creation_order · function · L747-L755 — fn list_returns_agents_in_creation_order()
-- every_valid_transition_publishes_state_changed_then_the_specific_event · function · L758-L812 — fn every_valid_transition_publishes_state_changed_then_the_specific_event()
-- invalid_transitions_change_nothing_and_publish_nothing · function · L815-L844 — fn invalid_transitions_change_nothing_and_publish_nothing()
-- renaming_keeps_the_id_and_the_previous_snapshot_is_unchanged · function · L847-L872 — fn renaming_keeps_the_id_and_the_previous_snapshot_is_unchanged()
-- update_definition_is_allowed_only_without_a_live_session · function · L875-L913 — fn update_definition_is_allowed_only_without_a_live_session()
-- remove_is_allowed_only_without_a_live_session_and_publishes_agent_removed · function · L916-L939 — fn remove_is_allowed_only_without_a_live_session_and_publishes_agent_removed()
-- after_removal_every_operation_reports_agent_not_found · function · L942-L976 — fn after_removal_every_operation_reports_agent_not_found()
-- a_failing_repository_returns_the_error_and_publishes_nothing · function · L979-L1018 — fn a_failing_repository_returns_the_error_and_publishes_nothing()
-- SlowReads · struct · L1022-L1022 — struct SlowReads(InMemoryAgentRepository);
-- insert · function · L1025-L1027 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- update · function · L1029-L1031 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- remove · function · L1033-L1039 — fn remove(
-- get · function · L1041-L1049 — fn get(
-- list · function · L1051-L1053 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
-- concurrent_transitions_from_the_same_state_let_exactly_one_win · function · L1057-L1093 — fn concurrent_transitions_from_the_same_state_let_exactly_one_win()
-- ReentrantBus · struct · L1098-L1103 — struct ReentrantBus
-- new · function · L1106-L1113 — fn new(trigger: &'static str) -> Self
-- publish · function · L1117-L1129 — fn publish(&self, event: Event)
-- subscribe · function · L1131-L1133 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
-- assert_reentrant_changes_are_delivered_in_commit_order · function · L1139-L1181 — fn assert_reentrant_changes_are_delivered_in_commit_order(trigger: &'static str)
-- a_subscriber_can_call_back_into_the_manager_without_deadlocking · function · L1184-L1186 — fn a_subscriber_can_call_back_into_the_manager_without_deadlocking()
-- a_subscriber_calling_back_during_the_first_event_of_a_change_keeps_commit_order · function · L1189-L1191 — fn a_subscriber_calling_back_during_the_first_event_of_a_change_keeps_commit_order()
-- GATE_TIMEOUT · constant · L1193-L1193 — const GATE_TIMEOUT: Duration = Duration::from_secs(10);
-- Gate · struct · L1197-L1199 — struct Gate
-- GateControl · struct · L1201-L1204 — struct GateControl
-- new · function · L1207-L1214 — fn new() -> (Self, GateControl)
-- pass · function · L1216-L1222 — fn pass(&self)
-- wait_until_reached · function · L1226-L1230 — fn wait_until_reached(&self)
-- open · function · L1232-L1234 — fn open(&self)
-- GateBus · struct · L1239-L1242 — struct GateBus
-- publish · function · L1245-L1250 — fn publish(&self, event: Event)
-- subscribe · function · L1252-L1254 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
-- GatedInsert · struct · L1259-L1262 — struct GatedInsert
-- insert · function · L1265-L1269 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- update · function · L1271-L1273 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- remove · function · L1275-L1281 — fn remove(
-- get · function · L1283-L1289 — fn get(
-- list · function · L1291-L1293 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
-- shared_manager · function · L1296-L1306 — fn shared_manager(
-- events_arrive_in_commit_order_when_a_later_change_commits_during_a_delivery · function · L1309-L1353 — fn events_arrive_in_commit_order_when_a_later_change_commits_during_a_delivery()
-- a_removal_cannot_overtake_the_creation_of_the_same_agent · function · L1356-L1389 — fn a_removal_cannot_overtake_the_creation_of_the_same_agent()
-- PanicsOnFirstEvent · struct · L1392-L1395 — struct PanicsOnFirstEvent
-- publish · function · L1398-L1401 — fn publish(&self, event: Event)
-- subscribe · function · L1403-L1405 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
-- a_panic_during_delivery_does_not_stop_later_events_from_being_delivered · function · L1409-L1428 — fn a_panic_during_delivery_does_not_stop_later_events_from_being_delivered()
-- STARTABLE · constant · L1430-L1435 — const STARTABLE: [AgentState; 4] = [
-- a_start_admits_from_a_resting_state_is_idempotent_when_active_and_conflicts_when_stopping · function · L1441-L1488 — fn a_start_admits_from_a_resting_state_is_idempotent_when_active_and_conflicts_when_stopping()
-- a_refused_admission_leaves_the_agent_untouched_and_a_failed_store_after_it_is_reported · function · L1491-L1524 — fn a_refused_admission_leaves_the_agent_untouched_and_a_failed_store_after_it_is_reported()
-- concurrent_starts_of_one_agent_admit_exactly_one · function · L1527-L1567 — fn concurrent_starts_of_one_agent_admit_exactly_one()
-- THREADS · constant · L1528-L1528 — const THREADS: usize = 8;
-- a_stop_moves_an_active_agent_and_changes_nothing_otherwise · function · L1572-L1607 — fn a_stop_moves_an_active_agent_and_changes_nothing_otherwise()
-- a_runtime_fact_applies_only_while_the_agent_is_still_where_it_expects · function · L1610-L1647 — fn a_runtime_fact_applies_only_while_the_agent_is_still_where_it_expects()
-- entering_failed_or_crashed_persists_the_cause_until_the_next_start · function · L1650-L1684 — fn entering_failed_or_crashed_persists_the_cause_until_the_next_start()
-- a_failure_cause_is_required_exactly_for_failed_and_crashed · function · L1687-L1720 — fn a_failure_cause_is_required_exactly_for_failed_and_crashed()
-- only_a_ready_agent_becomes_busy_and_only_after_its_session_agrees · function · L1723-L1758 — fn only_a_ready_agent_becomes_busy_and_only_after_its_session_agrees()
-- a_refused_binding_leaves_the_agent_ready · function · L1761-L1779 — fn a_refused_binding_leaves_the_agent_ready()
-- busy_cannot_be_entered_without_an_execution · function · L1782-L1800 — fn busy_cannot_be_entered_without_an_execution()
-- a_release_applies_only_to_the_hosted_execution_once_the_session_agrees · function · L1803-L1837 — fn a_release_applies_only_to_the_hosted_execution_once_the_session_agrees()
-- failure_error · function · L1839-L1841 — fn failure_error(code: &'static str) -> CortexError
-- a_release_whose_write_fails_keeps_the_agent_busy_and_its_session_bound · function · L1844-L1867 — fn a_release_whose_write_fails_keeps_the_agent_busy_and_its_session_bound()
+- AgentDefinitionUpdate · struct · L21-L26 — pub struct AgentDefinitionUpdate
+- StartRequest · enum · L30-L36 — pub enum StartRequest
+- PauseRequest · enum · L40-L45 — pub enum PauseRequest
+- ResumeRequest · enum · L49-L54 — pub enum ResumeRequest
+- StopRequest · enum · L58-L66 — pub enum StopRequest
+- AgentManager · struct · L83-L90 — pub struct AgentManager
+- new · function · L93-L107 — pub fn new(
+- create · function · L110-L134 — pub fn create(
+- get · function · L136-L144 — pub fn get(
+- list · function · L146-L148 — pub fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
+- update_definition · function · L152-L170 — pub fn update_definition(
+- remove · function · L173-L192 — pub fn remove(
+- request_start · function · L204-L238 — pub fn request_start(
+- request_stop · function · L245-L275 — pub fn request_stop(
+- request_stop_if · function · L281-L315 — pub fn request_stop_if(
+- request_pause · function · L327-L363 — pub fn request_pause(
+- request_resume · function · L370-L398 — pub fn request_resume(
+- request_busy · function · L407-L433 — pub fn request_busy(
+- release_execution · function · L443-L474 — pub fn release_execution(
+- transition_from · function · L481-L498 — pub fn transition_from(
+- transition_if · function · L506-L525 — pub fn transition_if(
+- transition · function · L533-L551 — pub fn transition(
+- apply · function · L557-L620 — fn apply(
+- flush · function · L622-L624 — fn flush(&self)
+- enqueue · function · L628-L643 — fn enqueue(
+- lock · function · L646-L648 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- test_failure · function · L651-L658 — fn test_failure(correlation_id: &CorrelationId) -> CortexError
+- state_conflict · function · L660-L677 — fn state_conflict(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- cannot_pause · function · L680-L697 — fn cannot_pause(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- replying · function · L700-L712 — fn replying(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- cannot_resume · function · L715-L728 — fn cannot_resume(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- not_available · function · L731-L744 — fn not_available(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- refuse_while_live · function · L746-L766 — fn refuse_while_live(
+- tests · module · L769-L2278 — mod tests
+- ALL_STATES · constant · L784-L794 — const ALL_STATES: [AgentState; 9] = [
+- cid · function · L796-L798 — fn cid() -> CorrelationId
+- failure · function · L800-L807 — fn failure(code: &'static str) -> AgentFailure
+- failure_for · function · L810-L812 — fn failure_for(state: AgentState) -> Option<AgentFailure>
+- execution_for · function · L814-L816 — fn execution_for(state: AgentState) -> Option<ExecutionId>
+- draft · function · L818-L827 — fn draft(name: &str) -> AgentDraft
+- Fixture · struct · L829-L834 — struct Fixture
+- new · function · L837-L853 — fn new() -> Self
+- seed · function · L856-L870 — fn seed(&self, state: AgentState) -> Agent
+- stored · function · L872-L874 — fn stored(&self, agent_id: &AgentId) -> Option<Agent>
+- event_types · function · L876-L878 — fn event_types(&self) -> Vec<&'static str>
+- create_stores_a_created_agent_and_publishes_only_agent_created · function · L882-L911 — fn create_stores_a_created_agent_and_publishes_only_agent_created()
+- list_returns_agents_in_creation_order · function · L914-L922 — fn list_returns_agents_in_creation_order()
+- every_valid_transition_publishes_state_changed_then_the_specific_event · function · L925-L979 — fn every_valid_transition_publishes_state_changed_then_the_specific_event()
+- invalid_transitions_change_nothing_and_publish_nothing · function · L982-L1011 — fn invalid_transitions_change_nothing_and_publish_nothing()
+- renaming_keeps_the_id_and_the_previous_snapshot_is_unchanged · function · L1014-L1040 — fn renaming_keeps_the_id_and_the_previous_snapshot_is_unchanged()
+- update_definition_is_allowed_only_without_a_live_session · function · L1043-L1082 — fn update_definition_is_allowed_only_without_a_live_session()
+- remove_is_allowed_only_without_a_live_session_and_publishes_agent_removed · function · L1085-L1108 — fn remove_is_allowed_only_without_a_live_session_and_publishes_agent_removed()
+- after_removal_every_operation_reports_agent_not_found · function · L1111-L1146 — fn after_removal_every_operation_reports_agent_not_found()
+- a_failing_repository_returns_the_error_and_publishes_nothing · function · L1149-L1189 — fn a_failing_repository_returns_the_error_and_publishes_nothing()
+- SlowReads · struct · L1193-L1193 — struct SlowReads(InMemoryAgentRepository);
+- insert · function · L1196-L1198 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- update · function · L1200-L1202 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- remove · function · L1204-L1210 — fn remove(
+- get · function · L1212-L1220 — fn get(
+- list · function · L1222-L1224 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
+- concurrent_transitions_from_the_same_state_let_exactly_one_win · function · L1228-L1264 — fn concurrent_transitions_from_the_same_state_let_exactly_one_win()
+- ReentrantBus · struct · L1269-L1274 — struct ReentrantBus
+- new · function · L1277-L1284 — fn new(trigger: &'static str) -> Self
+- publish · function · L1288-L1300 — fn publish(&self, event: Event)
+- subscribe · function · L1302-L1304 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- assert_reentrant_changes_are_delivered_in_commit_order · function · L1310-L1352 — fn assert_reentrant_changes_are_delivered_in_commit_order(trigger: &'static str)
+- a_subscriber_can_call_back_into_the_manager_without_deadlocking · function · L1355-L1357 — fn a_subscriber_can_call_back_into_the_manager_without_deadlocking()
+- a_subscriber_calling_back_during_the_first_event_of_a_change_keeps_commit_order · function · L1360-L1362 — fn a_subscriber_calling_back_during_the_first_event_of_a_change_keeps_commit_order()
+- GATE_TIMEOUT · constant · L1364-L1364 — const GATE_TIMEOUT: Duration = Duration::from_secs(10);
+- Gate · struct · L1368-L1370 — struct Gate
+- GateControl · struct · L1372-L1375 — struct GateControl
+- new · function · L1378-L1385 — fn new() -> (Self, GateControl)
+- pass · function · L1387-L1393 — fn pass(&self)
+- wait_until_reached · function · L1397-L1401 — fn wait_until_reached(&self)
+- open · function · L1403-L1405 — fn open(&self)
+- GateBus · struct · L1410-L1413 — struct GateBus
+- publish · function · L1416-L1421 — fn publish(&self, event: Event)
+- subscribe · function · L1423-L1425 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- GatedInsert · struct · L1430-L1433 — struct GatedInsert
+- insert · function · L1436-L1440 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- update · function · L1442-L1444 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- remove · function · L1446-L1452 — fn remove(
+- get · function · L1454-L1460 — fn get(
+- list · function · L1462-L1464 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
+- shared_manager · function · L1467-L1477 — fn shared_manager(
+- events_arrive_in_commit_order_when_a_later_change_commits_during_a_delivery · function · L1480-L1524 — fn events_arrive_in_commit_order_when_a_later_change_commits_during_a_delivery()
+- a_removal_cannot_overtake_the_creation_of_the_same_agent · function · L1527-L1560 — fn a_removal_cannot_overtake_the_creation_of_the_same_agent()
+- PanicsOnFirstEvent · struct · L1563-L1566 — struct PanicsOnFirstEvent
+- publish · function · L1569-L1572 — fn publish(&self, event: Event)
+- subscribe · function · L1574-L1576 — fn subscribe(&self, _subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- a_panic_during_delivery_does_not_stop_later_events_from_being_delivered · function · L1580-L1599 — fn a_panic_during_delivery_does_not_stop_later_events_from_being_delivered()
+- STARTABLE · constant · L1601-L1606 — const STARTABLE: [AgentState; 4] = [
+- a_start_admits_from_a_resting_state_is_idempotent_when_active_and_conflicts_when_stopping · function · L1612-L1665 — fn a_start_admits_from_a_resting_state_is_idempotent_when_active_and_conflicts_when_stopping()
+- a_refused_admission_leaves_the_agent_untouched_and_a_failed_store_after_it_is_reported · function · L1668-L1701 — fn a_refused_admission_leaves_the_agent_untouched_and_a_failed_store_after_it_is_reported()
+- concurrent_starts_of_one_agent_admit_exactly_one · function · L1704-L1744 — fn concurrent_starts_of_one_agent_admit_exactly_one()
+- THREADS · constant · L1705-L1705 — const THREADS: usize = 8;
+- a_stop_moves_an_active_agent_and_changes_nothing_otherwise · function · L1749-L1787 — fn a_stop_moves_an_active_agent_and_changes_nothing_otherwise()
+- a_pause_holds_a_ready_agent_is_idempotent_when_paused_and_refused_in_every_other_state · function · L1793-L1842 — fn a_pause_holds_a_ready_agent_is_idempotent_when_paused_and_refused_in_every_other_state()
+- a_pause_is_refused_while_the_session_is_not_idle_and_changes_nothing · function · L1845-L1860 — fn a_pause_is_refused_while_the_session_is_not_idle_and_changes_nothing()
+- a_pause_that_cannot_be_stored_gives_the_hold_back_and_leaves_the_agent_ready · function · L1863-L1879 — fn a_pause_that_cannot_be_stored_gives_the_hold_back_and_leaves_the_agent_ready()
+- a_resume_returns_a_paused_agent_to_ready_and_releases_its_session_after_the_write · function · L1882-L1919 — fn a_resume_returns_a_paused_agent_to_ready_and_releases_its_session_after_the_write()
+- a_resume_that_cannot_be_stored_keeps_the_agent_paused_and_held · function · L1922-L1937 — fn a_resume_that_cannot_be_stored_keeps_the_agent_paused_and_held()
+- a_paused_agent_takes_no_task_and_cannot_be_started_edited_or_removed · function · L1942-L1992 — fn a_paused_agent_takes_no_task_and_cannot_be_started_edited_or_removed()
+- a_runtime_fact_can_crash_a_paused_agent · function · L1995-L2017 — fn a_runtime_fact_can_crash_a_paused_agent()
+- a_runtime_fact_applies_only_while_the_agent_is_still_where_it_expects · function · L2020-L2057 — fn a_runtime_fact_applies_only_while_the_agent_is_still_where_it_expects()
+- entering_failed_or_crashed_persists_the_cause_until_the_next_start · function · L2060-L2094 — fn entering_failed_or_crashed_persists_the_cause_until_the_next_start()
+- a_failure_cause_is_required_exactly_for_failed_and_crashed · function · L2097-L2130 — fn a_failure_cause_is_required_exactly_for_failed_and_crashed()
+- only_a_ready_agent_becomes_busy_and_only_after_its_session_agrees · function · L2133-L2168 — fn only_a_ready_agent_becomes_busy_and_only_after_its_session_agrees()
+- a_refused_binding_leaves_the_agent_ready · function · L2171-L2189 — fn a_refused_binding_leaves_the_agent_ready()
+- busy_cannot_be_entered_without_an_execution · function · L2192-L2210 — fn busy_cannot_be_entered_without_an_execution()
+- a_release_applies_only_to_the_hosted_execution_once_the_session_agrees · function · L2213-L2247 — fn a_release_applies_only_to_the_hosted_execution_once_the_session_agrees()
+- failure_error · function · L2249-L2251 — fn failure_error(code: &'static str) -> CortexError
+- a_release_whose_write_fails_keeps_the_agent_busy_and_its_session_bound · function · L2254-L2277 — fn a_release_whose_write_fails_keeps_the_agent_busy_and_its_session_bound()

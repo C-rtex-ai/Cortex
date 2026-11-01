@@ -6,25 +6,25 @@
 - options · function · L39-L53 — fn options(&self) -> BootOptions
 - project_dir · function · L55-L59 — fn project_dir(&self) -> PathBuf
 - boot_with · function · L61-L64 — fn boot_with(&self, fake: &Arc<FakeRuntime>) -> RunningCore
-- create_agent · function · L67-L85 — fn create_agent(
-- closing_cortex_stops_its_running_agents_and_the_next_start_sees_them_stopped · function · L88-L106 — fn closing_cortex_stops_its_running_agents_and_the_next_start_sees_them_stopped()
-- the_cause_of_a_failed_start_survives_a_restart · function · L109-L130 — fn the_cause_of_a_failed_start_survives_a_restart()
-- starting_an_agent_whose_project_folder_is_gone_is_refused_and_changes_nothing · function · L133-L148 — fn starting_an_agent_whose_project_folder_is_gone_is_refused_and_changes_nothing()
-- a_runtime_that_ends_right_after_its_session_opens_crashes_the_agent · function · L154-L190 — fn a_runtime_that_ends_right_after_its_session_opens_crashes_the_agent()
-- a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediation · function · L195-L234 — fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediation()
-- every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_fatal · function · L240-L300 — fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_fatal()
-- CLI_TIMEOUT · constant · L304-L304 — const CLI_TIMEOUT: Duration = Duration::from_secs(120);
-- record_events · function · L306-L318 — fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription)
-- types · function · L322-L330 — fn types(events: &Mutex<Vec<Event>>) -> Vec<&'static str>
-- started_pid · function · L332-L340 — fn started_pid(events: &Mutex<Vec<Event>>) -> u32
-- wait_until · function · L342-L348 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
-- pid_is_running · function · L351-L361 — fn pid_is_running(pid: u32) -> bool
-- boot_production · function · L363-L370 — fn boot_production(setup: &Setup) -> (RunningCore, Project)
-- real_claude_code_starts_answers_one_input_and_stops_without_leftovers · function · L376-L410 — fn real_claude_code_starts_answers_one_input_and_stops_without_leftovers()
-- real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause · function · L416-L453 — fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause()
-- real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L461-L507 — fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
-- real_terminal_comes_up_resizes_and_stops · function · L513-L553 — fn real_terminal_comes_up_resizes_and_stops(runtime_id: &str, drawn: impl Fn(&[u8]) -> bool)
-- real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L561-L565 — fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
-- real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L572-L574 — fn real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
-- completed_turn_result · function · L577-L583 — fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String>
-- real_claude_code_completes_a_turn_and_reports_its_result · function · L590-L631 — fn real_claude_code_completes_a_turn_and_reports_its_result()
+- create_agent · function · L67-L86 — fn create_agent(
+- closing_cortex_stops_its_running_agents_and_the_next_start_sees_them_stopped · function · L89-L107 — fn closing_cortex_stops_its_running_agents_and_the_next_start_sees_them_stopped()
+- the_cause_of_a_failed_start_survives_a_restart · function · L110-L131 — fn the_cause_of_a_failed_start_survives_a_restart()
+- starting_an_agent_whose_project_folder_is_gone_is_refused_and_changes_nothing · function · L134-L149 — fn starting_an_agent_whose_project_folder_is_gone_is_refused_and_changes_nothing()
+- a_runtime_that_ends_right_after_its_session_opens_crashes_the_agent · function · L155-L191 — fn a_runtime_that_ends_right_after_its_session_opens_crashes_the_agent()
+- a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediation · function · L196-L235 — fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediation()
+- every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_fatal · function · L241-L301 — fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_fatal()
+- CLI_TIMEOUT · constant · L305-L305 — const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+- record_events · function · L307-L319 — fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription)
+- types · function · L323-L331 — fn types(events: &Mutex<Vec<Event>>) -> Vec<&'static str>
+- started_pid · function · L333-L341 — fn started_pid(events: &Mutex<Vec<Event>>) -> u32
+- wait_until · function · L343-L349 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
+- pid_is_running · function · L352-L362 — fn pid_is_running(pid: u32) -> bool
+- boot_production · function · L364-L371 — fn boot_production(setup: &Setup) -> (RunningCore, Project)
+- real_claude_code_starts_answers_one_input_and_stops_without_leftovers · function · L377-L411 — fn real_claude_code_starts_answers_one_input_and_stops_without_leftovers()
+- real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause · function · L417-L454 — fn real_claude_code_killed_from_outside_crashes_the_agent_with_its_cause()
+- real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L462-L509 — fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
+- real_terminal_comes_up_resizes_and_stops · function · L515-L556 — fn real_terminal_comes_up_resizes_and_stops(runtime_id: &str, drawn: impl Fn(&[u8]) -> bool)
+- real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L564-L568 — fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
+- real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers · function · L575-L577 — fn real_opencode_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
+- completed_turn_result · function · L580-L586 — fn completed_turn_result(events: &Mutex<Vec<Event>>) -> Option<String>
+- real_claude_code_completes_a_turn_and_reports_its_result · function · L593-L634 — fn real_claude_code_completes_a_turn_and_reports_its_result()

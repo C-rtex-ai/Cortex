@@ -40,6 +40,8 @@ struct Shared {
     /// live in `unsaved` until the app closes.
     preferences: Option<PreferencesStore>,
     unsaved: Mutex<AppPreferences>,
+    /// The beta access token (the activation code), beside `history`: without a store it is not kept.
+    beta_access: Option<cortex_bootstrap::BetaAccessStore>,
     /// The entry Windows starts at sign-in; tests give one of their own.
     startup: LaunchAtSignIn,
 }
@@ -78,6 +80,7 @@ impl CoreState {
                 events: Mutex::new(None),
                 closed: Mutex::new(false),
                 preferences: history.as_ref().map(cortex_bootstrap::preferences_beside),
+                beta_access: history.as_ref().map(cortex_bootstrap::beta_access_beside),
                 unsaved: Mutex::new(AppPreferences::default()),
                 startup,
                 history,
@@ -182,6 +185,46 @@ impl CoreState {
         Ok(self.preferences_dto(saved))
     }
 
+    /// The beta access token of this install, or `None` before its activation (the activation code of the beta page).
+    pub fn beta_access_token(&self) -> Result<Option<String>, ErrorDto> {
+        match &self.shared.beta_access {
+            Some(store) => store.load().map_err(|error| ErrorDto::from(&error)),
+            None => Ok(None),
+        }
+    }
+
+    /// Keeps the activation code, sealed. Without a data directory there is nowhere to keep it.
+    pub fn store_beta_access_token(&self, token: &str) -> Result<(), ErrorDto> {
+        match &self.shared.beta_access {
+            Some(store) => store.save(token).map_err(|error| ErrorDto::from(&error)),
+            None => Err(ErrorDto::system(
+                "beta.not_saved",
+                "The activation code cannot be kept: Cortex has no data directory to keep it in."
+                    .to_owned(),
+                "Check that Cortex can write to its data directory, then try again.",
+            )),
+        }
+    }
+
+    /// Whether this launch invites feedback (Phase 4.1). Nothing is invited when the preferences cannot be read.
+    pub fn feedback_invitation_due(&self) -> bool {
+        match &self.shared.preferences {
+            Some(store) => store.feedback_invitation_due().unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// Keeps a feedback entry the beta backend confirmed: the reminder never returns. Without a saved file there is
+    /// nothing to keep, and no reminder is ever shown either.
+    pub fn record_feedback_submitted(&self) -> Result<(), ErrorDto> {
+        match &self.shared.preferences {
+            Some(store) => store
+                .record_feedback_submitted()
+                .map_err(|error| ErrorDto::from(&error)),
+            None => Ok(()),
+        }
+    }
+
     /// Saves the preferences, then makes the sign-in entry say what
     /// `launch_at_sign_in` asks. A default workspace is checked, kept for the
     /// next start, and never opened now.
@@ -190,6 +233,16 @@ impl CoreState {
         preferences: AppPreferences,
         launch_at_sign_in: bool,
     ) -> Result<PreferencesDto, ErrorDto> {
+        // The settings form does not carry the feedback reminder's state, so the saved state is kept.
+        let kept = match &self.shared.preferences {
+            Some(store) => store.load().unwrap_or_default(),
+            None => lock(&self.shared.unsaved).clone(),
+        };
+        let preferences = AppPreferences {
+            has_completed_first_launch: kept.has_completed_first_launch,
+            has_submitted_feedback: kept.has_submitted_feedback,
+            ..preferences
+        };
         match &self.shared.preferences {
             Some(store) => store
                 .save(&preferences)

@@ -7,10 +7,11 @@
 //                      EmailJS service (Gmail), verification template and account keys; without all four,
 //                      registration answers email_not_configured. The account must allow API calls from
 //                      non-browser applications (EmailJS Account > Security).
-//   BETA_ALLOWED_ORIGINS       extra comma-separated origins (the production site and localhost dev origins are built in)
+//   BETA_ALLOWED_ORIGINS       extra comma-separated origins (the production site, localhost dev origins and the
+//                              desktop app's WebView origins are built in)
 
 import { createEmailJsMailer } from "./email.ts";
-import { createHandler } from "./handler.ts";
+import { createHandler, DESKTOP_ORIGINS } from "./handler.ts";
 import type { Json } from "./handler.ts";
 
 const PROGRAM = "cortex-beta";
@@ -90,6 +91,7 @@ function mailer() {
 function allowedOrigins() {
   return new Set([
     ...SITE_ORIGINS,
+    ...DESKTOP_ORIGINS,
     ...(env("BETA_ALLOWED_ORIGINS") ?? "").split(",").map((origin) => origin.trim().replace(/\/+$/, "")).filter(Boolean),
   ]);
 }

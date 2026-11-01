@@ -9,4 +9,4 @@
 - write_skill · function · L91-L107 — fn write_skill(dir: &Path, folder: &str, scope: Value, content: &str) -> PathBuf
 - delivered · function · L109-L114 — fn delivered(runtime: &FakeRuntime, start: usize) -> Vec<(String, PathBuf)>
 - states · function · L116-L128 — fn states(listed: &Value) -> Vec<(String, String)>
-- skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_a_restart · function · L131-L295 — fn skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_a_restart()
+- skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_a_restart · function · L131-L296 — fn skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_a_restart()

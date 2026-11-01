@@ -1,0 +1,54 @@
+.dialog {
+  width: 440px;
+}
+
+.intro {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.select,
+.textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.select {
+  height: 26px;
+  padding: 0 8px;
+}
+
+.textarea {
+  min-height: 96px;
+  padding: 6px 8px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.count {
+  align-self: flex-end;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.error {
+  margin: 0;
+  color: var(--failure);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.success {
+  margin: 0;
+  color: var(--healthy);
+  font-size: 12px;
+  line-height: 1.5;
+}

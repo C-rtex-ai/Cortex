@@ -350,6 +350,16 @@ describe("register and verify", () => {
     expect(h.api.count("GET /status")).toBeGreaterThanOrEqual(2);
   });
 
+  it("shows the activation code that the desktop app asks for on its first start", async () => {
+    const h = await boot({ handlers: baseHandlers() });
+    await toVerify(h);
+    await confirm(h.root);
+    const block = h.root.querySelector(".beta-activation");
+    expect(block).not.toBeNull();
+    expect(block.querySelector("code").textContent).toBe("tok-123");
+    expect(text(block)).toContain("activation code the first time you start it");
+  });
+
   it("downloads through the stored token and navigates only to https URLs", async () => {
     const h = await boot({
       handlers: baseHandlers({
@@ -1075,7 +1085,8 @@ describe("download panel", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     try {
       const h = await verifiedPanel();
-      await click(h.root, "Copy");
+      // The activation code has a copy button of its own, so the hash's one is found inside the facts.
+      await click(h.root.querySelector(".beta-facts"), "Copy");
       expect(writeText).toHaveBeenCalledWith(SHA);
       expect(text(h.root)).toContain("SHA-256 copied");
       h.beta.destroy();

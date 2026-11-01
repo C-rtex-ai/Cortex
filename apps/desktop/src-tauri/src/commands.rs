@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_application::CoreSettings;
 use cortex_application::{
@@ -956,6 +957,44 @@ pub async fn decide_approval(
         .await
 }
 
+/// The beta access token of this install, or none before its activation: the first start asks for the activation code.
+#[tauri::command]
+pub async fn beta_access_token(state: State<'_, CoreState>) -> Result<Option<String>, ErrorDto> {
+    state.beta_access_token()
+}
+
+/// Keeps the activation code the person entered, once the beta service has accepted it.
+#[tauri::command]
+pub async fn store_beta_access_token(
+    state: State<'_, CoreState>,
+    token: String,
+) -> Result<(), ErrorDto> {
+    state.store_beta_access_token(token.trim())
+}
+
+/// Set by the first question of a launch. Every later question, from a Core switch or a window reload within the same
+/// launch, answers no: the reminder is decided once per launch.
+static FEEDBACK_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this launch invites feedback (Phase 4.1), asked once per launch.
+#[tauri::command]
+pub async fn feedback_invitation_due(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    Ok(ask_once(&FEEDBACK_ASKED, || {
+        state.feedback_invitation_due()
+    }))
+}
+
+/// Records a feedback entry the beta backend confirmed, so the reminder never returns.
+#[tauri::command]
+pub async fn record_feedback_submitted(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.record_feedback_submitted()
+}
+
+/// `decide` runs on the first call only; every later call answers false without deciding.
+fn ask_once(asked: &AtomicBool, decide: impl FnOnce() -> bool) -> bool {
+    !asked.swap(true, Ordering::SeqCst) && decide()
+}
+
 /// The desktop's per-user preferences (S13.1).
 #[tauri::command]
 pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto> {
@@ -992,6 +1031,7 @@ pub async fn update_preferences(
             default_workspace,
             card_width: preferences.card_width,
             card_height: preferences.card_height,
+            ..AppPreferences::default()
         }
         .clamp_card_size(),
         preferences.launch_at_sign_in,
@@ -3475,6 +3515,78 @@ mod tests {
             card_height: 300,
             launch_at_sign_in: false,
         }
+    }
+
+    #[test]
+    fn the_activation_code_is_kept_for_the_install_and_a_malformed_one_is_refused() {
+        let harness = Harness::start();
+        assert_eq!(harness.state().beta_access_token().unwrap(), None);
+
+        assert!(
+            harness
+                .state()
+                .store_beta_access_token("too short")
+                .is_err()
+        );
+        assert_eq!(harness.state().beta_access_token().unwrap(), None);
+
+        let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
+        harness.state().store_beta_access_token(code).unwrap();
+        assert_eq!(
+            harness.state().beta_access_token().unwrap().as_deref(),
+            Some(code)
+        );
+    }
+
+    /// Feedback is sent from the WebView, so its content policy must allow the beta API, and no wider host.
+    #[test]
+    fn the_content_policy_lets_the_page_reach_the_beta_api_and_nothing_wider() {
+        let config = include_str!("../tauri.conf.json");
+        assert!(config.contains(
+            "connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co\""
+        ));
+        assert!(!config.contains("connect-src *"));
+    }
+
+    #[test]
+    fn the_feedback_reminder_is_asked_once_per_launch() {
+        let asked = AtomicBool::new(false);
+        let mut decided = 0;
+        assert!(ask_once(&asked, || {
+            decided += 1;
+            true
+        }));
+        assert!(!ask_once(&asked, || {
+            decided += 1;
+            true
+        }));
+        assert_eq!(decided, 1);
+    }
+
+    #[test]
+    fn a_settings_save_keeps_the_feedback_reminder_state_and_a_submission_stays() {
+        let harness = Harness::start();
+        assert!(
+            !harness.state().feedback_invitation_due(),
+            "the first launch invites no one"
+        );
+        assert!(
+            harness.state().feedback_invitation_due(),
+            "a later launch invites"
+        );
+
+        block_on(update_preferences(harness.state(), preferences(None))).unwrap();
+        assert!(
+            harness.state().feedback_invitation_due(),
+            "saving the form keeps the invitation due"
+        );
+
+        harness.state().record_feedback_submitted().unwrap();
+        block_on(update_preferences(harness.state(), preferences(None))).unwrap();
+        assert!(
+            !harness.state().feedback_invitation_due(),
+            "a confirmed submission survives a settings save"
+        );
     }
 
     /// The per-user preferences (S13.1): kept beside the workspace history,

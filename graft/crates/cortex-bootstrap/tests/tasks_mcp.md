@@ -8,33 +8,33 @@
 - start · function · L44-L46 — fn start() -> Self
 - start_with_verification · function · L49-L95 — fn start_with_verification(verification: Value) -> Self
 - project_id · function · L97-L99 — fn project_id(&self) -> &str
-- ready_agent · function · L103-L116 — fn ready_agent(&self, name: &str) -> Agent
-- rpc_as · function · L119-L139 — fn rpc_as(&self, token: &str, method: &str, params: Value) -> Value
-- call_as · function · L143-L154 — fn call_as(&self, token: &str, tool: &str, arguments: Value) -> (bool, Value)
-- ok · function · L157-L161 — fn ok(&self, tool: &str, arguments: Value) -> Value
-- fails · function · L164-L168 — fn fails(&self, tool: &str, arguments: Value) -> Value
-- task · function · L170-L172 — fn task(&self, task_id: &str) -> Value
-- agent_state · function · L174-L179 — fn agent_state(&self, agent_id: &str) -> String
-- wait_task · function · L182-L184 — fn wait_task(&self, task_id: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value
-- wait_status · function · L186-L188 — fn wait_status(&self, task_id: &str, status: &str) -> Value
-- wait_agent · function · L190-L194 — fn wait_agent(&self, agent_id: &str, state: &str)
-- finish_turn · function · L198-L206 — fn finish_turn(&self, agents: &[Agent], agent_id: &str, text: &str)
-- agent_token · function · L209-L215 — fn agent_token(&self, session: usize) -> String
-- eventually · function · L218-L227 — fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T
-- Summary · type · L231-L231 — type Summary = Vec<(String, String, Vec<(String, String, Option<String>)>)>;
-- summary_of_api · function · L233-L256 — fn summary_of_api(core: &RunningCore) -> Summary
-- summary_of_tool · function · L258-L283 — fn summary_of_tool(listed: &Value) -> Summary
-- task · function · L285-L292 — fn task(key: &str, depends_on: &[&str]) -> Value
-- a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools · function · L299-L385 — fn a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools()
-- HELLO_SHA256 · constant · L300-L300 — const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-- an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state · function · L390-L572 — fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state()
-- a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error · function · L577-L633 — fn a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error()
-- cancelling_a_running_task_releases_its_busy_agent · function · L638-L698 — fn cancelling_a_running_task_releases_its_busy_agent()
-- the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L702-L809 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
-- a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L816-L901 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
-- a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L904-L955 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()
-- a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot · function · L958-L1069 — fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot()
-- FAN_OUT · constant · L1073-L1077 — const FAN_OUT: &str = r#"{"title": "Fan out", "tasks": [
-- an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence · function · L1085-L1238 — fn an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence()
-- a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools · function · L1245-L1343 — fn a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools()
-- cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide · function · L1349-L1418 — fn cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide()
+- ready_agent · function · L103-L117 — fn ready_agent(&self, name: &str) -> Agent
+- rpc_as · function · L120-L140 — fn rpc_as(&self, token: &str, method: &str, params: Value) -> Value
+- call_as · function · L144-L155 — fn call_as(&self, token: &str, tool: &str, arguments: Value) -> (bool, Value)
+- ok · function · L158-L162 — fn ok(&self, tool: &str, arguments: Value) -> Value
+- fails · function · L165-L169 — fn fails(&self, tool: &str, arguments: Value) -> Value
+- task · function · L171-L173 — fn task(&self, task_id: &str) -> Value
+- agent_state · function · L175-L180 — fn agent_state(&self, agent_id: &str) -> String
+- wait_task · function · L183-L185 — fn wait_task(&self, task_id: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value
+- wait_status · function · L187-L189 — fn wait_status(&self, task_id: &str, status: &str) -> Value
+- wait_agent · function · L191-L195 — fn wait_agent(&self, agent_id: &str, state: &str)
+- finish_turn · function · L199-L207 — fn finish_turn(&self, agents: &[Agent], agent_id: &str, text: &str)
+- agent_token · function · L210-L216 — fn agent_token(&self, session: usize) -> String
+- eventually · function · L219-L228 — fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T
+- Summary · type · L232-L232 — type Summary = Vec<(String, String, Vec<(String, String, Option<String>)>)>;
+- summary_of_api · function · L234-L257 — fn summary_of_api(core: &RunningCore) -> Summary
+- summary_of_tool · function · L259-L284 — fn summary_of_tool(listed: &Value) -> Summary
+- task · function · L286-L293 — fn task(key: &str, depends_on: &[&str]) -> Value
+- a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools · function · L300-L386 — fn a_task_declares_outputs_and_its_dependent_receives_them_sealed_through_the_tools()
+- HELLO_SHA256 · constant · L301-L301 — const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+- an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state · function · L391-L573 — fn an_objective_runs_to_completion_through_the_tools_and_the_ui_shows_the_same_state()
+- a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error · function · L578-L634 — fn a_waiting_task_is_cancelled_with_its_dependents_and_cancelling_again_is_not_an_error()
+- cancelling_a_running_task_releases_its_busy_agent · function · L639-L699 — fn cancelling_a_running_task_releases_its_busy_agent()
+- the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L703-L810 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
+- a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L817-L902 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
+- a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L905-L956 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()
+- a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot · function · L959-L1070 — fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot()
+- FAN_OUT · constant · L1074-L1078 — const FAN_OUT: &str = r#"{"title": "Fan out", "tasks": [
+- an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence · function · L1086-L1239 — fn an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence()
+- a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools · function · L1246-L1344 — fn a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools()
+- cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide · function · L1350-L1419 — fn cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide()

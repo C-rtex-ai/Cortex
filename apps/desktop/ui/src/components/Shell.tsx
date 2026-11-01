@@ -26,6 +26,7 @@ import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
 import { SearchBar } from "./SearchBar";
 import { SettingsView } from "./SettingsView";
+import { useFeedbackSession } from "../feedback/FeedbackSession";
 import { Sidebar, type Screen } from "./Sidebar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
@@ -91,9 +92,12 @@ export function Shell({ core }: { core: CoreStatusDto }) {
     navigate("agents");
   };
 
+  const { openFeedback } = useFeedbackSession();
+
   return (
     <div className={styles.shell}>
       <Sidebar
+        onSendFeedback={openFeedback}
         core={core}
         screen={screen}
         onNavigate={navigate}

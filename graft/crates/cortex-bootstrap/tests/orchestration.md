@@ -9,13 +9,13 @@
 - project_dir · function · L56-L60 — fn project_dir(&self) -> PathBuf
 - boot · function · L62-L71 — fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore
 - logged · function · L73-L80 — fn logged(&self, event: &str) -> Vec<Value>
-- agent · function · L83-L93 — fn agent(core: &RunningCore, project: &Project, name: &str) -> Agent
-- task · function · L95-L111 — fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest
-- wait_for · function · L113-L126 — fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView
-- wait_agent · function · L128-L137 — fn wait_agent(core: &RunningCore, id: &AgentId, state: AgentState)
-- wait_status · function · L139-L141 — fn wait_status(core: &RunningCore, id: &TaskId, status: TaskState) -> TaskView
-- an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellation · function · L147-L243 — fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellation()
-- a_restart_requeues_a_running_task_without_duplicating_its_attempt · function · L249-L300 — fn a_restart_requeues_a_running_task_without_duplicating_its_attempt()
-- objectives_written_before_executions_existed_load_with_the_same_state_after_a_boot · function · L307-L401 — fn objectives_written_before_executions_existed_load_with_the_same_state_after_a_boot()
-- a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run · function · L406-L441 — fn a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run()
-- a_pause_and_a_move_survive_a_crash_and_nothing_starts_until_the_resume · function · L448-L529 — fn a_pause_and_a_move_survive_a_crash_and_nothing_starts_until_the_resume()
+- agent · function · L83-L94 — fn agent(core: &RunningCore, project: &Project, name: &str) -> Agent
+- task · function · L96-L112 — fn task(key: &str, depends_on: &[&str], agent: &AgentId) -> CreateTaskRequest
+- wait_for · function · L114-L127 — fn wait_for(core: &RunningCore, id: &TaskId, done: impl Fn(&TaskView) -> bool) -> TaskView
+- wait_agent · function · L129-L138 — fn wait_agent(core: &RunningCore, id: &AgentId, state: AgentState)
+- wait_status · function · L140-L142 — fn wait_status(core: &RunningCore, id: &TaskId, status: TaskState) -> TaskView
+- an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellation · function · L148-L244 — fn an_objective_of_three_tasks_runs_on_two_agents_with_a_retry_and_a_cancellation()
+- a_restart_requeues_a_running_task_without_duplicating_its_attempt · function · L250-L301 — fn a_restart_requeues_a_running_task_without_duplicating_its_attempt()
+- objectives_written_before_executions_existed_load_with_the_same_state_after_a_boot · function · L308-L402 — fn objectives_written_before_executions_existed_load_with_the_same_state_after_a_boot()
+- a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run · function · L407-L442 — fn a_shutdown_during_an_attempt_leaves_the_task_ready_for_the_next_run()
+- a_pause_and_a_move_survive_a_crash_and_nothing_starts_until_the_resume · function · L449-L530 — fn a_pause_and_a_move_survive_a_crash_and_nothing_starts_until_the_resume()

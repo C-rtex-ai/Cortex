@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -7,6 +8,11 @@ import { toErrorDto } from "./errors";
 import type { CortexEventDto } from "./types";
 
 const EVENT_NAME = "cortex://event";
+
+/** The version of this Cortex build, as the desktop app reports it. */
+export function appVersion(): Promise<string> {
+  return getVersion();
+}
 
 /** Whether the page runs in the desktop app; in a plain browser (the dev server) no Core is behind it. */
 export function inDesktopApp(): boolean {
@@ -99,6 +105,10 @@ export const tauriClient: CortexClient = {
   decideApproval: (approvalId, allow) => call("decide_approval", { approvalId, allow }),
   getPreferences: () => call("get_preferences"),
   updatePreferences: (preferences) => call("update_preferences", { preferences }),
+  feedbackInvitationDue: () => call("feedback_invitation_due"),
+  recordFeedbackSubmitted: () => call("record_feedback_submitted"),
+  betaAccessToken: () => call("beta_access_token"),
+  storeBetaAccessToken: (token) => call("store_beta_access_token", { token }),
   openLogsFolder: () => call("open_logs_folder"),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };

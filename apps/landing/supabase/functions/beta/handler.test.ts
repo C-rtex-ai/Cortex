@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { createEmailJsMailer, EMAILJS_SEND_URL } from "./email.ts";
 import type { MailResult, OutgoingEmail } from "./email.ts";
-import { clientIp, createHandler, rateLimitKey } from "./handler.ts";
+import { clientIp, createHandler, DESKTOP_ORIGINS, rateLimitKey } from "./handler.ts";
 import type { Deps, Json } from "./handler.ts";
 
 const BASE = "https://example.supabase.co/functions/v1/beta";
@@ -603,5 +603,110 @@ describe("email", () => {
     const result = await t.mailer(message);
     assert.deepEqual(result, { ok: false, status: 412, error: "Account [email]: sending is blocked", cause: "sender" });
     for (const secret of ["priv_x", "042117", "ana@example.com"]) assert.ok(!JSON.stringify(result).includes(secret));
+  });
+});
+
+describe("feedback", () => {
+  const TOKEN = "A".repeat(43);
+  const MESSAGE = "The window freezes when I open Settings.";
+  const feedback = (fields: Json = {}, headers: Record<string, string> = {}) =>
+    post("feedback", {
+      token: TOKEN, category: "bug", message: MESSAGE, app_version: "0.2.0", platform: "windows", ...fields,
+    }, headers);
+
+  it("stores the trimmed message through the token RPC and answers only ok", async () => {
+    const t = setup({ beta_submit_feedback: { ok: true } });
+    const res = await read(await t.handle(feedback({ message: "  Crash on save.\n" })));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ok: true });
+    assert.equal(t.calls.length, 1);
+    assert.equal(t.calls[0].fn, "beta_submit_feedback");
+    assert.deepEqual(t.calls[0].args, {
+      p_program: "cortex-beta", p_token: TOKEN, p_category: "bug", p_message: "Crash on save.",
+      p_app_version: "0.2.0", p_platform: "windows", p_ip: "unknown",
+    });
+  });
+
+  it("answers an unknown or expired token as unauthorized", async () => {
+    const t = setup({ beta_submit_feedback: { ok: false, error: "unauthorized" } });
+    const res = await read(await t.handle(feedback()));
+    assert.equal(res.status, 401);
+    assert.deepEqual(res.body, { ok: false, error: "unauthorized" });
+  });
+
+  it("refuses bad input before the database is called", async () => {
+    const cases: [string, Json][] = [
+      ["an unknown category", { category: "praise" }],
+      ["an unknown platform", { platform: "ios" }],
+      ["a version that is not semantic", { app_version: "0.2" }],
+      ["an empty message", { message: "" }],
+      ["a message of spaces and line breaks", { message: " \n\t " }],
+      ["a message over 4,000 characters", { message: "a".repeat(4001) }],
+      ["a missing token", { token: undefined }],
+      ["a token that is not a string", { token: 42 }],
+    ];
+    for (const [name, fields] of cases) {
+      const t = setup({ beta_submit_feedback: { ok: true } });
+      const res = await read(await t.handle(feedback(fields)));
+      assert.equal(res.status, 400, name);
+      assert.equal(res.body.error, "invalid_request", name);
+      assert.equal(t.calls.length, 0, name);
+    }
+  });
+
+  it("allows 4,000 characters, counted as characters and within the feedback body limit", async () => {
+    const t = setup({ beta_submit_feedback: { ok: true } });
+    // Over the 4 KB limit of the other routes once it is in JSON.
+    assert.equal((await read(await t.handle(feedback({ message: "a".repeat(4000) })))).status, 200);
+    // 4,000 emoji are 8,000 UTF-16 units and 16,000 bytes: characters, not units, are what counts.
+    assert.equal((await read(await t.handle(feedback({ message: "😀".repeat(4000) })))).status, 200);
+    assert.equal((await read(await t.handle(feedback({ message: "😀".repeat(4001) })))).status, 400);
+    assert.equal((await read(await t.handle(feedback({ message: "a".repeat(40_000) })))).status, 413);
+  });
+
+  it("answers rate limits with 429 and Retry-After", async () => {
+    const t = setup({ beta_submit_feedback: { ok: false, error: "rate_limited", retry_after: 1800 } });
+    const res = await read(await t.handle(feedback()));
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("Retry-After"), "1800");
+    assert.deepEqual(res.body, { ok: false, error: "rate_limited", retry_after: 1800 });
+  });
+
+  it("answers an unreachable database or an unexpected answer as server_error, logging no content", async () => {
+    const down = setup({ beta_submit_feedback: new Error("fetch failed") });
+    const res = await read(await down.handle(feedback()));
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.body, { ok: false, error: "server_error" });
+    const odd = setup({ beta_submit_feedback: { ok: false, error: "weird" } });
+    assert.equal((await read(await odd.handle(feedback()))).status, 500);
+    const logged = JSON.stringify([...down.logs, ...odd.logs]);
+    assert.ok(!logged.includes(TOKEN));
+    assert.ok(!logged.includes("freezes"));
+  });
+
+  it("accepts the desktop app's WebView origins exactly and no other origin", async () => {
+    const t = setup({ beta_submit_feedback: { ok: true } }, { allowedOrigins: new Set(DESKTOP_ORIGINS) });
+    for (const origin of DESKTOP_ORIGINS) {
+      const res = await read(await t.handle(feedback({}, { Origin: origin })));
+      assert.equal(res.status, 200, origin);
+      assert.equal(res.headers.get("Access-Control-Allow-Origin"), origin);
+    }
+    const preflight = await t.handle(new Request(`${BASE}/feedback`, {
+      method: "OPTIONS",
+      headers: { Origin: "http://tauri.localhost", "Access-Control-Request-Method": "POST" },
+    }));
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "http://tauri.localhost");
+    assert.match(preflight.headers.get("Access-Control-Allow-Methods") ?? "", /POST/);
+    const other = await read(await t.handle(feedback({}, { Origin: "https://evil.example" })));
+    assert.equal(other.status, 403);
+    assert.equal(t.calls.length, DESKTOP_ORIGINS.length);
+  });
+
+  it("accepts only POST", async () => {
+    const t = setup();
+    const res = await read(await t.handle(new Request(`${BASE}/feedback`, { method: "GET", headers: { Origin: ORIGIN } })));
+    assert.equal(res.status, 405);
+    assert.equal(t.calls.length, 0);
   });
 });

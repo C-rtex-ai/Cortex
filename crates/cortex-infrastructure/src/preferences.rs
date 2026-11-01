@@ -43,6 +43,12 @@ pub struct AppPreferences {
     pub card_width: u32,
     #[serde(default = "default_card_height")]
     pub card_height: u32,
+    /// Set by the first launch, which invites no feedback; a later launch may.
+    #[serde(default)]
+    pub has_completed_first_launch: bool,
+    /// Set only once the beta backend confirmed a feedback entry; the reminder never returns after it.
+    #[serde(default)]
+    pub has_submitted_feedback: bool,
 }
 
 fn default_card_width() -> u32 {
@@ -62,6 +68,8 @@ impl Default for AppPreferences {
             default_workspace: None,
             card_width: DEFAULT_CARD_WIDTH,
             card_height: DEFAULT_CARD_HEIGHT,
+            has_completed_first_launch: false,
+            has_submitted_feedback: false,
         }
     }
 }
@@ -129,6 +137,34 @@ impl PreferencesStore {
             check_default_workspace(workspace, correlation_id)?;
         }
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_fields(preferences)
+    }
+
+    /// Asks once per launch whether this launch invites feedback, and records the first launch: the first one
+    /// invites no one, a later one invites until feedback was submitted. The default workspace is not checked here,
+    /// so a workspace moved since the last save never blocks it. A file that cannot be read is an error and is left
+    /// as it is.
+    pub fn feedback_invitation_due(&self) -> Result<bool, CortexError> {
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut preferences = self.load()?;
+        if !preferences.has_completed_first_launch {
+            preferences.has_completed_first_launch = true;
+            self.write_fields(&preferences)?;
+            return Ok(false);
+        }
+        Ok(!preferences.has_submitted_feedback)
+    }
+
+    /// Keeps a feedback entry the beta backend confirmed: the reminder never returns.
+    pub fn record_feedback_submitted(&self) -> Result<(), CortexError> {
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut preferences = self.load()?;
+        preferences.has_submitted_feedback = true;
+        self.write_fields(&preferences)
+    }
+
+    fn write_fields(&self, preferences: &AppPreferences) -> Result<(), CortexError> {
+        let correlation_id = &CorrelationId::generate(&UuidV7Ids);
         let fields = serde_json::to_value(preferences).map_err(|error| {
             CortexError::new(
                 "storage.serialize_failed",
@@ -231,6 +267,70 @@ mod tests {
             !workspace.exists(),
             "saving never creates nor opens the workspace"
         );
+    }
+
+    #[test]
+    fn the_first_launch_invites_no_one_and_a_later_one_invites_until_feedback_is_sent() {
+        let dir = TempDir::new().unwrap();
+        assert!(!store(dir.path()).feedback_invitation_due().unwrap());
+        assert!(store(dir.path()).load().unwrap().has_completed_first_launch);
+        assert!(store(dir.path()).feedback_invitation_due().unwrap());
+        // Nothing was submitted, so the next launch invites again.
+        assert!(store(dir.path()).feedback_invitation_due().unwrap());
+    }
+
+    #[test]
+    fn a_confirmed_submission_turns_the_invitation_off_for_good_across_restarts() {
+        let dir = TempDir::new().unwrap();
+        store(dir.path()).feedback_invitation_due().unwrap();
+        store(dir.path()).record_feedback_submitted().unwrap();
+
+        assert!(!store(dir.path()).feedback_invitation_due().unwrap());
+        assert!(!store(dir.path()).feedback_invitation_due().unwrap());
+        assert!(store(dir.path()).load().unwrap().has_submitted_feedback);
+    }
+
+    #[test]
+    fn a_default_workspace_moved_since_the_save_does_not_block_the_reminder_state() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("client-a");
+        fs::create_dir(&workspace).unwrap();
+        store(dir.path())
+            .save(&AppPreferences {
+                default_workspace: Some(workspace.clone()),
+                ..AppPreferences::default()
+            })
+            .unwrap();
+        fs::remove_dir(&workspace).unwrap();
+
+        assert!(!store(dir.path()).feedback_invitation_due().unwrap());
+        assert!(store(dir.path()).feedback_invitation_due().unwrap());
+        store(dir.path()).record_feedback_submitted().unwrap();
+        assert!(store(dir.path()).load().unwrap().has_submitted_feedback);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_invites_no_one_and_is_left_as_it_is() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("preferences.json");
+        let broken = r#"{"schema_version":1,"notify_task_completed":"yes"}"#;
+        fs::write(&file, broken).unwrap();
+
+        assert_eq!(
+            store(dir.path())
+                .feedback_invitation_due()
+                .unwrap_err()
+                .code(),
+            CORRUPT_RECORD
+        );
+        assert_eq!(
+            store(dir.path())
+                .record_feedback_submitted()
+                .unwrap_err()
+                .code(),
+            CORRUPT_RECORD
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
     }
 
     #[test]

@@ -14,18 +14,18 @@
 - dispose · method · L77-L80 — dispose()
 - type · method · L81-L83 — type(data: string)
 - proposeDimensions · method · L90-L92 — proposeDimensions()
-- FakeResizeObserver · class · L96-L107 — class FakeResizeObserver
-- constructor · method · L98-L101 — constructor(callback: () => void)
-- observe · method · L102-L102 — observe()
-- unobserve · method · L103-L103 — unobserve()
-- disconnect · method · L104-L106 — disconnect()
-- shown · function · L110-L120 — function shown(term: FakeTerm): string
-- terminalAgent · function · L124-L126 — function terminalAgent(name: string, state: "READY" | "STOPPED" | "STARTING" = "READY")
-- coreWith · function · L129-L134 — function coreWith(...names: string[])
-- termOf · function · L136-L140 — function termOf(name: string): FakeTerm
-- attached · function · L142-L145 — async function attached(name: string): Promise<FakeTerm>
-- setVisibility · function · L147-L150 — function setVisibility(state: "visible" | "hidden")
-- settle · function · L153-L153 — settle = ()
-- slot · function · L241-L241 — slot = ()
-- resizes · function · L675-L675 — resizes = (core: FakeCore)
-- mode · function · L841-L844 — mode = (name: string)
+- FakeResizeObserver · class · L96-L109 — class FakeResizeObserver
+- constructor · method · L98-L100 — constructor(callback: () => void)
+- observe · method · L102-L104 — observe(target: Element)
+- unobserve · method · L105-L105 — unobserve()
+- disconnect · method · L106-L108 — disconnect()
+- shown · function · L112-L122 — function shown(term: FakeTerm): string
+- terminalAgent · function · L126-L128 — function terminalAgent(name: string, state: "READY" | "STOPPED" | "STARTING" = "READY")
+- coreWith · function · L131-L136 — function coreWith(...names: string[])
+- termOf · function · L138-L142 — function termOf(name: string): FakeTerm
+- attached · function · L144-L147 — async function attached(name: string): Promise<FakeTerm>
+- setVisibility · function · L149-L152 — function setVisibility(state: "visible" | "hidden")
+- settle · function · L155-L155 — settle = ()
+- slot · function · L243-L243 — slot = ()
+- resizes · function · L677-L677 — resizes = (core: FakeCore)
+- mode · function · L843-L846 — mode = (name: string)
