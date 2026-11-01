@@ -1,9 +1,10 @@
-import { agentActions } from "../agentActions";
+import { BUSY_REASON, agentActions } from "../agentActions";
 import type { AgentDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
 import { Button } from "./Button";
 
-export const BUSY_REASON = "Waiting for the Core to finish the current command";
+// Shared with the context menu, which gives the same reason for the same wait.
+export { BUSY_REASON };
 
 interface AgentControlsProps {
   agent: AgentDto;

@@ -20,6 +20,7 @@ import { Button } from "./Button";
 import { Header } from "./Header";
 import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
+import { FeedbackStack } from "./FeedbackStack";
 import { Notices } from "./Notices";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
@@ -282,6 +283,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
       {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
       {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
       {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
+      <FeedbackStack />
       <Notices onReviewApprovals={() => navigate("approvals")} />
     </div>
   );

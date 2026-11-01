@@ -100,6 +100,17 @@
   color: var(--text-disabled);
 }
 
+/* A compact status token, not a button: what the agent is for, when that is not the ordinary work (ADR 0035). */
+.role {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
 .flip {
   margin-left: auto;
 }

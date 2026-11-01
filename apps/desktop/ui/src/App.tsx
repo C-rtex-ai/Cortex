@@ -8,6 +8,7 @@ import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
 import { BehavioursProvider } from "./state/BehavioursProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
+import { FeedbackProvider } from "./state/FeedbackProvider";
 import { HooksProvider } from "./state/HooksProvider";
 import { McpProvider } from "./state/McpProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
@@ -92,7 +93,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                       <BehavioursProvider client={client}>
                         <RuntimeSetupProvider client={client}>
                           <SettingsProvider client={client}>
-                            <Shell core={gate.status} />
+                            <FeedbackProvider>
+                              <Shell core={gate.status} />
+                            </FeedbackProvider>
                           </SettingsProvider>
                         </RuntimeSetupProvider>
                       </BehavioursProvider>

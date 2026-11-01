@@ -25,6 +25,12 @@
   border-color: var(--text);
 }
 
+/* Held by the user: kept alive but handed nothing, so a filled neutral dot with a ring, unlike STOPPED's plain one. */
+.paused {
+  background: var(--text-secondary);
+  border-color: var(--text);
+}
+
 .idle {
   background: var(--text-disabled);
   border-color: var(--text-disabled);
