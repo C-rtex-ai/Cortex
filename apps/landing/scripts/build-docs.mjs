@@ -8,6 +8,8 @@ const docs = fileURLToPath(new URL("../../docs/", import.meta.url));
 const built = fileURLToPath(new URL("../../docs/dist/", import.meta.url));
 const target = fileURLToPath(new URL("../dist/docs/", import.meta.url));
 
+// A host that installs only apps/landing (Cloudflare Pages, with root directory apps/landing) has no docs dependencies.
+if (!existsSync(`${docs}node_modules`)) execSync("npm ci", { cwd: docs, stdio: "inherit" });
 execSync("npm run build", { cwd: docs, stdio: "inherit" });
 execSync("npm run check", { cwd: docs, stdio: "inherit" });
 
