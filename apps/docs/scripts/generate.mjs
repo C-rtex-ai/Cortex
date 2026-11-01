@@ -1,6 +1,6 @@
 // Builds the docs site's HTML pages and search index from README.md and docs/*.md (the only source of content).
 // Output goes to apps/docs/generated/ (gitignored); Vite then bundles it (root: generated/).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked, Renderer } from "marked";
@@ -181,14 +181,9 @@ function renderMarkdown(page, ctx) {
   };
 }
 
+// Only the pages in docs.config.mjs are published. Other docs/*.md (audits, QA reports) are internal and stay out.
 function loadPages() {
   const list = configured.map((p) => ({ ...p }));
-  const known = new Set(list.map((p) => p.source));
-  const lastGroup = list.at(-1).group;
-  for (const name of readdirSync(path.join(repo, "docs")).filter((n) => n.toLowerCase().endsWith(".md")).sort()) {
-    const source = `docs/${name}`;
-    if (!known.has(source)) list.push({ source, out: name.replace(/\.md$/i, ".html"), group: lastGroup });
-  }
   const present = [];
   const missing = new Set();
   for (const p of list) {

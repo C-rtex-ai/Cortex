@@ -31,3 +31,9 @@
 
 - Roteamento real na Vercel. Não se sabe se o serviço estático `docs` serve o caminho reescrito, nem se o build remoto enxerga arquivos fora de `apps/docs` (o gerador lê `../../README.md`, `../../docs` e `../desktop/ui/src`). É a mesma dúvida registrada no ADR 0007. Nada foi publicado.
 - O link `/docs/` da landing só foi conferido no HTML: o servidor local da landing não roteia para o serviço de docs.
+
+## Revisão de 2026-11-01: um único build, sem Services
+
+- **Implantação.** O serviço `docs` com Services saiu. A landing passa a ser o único projeto: `apps/landing/scripts/build-docs.mjs` roda o build e a checagem de `apps/docs` e copia o resultado para `dist/docs`, então `cortex-ai.pntr.dev/` e `cortex-ai.pntr.dev/docs/` saem do mesmo build e do mesmo domínio. O `vercel.json` da raiz define `installCommand`, `buildCommand` (`npm --prefix apps/landing run build`) e `outputDirectory` (`apps/landing/dist`), com `/docs` → `/docs/` e `/home` → `/`. Não depende de Services nem de um segundo domínio.
+- **Só páginas aprovadas.** O gerador não acrescenta mais `docs/*.md` ao site. Só as páginas de `docs.config.mjs` são publicadas. `docs/QA_REPORT.md` e `docs/ux-audit.md` são documentos internos, e antes saíam no site.
+- **Não verificado.** O build remoto na Vercel e o rewrite `/home` não puderam ser testados: não há acesso à Vercel nesta sessão. Localmente, `apps/landing/dist` foi servido sem fallback, e `/`, `/docs/` e os assets da documentação respondem, e `/docs` redireciona para `/docs/` (301 no servidor de teste; o `vercel.json` usa `permanent: false`); `/docs/QA_REPORT.html` e `/docs/ux-audit.html` dão 404. `apps/docs` passou em `npm run check` (7 páginas, 407 referências locais); a landing passou em `npm test` (85 testes).

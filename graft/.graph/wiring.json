@@ -1,8 +1,8 @@
 {
   "meta": {
     "version": 1,
-    "nodeCount": 9491,
-    "edgeCount": 18074,
+    "nodeCount": 9492,
+    "edgeCount": 18077,
     "languages": [
       "javascript",
       "python",
@@ -22798,8 +22798,8 @@
       "signature": null,
       "exported": true,
       "origin": "ast",
-      "body_hash": "50f7def50d31f4687d1a1d6d69e5c62a6b7ba09a0f91bf6f166afe050e41ff6b",
-      "chars": 1024,
+      "body_hash": "afbc37ae518a6714f8ed299c5865cd7e2c85be2f6617141e1a2fa6c6792f0821",
+      "chars": 1043,
       "summary_state": "pending",
       "summary": null,
       "crux": null
@@ -22809,12 +22809,12 @@
       "name": "generate.mjs",
       "kind": "file",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L1-L324",
+      "span": "L1-L319",
       "signature": null,
       "exported": true,
       "origin": "ast",
-      "body_hash": "9179bbd908df42b1687b622826a5563792763557e602925f0308d2078ee358f4",
-      "chars": 14475,
+      "body_hash": "2abe262d6cffbc236babcd281807cbcaeacc542d095f4c3d0f48141603862c29",
+      "chars": 14221,
       "summary_state": "pending",
       "summary": null,
       "crux": null
@@ -22852,11 +22852,11 @@
       "name": "loadPages",
       "kind": "function",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L184-L209",
+      "span": "L185-L204",
       "signature": "function loadPages()",
       "exported": false,
       "origin": "ast",
-      "body_hash": "75032d82c91f3e196fc9b8e1aca58524d78a77ba3d822ae01555966139c196ca",
+      "body_hash": "86631bbf3dbbfe74010a2e1c0fe805244ecf227c623e2cff31a2c8d3820764a4",
       "summary_state": "pending",
       "summary": null,
       "crux": null
@@ -22866,7 +22866,7 @@
       "name": "main",
       "kind": "function",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L304-L321",
+      "span": "L299-L316",
       "signature": "function main()",
       "exported": false,
       "origin": "ast",
@@ -22894,7 +22894,7 @@
       "name": "navHtml",
       "kind": "function",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L211-L226",
+      "span": "L206-L221",
       "signature": "function navHtml(pages, current)",
       "exported": false,
       "origin": "ast",
@@ -22908,7 +22908,7 @@
       "name": "pageHtml",
       "kind": "function",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L228-L302",
+      "span": "L223-L297",
       "signature": "function pageHtml(page, pages, version)",
       "exported": false,
       "origin": "ast",
@@ -22922,7 +22922,7 @@
       "name": "pager",
       "kind": "function",
       "path": "apps/docs/scripts/generate.mjs",
-      "span": "L232-L233",
+      "span": "L227-L228",
       "signature": "pager = (p, cls, label)",
       "exported": false,
       "origin": "ast",
@@ -26297,6 +26297,21 @@
       "exported": false,
       "origin": "ast",
       "body_hash": "74a4c513b757e1c1017ebac0ccb8caea02027f20cc9ba528ef57e2e66b42180d",
+      "summary_state": "pending",
+      "summary": null,
+      "crux": null
+    },
+    {
+      "id": "apps/landing/scripts/build-docs.mjs",
+      "name": "build-docs.mjs",
+      "kind": "file",
+      "path": "apps/landing/scripts/build-docs.mjs",
+      "span": "L1-L18",
+      "signature": null,
+      "exported": true,
+      "origin": "ast",
+      "body_hash": "25cc7fd17cf16dc782bb29a325021f4d50ac92f71f04a6f0e2278c994f513591",
+      "chars": 958,
       "summary_state": "pending",
       "summary": null,
       "crux": null
@@ -160695,6 +160710,24 @@
       "source": "apps/landing/public/support.js#walkXImport",
       "target": "apps/landing/public/support.js#walkXImport.kindOf",
       "relation": "contains",
+      "confidence": "extracted"
+    },
+    {
+      "source": "apps/landing/scripts/build-docs.mjs",
+      "target": "node:child_process",
+      "relation": "imports",
+      "confidence": "extracted"
+    },
+    {
+      "source": "apps/landing/scripts/build-docs.mjs",
+      "target": "node:fs",
+      "relation": "imports",
+      "confidence": "extracted"
+    },
+    {
+      "source": "apps/landing/scripts/build-docs.mjs",
+      "target": "node:url",
+      "relation": "imports",
       "confidence": "extracted"
     },
     {

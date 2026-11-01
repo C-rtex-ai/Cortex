@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm --prefix apps/landing ci && npm --prefix apps/docs ci",
+  "buildCommand": "npm --prefix apps/landing run build",
+  "outputDirectory": "apps/landing/dist",
+  "redirects": [{ "source": "/docs", "destination": "/docs/", "permanent": false }],
+  "rewrites": [{ "source": "/home", "destination": "/" }]
+}
