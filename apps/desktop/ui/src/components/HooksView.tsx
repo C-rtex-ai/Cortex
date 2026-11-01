@@ -1,7 +1,11 @@
+import { Fragment } from "react";
+
 import type { AgentDto, HookActionDto, HookDto, HookRunDto, InvalidEntryDto, PolicyScopeDto, ProjectDto } from "../api/types";
+import { plainHookOutcome } from "../plainError";
 import { useAgents } from "../state/AgentsProvider";
 import { useHooks } from "../state/HooksProvider";
 import { shortId } from "./AgentCard";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./PolicyView.module.css";
 
@@ -160,31 +164,39 @@ function Runs({ runs }: { runs: HookRunDto[] }) {
             const detail = runDetail(run);
             const failed = run.outcome === "failed";
             return (
-              <div
-                key={`${run.at}:${position}`}
-                role="row"
-                className={`${styles.row} ${styles.runCols} ${styles.data}`}
-              >
-                <span role="cell" className={styles.mono} title={run.at}>
-                  {formatTime(run.at)}
-                </span>
-                <span role="cell" className={`${styles.clip} ${styles.name}`}>
-                  {run.hook ?? "—"}
-                </span>
-                <span role="cell" className={`${styles.clip} ${styles.mono}`}>
-                  {run.trigger}
-                </span>
-                <span role="cell" className={styles.state} title={run.code ?? undefined}>
-                  <span className={`${styles.dot} ${failed ? styles.attention : styles.healthy}`} aria-hidden="true" />
-                  <span className={styles.stateText}>{failed ? (run.code ?? "failed") : "executed"}</span>
-                </span>
-                <span role="cell" className={styles.mono}>
-                  {`${run.duration_ms} ms`}
-                </span>
-                <span role="cell" className={styles.clip} title={detail || undefined}>
-                  {detail || "—"}
-                </span>
-              </div>
+              <Fragment key={`${run.at}:${position}`}>
+                <div role="row" className={`${styles.row} ${styles.runCols} ${styles.data}`}>
+                  <span role="cell" className={styles.mono} title={run.at}>
+                    {formatTime(run.at)}
+                  </span>
+                  <span role="cell" className={`${styles.clip} ${styles.name}`}>
+                    {run.hook ?? "—"}
+                  </span>
+                  <span role="cell" className={`${styles.clip} ${styles.mono}`}>
+                    {run.trigger}
+                  </span>
+                  <span role="cell" className={styles.state}>
+                    <span className={`${styles.dot} ${failed ? styles.attention : styles.healthy}`} aria-hidden="true" />
+                    <span className={styles.stateText}>{failed ? plainHookOutcome(run.code) : "executed"}</span>
+                  </span>
+                  <span role="cell" className={styles.mono}>
+                    {`${run.duration_ms} ms`}
+                  </span>
+                  <span role="cell" className={styles.clip} title={detail || undefined}>
+                    {detail || "—"}
+                  </span>
+                </div>
+                {/* The run says in words what failed; the code is for a report, behind Show details. */}
+                {failed && run.code ? (
+                  <div role="row" className={styles.detailRow}>
+                    <div role="cell">
+                      <Details>
+                        <Fact label="Code">{run.code}</Fact>
+                      </Details>
+                    </div>
+                  </div>
+                ) : null}
+              </Fragment>
             );
           })}
         </div>

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use cortex_application::{CortexApi, CortexError, Subscription};
 use cortex_bootstrap::{
-    AppPreferences, LaunchAtSignIn, PreferencesStore, RunningCore, WindowStep, WorkspaceHistory,
-    WorkspaceSwitch,
+    AppPreferences, LaunchAtSignIn, OnboardingChange, OnboardingStore, OnboardingView,
+    PreferencesStore, RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch,
 };
 use tauri::{AppHandle, Runtime};
 
@@ -40,6 +40,9 @@ struct Shared {
     /// live in `unsaved` until the app closes.
     preferences: Option<PreferencesStore>,
     unsaved: Mutex<AppPreferences>,
+    /// The progress of the getting-started guide, beside `history` (WIT-28); without a data directory it lives in
+    /// memory until the app closes, and says so (`remembered`).
+    onboarding: OnboardingStore,
     /// The beta access token (the activation code), beside `history`: without a store it is not kept.
     beta_access: Option<cortex_bootstrap::BetaAccessStore>,
     /// The entry Windows starts at sign-in; tests give one of their own.
@@ -81,6 +84,10 @@ impl CoreState {
                 closed: Mutex::new(false),
                 preferences: history.as_ref().map(cortex_bootstrap::preferences_beside),
                 beta_access: history.as_ref().map(cortex_bootstrap::beta_access_beside),
+                onboarding: history
+                    .as_ref()
+                    .map(cortex_bootstrap::onboarding_beside)
+                    .unwrap_or_else(OnboardingStore::volatile),
                 unsaved: Mutex::new(AppPreferences::default()),
                 startup,
                 history,
@@ -183,6 +190,22 @@ impl CoreState {
             None => lock(&self.shared.unsaved).clone(),
         };
         Ok(self.preferences_dto(saved))
+    }
+
+    /// The progress of the getting-started guide (WIT-28). A record that cannot be read is an error the window shows.
+    pub fn onboarding(&self) -> Result<OnboardingView, ErrorDto> {
+        self.shared
+            .onboarding
+            .load()
+            .map_err(|error| ErrorDto::from(&error))
+    }
+
+    /// Applies one step of the guide and keeps it; nothing changes when the write fails.
+    pub fn update_onboarding(&self, change: &OnboardingChange) -> Result<OnboardingView, ErrorDto> {
+        self.shared
+            .onboarding
+            .update(change)
+            .map_err(|error| ErrorDto::from(&error))
     }
 
     /// The beta access token of this install, or `None` before its activation (the activation code of the beta page).

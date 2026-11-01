@@ -899,3 +899,37 @@ export interface PreferencesDto {
 }
 
 export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
+
+/** The questions of the getting-started interview; the words of their options are in `onboarding/model.ts`. */
+export type OnboardingQuestion = "tools" | "project_kind" | "work_style";
+/** The three independent parts of the getting-started guide. */
+export type OnboardingPart = "interview" | "guide" | "notifications";
+/** `open`: not finished yet (never opened or left halfway). `skipped`: the person chose to leave it for later. */
+export type OnboardingPartState = "open" | "done" | "skipped";
+/**
+ * What the person did with a question; one they never reached has no entry. `skipped` says nothing; `answered` with
+ * no values is an answer ("none of these"), not a skip.
+ */
+export type OnboardingAnswer = { state: "skipped" } | { state: "answered"; values: string[] };
+
+/** The progress of the getting-started guide and the answers of its interview (WIT-28). */
+export interface OnboardingDto {
+  answers: Partial<Record<OnboardingQuestion, OnboardingAnswer>>;
+  parts: Record<OnboardingPart, OnboardingPartState>;
+  /** Something was answered, skipped or finished. */
+  started: boolean;
+  /** No part is open any more. */
+  finished: boolean;
+  /** `false` while `CORTEX_DATA_DIR` pins the workspace: the progress then lasts until the app closes. */
+  remembered: boolean;
+}
+
+/** One step through the guide; every one is idempotent. */
+export type OnboardingChange =
+  | { kind: "answer"; question: OnboardingQuestion; values: string[] }
+  | { kind: "skip_question"; question: OnboardingQuestion }
+  | { kind: "finish_part"; part: OnboardingPart }
+  | { kind: "skip_part"; part: OnboardingPart }
+  | { kind: "reopen_part"; part: OnboardingPart }
+  | { kind: "skip_all" }
+  | { kind: "reset" };

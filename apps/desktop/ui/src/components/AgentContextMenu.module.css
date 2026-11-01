@@ -11,7 +11,6 @@
   border-radius: var(--radius-md);
   background: var(--elevated);
   color: var(--text);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--bg) 75%, transparent);
   outline: none;
   /* Measured before it is shown, so it never appears at the wrong place for a frame. */
   visibility: hidden;

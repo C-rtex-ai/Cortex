@@ -1,0 +1,310 @@
+/* The tour's illustrations. Every color is a token of the window; the tints are mixes of those tokens. */
+
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* Strokes and fills */
+.line {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+
+/* Outline only: the fill is the element's own. */
+.stroked {
+  stroke: color-mix(in srgb, var(--healthy) 30%, var(--border));
+  stroke-width: 1.5;
+}
+
+.track {
+  fill: none;
+  stroke: var(--elevated);
+  stroke-width: 12;
+}
+
+.arc {
+  fill: none;
+  stroke: var(--healthy);
+  stroke-width: 12;
+  stroke-linecap: round;
+}
+
+.lineSoft {
+  fill: none;
+  stroke: color-mix(in srgb, var(--primary) 50%, transparent);
+  stroke-width: 1.5;
+}
+
+.lineLeaf {
+  fill: none;
+  stroke: var(--healthy);
+  stroke-width: 1.5;
+}
+
+.leafStroke {
+  fill: none;
+  stroke: var(--healthy);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.onGreen {
+  fill: none;
+  stroke: var(--primary-text);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.iconStroke {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ink {
+  fill: var(--text);
+}
+
+.muted {
+  fill: var(--text-secondary);
+}
+
+.faint {
+  fill: var(--text-disabled);
+}
+
+.leaf {
+  fill: var(--healthy);
+}
+
+.onGreenFill {
+  fill: var(--primary-text);
+}
+
+.bar {
+  fill: color-mix(in srgb, var(--text-secondary) 40%, transparent);
+}
+
+.barStrong {
+  fill: color-mix(in srgb, var(--text-secondary) 74%, transparent);
+}
+
+.moss {
+  fill: color-mix(in srgb, var(--primary) 64%, var(--elevated));
+}
+
+.slot {
+  fill: color-mix(in srgb, var(--surface) 70%, transparent);
+  stroke: var(--text-disabled);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 6;
+}
+
+.label {
+  font: 600 12px var(--font-sans);
+  fill: var(--text-secondary);
+}
+
+.labelStrong {
+  font: 600 13px var(--font-sans);
+  fill: var(--text);
+}
+
+.labelOnGreen {
+  font: 600 13px var(--font-sans);
+  fill: var(--primary-text);
+}
+
+/* Gradient stops */
+.stopHi {
+  stop-color: var(--primary-hover);
+}
+
+.stopLo {
+  stop-color: color-mix(in srgb, var(--primary) 58%, var(--bg));
+}
+
+.stopPanelHi {
+  stop-color: color-mix(in srgb, var(--primary) 30%, var(--elevated));
+}
+
+.stopPanelLo {
+  stop-color: color-mix(in srgb, var(--primary) 8%, var(--surface));
+}
+
+.stopHalo {
+  stop-color: var(--primary);
+}
+
+.shadow {
+  flood-color: var(--bg);
+}
+
+/* Motion. Entrance pieces keep their end state in the element, so a window that cannot animate shows the finished
+   picture; only the keyframes hide them. */
+.float {
+  animation: float 7s ease-in-out infinite;
+}
+
+.floatAlt {
+  animation: float 9s ease-in-out -3s infinite reverse;
+}
+
+.floatSlow {
+  animation: float 11s ease-in-out -5s infinite;
+}
+
+.spin {
+  transform-origin: 320px 260px;
+  animation: spin 80s linear infinite;
+}
+
+.flow {
+  stroke-dasharray: 5 9;
+  animation: flow 1.4s linear infinite;
+}
+
+.pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulse 2.8s ease-out var(--d, 0s) infinite;
+}
+
+.breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: breathe 2.2s ease-in-out infinite;
+}
+
+.pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) var(--d, 0s) both;
+}
+
+.draw {
+  animation: draw 0.9s cubic-bezier(0.3, 0.7, 0.2, 1) var(--d, 0s) both;
+}
+
+.blink {
+  animation: blink 1.1s steps(1, end) infinite;
+}
+
+.dotA,
+.dotB,
+.dotC {
+  animation: dots 1.2s ease-in-out infinite;
+}
+
+.dotB {
+  animation-delay: 0.15s;
+}
+
+.dotC {
+  animation-delay: 0.3s;
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+@keyframes pulse {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.8);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes dots {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .float,
+  .floatAlt,
+  .floatSlow,
+  .spin,
+  .flow,
+  .pulse,
+  .breathe,
+  .pop,
+  .draw,
+  .blink,
+  .dotA,
+  .dotB,
+  .dotC {
+    animation: none;
+  }
+}

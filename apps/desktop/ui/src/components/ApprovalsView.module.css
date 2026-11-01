@@ -67,10 +67,6 @@
   color: var(--text-secondary);
 }
 
-.code {
-  font-family: var(--font-mono);
-}
-
 .risk {
   margin-left: 6px;
   padding: 0 6px;

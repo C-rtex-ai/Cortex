@@ -1,0 +1,378 @@
+/*
+ * The tour: one step on the whole window. Forest green for the action and the light, greys for everything else, all
+ * from the window's tokens. Flat: no gradients, shadows or grain.
+ */
+
+.root {
+  --ease-out: cubic-bezier(0.22, 0.9, 0.24, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--text);
+  background: var(--bg);
+}
+
+/* One flat backdrop that stays while the steps change. The art layers are not drawn. */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--bg);
+}
+
+.grid,
+.rings,
+.grain,
+.vignette {
+  display: none;
+}
+
+/* Top edge: the progress, and the few controls that are not the step. The bar is also where the window is dragged. */
+.progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: 3px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  transform: scaleX(calc((var(--i) + 1) / var(--count)));
+  transition: transform 700ms var(--ease-out);
+  background: var(--primary);
+}
+
+.bar {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0 0 16px;
+}
+
+.bar:has(> [data-window-controls]) {
+  padding-right: 0;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.iconButton {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    color 160ms,
+    border-color 160ms,
+    background 160ms,
+    transform 160ms var(--ease-out);
+}
+
+.iconButton svg {
+  transition: transform 220ms var(--ease-out);
+}
+
+.iconButton:hover {
+  color: var(--text);
+  border-color: var(--healthy);
+  background: var(--elevated);
+  transform: scale(1.08);
+}
+
+.iconButton:active {
+  transform: scale(0.92);
+  transition-duration: 60ms;
+}
+
+.back:hover svg {
+  transform: translateX(-2px);
+}
+
+.close:hover svg {
+  transform: rotate(90deg);
+}
+
+.restart:hover svg {
+  transform: rotate(-180deg);
+}
+
+.iconButton:focus-visible,
+.primary:focus-visible,
+.ghost:focus-visible {
+  outline: 2px solid var(--healthy);
+  outline-offset: 3px;
+}
+
+/* The step. Art on the right, words on the left; on a narrow window the art goes above. */
+.stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(300px, 4.4fr) minmax(0, 6.6fr);
+  align-items: center;
+  column-gap: clamp(24px, 4vw, 72px);
+  padding: 8px clamp(28px, 7vw, 120px) 56px;
+}
+
+.copy {
+  max-width: 540px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.art {
+  grid-column: 2;
+  grid-row: 1;
+  /* It leans into the right margin, so the picture is the weight of the screen. */
+  justify-self: start;
+  width: calc(100% + clamp(0px, 4vw, 64px));
+  margin-right: calc(-1 * clamp(0px, 4vw, 64px));
+  max-width: 860px;
+  max-height: min(76vh, 640px);
+  aspect-ratio: 600 / 440;
+}
+
+.title {
+  margin: 0;
+  font-size: clamp(32px, 4.6vw, 56px);
+  font-weight: 650;
+  line-height: 1.04;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  outline: none;
+}
+
+.description {
+  max-width: 42ch;
+  margin: 0;
+  font-size: 17px;
+  line-height: 26px;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.problem {
+  max-width: 42ch;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--failure);
+}
+
+.primary,
+.ghost {
+  position: relative;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 0;
+  font: 600 13px var(--font-sans);
+  cursor: pointer;
+}
+
+.primary {
+  overflow: hidden;
+  padding: 0 20px 0 26px;
+  border: 0;
+  background: var(--primary);
+  color: var(--primary-text);
+  transition: background 120ms;
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.ghost {
+  padding: 0 18px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  transition:
+    color 160ms,
+    background 160ms,
+    border-color 160ms,
+    transform 160ms var(--ease-out);
+}
+
+.ghost:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--elevated) 80%, transparent);
+}
+
+.ghost:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+
+.primary:disabled,
+.ghost:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Between steps. The pieces leave one after the other, then the next ones come in from the same side the person is
+   going, the picture last and with a little overshoot; the rings behind turn the whole time. */
+.stage[data-phase="entering"] .item {
+  animation: enter-fwd 760ms var(--ease-out) calc(var(--n) * 85ms) both;
+}
+
+.stage[data-phase="entering"][data-dir="back"] .item {
+  animation-name: enter-back;
+}
+
+.stage[data-phase="entering"] .art {
+  animation: enter-art-fwd 920ms var(--ease-spring) both;
+}
+
+.stage[data-phase="entering"][data-dir="back"] .art {
+  animation-name: enter-art-back;
+}
+
+.stage[data-phase="leaving"] .item {
+  animation: leave-fwd 240ms cubic-bezier(0.4, 0, 1, 1) calc((3 - var(--n)) * 25ms) both;
+}
+
+.stage[data-phase="leaving"][data-dir="back"] .item {
+  animation-name: leave-back;
+}
+
+@keyframes enter-fwd {
+  from {
+    opacity: 0;
+    transform: translate3d(48px, 0, 0);
+  }
+}
+
+@keyframes enter-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-48px, 0, 0);
+  }
+}
+
+@keyframes enter-art-fwd {
+  from {
+    opacity: 0;
+    transform: translate3d(96px, 18px, 0) rotate(3deg) scale(0.86);
+  }
+}
+
+@keyframes enter-art-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-96px, 18px, 0) rotate(-3deg) scale(0.86);
+  }
+}
+
+@keyframes leave-fwd {
+  to {
+    opacity: 0;
+    transform: translate3d(-40px, 0, 0) scale(0.985);
+  }
+}
+
+@keyframes leave-back {
+  to {
+    opacity: 0;
+    transform: translate3d(40px, 0, 0) scale(0.985);
+  }
+}
+
+@media (max-width: 880px) {
+  .stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    padding-bottom: 32px;
+  }
+
+  .art {
+    grid-column: 1;
+    justify-self: center;
+    width: 100%;
+    margin-right: 0;
+    max-height: 100%;
+    min-height: 0;
+  }
+
+  .copy {
+    grid-row: 2;
+  }
+
+  .rings {
+    right: -40vh;
+    top: 32%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage[data-phase] .item {
+    animation: none;
+  }
+
+  .rings,
+  .progressFill,
+  .iconButton,
+  .iconButton svg,
+  .primary,
+  .primary::after,
+  .primary svg,
+  .ghost {
+    transition: none;
+  }
+
+  .primary:hover:not(:disabled),
+  .iconButton:hover {
+    transform: none;
+  }
+
+  .primary:hover:not(:disabled)::after {
+    transform: translateX(-130%);
+  }
+}

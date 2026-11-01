@@ -247,6 +247,12 @@ describe("tauriClient", () => {
           launch_at_sign_in: true,
         }),
     ],
+    ["get_onboarding", undefined, () => tauriClient.getOnboarding()],
+    [
+      "update_onboarding",
+      { change: { kind: "answer", question: "tools", values: ["codex"] } },
+      () => tauriClient.updateOnboarding({ kind: "answer", question: "tools", values: ["codex"] }),
+    ],
     ["open_logs_folder", undefined, () => tauriClient.openLogsFolder()],
   ])("invokes %s with the arguments of the IPC contract", async (command, args, call) => {
     invokeMock.mockResolvedValue(null);

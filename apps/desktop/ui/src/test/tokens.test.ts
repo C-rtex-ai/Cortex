@@ -6,17 +6,17 @@ const indexHtml = import.meta.glob("../../index.html", { query: "?raw", import: 
 const TOKENS_CSS = "../styles/tokens.css";
 
 const APPROVED_PALETTE: Record<string, string> = {
-  "--bg": "#0D0F0E",
-  "--surface": "#151816",
-  "--elevated": "#1C201D",
-  "--border": "#2A2E2B",
-  "--text": "#F2F3F2",
-  "--text-secondary": "#A5AAA6",
-  "--text-disabled": "#686D69",
-  "--primary": "#315C46",
-  "--primary-hover": "#3B7055",
-  "--primary-text": "#F3F6F4",
-  "--healthy": "#5E9E7A",
+  "--bg": "#000000",
+  "--surface": "#000000",
+  "--elevated": "#0F0F0F",
+  "--border": "#1C1C1C",
+  "--text": "#FFFFFF",
+  "--text-secondary": "#B3B3B3",
+  "--text-disabled": "#6E6E6E",
+  "--primary": "#228B22",
+  "--primary-hover": "#2FA02F",
+  "--primary-text": "#000000",
+  "--healthy": "#2FA02F",
 };
 
 function hexTokens(css: string): Record<string, string> {

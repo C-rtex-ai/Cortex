@@ -46,7 +46,7 @@ export function currentVersion(): Promise<string> {
 interface BetaReply {
   status: number;
   ok: boolean;
-  body: { ok?: unknown; retry_after?: unknown } | null;
+  body: { ok?: unknown; retry_after?: unknown; participant?: { name?: unknown } } | null;
 }
 
 /** One call to the beta API. `null` when no answer came: the network failed or the service did not answer in time. */
@@ -127,4 +127,11 @@ export async function checkActivationCode(code: string, fetchFn: typeof fetch = 
   if (reply.status === 401) return { kind: "invalid" };
   if (reply.status === 429) return { kind: "rate_limited", retryAfterSeconds: retryAfterSeconds(reply) };
   return { kind: "server" };
+}
+
+/** The name the beta service has for the participant of `token`; null when it cannot say (offline, or the access ended). */
+export async function participantName(token: string, fetchFn: typeof fetch = fetch): Promise<string | null> {
+  const reply = await postBeta("/access", { token }, fetchFn);
+  const name = reply?.ok ? reply.body?.participant?.name : undefined;
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : null;
 }

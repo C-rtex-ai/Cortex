@@ -104,6 +104,10 @@ describe("Runtimes screen", () => {
 
     const opencode = rowOf("OpenCode");
     expect(within(opencode).getByText("Failed")).toBeInTheDocument();
+    // What to do is in sight; the installer's own line is for a report, behind Show details.
+    expect(within(opencode).getByText(/Install Node\.js LTS from https:\/\/nodejs\.org/)).toBeInTheDocument();
+    expect(within(opencode).queryByText(/Node\.js \(node\.exe\) was not found/)).toBeNull();
+    await user.click(within(opencode).getByRole("button", { name: "Show details" }));
     expect(within(opencode).getByText(/Node\.js \(node\.exe\) was not found/)).toBeInTheDocument();
     expect(within(opencode).getByText("npm install -g opencode-ai")).toBeInTheDocument();
     expect(within(opencode).getByRole("checkbox", { name: "Install OpenCode" })).toBeChecked();

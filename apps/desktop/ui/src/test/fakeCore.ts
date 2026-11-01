@@ -30,6 +30,8 @@ import type {
   InvalidSkillDto,
   ObjectiveDto,
   ObjectiveStatus,
+  OnboardingChange,
+  OnboardingDto,
   OutputLineDto,
   OutputSliceDto,
   PendingAuthorizationDto,
@@ -1458,6 +1460,68 @@ export class FakeCore implements CortexClient {
         update.default_workspace !== null && !this.existingFolders.has(update.default_workspace),
     };
     return { ...this.preferences };
+  }
+
+  /**
+   * The getting-started progress as the Core keeps it. It starts not remembered, so the app does not open on the guide
+   * unless a test says this is an install that keeps its progress (`remembered = true`).
+   */
+  onboarding: OnboardingDto = {
+    answers: {},
+    parts: { interview: "open", guide: "open", notifications: "open" },
+    started: false,
+    finished: false,
+    remembered: false,
+  };
+  /** Makes the reads (`read`) or the writes (`write`) of the progress refuse, for tests of those failures. */
+  onboardingFails: { read?: ErrorDto; write?: ErrorDto } = {};
+
+  async getOnboarding() {
+    this.record("getOnboarding");
+    if (this.onboardingFails.read) throw this.onboardingFails.read;
+    return structuredClone(this.onboarding);
+  }
+
+  /** The same rules as the Core's store: a skip never replaces an answer; a reset replaces even an unreadable record. */
+  async updateOnboarding(change: OnboardingChange) {
+    this.record("updateOnboarding", change);
+    if (change.kind === "reset") this.onboardingFails.read = undefined;
+    else if (this.onboardingFails.read) throw this.onboardingFails.read;
+    if (this.onboardingFails.write) throw this.onboardingFails.write;
+    const next = structuredClone(this.onboarding);
+    switch (change.kind) {
+      case "answer":
+        if (change.question !== "tools" && change.values.length !== 1) {
+          throw errorDto("onboarding.invalid_answer", "The question takes exactly one option");
+        }
+        next.answers[change.question] = { state: "answered", values: [...change.values] };
+        break;
+      case "skip_question":
+        if (next.answers[change.question]?.state !== "answered") next.answers[change.question] = { state: "skipped" };
+        break;
+      case "finish_part":
+        next.parts[change.part] = "done";
+        break;
+      case "skip_part":
+        next.parts[change.part] = "skipped";
+        break;
+      case "reopen_part":
+        next.parts[change.part] = "open";
+        break;
+      case "skip_all":
+        for (const part of Object.keys(next.parts) as (keyof OnboardingDto["parts"])[]) {
+          if (next.parts[part] === "open") next.parts[part] = "skipped";
+        }
+        break;
+      case "reset":
+        next.answers = {};
+        next.parts = { interview: "open", guide: "open", notifications: "open" };
+        break;
+    }
+    next.started = Object.keys(next.answers).length > 0 || Object.values(next.parts).some((state) => state !== "open");
+    next.finished = Object.values(next.parts).every((state) => state !== "open");
+    this.onboarding = next;
+    return structuredClone(next);
   }
 
   async openLogsFolder() {

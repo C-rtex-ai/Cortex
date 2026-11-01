@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEven
 
 import type { AgentDto, ProjectDto } from "../api/types";
 import { clampCardSize, type CardSize } from "../cardSize";
+import { plainError } from "../plainError";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import type { CommandKind } from "../state/agentsReducer";
@@ -11,6 +12,7 @@ import { workView, type PhaseTone } from "../workPhase";
 import { AgentContextMenu } from "./AgentContextMenu";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
+import { Details, Fact } from "./Details";
 import { EditAgentDialog } from "./EditAgentDialog";
 import { ErrorNotice } from "./ErrorNotice";
 import { MiniTerminal } from "./MiniTerminal";
@@ -76,11 +78,15 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const menuOpenings = useRef(0);
   /** The menu's Remove asks in a dialog; the card back keeps its own two-step button. */
   const [askingRemove, setAskingRemove] = useState(false);
-  const { state, dismissCommandError, removeAgent, pauseAgent, resumeAgent } = useAgents();
+  const { state, dismissCommandError, removeAgent, pauseAgent, resumeAgent, startAgent } = useAgents();
   const { processes } = useProcesses();
   const failure = agent.last_failure;
   // A command started on the back does not select the card, so its error is shown there too.
   const commandError = state.commandError[agent.agent_id];
+  // What the front says went wrong: the refusal of the last command (a Start from here is not selected, so no console
+  // shows it) or else the Agent's own last failure. A conflict is not a failure, so it stays off the front.
+  const refusal = commandError && !plainError(commandError).warning ? commandError : null;
+  const plainFailure = refusal ? plainError(refusal) : failure ? plainError(failure) : null;
   const pid = processes?.find((process) => process.owner.agent_id === agent.agent_id)?.pid;
   const projectName = project?.name ?? "—";
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
@@ -94,7 +100,7 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   // The role has its own badge in the header, so the line is the worker's own plus what is in flight.
   const taskLine = `${shownState} · ${runtime} · ${projectName} · ${agent.interaction}` + (doing ? ` · ${doing}` : "");
   const question = agent.interaction === "terminal" && agent.terminal_prompt ? agent.terminal_prompt : null;
-  const { canEdit, canRemove } = agentActions(agent.state);
+  const { canStart, canEdit, canRemove } = agentActions(agent.state);
   const { phase, progress } = workView(agent, state.work[agent.agent_id]);
   const removing = pending.includes("remove");
   // The card back's first button is the same row as the menu's: Pause, or Resume for a paused agent.
@@ -103,6 +109,10 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const removeBlocked = canRemove ? (pending.length > 0 ? BUSY_REASON : undefined) : "Stop the agent to remove it.";
 
   const stopSelection = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  const start = (event: { stopPropagation: () => void }) => {
+    event.stopPropagation();
+    void startAgent(agent.agent_id);
+  };
   const flip = (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
     setFlipped((value) => !value);
@@ -155,17 +165,30 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
             <span className={styles.id} title={agent.agent_id}>
               {shortId(agent.agent_id)}
             </span>
-            <Button size="sm" className={styles.flip} onClick={flip}>
+            {/* The next step of a new Agent is on the front: Start used to be on the back only. */}
+            {canStart ? (
+              <Button
+                size="sm"
+                className={styles.flip}
+                disabled={pending.length > 0}
+                title={pending.length > 0 ? BUSY_REASON : undefined}
+                onClick={start}
+              >
+                Start
+              </Button>
+            ) : null}
+            <Button size="sm" className={canStart ? undefined : styles.flip} onClick={flip}>
               Stats
             </Button>
           </div>
           <div className={styles.task} title={taskLine}>
             {taskLine}
           </div>
-          {failure ? (
-            // The code stays in the tooltip, for a report; the card says what happened (QA-006).
-            <div className={styles.failure} title={`${failure.message} (${failure.code})`}>
-              <span className={styles.failureMessage}>{failure.message}</span>
+          {plainFailure ? (
+            // What happened and what to do, in plain words; the code and the Core's text are on the back (QA-006).
+            <div className={styles.failure} title={`${plainFailure.title} ${plainFailure.next}`}>
+              <span className={styles.failureMessage}>{plainFailure.title}</span>
+              <span className={styles.failureNext}>{plainFailure.next}</span>
             </div>
           ) : null}
           {question ? (
@@ -229,8 +252,16 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
             <Row label="model" value={agent.config.model ?? "—"} />
             <Row label="created" value={formatTimestamp(agent.created_at)} title={agent.created_at} />
             <Row label="updated" value={formatTimestamp(agent.updated_at)} title={agent.updated_at} />
-            <Row label="last failure" value={failure ? failure.code : "—"} />
+            <Row label="last failure" value={failure ? plainError(failure).title : "—"} />
           </div>
+          {failure ? (
+            <div className={styles.notice} onClick={stopSelection}>
+              <Details>
+                <Fact label="Code">{failure.code}</Fact>
+                <Fact label="Message">{failure.message}</Fact>
+              </Details>
+            </div>
+          ) : null}
           {flipped && commandError ? (
             <div className={styles.notice} onClick={stopSelection}>
               <ErrorNotice error={commandError} onDismiss={() => dismissCommandError(agent.agent_id)} />

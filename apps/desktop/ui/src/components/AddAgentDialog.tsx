@@ -152,6 +152,9 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
   const [error, setError] = useState<ErrorDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Interaction and Model have defaults that suit a first agent: they are asked about only when someone opens them.
+  const [advanced, setAdvanced] = useState(false);
+  const advancedId = useId();
 
   useModalFocus(nameInput, submitting, onClose);
 
@@ -344,44 +347,61 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           runtimeName={runtimeLabel(chosenRuntimeId, runtimes)}
         />
 
-        <Field
-          label="Interaction"
-          hint={orchestrator ? "An orchestrator runs in the structured mode: it has no terminal." : INTERACTION_HINTS[interaction]}
-        >
-          {(control) => (
-            <select
-              {...control}
-              className={styles.input}
-              value={interaction}
-              disabled={orchestrator}
-              onChange={(event) => setInteraction(event.target.value as InteractionMode)}
-            >
-              <option value="structured">Structured</option>
-              <option value="terminal" disabled={!terminalAvailable}>
-                Terminal
-              </option>
-            </select>
+        <div className={styles.advanced}>
+          <button
+            type="button"
+            className={styles.advancedToggle}
+            aria-expanded={advanced}
+            aria-controls={advanced ? advancedId : undefined}
+            onClick={() => setAdvanced((open) => !open)}
+          >
+            Advanced options
+          </button>
+          {advanced ? null : (
+            <span className={styles.advancedSummary}>
+              {interaction === "terminal" ? "Terminal" : "Structured"} · {model === "" ? "default model" : model}
+            </span>
           )}
-        </Field>
+        </div>
+        {advanced ? (
+          <div id={advancedId} className={styles.advancedFields}>
+            <Field label="Interaction" hint={orchestrator ? "An orchestrator runs in the structured mode: it has no terminal." : INTERACTION_HINTS[interaction]}>
+              {(control) => (
+                <select
+                  {...control}
+                  className={styles.input}
+                  value={interaction}
+                  disabled={orchestrator}
+                  onChange={(event) => setInteraction(event.target.value as InteractionMode)}
+                >
+                  <option value="structured">Structured</option>
+                  <option value="terminal" disabled={!terminalAvailable}>
+                    Terminal
+                  </option>
+                </select>
+              )}
+            </Field>
 
-        <Field label="Model" hint={modelHint}>
-          {(control) => (
-            <select
-              {...control}
-              className={styles.input}
-              value={model}
-              disabled={!modelsReady}
-              onChange={(event) => setModel(event.target.value)}
-            >
-              <option value="">Default</option>
-              {names.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
+            <Field label="Model" hint={modelHint}>
+              {(control) => (
+                <select
+                  {...control}
+                  className={styles.input}
+                  value={model}
+                  disabled={!modelsReady}
+                  onChange={(event) => setModel(event.target.value)}
+                >
+                  <option value="">Default</option>
+                  {names.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+          </div>
+        ) : null}
 
         {error ? <ErrorNotice error={error} /> : null}
 

@@ -13,7 +13,8 @@
   cursor: nwse-resize;
   touch-action: none;
   user-select: none;
-  background: linear-gradient(135deg, transparent 0 45%, var(--text-disabled) 45%);
+  background: var(--text-disabled);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
   opacity: 0.6;
 }
 
@@ -260,6 +261,16 @@
   overflow: hidden;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.failureNext {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
 }
 
 /* The terminal asks the user something before the CLI takes input (QA-001). */

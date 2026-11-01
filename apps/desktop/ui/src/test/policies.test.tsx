@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import type { HookDto, HookRunDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openConfig, renderApp } from "./renderApp";
 
 async function open(core: FakeCore, name: "Hooks" | "Behaviours") {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name }));
+  await openConfig(rendered.user, name);
   await screen.findByRole("heading", { name });
   return rendered;
 }
@@ -136,16 +136,33 @@ describe("Hooks screen", () => {
     ];
     await open(core, "Hooks");
 
-    const [blocked, created, notified] = rows("Recent runs").map(cellsOf);
+    // A failed run has a second row under it, with the link that opens its code.
+    const [blocked, blockedDetails, created, notified] = rows("Recent runs").map(cellsOf);
+    expect(blockedDetails).toEqual(["Show details"]);
     expect(blocked.slice(1)).toEqual([
       "follow-up",
       "task.completed",
-      "hook.recursion_blocked",
+      "Blocked: it would trigger itself",
       "0 ms",
       "the event was caused by this hook",
     ]);
     expect(created.slice(1)).toEqual(["follow-up", "task.completed", "executed", "3 ms", "task t-9 · chain a → follow-up"]);
     expect(notified[5]).toBe("A task completed");
+    // Only a failed run has a code, and it is not on the screen until someone asks for it.
+    expect(screen.queryByText("hook.recursion_blocked")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Show details" })).toHaveLength(1);
+  });
+
+  it("opens the code of a failed run from Show details", async () => {
+    const core = new FakeCore();
+    core.hooks.hooks = [hook()];
+    core.hooks.runs = [run({ hook: "follow-up", outcome: "failed", code: "hook.timeout", message: "took too long" })];
+    const { user } = await open(core, "Hooks");
+
+    expect(within(screen.getByRole("table", { name: "Recent runs" })).getByText("Timed out")).toBeInTheDocument();
+    expect(screen.queryByText("hook.timeout")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText("hook.timeout")).toBeInTheDocument();
   });
 
   it("reads again when the Core announces a run", async () => {
@@ -165,8 +182,12 @@ describe("Hooks screen", () => {
     core.listHooks = async () => {
       throw errorDto("core.not_ready", "The Core is DRAINING and does not accept commands");
     };
-    await open(core, "Hooks");
-    expect(await screen.findByText(/The Core is DRAINING/)).toBeInTheDocument();
+    const { user } = await open(core, "Hooks");
+    // The Core's sentence names a state, so a plain one shows; the Core's words are behind Show details.
+    expect(await screen.findByText("That did not work.")).toBeInTheDocument();
+    expect(screen.queryByText(/DRAINING/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText(/The Core is DRAINING/)).toBeInTheDocument();
   });
 });
 

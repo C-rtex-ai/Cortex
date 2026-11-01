@@ -6,11 +6,11 @@ import styles from "./AccountMenu.module.css";
 const ITEMS = ["Account settings", "Switch account", "Sign out"];
 
 /**
- * The account row of the sidebar footer and its popover. Cortex has no accounts
- * yet, so every field is a dash and every item is disabled: the structure of
- * the design stays, with nothing made up.
+ * The account row of the sidebar footer and its popover. The name is the beta
+ * participant's, when the beta service has it; otherwise every field is a dash.
+ * Every item is disabled: the structure of the design stays, with nothing made up.
  */
-export function AccountMenu() {
+export function AccountMenu({ name = null }: { name?: string | null }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -54,10 +54,10 @@ export function AccountMenu() {
         onClick={() => setOpen((value) => !value)}
       >
         <span className={styles.avatar} aria-hidden="true">
-          —
+          {name ? name.charAt(0).toUpperCase() : "—"}
         </span>
         <span className={styles.who}>
-          <span className={styles.name}>—</span>
+          <span className={styles.name}>{name ?? "—"}</span>
           <span className={styles.role}>—</span>
         </span>
         <svg

@@ -27,9 +27,13 @@ describe("Core startup", () => {
     expect(screen.getByText("Cortex Core could not start")).toBeInTheDocument();
     expect(notice).toHaveTextContent("The Agent registry could not be opened");
     expect(notice).toHaveTextContent("Check the data directory permissions.");
-    expect(notice).toHaveTextContent("core.startup_failed");
+    expect(notice).not.toHaveTextContent("core.startup_failed");
+    expect(notice).not.toHaveTextContent("corr-boot");
+    // The only control is the one that opens the details, and it starts closed.
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Show details"]);
+    screen.getByRole("button", { name: "Show details" }).click();
+    expect(await screen.findByText("core.startup_failed")).toBeInTheDocument();
     expect(notice).toHaveTextContent("corr-boot");
-    expect(screen.queryAllByRole("button")).toEqual([]);
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(core.callsTo("listAgents")).toEqual([]);
   });
@@ -59,7 +63,9 @@ describe("Core startup", () => {
 
     const notice = await screen.findByRole("alert");
     expect(notice).toHaveTextContent("ipc is not available");
-    expect(notice).toHaveTextContent("ipc.failed");
+    expect(notice).not.toHaveTextContent("ipc.failed");
+    screen.getByRole("button", { name: "Show details" }).click();
+    expect(await screen.findByText("ipc.failed")).toBeInTheDocument();
   });
 
   it("waits for the Core to be READY before loading anything", async () => {

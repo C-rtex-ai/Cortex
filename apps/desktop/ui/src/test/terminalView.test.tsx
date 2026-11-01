@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalSliceDto } from "../api/types";
 import { FINAL_READS, SESSION_ENDED_NOTE } from "../state/terminalLink";
 import { FakeCore, base64, deferred, errorDto, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, inConsole } from "./renderApp";
 
 /** What the tests see of the emulator the component made: jsdom has no canvas, so xterm is replaced. */
 interface FakeTerm {
@@ -622,7 +622,9 @@ describe("Terminal input", () => {
 
     term.type("x");
 
-    expect(await within(card("alpha")).findByRole("alert")).toHaveTextContent("terminal.session_mismatch");
+    const alert = await within(card("alpha")).findByRole("alert");
+    expect(alert).toHaveTextContent("Not the active session");
+    expect(alert).not.toHaveTextContent("terminal.session_mismatch");
     expect(term.disposed).toBe(0);
   });
 
@@ -818,7 +820,7 @@ describe("Interaction modes", () => {
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
 
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
     const emulator = await attached("alpha");
     core.terminalOutput(agent.agent_id, "one");
     await waitFor(() => expect(shown(emulator)).toBe("one"));

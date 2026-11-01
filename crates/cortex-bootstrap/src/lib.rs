@@ -37,6 +37,9 @@ use cortex_infrastructure::jitter::SystemJitter;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
+pub use cortex_infrastructure::onboarding::{
+    Change as OnboardingChange, OnboardingStore, OnboardingView,
+};
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
@@ -516,6 +519,11 @@ pub fn workspace_history_in(dir: PathBuf) -> WorkspaceHistory {
 /// The desktop's per-user preferences, kept beside `history` (S13.1, ADR 0030).
 pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore {
     PreferencesStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// The progress of the getting-started guide, kept beside `history` (WIT-28).
+pub fn onboarding_beside(history: &WorkspaceHistory) -> OnboardingStore {
+    OnboardingStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
 }
 
 /// The beta access token of this install, kept beside `history` (the activation code of the beta page).

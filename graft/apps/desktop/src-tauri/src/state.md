@@ -1,41 +1,43 @@
 # apps/desktop/src-tauri/src/state.rs
 
 - CoreState · struct · L24-L26 — pub struct CoreState
-- Shared · struct · L28-L47 — struct Shared
-- running · function · L50-L52 — pub fn running(core: Arc<RunningCore>, history: Option<WorkspaceHistory>) -> Self
-- running_with · function · L56-L62 — pub fn running_with(
-- unavailable · function · L64-L70 — pub fn unavailable(startup_error: &CortexError) -> Self
-- new · function · L72-L89 — fn new(
-- current · function · L91-L97 — fn current(&self) -> Result<Arc<RunningCore>, ErrorDto>
-- has_core · function · L101-L103 — pub fn has_core(&self) -> bool
-- status · function · L105-L107 — pub fn status(&self) -> CoreStatusDto
-- status_with_home · function · L110-L136 — pub fn status_with_home(&self, home: Option<&str>) -> CoreStatusDto
-- call · function · L141-L152 — pub async fn call<T, F>(&self, call: F) -> Result<T, ErrorDto>
-- workspaces · function · L155-L176 — pub fn workspaces(&self) -> Result<WorkspacesDto, ErrorDto>
-- preferences · function · L180-L186 — pub fn preferences(&self) -> Result<PreferencesDto, ErrorDto>
-- beta_access_token · function · L189-L194 — pub fn beta_access_token(&self) -> Result<Option<String>, ErrorDto>
-- store_beta_access_token · function · L197-L207 — pub fn store_beta_access_token(&self, token: &str) -> Result<(), ErrorDto>
-- feedback_invitation_due · function · L210-L215 — pub fn feedback_invitation_due(&self) -> bool
-- record_feedback_submitted · function · L219-L226 — pub fn record_feedback_submitted(&self) -> Result<(), ErrorDto>
-- update_preferences · function · L231-L272 — pub fn update_preferences(
-- preferences_dto · function · L274-L297 — fn preferences_dto(&self, preferences: AppPreferences) -> PreferencesDto
-- logs_dir · function · L300-L302 — pub fn logs_dir(&self) -> Option<PathBuf>
-- switch_workspace · function · L310-L319 — pub async fn switch_workspace<R: Runtime>(
-- switch_blocking · function · L321-L354 — fn switch_blocking<R: Runtime>(
-- reset_configuration · function · L361-L370 — pub async fn reset_configuration<R: Runtime>(
-- reset_blocking · function · L372-L403 — fn reset_blocking<R: Runtime>(
-- shutdown · function · L409-L417 — pub fn shutdown(&self) -> Result<(), CortexError>
-- window_unavailable · function · L421-L425 — pub fn window_unavailable(&self)
-- window_step · function · L428-L432 — pub fn window_step(&self, step: WindowStep, window: Option<&str>)
-- window_close_stalled · function · L436-L440 — pub fn window_close_stalled(&self, waited_secs: u32)
-- forward_events · function · L443-L447 — pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>)
-- release_events · function · L451-L453 — pub fn release_events(&self)
-- subscription · function · L455-L460 — fn subscription(&self) -> MutexGuard<'_, Option<Subscription>>
-- closed · function · L462-L467 — fn closed(&self) -> MutexGuard<'_, bool>
-- home · function · L470-L474 — fn home() -> Option<String>
-- abbreviate_home · function · L479-L500 — fn abbreviate_home(path: &str, home: Option<&str>) -> String
-- lock · function · L502-L504 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L507-L550 — mod tests
-- the_home_directory_becomes_a_tilde · function · L511-L527 — fn the_home_directory_becomes_a_tilde()
-- a_path_outside_the_home_or_without_a_home_is_unchanged · function · L530-L540 — fn a_path_outside_the_home_or_without_a_home_is_unchanged()
-- windows_paths_match_the_home_without_regard_to_case · function · L544-L549 — fn windows_paths_match_the_home_without_regard_to_case()
+- Shared · struct · L28-L50 — struct Shared
+- running · function · L53-L55 — pub fn running(core: Arc<RunningCore>, history: Option<WorkspaceHistory>) -> Self
+- running_with · function · L59-L65 — pub fn running_with(
+- unavailable · function · L67-L73 — pub fn unavailable(startup_error: &CortexError) -> Self
+- new · function · L75-L96 — fn new(
+- current · function · L98-L104 — fn current(&self) -> Result<Arc<RunningCore>, ErrorDto>
+- has_core · function · L108-L110 — pub fn has_core(&self) -> bool
+- status · function · L112-L114 — pub fn status(&self) -> CoreStatusDto
+- status_with_home · function · L117-L143 — pub fn status_with_home(&self, home: Option<&str>) -> CoreStatusDto
+- call · function · L148-L159 — pub async fn call<T, F>(&self, call: F) -> Result<T, ErrorDto>
+- workspaces · function · L162-L183 — pub fn workspaces(&self) -> Result<WorkspacesDto, ErrorDto>
+- preferences · function · L187-L193 — pub fn preferences(&self) -> Result<PreferencesDto, ErrorDto>
+- onboarding · function · L196-L201 — pub fn onboarding(&self) -> Result<OnboardingView, ErrorDto>
+- update_onboarding · function · L204-L209 — pub fn update_onboarding(&self, change: &OnboardingChange) -> Result<OnboardingView, ErrorDto>
+- beta_access_token · function · L212-L217 — pub fn beta_access_token(&self) -> Result<Option<String>, ErrorDto>
+- store_beta_access_token · function · L220-L230 — pub fn store_beta_access_token(&self, token: &str) -> Result<(), ErrorDto>
+- feedback_invitation_due · function · L233-L238 — pub fn feedback_invitation_due(&self) -> bool
+- record_feedback_submitted · function · L242-L249 — pub fn record_feedback_submitted(&self) -> Result<(), ErrorDto>
+- update_preferences · function · L254-L295 — pub fn update_preferences(
+- preferences_dto · function · L297-L320 — fn preferences_dto(&self, preferences: AppPreferences) -> PreferencesDto
+- logs_dir · function · L323-L325 — pub fn logs_dir(&self) -> Option<PathBuf>
+- switch_workspace · function · L333-L342 — pub async fn switch_workspace<R: Runtime>(
+- switch_blocking · function · L344-L377 — fn switch_blocking<R: Runtime>(
+- reset_configuration · function · L384-L393 — pub async fn reset_configuration<R: Runtime>(
+- reset_blocking · function · L395-L426 — fn reset_blocking<R: Runtime>(
+- shutdown · function · L432-L440 — pub fn shutdown(&self) -> Result<(), CortexError>
+- window_unavailable · function · L444-L448 — pub fn window_unavailable(&self)
+- window_step · function · L451-L455 — pub fn window_step(&self, step: WindowStep, window: Option<&str>)
+- window_close_stalled · function · L459-L463 — pub fn window_close_stalled(&self, waited_secs: u32)
+- forward_events · function · L466-L470 — pub fn forward_events<R: Runtime>(&self, app: AppHandle<R>)
+- release_events · function · L474-L476 — pub fn release_events(&self)
+- subscription · function · L478-L483 — fn subscription(&self) -> MutexGuard<'_, Option<Subscription>>
+- closed · function · L485-L490 — fn closed(&self) -> MutexGuard<'_, bool>
+- home · function · L493-L497 — fn home() -> Option<String>
+- abbreviate_home · function · L502-L523 — fn abbreviate_home(path: &str, home: Option<&str>) -> String
+- lock · function · L525-L527 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L530-L573 — mod tests
+- the_home_directory_becomes_a_tilde · function · L534-L550 — fn the_home_directory_becomes_a_tilde()
+- a_path_outside_the_home_or_without_a_home_is_unchanged · function · L553-L563 — fn a_path_outside_the_home_or_without_a_home_is_unchanged()
+- windows_paths_match_the_home_without_regard_to_case · function · L567-L572 — fn windows_paths_match_the_home_without_regard_to_case()

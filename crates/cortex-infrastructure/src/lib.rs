@@ -17,6 +17,7 @@ pub mod jitter;
 pub mod locator;
 pub mod logger;
 pub mod oauth_store;
+pub mod onboarding;
 mod orphans;
 pub mod planner;
 pub mod policies;
