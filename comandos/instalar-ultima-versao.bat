@@ -7,6 +7,7 @@ rem 5 pergunta se o backup deve ser excluido antes de terminar.
 rem Backup: a pasta de dados do Cortex (CORTEX_DATA_DIR ou %LOCALAPPDATA%\Cortex) copiada para PASTA-backup-DATA.
 rem Na instalacao padrao essa pasta tambem guarda o cortex-desktop.exe, que entra no backup.
 rem Exige git, Node.js e Rust. Este arquivo pode ficar na raiz do clone ou em uma pasta dentro dele (comandos).
+rem Recusa se o clone tiver arquivos modificados ou soltos fora de comandos: eles entrariam no build.
 rem Precisa de quebras de linha CRLF: com LF o cmd erra ao procurar os rotulos (goto).
 
 if /i "%~1"=="--copia" goto :main
@@ -55,6 +56,10 @@ git checkout main
 if errorlevel 1 goto :git_blocked
 
 :update
+set "STEP=conferindo se o clone esta limpo"
+set "DIRTY="
+for /f "delims=" %%S in ('git status --porcelain -- . ":!comandos"') do set "DIRTY=1"
+if defined DIRTY goto :dirty
 set "STEP=atualizando o clone com git fetch e git merge"
 echo [1/5] Buscando a versao mais recente no GitHub, origin/main...
 for /f "delims=" %%H in ('git rev-parse --short HEAD') do set "BEFORE=%%H"
@@ -167,6 +172,15 @@ goto :fail
 :git_blocked
 echo O git recusou a operacao: alteracoes locais que seriam sobrescritas, ou a main local divergiu do GitHub.
 echo Veja a mensagem do git acima, resolva e tente de novo. Nada foi instalado.
+goto :fail
+
+:dirty
+echo O clone tem arquivos modificados ou soltos, que entrariam no build:
+git status --short -- . ":!comandos"
+echo.
+echo O instalador deve sair so do codigo da main. Guarde esses arquivos e tente de novo:
+echo   git stash push -u -m "antes de instalar o Cortex"
+echo Para te-los de volta depois: git stash pop
 goto :fail
 
 :no_installer
