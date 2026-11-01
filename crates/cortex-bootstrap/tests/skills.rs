@@ -179,6 +179,7 @@ fn skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_
             runtime_id: RUNTIME.to_owned(),
             config: Default::default(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     let project_skill = format!("project/{}/review", project.project_id());

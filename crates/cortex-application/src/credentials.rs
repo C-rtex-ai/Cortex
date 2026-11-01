@@ -5,6 +5,7 @@
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use cortex_domain::agent::AgentRole;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::ports::{LogLevel, LogRecord, UserToken, UserTokenStore};
@@ -230,11 +231,16 @@ impl CortexApi {
                     .mcp
                     .as_ref()
                     .is_some_and(|mcp| mcp.local_token_matches(credential));
+                let mut role = AgentRole::Worker;
                 let caller = if user {
                     Caller::User
                 } else if let Some((agent_id, session_id)) =
                     self.credentials.resolve(credential, &self.sessions)
                 {
+                    // Read now, for this request: the role of an Agent cannot
+                    // change while the session this credential belongs to is
+                    // live (ADR 0035), and it never outlives that session.
+                    role = self.agents.get(&agent_id, correlation_id)?.role();
                     Caller::Agent {
                         agent_id,
                         session_id,
@@ -244,7 +250,7 @@ impl CortexApi {
                 } else {
                     return Err(credential_invalid(correlation_id));
                 };
-                Ok(CallContext::new(origin, caller))
+                Ok(CallContext::new(origin, caller).with_agent_role(role))
             },
             |error| self.log_refusal("authenticate", origin, error),
         )
@@ -400,6 +406,7 @@ mod tests {
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         }
     }
 

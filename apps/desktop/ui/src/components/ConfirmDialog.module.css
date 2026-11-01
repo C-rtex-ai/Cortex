@@ -1,0 +1,25 @@
+.dialog {
+  width: 380px;
+}
+
+.body {
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* The one place red is used for a button: the action cannot be undone. */
+.dialog .destructive {
+  border-color: var(--failure);
+  color: var(--failure);
+}
+
+.dialog .destructive:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--failure) 14%, var(--surface));
+  color: var(--failure);
+}
+
+.dialog .destructive:disabled {
+  border-color: var(--border);
+  color: var(--text-disabled);
+}

@@ -85,6 +85,7 @@ fn create_agent(core: &RunningCore, project: &Project, runtime_id: &str, name: &
             runtime_id: runtime_id.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }
@@ -391,6 +392,7 @@ fn an_adapter_of_another_contract_version_is_skipped_and_the_core_still_starts()
             runtime_id: "future-runtime".to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap_err();
     assert_eq!(refused.code(), "agent.runtime_not_registered");
@@ -805,6 +807,7 @@ mod real_processes {
                 runtime_id: CONSOLE_RUNTIME.to_owned(),
                 config: BTreeMap::new(),
                 interaction: InteractionMode::Terminal,
+                role: Default::default(),
             })
             .unwrap()
     }

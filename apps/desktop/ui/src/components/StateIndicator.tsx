@@ -6,6 +6,7 @@ const DOT_CLASS: Record<AgentState, string> = {
   STARTING: styles.transitionHealthy,
   READY: styles.healthy,
   BUSY: styles.busy,
+  PAUSED: styles.paused,
   STOPPING: styles.transition,
   STOPPED: styles.idle,
   FAILED: styles.failure,

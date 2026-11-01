@@ -35,6 +35,7 @@ fn fixture_with_agents(fixture: Fixture, count: usize) -> (Fixture, Vec<Agent>) 
                     runtime_id: RUNTIME.to_owned(),
                     config: BTreeMap::new(),
                     interaction: InteractionMode::Structured,
+                    role: Default::default(),
                 })
                 .unwrap()
         })
@@ -55,6 +56,7 @@ fn fixture_with_agents_in(fixture: &Fixture, count: usize) -> Vec<Agent> {
                     runtime_id: RUNTIME.to_owned(),
                     config: BTreeMap::new(),
                     interaction: InteractionMode::Structured,
+                    role: Default::default(),
                 })
                 .unwrap()
         })
@@ -280,7 +282,11 @@ fn a_stop_during_the_startup_ends_it_and_the_start_reports_the_conflict() {
     // QA-005: the start is cut short with the short grace, not a full stop.
     let session = &runtime(&fixture).sessions()[0];
     assert!(session.aborts() >= 1);
-    assert_eq!(session.stops(), session.aborts(), "every end of a cut start is an abort");
+    assert_eq!(
+        session.stops(),
+        session.aborts(),
+        "every end of a cut start is an abort"
+    );
     assert_eq!(runtime(&fixture).running(), 0);
     assert_eq!(state(&fixture, &agent), AgentState::Stopped);
     runtime(&fixture).set_start(FakeStart::Ready);
@@ -425,6 +431,7 @@ fn a_restart_keeps_the_identity_and_config_and_opens_a_new_session_and_process()
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(agent.agent_id()).unwrap();
@@ -557,6 +564,7 @@ fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session() {
             runtime_id: TURN_RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     let id = agent.agent_id();
@@ -724,6 +732,7 @@ fn the_shutdown_stops_every_running_agent_and_opens_no_session_after() {
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(first.agent_id()).unwrap();
@@ -1097,4 +1106,297 @@ fn a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns() {
         "resource.limit_reached",
         "the per-turn session holds its slot between turns"
     );
+}
+
+// --- Pause and resume (ADR 0035) -------------------------------------------
+
+fn paused_agent() -> (Fixture, Agent) {
+    let (fixture, agent) = started_on_turn_runtime();
+    let paused = fixture.api.pause_agent(agent.agent_id()).unwrap();
+    assert_eq!(paused.state(), AgentState::Paused);
+    (fixture, agent)
+}
+
+/// A started agent of a runtime that reports the end of each turn, as the real
+/// ones do, so its session is idle again once a reply ended.
+fn started_on_turn_runtime() -> (Fixture, Agent) {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    (fixture, agent)
+}
+
+fn wait_idle(fixture: &Fixture, agent: &Agent) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fixture.sessions.is_idle(agent.agent_id()) {
+        assert!(Instant::now() < deadline, "the reply never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_paused_agent_keeps_its_session_and_process_takes_no_input_and_takes_it_again_once_resumed() {
+    let (fixture, agent) = started_on_turn_runtime();
+    let id = agent.agent_id();
+    let turn_runtime = runtime_of(&fixture, TURN_RUNTIME);
+    fixture.api.send_to_agent(id, "before").unwrap();
+    wait_idle(&fixture, &agent);
+    let published = fixture.bus.published().len();
+
+    let paused = fixture.api.pause_agent(id).unwrap();
+
+    assert_eq!(paused.state(), AgentState::Paused);
+    assert_eq!(
+        types_after(&fixture, published),
+        ["agent.state_changed", "agent.paused"]
+    );
+    // Nothing was stopped or replaced: the same session and process live on.
+    assert_eq!(turn_runtime.sessions().len(), 1);
+    assert_eq!(turn_runtime.running(), 1);
+    assert_eq!(turn_runtime.sessions()[0].stops(), 0);
+    assert_eq!(fixture.slots.in_use(), 1, "the process slot is kept");
+
+    let refused = fixture.api.send_to_agent(id, "while paused").unwrap_err();
+    assert_eq!(refused.code(), "agent.state_conflict");
+    assert!(
+        refused.message().contains("PAUSED"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        refused.remediation().unwrap().contains("resume"),
+        "{:?}",
+        refused.remediation()
+    );
+    assert_eq!(turn_runtime.sessions()[0].inputs(), ["before"]);
+    assert_eq!(
+        fixture.api.start_agent(id).unwrap_err().code(),
+        "agent.state_conflict",
+        "a paused agent is resumed, not started"
+    );
+
+    // Idempotent both ways: a second click changes and publishes nothing.
+    let published = fixture.bus.published().len();
+    assert_eq!(
+        fixture.api.pause_agent(id).unwrap().state(),
+        AgentState::Paused
+    );
+    assert!(types_after(&fixture, published).is_empty());
+
+    let resumed = fixture.api.resume_agent(id).unwrap();
+    assert_eq!(resumed.state(), AgentState::Ready);
+    assert_eq!(
+        types_after(&fixture, published),
+        ["agent.state_changed", "agent.ready"]
+    );
+    let published = fixture.bus.published().len();
+    assert_eq!(
+        fixture.api.resume_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+    assert!(types_after(&fixture, published).is_empty());
+
+    fixture.api.send_to_agent(id, "after").unwrap();
+    assert_eq!(turn_runtime.sessions()[0].inputs(), ["before", "after"]);
+    assert_eq!(turn_runtime.sessions().len(), 1, "never a second session");
+}
+
+#[test]
+fn pause_and_resume_are_refused_in_every_state_that_is_not_theirs() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+
+    // CREATED: nothing runs, so there is nothing to pause or resume.
+    assert_eq!(
+        fixture.api.pause_agent(id).unwrap_err().code(),
+        "agent.state_conflict"
+    );
+    assert_eq!(
+        fixture.api.resume_agent(id).unwrap_err().code(),
+        "agent.state_conflict"
+    );
+
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.stop_agent(id).unwrap();
+    // STOPPED.
+    assert_eq!(
+        fixture.api.pause_agent(id).unwrap_err().code(),
+        "agent.state_conflict"
+    );
+    assert_eq!(
+        fixture.api.resume_agent(id).unwrap_err().code(),
+        "agent.state_conflict"
+    );
+    assert_eq!(
+        fixture.api.get_agent(id).unwrap().state(),
+        AgentState::Stopped,
+        "nothing changed"
+    );
+    let unknown = fixture
+        .api
+        .pause_agent(&cortex_domain::ids::AgentId::from_string("nobody"))
+        .unwrap_err();
+    assert_eq!(unknown.code(), "agent.not_found");
+}
+
+#[test]
+fn an_agent_that_is_replying_is_not_paused_and_can_be_once_the_reply_ends() {
+    let fixture = Fixture::new();
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Hold);
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.send_to_agent(id, "think about it").unwrap();
+
+    let refused = fixture.api.pause_agent(id).unwrap_err();
+
+    assert_eq!(refused.code(), "agent.state_conflict");
+    assert!(
+        refused.message().contains("replying"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(
+        fixture.api.get_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+    assert!(
+        runtime_of(&fixture, TURN_RUNTIME).sessions()[0].turn_running(),
+        "the turn was not cut"
+    );
+
+    runtime_of(&fixture, TURN_RUNTIME).sessions()[0].complete_turn("done");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fixture.api.pause_agent(id) {
+            Ok(paused) => {
+                assert_eq!(paused.state(), AgentState::Paused);
+                break;
+            }
+            Err(error) => {
+                assert!(Instant::now() < deadline, "never paused: {error:?}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn runtime_of(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntime> {
+    fixture.runtimes.fake(runtime_id)
+}
+
+#[test]
+fn a_terminal_agent_cannot_be_paused_because_the_user_types_into_it() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let agent = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Terminal".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: crate::fixture::TERMINAL_RUNTIME.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Terminal,
+            role: Default::default(),
+        })
+        .unwrap();
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+
+    let refused = fixture.api.pause_agent(agent.agent_id()).unwrap_err();
+
+    assert_eq!(refused.code(), "agent.pause_unsupported");
+    assert!(refused.remediation().is_some());
+    assert_eq!(
+        fixture.api.get_agent(agent.agent_id()).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+#[test]
+fn a_paused_agent_is_stopped_restarted_or_crashed_like_a_live_one() {
+    // Stop: the hold goes with the session.
+    let (fixture, agent) = paused_agent();
+    let stopped = fixture.api.stop_agent(agent.agent_id()).unwrap();
+    assert_eq!(stopped.state(), AgentState::Stopped);
+    assert_eq!(runtime_of(&fixture, TURN_RUNTIME).running(), 0);
+    assert_eq!(fixture.slots.in_use(), 0, "the slot is released");
+
+    // Restart: a new session and process, not held.
+    let (fixture, agent) = paused_agent();
+    let id = agent.agent_id();
+    let restarted = fixture.api.restart_agent(id).unwrap();
+    assert_eq!(restarted.state(), AgentState::Ready);
+    assert_eq!(runtime_of(&fixture, TURN_RUNTIME).sessions().len(), 2);
+    fixture.api.send_to_agent(id, "fresh").unwrap();
+    assert_eq!(
+        runtime_of(&fixture, TURN_RUNTIME).sessions()[1].inputs(),
+        ["fresh"]
+    );
+
+    // Its process dies while paused: CRASHED, with the cause.
+    let (fixture, agent) = paused_agent();
+    let published = fixture.bus.published().len();
+    runtime_of(&fixture, TURN_RUNTIME).sessions()[0].exit_by_itself(3);
+    let crashed = fixture.api.get_agent(agent.agent_id()).unwrap();
+    assert_eq!(crashed.state(), AgentState::Crashed);
+    assert_eq!(
+        crashed.last_failure().unwrap().code(),
+        "runtime.exited_unexpectedly"
+    );
+    assert_eq!(
+        types_after(&fixture, published),
+        ["session.lost", "agent.state_changed", "agent.crashed"]
+    );
+    // And a start afterwards is an ordinary one.
+    assert_eq!(
+        fixture.api.start_agent(agent.agent_id()).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+#[test]
+fn a_paused_agent_cannot_be_edited_or_removed_until_it_is_stopped() {
+    let (fixture, agent) = paused_agent();
+    let id = agent.agent_id();
+
+    let edit = fixture
+        .api
+        .update_agent_config(
+            id,
+            crate::UpdateAgentRequest {
+                display_name: Some("Renamed".to_owned()),
+                config: None,
+                interaction: None,
+                role: None,
+            },
+        )
+        .unwrap_err();
+    let remove = fixture.api.remove_agent(id).unwrap_err();
+
+    assert_eq!(edit.code(), "agent.state_conflict");
+    assert_eq!(remove.code(), "agent.state_conflict");
+    assert_eq!(
+        fixture.api.get_agent(id).unwrap().state(),
+        AgentState::Paused
+    );
+    fixture.api.stop_agent(id).unwrap();
+    fixture.api.remove_agent(id).unwrap();
+}
+
+#[test]
+fn the_shutdown_ends_a_paused_agent_with_the_others() {
+    let (fixture, agent) = paused_agent();
+    let correlation_id = correlation();
+
+    fixture.api.stop_running_agents(&correlation_id);
+
+    assert_eq!(
+        runtime_of(&fixture, TURN_RUNTIME).running(),
+        0,
+        "no process outlives the Core"
+    );
+    assert_eq!(state(&fixture, &agent), AgentState::Stopped);
 }

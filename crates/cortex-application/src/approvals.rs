@@ -13,8 +13,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use cortex_domain::agent::AgentRole;
 use cortex_domain::agent_manager::AgentManager;
-use cortex_domain::approval::{APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess};
+use cortex_domain::approval::{
+    APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess, orchestrator_answer,
+};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::Event;
 use cortex_domain::ids::{AgentId, CorrelationId, EventId, SessionId};
@@ -66,6 +69,10 @@ pub enum DecidedBy {
     TurnEnded,
     /// The runtime stopped waiting for it.
     Withdrawn,
+    /// The Agent's role decided it (ADR 0035): an Orchestrator is allowed the
+    /// Cortex tools and denied the rest, whatever the user or Automatic
+    /// Decisions would say.
+    Role,
 }
 
 impl DecidedBy {
@@ -76,6 +83,7 @@ impl DecidedBy {
             Self::Timeout => "timeout",
             Self::TurnEnded => "turn_ended",
             Self::Withdrawn => "withdrawn",
+            Self::Role => "role",
         }
     }
 }
@@ -159,14 +167,20 @@ impl Approvals {
         *lock(&self.timeout) = timeout;
     }
 
-    /// A request of the session `session_id` of `agent_id` arrived.
+    /// A request of the session `session_id` of `agent_id` arrived. `role` is
+    /// the Agent's when the session started: it cannot change during it.
     pub(crate) fn requested(
         &self,
         agent_id: &AgentId,
         session_id: &SessionId,
+        role: AgentRole,
         request: ToolRequest,
         correlation_id: &CorrelationId,
     ) {
+        if role == AgentRole::Orchestrator {
+            self.requested_by_orchestrator(agent_id, session_id, &request, correlation_id);
+            return;
+        }
         let assessment = assess(&request, &self.roots(agent_id, correlation_id));
         let automatic = self.settings.current().automatic_decisions;
         let now = self.clock.now();
@@ -209,6 +223,55 @@ impl Approvals {
         }
         self.publish("approval.requested", &view, correlation_id);
         self.expire_after(view.approval_id, timeout, correlation_id.clone());
+    }
+
+    /// An Orchestrator's request is decided here and now by its role (ADR
+    /// 0035), never by the user: a Cortex tool is allowed (the MCP server's own
+    /// permission policy then decides what the call may do) and everything else
+    /// is denied, recorded and shown, so the user sees what was refused.
+    fn requested_by_orchestrator(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        request: &ToolRequest,
+        correlation_id: &CorrelationId,
+    ) {
+        let answer = orchestrator_answer(&request.tool);
+        let allowed = answer == PermissionAnswer::Allow;
+        let now = self.clock.now();
+        let view = ApprovalView {
+            approval_id: format!("approval-{}", self.ids.new_id()),
+            agent_id: agent_id.clone(),
+            session_id: session_id.clone(),
+            tool: request.tool.clone(),
+            summary: self.summary(request),
+            risk: if allowed { Risk::Low } else { Risk::High },
+            reason: if allowed {
+                "approval.orchestrator_cortex_tool"
+            } else {
+                "approval.orchestrator_not_permitted"
+            },
+            state: if allowed {
+                ApprovalState::Allowed
+            } else {
+                ApprovalState::Denied
+            },
+            decided_by: Some(DecidedBy::Role),
+            requested_at: now,
+            expires_at: now,
+            decided_at: Some(now),
+        };
+        if !allowed {
+            self.keep(Entry {
+                view: view.clone(),
+                request_id: request.request_id.clone(),
+            });
+            self.record(&view, correlation_id);
+        }
+        self.answer(&view, &request.request_id, &answer, correlation_id);
+        if !allowed {
+            self.publish("approval.decided", &view, correlation_id);
+        }
     }
 
     /// The user's decision on a waiting request.

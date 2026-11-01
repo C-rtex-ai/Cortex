@@ -75,6 +75,7 @@ fn create_request(
         runtime_id: runtime_id.to_owned(),
         config: entries,
         interaction: InteractionMode::Structured,
+        role: Default::default(),
     }
 }
 
@@ -163,6 +164,7 @@ fn projects_and_agents_persist_across_restarts() {
                 display_name: None,
                 config: Some(config([("model", "deep")])),
                 interaction: None,
+                role: None,
             },
         )
         .unwrap();

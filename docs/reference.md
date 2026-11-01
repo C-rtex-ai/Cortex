@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 31 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 32 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,9 +89,10 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 31 tools |
+| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 32 tools |
 | An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 31 tools |
+| An orchestrator session | The same per-session `CORTEX_MCP_TOKEN` of an agent whose role is `orchestrator` | Everything an agent session can, plus `create_agent`, `update_agent` and `start_agent`, for the agents of its own project and workers only. Every other tool fails with `permission.denied` |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 32 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -118,8 +119,9 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 | --- | --- | --- |
 | `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals` | read | allowed |
 | `post_message`, `ack_message` | write | allowed |
-| `create_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied |
-| `start_agent`, `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
+| `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_agent` and `update_agent` are allowed to an orchestrator session) |
+| `start_agent` | control | denied (allowed to an orchestrator session) |
+| `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
 
 ### list_projects
 
@@ -175,8 +177,23 @@ Annotations: not read-only, not destructive.
 | `project_id` | string | yes | 1 to 128 characters. Project the agent works in (see `list_projects`); `project.not_found` otherwise |
 | `runtime_id` | string | yes | Id of a registered runtime (see `list_runtimes`): `claude-code`, `codex` or `opencode`. A value that is not a runtime id (1 to 32 characters from `a-z`, `0-9`, `_`, `-`, starting with a letter or digit) fails with `validation.invalid_runtime_id`; an unknown but well-formed one with `agent.runtime_not_registered` |
 | `config` | object | no | Runtime settings as text values; default `{}`. At most 32 entries; keys of 1 to 64 characters from `a-z`, `0-9`, `_`, `.`, `-`; values of at most 1024 characters and no NUL (`validation.invalid_config`). Stored and logged as is, so never put secrets in it. The three runtimes understand only `model` (a non-blank model name); any other key makes the start fail with `runtime.invalid_config` |
+| `role` | string | no | `worker` (default) or `orchestrator`. An orchestrator only coordinates other agents (see [Orchestrator role](#orchestrator-role)); it needs a runtime that declares `orchestrator_role` (`runtime.capability_missing` otherwise). Only you and an authorized client can create one: an orchestrator creating an agent can ask for `worker` only (`permission.denied`) |
 
-**Returns** `{ "agent": Agent }` with `state` `CREATED` and `interaction` `structured`. Agents created over MCP are always structured, and this is the only way to create a Codex or OpenCode agent.
+**Returns** `{ "agent": Agent }` with `state` `CREATED` and `interaction` `structured`. Agents created over MCP are always structured, and this is the only way to create a Codex or OpenCode agent. An orchestrator or an agent session can create agents in its own project only (`project.not_found` for another).
+
+### update_agent
+
+Rename or reconfigure a `CREATED`, `STOPPED`, `FAILED` or `CRASHED` agent of the project. It fails with a state conflict while the agent has a live session (stop it first). A role is not changed here.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes | 1 to 128 characters. Id of the agent |
+| `display_name` | string | no | New name; omit to keep it. Same rules as in `create_agent` |
+| `config` | object | no | Replaces the runtime settings as a whole, as text values; omit to keep them. Same rules as in `create_agent` |
+
+**Returns** `{ "agent": Agent }`. Fails with `agent.state_conflict` while the agent has a live session (`STARTING`, `READY`, `BUSY`, `PAUSED` or `STOPPING`), with `agent.not_found` for an unknown agent or, from an orchestrator, one of another project, and with `permission.denied` for an agent session that is not an orchestrator.
 
 ### start_agent
 
@@ -572,6 +589,20 @@ Annotations: not read-only, not destructive, idempotent.
 
 **Returns** `{ "message": Message }`, now `ACKED`. Fails with `message.not_found` (kind `not_found`) and with `message.expired` (kind `state_conflict`) for a message whose TTL passed first.
 
+### Orchestrator role
+
+An agent whose `role` is `orchestrator` coordinates other agents and has no tool to read, change or run anything in the project ([ADR 0035](../docs/adr/0035-papel-orquestrador-e-pausa-de-agent.md)). Its session reaches Cortex only through these tools, with the credential in `CORTEX_MCP_TOKEN`:
+
+| Allowed | Notes |
+| --- | --- |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `list_proposals`, `read_messages` | Reads, limited to its own project like any agent session |
+| `create_agent` | Workers only (`role` `orchestrator` is `permission.denied`), and only in its own project (another project is `project.not_found`) |
+| `update_agent` | Rename or reconfigure a stopped worker of its own project; it cannot change a role |
+| `start_agent` | Start an agent of its own project |
+| `post_message`, `ack_message` | The message bus, as for any agent |
+
+Everything else fails with `permission.denied` (kind `authorization_error`): stopping, interrupting or messaging an agent directly, creating objectives or tasks, deciding anything a person decides. The Core also answers every tool request the CLI of an orchestrator session makes: a Cortex tool is allowed and anything else (shell, file, web) is denied at once and listed in Approvals, decided by `role`, whatever Automatic Decisions say. The runtime must declare `orchestrator_role` (`list_runtimes` shows it) and the session is always `structured`; the start is refused with `runtime.capability_missing`, `agent.orchestrator_needs_structured` or `mcp.disabled` rather than run as a worker. An orchestrator is never given a task.
+
 ### Objects returned by the tools
 
 Keys marked optional are omitted when they do not apply. Keys of the Task and Attempt objects are always present; an absent value is `null`.
@@ -594,7 +625,8 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `project_id` | string | Project it works in |
 | `runtime_id` | string | Runtime it runs on |
 | `interaction` | string | `structured` or `terminal`. Agents created in the window can be terminal; `send_message` and tasks need `structured` |
-| `state` | string | `CREATED`, `STARTING`, `READY`, `BUSY`, `STOPPING`, `STOPPED`, `FAILED` or `CRASHED`. `BUSY` means it is running a task |
+| `role` | string | `worker` or `orchestrator` (see [Orchestrator role](#orchestrator-role)) |
+| `state` | string | `CREATED`, `STARTING`, `READY`, `BUSY`, `PAUSED`, `STOPPING`, `STOPPED`, `FAILED` or `CRASHED`. `BUSY` means it is running a task; `PAUSED` means a person holds an idle agent, which keeps its session but is handed nothing |
 | `config` | object | The settings given at creation, text values (for example `model`) |
 | `created_at`, `updated_at` | string | Times |
 | `last_failure` | object | Optional. `{ "code": string, "message": string }`, present when the agent has a recorded failure |
@@ -763,12 +795,28 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 | Front of a structured card | Read-only mini terminal with the last 9 lines of output |
 | Front of a terminal-mode card | A live terminal: click it and type. Keys typed there go to the CLI and trigger no card or app shortcut |
 | Start | Starts the agent. Enabled in `CREATED`, `STOPPED`, `FAILED`, `CRASHED` |
-| Stop | Stops it. Enabled in `STARTING`, `READY`, `BUSY`; a `BUSY` agent's task attempt is cancelled and the task waits for an agent again |
-| Restart | Stops if needed and starts again with a new session. Enabled in `READY`, `BUSY`, `STOPPED`, `FAILED`, `CRASHED` |
+| Stop | Stops it. Enabled in `STARTING`, `READY`, `BUSY`, `PAUSED`; a `BUSY` agent's task attempt is cancelled and the task waits for an agent again |
+| Restart | Stops if needed and starts again with a new session. Enabled in `READY`, `BUSY`, `PAUSED`, `STOPPED`, `FAILED`, `CRASHED` |
 | Edit | Opens the Edit agent dialog. Enabled in `CREATED`, `STOPPED`, `FAILED`, `CRASHED` |
-| Pause | Disabled, "Not available yet" |
+| Pause | Holds an idle agent: `READY` to `PAUSED`, keeping its process and session, and handing it nothing until Resume. Enabled in `READY` for a structured agent with no reply running; otherwise disabled with the reason as its tooltip |
+| Resume (the Pause button of a `PAUSED` agent) | `PAUSED` to `READY` |
+| Remove | Removes the agent after a second click on "Confirm remove". Enabled in `CREATED`, `STOPPED`, `FAILED`, `CRASHED` |
+| Right click on a card, or the context-menu key or Shift+F10 on a focused card | Opens the agent's context menu (below) at the pointer, and selects the card |
 
 Start, Stop, Restart and Edit are on the back of the card and in the Console header (Start, Stop and Restart only). While a command of an agent is in flight, Start and Restart are disabled; Stop stays available (except while a stop is itself in flight), so a start that hangs can be cancelled.
+
+### Agent context menu
+
+Cortex's own menu, in `document.body`, kept inside the window. It lists Pause (Resume for a `PAUSED` agent), Stop, Start, Edit, Restart and Remove, in that order, with the same enabling rules as the card buttons; a disabled row gives its reason as its tooltip and as its accessible description. While a command of the agent is in flight, every row but Stop is disabled.
+
+| Input | Effect |
+| --- | --- |
+| Choose a row (click, Enter, Space) | Closes the menu and runs the action. Pause, Resume, Stop, Start and Restart go to the Core and report their outcome at the bottom of the window; Edit opens the Edit agent dialog; Remove opens a "Remove agent?" dialog (Cancel has the focus), and removal runs only on "Remove agent" |
+| Arrow keys, Home, End | Move between the enabled rows |
+| Escape | Closes the menu and returns the focus to the card |
+| Click or right click elsewhere, wheel, window resize, window loses focus, Tab | Closes the menu |
+
+The result messages are `Paused`, `Resumed`, `Stopped`, `Started`, `Restarted` and `Removed` followed by the name, a note (`Stopping alpha…`) while a Stop, Start or Restart runs, and `Could not <action> alpha` with the Core's message and remediation when it refuses. Successes disappear after 4 s and errors after 12 s; at most 4 messages show.
 
 ### Add agent dialog
 
@@ -780,6 +828,7 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Project | Pick an existing project or "New project…" (shown only if a project exists) |
 | Project name, Folder path | Required for a new project. The folder is typed, not picked, and must be an absolute path to an existing directory |
 | Runtime | Read-only: Claude Code |
+| Set orchestrator role | Checkbox, off by default. Available for a runtime that declares `orchestrator_role` (Claude Code); it forces Structured and disables the Interaction field. Only sent when it is checked |
 | Interaction | Structured (console and Send) or Terminal (the CLI's own interface in the card) |
 | Model | Optional; passed to Claude Code as `--model` |
 | Create agent | Creates the project if new, then the agent in `CREATED`, and selects it. A failure is shown in the dialog |
@@ -791,7 +840,8 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | --- | --- |
 | Name | Read-only |
 | Interaction | Structured or Terminal; Terminal is disabled for a runtime without an interactive terminal; Claude Code, Codex and OpenCode all have one |
-| Save | Applies the new interaction mode; enabled only when it changed. The Core refuses it while the agent has a live session and the dialog shows its error |
+| Set orchestrator role | Sets or clears the role; it forces Structured while set. Only sent when it changed |
+| Save | Applies the new interaction mode, model and role; enabled only when one changed. The Core refuses it while the agent has a live session and the dialog shows its error |
 | Cancel, Escape | Closes the dialog |
 
 ### Right panel

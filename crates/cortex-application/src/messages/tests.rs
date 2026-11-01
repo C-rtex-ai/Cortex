@@ -98,6 +98,7 @@ fn agent_in(fixture: &Fixture, project: &Project, name: &str) -> Agent {
             runtime_id: TURN_RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }
@@ -758,5 +759,97 @@ fn without_mcp_or_with_an_unreadable_store_the_turn_goes_out_unchanged() {
             .records()
             .iter()
             .any(|record| record.event == "messages.notice_skipped")
+    );
+}
+
+// --- The Orchestrator role (ADR 0035) ----------------------------------------
+
+/// The context of an Orchestrator, as its authenticated credential resolves it.
+fn as_orchestrator(agent: &Agent) -> CallContext {
+    as_agent(agent).with_agent_role(cortex_domain::agent::AgentRole::Orchestrator)
+}
+
+#[test]
+fn an_orchestrator_receives_and_answers_messages_and_a_request_is_judged_by_the_role_of_each_side()
+{
+    let fixture = Fixture::orchestrating(true);
+    let project = fixture.project();
+    let conductor = fixture.orchestrator();
+    let worker = agent_in(&fixture, &project, "Worker");
+    let as_conductor = as_orchestrator(&conductor);
+
+    // A worker reports to the orchestrator; the orchestrator reads and acks it.
+    let report = sent(fixture.api.post_message_as(
+        &as_agent(&worker),
+        status(project.project_id(), &conductor, "built; tests pass"),
+    ));
+    assert_eq!(inbox(&fixture, &conductor), ["built; tests pass"]);
+    let acked = fixture
+        .api
+        .ack_message_as(&as_conductor, report.message_id())
+        .unwrap();
+    assert_eq!(acked.state(), MessageState::Acked);
+    assert!(read(&fixture, &as_conductor, ReadMessagesRequest::default()).is_empty());
+
+    // The orchestrator tells the worker what to do: through the bus, as any
+    // agent does, never straight into its turn.
+    sent(fixture.api.post_message_as(
+        &as_conductor,
+        status(project.project_id(), &worker, "please add the tests"),
+    ));
+    assert_eq!(inbox(&fixture, &worker), ["please add the tests"]);
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .send_to_agent_as(&as_conductor, worker.agent_id(), "do it")
+        ),
+        "permission.denied"
+    );
+
+    let request = |reader: &Agent, action: &str| PostMessageRequest {
+        kind: MessageKind::Request,
+        action: Some(action.to_owned()),
+        ..status(project.project_id(), reader, "please")
+    };
+    // The user asks the orchestrator to create an agent: it may, so it is
+    // delivered. The same request to a worker is refused: it may not.
+    sent(
+        fixture
+            .api
+            .post_message_as(&user(), request(&conductor, "create_agent")),
+    );
+    let lent = fixture
+        .api
+        .post_message_as(&user(), request(&worker, "create_agent"))
+        .unwrap_err();
+    assert_eq!(lent.code(), "permission.denied");
+    assert!(
+        lent.message().contains(worker.agent_id().as_str()),
+        "{}",
+        lent.message()
+    );
+    // The orchestrator cannot ask for what it may not do itself.
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_conductor, request(&worker, "stop_agent"))
+        ),
+        "permission.denied"
+    );
+    // Nor can the user lend it a power it lacks.
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&user(), request(&conductor, "stop_agent"))
+        ),
+        "permission.denied"
+    );
+    sent(
+        fixture
+            .api
+            .post_message_as(&as_conductor, request(&worker, "list_tasks")),
     );
 }

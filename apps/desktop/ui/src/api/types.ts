@@ -107,6 +107,11 @@ export type AgentState =
   | "READY"
   /** Hosting an attempt of a Task (ADR 0011): it takes no manual instruction until the Task ends or is cancelled. */
   | "BUSY"
+  /**
+   * Held by the user (ADR 0035): an idle `READY` Agent whose process and session are kept but which Cortex hands
+   * nothing (no Task, no input, no idle release) until it is resumed.
+   */
+  | "PAUSED"
   | "STOPPING"
   | "STOPPED"
   | "FAILED"
@@ -114,6 +119,15 @@ export type AgentState =
 
 /** How the Agent is driven: the console of the S4 runtime, or the real CLI in a terminal (ADR 0006). */
 export type InteractionMode = "structured" | "terminal";
+
+/**
+ * What the Agent is for (ADR 0035). A worker does the work; an orchestrator only coordinates other agents (creates
+ * and configures workers, exchanges messages) and the Core gives it no tool to read, change or run anything.
+ */
+export type AgentRole = "worker" | "orchestrator";
+
+/** The runtime capability that lets a runtime host an orchestrator (ADR 0035). */
+export const ORCHESTRATOR_ROLE_CAPABILITY = "orchestrator_role";
 
 export interface FailureDto {
   code: string;
@@ -168,6 +182,7 @@ export interface AgentDto {
   runtime_id: string;
   config: { [key: string]: string };
   interaction: InteractionMode;
+  role: AgentRole;
   state: AgentState;
   /** The attempt of a Task the Agent hosts; set exactly while it is `BUSY`. */
   current_execution_id: string | null;
@@ -508,6 +523,8 @@ export interface CreateAgentRequest {
   runtime_id: string;
   config: { [key: string]: string };
   interaction: InteractionMode;
+  /** Absent means `worker`. An orchestrator needs a runtime that declares `orchestrator_role` and the structured mode. */
+  role?: AgentRole;
 }
 
 /** What the Edit dialog changes of an existing Agent; the Core refuses it while the Agent has a live session. */
@@ -515,6 +532,8 @@ export interface UpdateAgentRequest {
   interaction: InteractionMode;
   /** Only when it changes (QUAL-004): `""` goes back to the runtime's default, a name replaces it. */
   model?: string;
+  /** Only when it changes (ADR 0035); absent keeps the role. */
+  role?: AgentRole;
 }
 
 /** One Task of a `CreateObjectiveRequest`; `key` names it for `depends_on`, absent options take the Core's defaults. */

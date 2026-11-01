@@ -17,6 +17,7 @@ import type {
   CortexEventDto,
   CreateAgentRequest,
   CreateProjectRequest,
+  ErrorDto,
   ProjectDto,
   UpdateAgentRequest,
 } from "../api/types";
@@ -24,14 +25,25 @@ import { SELECTED_AGENT_KEY, recall, remember } from "../windowMemory";
 import { WORK_EVENTS, workFromEvent } from "./agentWork";
 import { agentsReducer, initialAgentsState, type AgentsState, type CommandKind } from "./agentsReducer";
 
+/**
+ * What a command of an Agent came to, for the caller that tells the user: the Core accepted it, the Core refused it
+ * with `error` (which also stays on the Agent as its command error), or it was skipped (`error` is `null`) because
+ * another command of the same Agent was in flight.
+ */
+export type CommandOutcome = { ok: true } | { ok: false; error: ErrorDto | null };
+
 interface AgentsApi {
   state: AgentsState;
   selectAgent(agentId: string | null): void;
-  startAgent(agentId: string): Promise<void>;
-  stopAgent(agentId: string): Promise<void>;
-  restartAgent(agentId: string): Promise<void>;
+  startAgent(agentId: string): Promise<CommandOutcome>;
+  stopAgent(agentId: string): Promise<CommandOutcome>;
+  restartAgent(agentId: string): Promise<CommandOutcome>;
+  /** Holds an idle READY Agent (ADR 0035). */
+  pauseAgent(agentId: string): Promise<CommandOutcome>;
+  /** Takes a PAUSED Agent back to READY. */
+  resumeAgent(agentId: string): Promise<CommandOutcome>;
   /** Drops the Agent's card once the Core has removed it; a refusal stays on the card as its command error. */
-  removeAgent(agentId: string): Promise<void>;
+  removeAgent(agentId: string): Promise<CommandOutcome>;
   /** The model names a runtime offers in the New agent dialog. Rejects with an `ErrorDto`. */
   listRuntimeModels(runtimeId: string): Promise<string[]>;
   /** Resolves `true` once the Core accepted the instruction; `typed` types it into the Agent's terminal and submits it. */
@@ -173,21 +185,22 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
       kind: CommandKind,
       command: () => Promise<T>,
       snapshot: (result: T) => AgentDto | undefined,
-    ) => {
+    ): Promise<CommandOutcome> => {
       const running = inFlight.current.get(agentId) ?? new Set<CommandKind>();
-      if (kind === "stop" ? running.has(kind) : running.size > 0) return false;
+      if (kind === "stop" ? running.has(kind) : running.size > 0) return { ok: false, error: null };
       running.add(kind);
       inFlight.current.set(agentId, running);
       dispatch({ type: "commandStarted", agentId, command: kind });
       try {
         const result = await command();
         dispatch({ type: "commandFinished", agentId, command: kind, agent: snapshot(result) });
-        return true;
+        return { ok: true };
       } catch (reason) {
-        dispatch({ type: "commandFinished", agentId, command: kind, error: toErrorDto(reason) });
+        const error = toErrorDto(reason);
+        dispatch({ type: "commandFinished", agentId, command: kind, error });
         // A refused command may still have moved the Agent (e.g. to FAILED).
         await refreshAgent(agentId);
-        return false;
+        return { ok: false, error };
       } finally {
         running.delete(kind);
         if (running.size === 0) inFlight.current.delete(agentId);
@@ -199,19 +212,18 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
   const actions = useMemo<Omit<AgentsApi, "state">>(
     () => ({
       selectAgent: (agentId) => dispatch({ type: "selected", agentId }),
-      startAgent: async (agentId) => {
-        await runCommand(agentId, "start", () => client.startAgent(agentId), (agent) => agent);
-      },
-      stopAgent: async (agentId) => {
-        await runCommand(agentId, "stop", () => client.stopAgent(agentId), (agent) => agent);
-      },
-      restartAgent: async (agentId) => {
-        await runCommand(agentId, "restart", () => client.restartAgent(agentId), (agent) => agent);
-      },
+      startAgent: (agentId) => runCommand(agentId, "start", () => client.startAgent(agentId), (agent) => agent),
+      stopAgent: (agentId) => runCommand(agentId, "stop", () => client.stopAgent(agentId), (agent) => agent),
+      restartAgent: (agentId) =>
+        runCommand(agentId, "restart", () => client.restartAgent(agentId), (agent) => agent),
+      pauseAgent: (agentId) => runCommand(agentId, "pause", () => client.pauseAgent(agentId), (agent) => agent),
+      resumeAgent: (agentId) =>
+        runCommand(agentId, "resume", () => client.resumeAgent(agentId), (agent) => agent),
       removeAgent: async (agentId) => {
         // The `agent.removed` event normally drops the card first; this also covers an event that never arrives.
-        const removed = await runCommand(agentId, "remove", () => client.removeAgent(agentId), () => undefined);
-        if (removed) dispatch({ type: "agentRemoved", agentId });
+        const outcome = await runCommand(agentId, "remove", () => client.removeAgent(agentId), () => undefined);
+        if (outcome.ok) dispatch({ type: "agentRemoved", agentId });
+        return outcome;
       },
       listRuntimeModels: async (runtimeId) => {
         try {
@@ -220,13 +232,15 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           throw toErrorDto(reason);
         }
       },
-      sendInstruction: (agentId, input, typed = false) =>
-        runCommand(
-          agentId,
-          "send",
-          () => (typed ? typeInTerminal(client, agentId, input) : client.sendToAgent(agentId, input)),
-          () => undefined,
-        ),
+      sendInstruction: async (agentId, input, typed = false) =>
+        (
+          await runCommand(
+            agentId,
+            "send",
+            () => (typed ? typeInTerminal(client, agentId, input) : client.sendToAgent(agentId, input)),
+            () => undefined,
+          )
+        ).ok,
       createProject: async (request) => {
         try {
           const project = await client.createProject(request);

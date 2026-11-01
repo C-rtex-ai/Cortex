@@ -128,6 +128,35 @@ describe("tauriClient", () => {
       { agentId: "a1", request: { interaction: "terminal" } },
       () => tauriClient.updateAgentConfig("a1", { interaction: "terminal" }),
     ],
+    [
+      "update_agent_config",
+      { agentId: "a1", request: { interaction: "structured", role: "orchestrator" } },
+      () => tauriClient.updateAgentConfig("a1", { interaction: "structured", role: "orchestrator" }),
+    ],
+    [
+      "create_agent",
+      {
+        request: {
+          display_name: "c",
+          project_id: "p1",
+          runtime_id: "claude-code",
+          config: {},
+          interaction: "structured",
+          role: "orchestrator",
+        },
+      },
+      () =>
+        tauriClient.createAgent({
+          display_name: "c",
+          project_id: "p1",
+          runtime_id: "claude-code",
+          config: {},
+          interaction: "structured",
+          role: "orchestrator",
+        }),
+    ],
+    ["pause_agent", { agentId: "a1" }, () => tauriClient.pauseAgent("a1")],
+    ["resume_agent", { agentId: "a1" }, () => tauriClient.resumeAgent("a1")],
     ["agent_terminal", { agentId: "a1" }, () => tauriClient.agentTerminal("a1")],
     [
       "read_terminal",

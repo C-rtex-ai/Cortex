@@ -1224,6 +1224,7 @@ fn a_client_caller_may_do_what_the_user_may_and_is_named_in_the_log() {
                 runtime_id: crate::fixture::RUNTIME.to_owned(),
                 config: BTreeMap::new(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             },
         )
         .unwrap();

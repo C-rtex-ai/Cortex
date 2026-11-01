@@ -918,6 +918,7 @@ mod tests {
                 )
                 .unwrap(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             },
             Timestamp::from_unix_millis(created_at),
         )
@@ -987,9 +988,10 @@ mod tests {
             .map(|stored| stored.conversation_id().as_str())
             .collect();
         assert_eq!(ids, ["conversation-1", "conversation-2"]);
-        let stored: Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join("conversations.json")).unwrap())
-                .unwrap();
+        let stored: Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("conversations.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(stored["schema_version"], 1);
     }
 

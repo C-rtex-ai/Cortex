@@ -592,6 +592,7 @@ fn a_port_in_use_leaves_the_core_running_without_mcp() {
             runtime_id: RUNTIME.to_owned(),
             config: Default::default(),
             interaction: cortex_application::InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     core.api().start_agent(agent.agent_id()).unwrap();
@@ -1423,6 +1424,7 @@ fn the_tools_have_the_effect_of_the_use_cases_they_call() {
             runtime_id: RUNTIME.to_owned(),
             config: Default::default(),
             interaction: cortex_application::InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     let listed = server.ok("list_agents", json!({}));
@@ -1859,6 +1861,7 @@ fn shutdown_does_not_wait_for_the_client_of_a_call_in_flight() {
             runtime_id: RUNTIME.to_owned(),
             config: Default::default(),
             interaction: cortex_application::InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     core.api().start_agent(agent.agent_id()).unwrap();

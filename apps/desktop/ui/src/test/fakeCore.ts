@@ -1,6 +1,8 @@
 import type { CortexClient } from "../api/client";
+import { ORCHESTRATOR_ROLE_CAPABILITY } from "../api/types";
 import type {
   AgentBehavioursDto,
+  AgentRole,
   ApprovalDto,
   PreferencesDto,
   PreferencesUpdate,
@@ -24,6 +26,7 @@ import type {
   CreateProjectRequest,
   EffectiveSkillDto,
   ErrorDto,
+  InteractionMode,
   InvalidSkillDto,
   ObjectiveDto,
   ObjectiveStatus,
@@ -103,6 +106,7 @@ export function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto {
     runtime_id: "claude-code",
     config: {},
     interaction: "structured",
+    role: "worker",
     state: "CREATED",
     created_at: stamp,
     updated_at: stamp,
@@ -412,7 +416,15 @@ export class FakeCore implements CortexClient {
       runtime_id: "claude-code",
       display_name: "Claude Code",
       model_hint: "Model name or alias passed to Claude Code, e.g. sonnet",
-      capabilities: ["interactive_terminal", "interactive_input", "interrupt", "streaming", "turn_completion"],
+      capabilities: [
+        "interactive_terminal",
+        "interactive_input",
+        "interrupt",
+        "streaming",
+        "turn_completion",
+        // The real adapter hosts an orchestrator (ADR 0035).
+        ORCHESTRATOR_ROLE_CAPABILITY,
+      ],
       health: "available",
     },
   ];
@@ -559,7 +571,7 @@ export class FakeCore implements CortexClient {
     this.record("switchWorkspace", path);
     const previous = { path: this.status.data_dir ?? "", path_display: this.status.data_dir_display ?? "" };
     const stopped = this.agents.map((agent) =>
-      agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY"
+      agent.state === "STARTING" || agent.state === "READY" || agent.state === "BUSY" || agent.state === "PAUSED"
         ? { ...agent, state: "STOPPED" as const, current_execution_id: null }
         : agent,
     );
@@ -607,14 +619,33 @@ export class FakeCore implements CortexClient {
     return this.snapshot(agentId);
   }
 
+  /** Like the Core: an orchestrator needs a runtime that declares the role, and the structured mode (ADR 0035). */
+  private checkRole(runtimeId: string, role: AgentRole, interaction: InteractionMode) {
+    if (role !== "orchestrator") return;
+    const runtime = this.runtimes.find((candidate) => candidate.runtime_id === runtimeId);
+    if (!runtime?.capabilities.includes(ORCHESTRATOR_ROLE_CAPABILITY)) {
+      throw errorDto("runtime.capability_missing", `Runtime "${runtimeId}" does not support \`orchestrator_role\``, {
+        remediation: "Use a runtime that declares `orchestrator_role`.",
+      });
+    }
+    if (interaction !== "structured") {
+      throw errorDto("agent.orchestrator_needs_structured", "An orchestrator runs in the structured mode only", {
+        remediation: "Use the structured interaction mode.",
+      });
+    }
+  }
+
   async createAgent(request: CreateAgentRequest) {
     this.record("createAgent", request);
+    const role = request.role ?? "worker";
+    this.checkRole(request.runtime_id, role, request.interaction);
     const agent = makeAgent({
       display_name: request.display_name,
       project_id: request.project_id,
       runtime_id: request.runtime_id,
       config: request.config,
       interaction: request.interaction,
+      role,
     });
     this.agents.push(agent);
     this.emit("agent.created", { agent_id: agent.agent_id });
@@ -627,7 +658,9 @@ export class FakeCore implements CortexClient {
     const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
     const current = this.agents[index];
     if (!current) throw errorDto("agent.not_found", `No agent ${agentId}`);
-    if (request.interaction === "terminal") {
+    const role = request.role ?? current.role;
+    if (role === "orchestrator") this.checkRole(current.runtime_id, role, request.interaction);
+    else if (request.interaction === "terminal") {
       const runtime = this.runtimes.find((candidate) => candidate.runtime_id === current.runtime_id);
       if (!runtime?.capabilities.includes("interactive_terminal")) {
         throw errorDto("runtime.capability_missing", `Runtime "${current.runtime_id}" has no interactive terminal`, {
@@ -635,7 +668,7 @@ export class FakeCore implements CortexClient {
         });
       }
     }
-    if (["STARTING", "READY", "BUSY", "STOPPING"].includes(current.state)) {
+    if (["STARTING", "READY", "BUSY", "PAUSED", "STOPPING"].includes(current.state)) {
       throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state}`, {
         remediation: "Stop the agent first.",
       });
@@ -643,7 +676,7 @@ export class FakeCore implements CortexClient {
     const config = { ...current.config };
     if (request.model === "") delete config.model;
     else if (request.model !== undefined) config.model = request.model;
-    this.agents[index] = { ...current, interaction: request.interaction, config, updated_at: tick() };
+    this.agents[index] = { ...current, interaction: request.interaction, role, config, updated_at: tick() };
     return this.snapshot(agentId);
   }
 
@@ -660,6 +693,47 @@ export class FakeCore implements CortexClient {
     this.transition(agentId, "STOPPING");
     this.endTerminal(agentId);
     this.transition(agentId, "STOPPED");
+    return this.snapshot(agentId);
+  }
+
+  /**
+   * Like the Core (ADR 0035): only a `READY` structured Agent with no turn running is held; `PAUSED` is idempotent;
+   * a terminal Agent cannot be paused; any other state is `agent.state_conflict`.
+   */
+  async pauseAgent(agentId: string) {
+    this.record("pauseAgent", agentId);
+    const current = this.snapshot(agentId);
+    if (current.interaction === "terminal") {
+      throw errorDto("agent.pause_unsupported", "A terminal agent cannot be paused", {
+        remediation: "Its CLI takes the keys typed in its terminal; stop the agent instead.",
+      });
+    }
+    if (current.state === "PAUSED") return current;
+    if (current.state !== "READY") {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state} and cannot be paused`, {
+        remediation: "Only a READY agent can be paused.",
+      });
+    }
+    if (current.work.turn === "running") {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is replying and cannot be paused`, {
+        remediation: "Pause it once the reply ends, or interrupt the reply first.",
+      });
+    }
+    this.transition(agentId, "PAUSED");
+    return this.snapshot(agentId);
+  }
+
+  /** Like the Core: `READY` is idempotent, `PAUSED` becomes `READY`, any other state is `agent.state_conflict`. */
+  async resumeAgent(agentId: string) {
+    this.record("resumeAgent", agentId);
+    const current = this.snapshot(agentId);
+    if (current.state === "READY") return current;
+    if (current.state !== "PAUSED") {
+      throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state} and cannot be resumed`, {
+        remediation: "Only a PAUSED agent can be resumed.",
+      });
+    }
+    this.transition(agentId, "READY");
     return this.snapshot(agentId);
   }
 
@@ -681,7 +755,7 @@ export class FakeCore implements CortexClient {
     const index = this.agents.findIndex((candidate) => candidate.agent_id === agentId);
     const current = this.agents[index];
     if (!current) throw errorDto("agent.not_found", `No agent ${agentId}`);
-    if (["STARTING", "READY", "BUSY", "STOPPING"].includes(current.state)) {
+    if (["STARTING", "READY", "BUSY", "PAUSED", "STOPPING"].includes(current.state)) {
       throw errorDto("agent.state_conflict", `Agent ${agentId} is ${current.state}`, {
         remediation: "Stop the agent first.",
       });
@@ -694,7 +768,7 @@ export class FakeCore implements CortexClient {
   async restartAgent(agentId: string) {
     this.record("restartAgent", agentId);
     const { state } = this.snapshot(agentId);
-    if (state === "STARTING" || state === "READY") {
+    if (state === "STARTING" || state === "READY" || state === "PAUSED") {
       this.transition(agentId, "STOPPING");
       this.endTerminal(agentId);
       this.transition(agentId, "STOPPED");

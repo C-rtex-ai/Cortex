@@ -133,14 +133,13 @@ describe("Restart from the console", () => {
 });
 
 describe("Actions on the back of the card", () => {
-  it("has Pause inert and labeled, and Start, Stop, Restart and Edit enabled by the state", async () => {
+  it("has Pause, Start, Stop, Restart and Edit enabled by the state", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     const { user } = await renderApp(core, { tab: "console" });
     const back = await openBack(user, "alpha");
 
-    const pause = back.getByRole("button", { name: "Pause" });
-    expect(pause).toBeDisabled();
-    expect(pause).toHaveAttribute("title", "Not available yet");
+    // Pause is real (ADR 0035): an idle READY agent can be held.
+    expect(back.getByRole("button", { name: "Pause" })).toBeEnabled();
     // A live Agent cannot be edited: the Core refuses it, so the button says what to do.
     const edit = back.getByRole("button", { name: "Edit" });
     expect(edit).toBeDisabled();

@@ -3,7 +3,7 @@ import type { AgentDto, AgentWorkDto, ErrorDto, OutputLineDto, OutputSliceDto, P
 /** Lines kept per Agent in the console; older ones are counted as dropped. */
 export const OUTPUT_LINE_LIMIT = 2000;
 
-export type CommandKind = "start" | "stop" | "restart" | "send" | "remove";
+export type CommandKind = "start" | "stop" | "restart" | "pause" | "resume" | "send" | "remove";
 
 export interface AgentOutput {
   lines: OutputLineDto[];

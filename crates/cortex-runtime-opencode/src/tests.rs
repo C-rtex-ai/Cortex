@@ -228,6 +228,7 @@ impl Fixture {
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
             skills: Vec::new(),
+            role: Default::default(),
         }
     }
 
@@ -2675,6 +2676,7 @@ impl RuntimeContractHarness for OpenCodeHarness {
             terminal_size: TerminalSize::default(),
             environment: Vec::new(),
             skills: Vec::new(),
+            role: Default::default(),
         }
     }
 
@@ -2810,6 +2812,10 @@ fn the_model_list_keeps_only_the_provider_model_names() {
 
     assert_eq!(
         read_models(&outcome),
-        ["opencode/beam-free", "opencode/big-pickle", "opencode/space-bunny-free"]
+        [
+            "opencode/beam-free",
+            "opencode/big-pickle",
+            "opencode/space-bunny-free"
+        ]
     );
 }

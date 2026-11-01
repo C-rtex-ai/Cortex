@@ -21,19 +21,19 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use cortex_domain::agent::{Agent, AgentFailure, InteractionMode};
+use cortex_domain::agent::{Agent, AgentFailure, AgentRole, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
+use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
 use cortex_domain::handoff::{
     self, ArtifactState, Checked, Context, Handoff, HandoffOutcome, OutputSealer, render_context,
 };
-use cortex_domain::conversation::Conversation;
 use cortex_domain::ids::{
-    AgentId, ConversationId, CorrelationId, ExecutionId, ObjectiveId, ProjectId,
-    RoutingDecisionId, TaskId,
+    AgentId, ConversationId, CorrelationId, ExecutionId, ObjectiveId, ProjectId, RoutingDecisionId,
+    TaskId,
 };
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::model_routing::ModelDecision;
@@ -51,8 +51,8 @@ use cortex_domain::task::{
     ObjectiveStatus, ResultText, RetryPolicy, Task, TaskDraft, TaskPriority, TaskState, TaskType,
     parse_goal,
 };
-use cortex_domain::verification::{Approver, parse_note};
 use cortex_domain::time::Timestamp;
+use cortex_domain::verification::{Approver, parse_note};
 use cortex_domain::workspace::{Workspace, WorkspacePort};
 
 use crate::CortexApi;
@@ -372,10 +372,8 @@ impl CortexApi {
         created_at: Timestamp,
         correlation_id: &CorrelationId,
     ) -> Result<Conversation, CortexError> {
-        let conversation = Conversation::new(
-            ConversationId::generate(self.ids.as_ref()),
-            created_at,
-        );
+        let conversation =
+            Conversation::new(ConversationId::generate(self.ids.as_ref()), created_at);
         self.conversations.insert(&conversation, correlation_id)?;
         Ok(conversation)
     }
@@ -811,7 +809,11 @@ impl CortexApi {
             .unwrap_or_default();
         let problem = if agent.project_id() != project_id {
             Some("belongs to another project")
-        } else if agent.interaction() == InteractionMode::Structured && !capabilities.turn_completion {
+        } else if agent.role() == AgentRole::Orchestrator {
+            Some("has the orchestrator role, which only coordinates agents")
+        } else if agent.interaction() == InteractionMode::Structured
+            && !capabilities.turn_completion
+        {
             Some("runs on a runtime that does not report the end of a turn")
         } else {
             None
@@ -925,7 +927,8 @@ pub(crate) fn task_view(
         .ok_or_else(|| Task::not_found_error(task_id, correlation_id))
 }
 
-/// What the Router knows about every Agent, in creation order.
+/// What the Router knows about every Agent that can take a Task, in creation
+/// order. An Orchestrator only coordinates (ADR 0035), so it is never one.
 fn candidates(
     agents: &[Agent],
     sessions: &SessionRegistry,
@@ -934,6 +937,7 @@ fn candidates(
 ) -> Vec<Candidate> {
     agents
         .iter()
+        .filter(|agent| agent.role() == AgentRole::Worker)
         .map(|agent| candidate(agent, sessions, runtimes, health))
         .collect()
 }
@@ -1005,9 +1009,14 @@ fn type_task(
     correlation_id: &CorrelationId,
 ) -> Result<(), CortexError> {
     let Some(terminal) = runtime.terminal() else {
-        return Err(cortex_domain::runtime::unsupported_in_terminal_mode(correlation_id));
+        return Err(cortex_domain::runtime::unsupported_in_terminal_mode(
+            correlation_id,
+        ));
     };
-    terminal.write(&[&PASTE_START[..], input.as_bytes(), &PASTE_END[..]].concat(), correlation_id)?;
+    terminal.write(
+        &[&PASTE_START[..], input.as_bytes(), &PASTE_END[..]].concat(),
+        correlation_id,
+    )?;
     thread::sleep(ENTER_AFTER_PASTE);
     terminal.write(&[ENTER], correlation_id)
 }

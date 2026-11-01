@@ -490,6 +490,7 @@ fn a_full_queue_and_too_many_abandoned_actions_drop_work_without_blocking_anyone
                 runtime_id: RUNTIME.to_owned(),
                 config: BTreeMap::new(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap();
     }
@@ -538,6 +539,7 @@ fn a_hook_caller_may_read_but_never_control_a_process_nor_create_an_agent() {
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         },
     );
     assert_eq!(created.unwrap_err().code(), "permission.denied");
@@ -578,6 +580,7 @@ fn events_published_while_the_core_is_not_ready_trigger_no_hook() {
                 runtime_id: RuntimeId::try_from(RUNTIME.to_owned()).unwrap(),
                 config: cortex_domain::agent::AgentConfig::default(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             },
             &shutdown,
         )

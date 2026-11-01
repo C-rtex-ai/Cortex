@@ -1,13 +1,14 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 
 import type { AgentDto, ProjectDto } from "../api/types";
 import { clampCardSize, type CardSize } from "../cardSize";
-import { NOT_AVAILABLE } from "../notAvailable";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
+import type { CommandKind } from "../state/agentsReducer";
 import { useProcesses } from "../state/ProcessesProvider";
-import { agentActions, isReplying } from "../agentActions";
+import { agentActions, agentMenu, isReplying } from "../agentActions";
 import { workView, type PhaseTone } from "../workPhase";
+import { AgentContextMenu } from "./AgentContextMenu";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
 import { EditAgentDialog } from "./EditAgentDialog";
@@ -15,6 +16,7 @@ import { ErrorNotice } from "./ErrorNotice";
 import { MiniTerminal } from "./MiniTerminal";
 import { StateIndicator } from "./StateIndicator";
 import { TerminalView } from "./TerminalView";
+import { RemoveAgentDialog } from "./RemoveAgentDialog";
 import styles from "./AgentCard.module.css";
 
 export function shortId(agentId: string): string {
@@ -38,6 +40,16 @@ function Row({ label, value, title }: { label: string; value: ReactNode; title?:
   );
 }
 
+/** What a command in flight is doing, for the card's status line. `send` is the console's and says so itself. */
+const DOING: Partial<Record<CommandKind, string>> = {
+  start: "starting…",
+  stop: "stopping…",
+  restart: "restarting…",
+  pause: "pausing…",
+  resume: "resuming…",
+  remove: "removing…",
+};
+
 const PHASE_TONE_CLASS: Record<PhaseTone, string> = {
   neutral: "",
   healthy: styles.phaseHealthy,
@@ -59,7 +71,12 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const [flipped, setFlipped] = useState(false);
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
-  const { state, dismissCommandError, removeAgent } = useAgents();
+  /** Where the context menu was asked for; `null` while it is closed. `id` tells one opening from the next. */
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; id: number } | null>(null);
+  const menuOpenings = useRef(0);
+  /** The menu's Remove asks in a dialog; the card back keeps its own two-step button. */
+  const [askingRemove, setAskingRemove] = useState(false);
+  const { state, dismissCommandError, removeAgent, pauseAgent, resumeAgent } = useAgents();
   const { processes } = useProcesses();
   const failure = agent.last_failure;
   // A command started on the back does not select the card, so its error is shown there too.
@@ -71,12 +88,17 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const shownState = isReplying(agent, state.work[agent.agent_id] ?? agent.work)
     ? `${agent.state} · replying`
     : agent.state;
-  const taskLine = `${shownState} · ${runtime} · ${projectName} · ${agent.interaction}`;
+  const pending = state.pending[agent.agent_id] ?? [];
+  const doing = pending.map((command) => DOING[command]).find((note) => note !== undefined);
+  const orchestrator = agent.role === "orchestrator";
+  // The role has its own badge in the header, so the line is the worker's own plus what is in flight.
+  const taskLine = `${shownState} · ${runtime} · ${projectName} · ${agent.interaction}` + (doing ? ` · ${doing}` : "");
   const question = agent.interaction === "terminal" && agent.terminal_prompt ? agent.terminal_prompt : null;
   const { canEdit, canRemove } = agentActions(agent.state);
   const { phase, progress } = workView(agent, state.work[agent.agent_id]);
-  const pending = state.pending[agent.agent_id] ?? [];
   const removing = pending.includes("remove");
+  // The card back's first button is the same row as the menu's: Pause, or Resume for a paused agent.
+  const [holdRow] = agentMenu(agent, state.work[agent.agent_id] ?? agent.work, pending);
   // Confirm needs the Core's state to allow the removal and no other command of this Agent in flight.
   const removeBlocked = canRemove ? (pending.length > 0 ? BUSY_REASON : undefined) : "Stop the agent to remove it.";
 
@@ -94,8 +116,22 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   };
   const faceClass = (extra: string) => `${styles.face} ${extra} ${selected ? styles.selected : ""}`;
 
+  /** Cortex's menu instead of the browser's, at the pointer, or at the card for the context-menu key. */
+  const openMenu = (event: MouseEvent<HTMLDivElement>) => {
+    // A dialog or the menu itself renders in `document.body` but belongs to this card's React tree, so its events
+    // arrive here too: only a click on the card itself opens the menu, and a dialog keeps the browser's own.
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+    event.preventDefault();
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+    const box = event.currentTarget.getBoundingClientRect();
+    const at = fromKeyboard ? { x: box.left + 24, y: box.top + 24 } : { x: event.clientX, y: event.clientY };
+    setMenuAt({ ...at, id: ++menuOpenings.current });
+    // The menu acts on the agent under the pointer, which is also the one the console should show.
+    onSelect();
+  };
+
   return (
-    <div className={styles.slot} style={{ height: size.height }}>
+    <div className={styles.slot} style={{ height: size.height }} onContextMenu={openMenu}>
       <div className={`${styles.inner} ${flipped ? styles.flipped : ""}`}>
         <div
           className={faceClass(styles.front)}
@@ -111,6 +147,11 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
           <div className={styles.head}>
             <StateIndicator state={agent.state} />
             <span className={styles.name}>{agent.display_name}</span>
+            {orchestrator ? (
+              <span className={styles.role} title="Coordinates other agents; it has no tool to read, change or run anything in the project.">
+                Orchestrator
+              </span>
+            ) : null}
             <span className={styles.id} title={agent.agent_id}>
               {shortId(agent.agent_id)}
             </span>
@@ -182,6 +223,7 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
             <Row label="pid" value={pid === undefined ? "—" : String(pid)} />
             <Row label="runtime" value={runtime} />
             <Row label="interaction" value={agent.interaction} />
+            <Row label="role" value={agent.role} />
             <Row label="project" value={projectName} />
             <Row label="workdir" value={project?.root_path ?? "—"} title={project?.root_path} />
             <Row label="model" value={agent.config.model ?? "—"} />
@@ -196,8 +238,13 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
           ) : null}
           {/* Clicking an action must not select the card. */}
           <div className={styles.actions} onClick={stopSelection}>
-            <Button size="sm" disabled title={NOT_AVAILABLE}>
-              Pause
+            <Button
+              size="sm"
+              disabled={!holdRow.enabled}
+              title={holdRow.reason}
+              onClick={() => void (holdRow.action === "resume" ? resumeAgent(agent.agent_id) : pauseAgent(agent.agent_id))}
+            >
+              {holdRow.label}
             </Button>
             <AgentControls agent={agent} size="sm" />
             <Button
@@ -210,6 +257,7 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
             </Button>
             {/* In the React tree, not in the DOM: the dialog's clicks stop here too. */}
             {editing ? <EditAgentDialog agent={agent} onClose={() => setEditing(false)} /> : null}
+            {askingRemove ? <RemoveAgentDialog agent={agent} onClose={() => setAskingRemove(false)} /> : null}
           </div>
           {/* Removal is final, so the first click only asks; the Core refuses it while a Session may be live. */}
           <div className={styles.removeRow} onClick={stopSelection}>
@@ -244,6 +292,17 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
         </div>
       </div>
       <ResizeCorner size={size} onResize={onResize} onResizeEnd={onResizeEnd} />
+      {menuAt ? (
+        <AgentContextMenu
+          // Every opening is a menu of its own, even at the same place: one still closing must not swallow the next.
+          key={menuAt.id}
+          agent={agent}
+          anchor={menuAt}
+          onClose={() => setMenuAt(null)}
+          onEdit={() => setEditing(true)}
+          onRemove={() => setAskingRemove(true)}
+        />
+      ) : null}
     </div>
   );
 }

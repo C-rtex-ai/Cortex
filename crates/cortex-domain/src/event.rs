@@ -77,6 +77,7 @@ pub mod event_types {
     pub const AGENT_READY: &str = "agent.ready";
     /// The Agent took the attempt of a Task (TODO 8.4).
     pub const AGENT_BUSY: &str = "agent.busy";
+    pub const AGENT_PAUSED: &str = "agent.paused";
     pub const AGENT_STOPPING: &str = "agent.stopping";
     pub const AGENT_STOPPED: &str = "agent.stopped";
     pub const AGENT_FAILED: &str = "agent.failed";
@@ -260,6 +261,7 @@ pub fn agent_state_event_type(state: AgentState) -> &'static str {
         AgentState::Starting => event_types::AGENT_STARTING,
         AgentState::Ready => event_types::AGENT_READY,
         AgentState::Busy => event_types::AGENT_BUSY,
+        AgentState::Paused => event_types::AGENT_PAUSED,
         AgentState::Stopping => event_types::AGENT_STOPPING,
         AgentState::Stopped => event_types::AGENT_STOPPED,
         AgentState::Failed => event_types::AGENT_FAILED,
@@ -302,6 +304,7 @@ mod tests {
             AgentState::Starting,
             AgentState::Ready,
             AgentState::Busy,
+            AgentState::Paused,
             AgentState::Stopping,
             AgentState::Stopped,
             AgentState::Failed,
@@ -316,6 +319,7 @@ mod tests {
                 "agent.starting",
                 "agent.ready",
                 "agent.busy",
+                "agent.paused",
                 "agent.stopping",
                 "agent.stopped",
                 "agent.failed",

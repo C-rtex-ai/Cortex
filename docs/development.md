@@ -26,7 +26,7 @@ Workspace members are listed in the root `Cargo.toml` (edition 2024, `rust-versi
 | `cortex-runtime-claude-code`, `-codex`, `-opencode` | `crates/cortex-runtime-*` | One adapter per CLI. The only code that knows executables, flags and protocols. |
 | `cortex-mcp` | `crates/cortex-mcp` | MCP server over HTTP on `127.0.0.1` (std sockets, one thread per connection). Holds no state or business rule. |
 | `cortex-bootstrap` | `crates/cortex-bootstrap` | Composition root. `start` / `start_with` wire every layer and return a `RunningCore`; `shutdown` drains and stops it. |
-| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 26 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
+| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 28 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
 | UI | `apps/desktop/ui` | React 19, TypeScript, Vite, Vitest. Talks to the host only through `src/api/tauriClient.ts`. Frameless window with its own title bar (`WindowControls.tsx`, `DesktopWindowProvider.tsx`). |
 
 Not part of the app or the Cargo workspace: `apps/landing` (public static site, separate `npm`
@@ -69,12 +69,14 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 31 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+the 32 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
 messages, events, objectives, tasks, plan proposals ([ADR 0031](adr/0031-proposta-de-plano-aprovada-pelo-usuario.md): a planner's DAG is stored apart and only the user's approval creates the objective), skills and the message bus between agents. Every request is
 authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
 the user and authorized OAuth clients do what the desktop can, and lets an agent (Session
 credential) read and use the message bus (`post_message`, `ack_message`;
-[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. If the
+[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. An agent with the Orchestrator role
+([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)) may also `create_agent`, `update_agent` and
+`start_agent` for the Workers of its own project, and nothing more. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
@@ -91,11 +93,12 @@ is `STARTING → READY → DRAINING → STOPPED`. Agent states (`cortex-domain/s
 ```text
 CREATED → STARTING → READY → STOPPING → STOPPED
 STARTING → FAILED | CRASHED | STOPPING       READY → BUSY → READY
-READY | BUSY → FAILED | CRASHED | STOPPING   STOPPING → CRASHED
+READY | BUSY → FAILED | CRASHED | STOPPING   READY → PAUSED → READY
+PAUSED → STOPPING | FAILED | CRASHED         STOPPING → CRASHED
 STOPPED | FAILED | CRASHED → STARTING
 ```
 
-`BUSY` means the Agent is running the turn of a Task. Session and process states have their own
+`BUSY` means the Agent is running the turn of a Task. `PAUSED` ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)) is a hold: an idle structured `READY` Agent keeps its Session and process, and nothing is handed to it (Tasks, console input, the idle release) until it is resumed. Session and process states have their own
 machines in `session.rs` and `process.rs`.
 
 **Operations** (`cortex-application/src/runtime.rs`):
@@ -109,6 +112,7 @@ machines in `session.rs` and `process.rs`.
   period (5 s for Claude Code and OpenCode), then `STOPPED`. Idempotent.
 - **Restart**: stop plus start under one correlation id, with a new Session and process. The slot
   is not held between the halves, so it can fail with `resource.limit_reached`.
+- **Pause / Resume**: `pause_agent` claims the Session atomically with the state change (`READY → PAUSED`, only with no turn or attempt running; a terminal Agent is refused), so a console input cannot start a turn on a paused Agent. `resume_agent` is `PAUSED → READY`. Both are idempotent and desktop-only. Stop and Restart work from `PAUSED`.
 - **Unexpected exit**: the Session becomes `LOST` and the Agent `CRASHED`
   (`runtime.exited_unexpectedly`, even with exit code 0). In terminal mode, exit code 0 is an
   orderly end and the Agent goes to `STOPPED`.
@@ -134,6 +138,15 @@ its output continuously and a waiter observes the exit. Runtimes inherit Cortex'
 | `codex` | per turn: one `codex exec` per input | `structured` or `terminal` | Structured: readiness is `codex login status`; runs with a read-only sandbox. Terminal: `codex --no-daemon`, the CLI's own TUI in a ConPTY, with its own sandbox and approval prompts. |
 | `opencode` | persistent, `opencode acp` | `structured` or `terminal` | Structured: the adapter denies anything that would need approval. Terminal: the CLI's own TUI in a ConPTY (OpenCode 2 with `--standalone`), with edits, commands and web fetches set to ask you in the terminal. |
 
+**Orchestrator role** ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)). An Agent has a `role`, `worker`
+(default) or `orchestrator`, persisted in `agents.json` (omitted for a Worker, so existing files do not change). It is
+enforced in four independent places, none of them a prompt: the permission policy (`CallerKind::Orchestrator`), the
+Core's answer to every tool request of its session (`orchestrator_answer`: Cortex tools allowed, everything else denied
+at once, outside Automatic Decisions and the user), the runtime adapter (`orchestrator_role` capability; Claude Code
+starts it with `--tools ""` and `--strict-mcp-config`), and the dispatcher, which never offers it a Task. The start is
+refused (`runtime.capability_missing`, `agent.orchestrator_needs_structured`, `mcp.disabled`) instead of running it as a
+Worker. Only Claude Code declares the capability today.
+
 For all three, the only Agent config key is `model`. The desktop "New agent" dialog always creates
 `claude-code` Agents (`DEFAULT_RUNTIME_ID` in `apps/desktop/ui/src/runtimes.ts`); `codex` and
 `opencode` Agents are created through the MCP `create_agent` tool (always `structured`). Cortex does
@@ -142,7 +155,7 @@ Cortex, and only Codex checks it before an Agent becomes `READY`. Details: ADRs 
 
 **Recovery after a crash** (`recovery.rs`, run by the composition root while `STARTING`, before any
 command): recorded processes still alive are ended only if creation time and executable path match
-the record (never by name); every Agent persisted as `STARTING`, `READY`, `BUSY` or `STOPPING`
+the record (never by name); every Agent persisted as `STARTING`, `READY`, `BUSY`, `PAUSED` or `STOPPING`
 becomes `CRASHED` with `recovery.cortex_restart`; Tasks that were `RUNNING` go through the retry
 policy. A failure here is a startup error.
 

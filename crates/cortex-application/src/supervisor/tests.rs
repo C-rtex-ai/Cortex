@@ -669,6 +669,7 @@ fn after_a_restart_the_recovery_ends_the_attempt_once_and_the_supervisor_has_not
                 runtime_id: RuntimeId::parse(TURN_RUNTIME, &startup).unwrap(),
                 config: AgentConfig::default(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             },
             &startup,
         )

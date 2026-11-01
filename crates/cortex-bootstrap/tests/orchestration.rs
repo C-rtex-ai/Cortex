@@ -88,6 +88,7 @@ fn agent(core: &RunningCore, project: &Project, name: &str) -> Agent {
             runtime_id: RUNTIME.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }

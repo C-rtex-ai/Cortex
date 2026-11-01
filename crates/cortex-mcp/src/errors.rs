@@ -38,7 +38,10 @@ fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
         | "proposal.superseded"
         | "proposal.already_decided"
         | "proposal.too_many_pending" => "state_conflict",
-        "runtime.unsupported_in_terminal_mode" | "runtime.capability_missing" => "unsupported",
+        "runtime.unsupported_in_terminal_mode"
+        | "runtime.capability_missing"
+        | "agent.orchestrator_needs_structured"
+        | "agent.pause_unsupported" => "unsupported",
         "permission.denied" | "message.out_of_scope" => AUTHORIZATION_ERROR,
         _ if code.starts_with("auth.") => AUTHORIZATION_ERROR,
         _ => match category {

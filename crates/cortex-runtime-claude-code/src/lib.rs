@@ -55,6 +55,17 @@
 //!   readable, and editing it still needs the approval only Cortex gives. No
 //!   tool is allowed and no permission flag is added for a skill.
 //!
+//! Orchestrator role (ADR 0035), a structured session with, besides the flags
+//! above: `--tools ""` (no built-in tool at all; verified against 2.1.316,
+//! whose `system`/`init` message then lists none), `--strict-mcp-config
+//! --mcp-config <json>` (the Cortex MCP server is the only one, named `cortex`
+//! so its tools are `mcp__cortex__*`; the URL and the credential are
+//! `${CORTEX_MCP_URL}` and `${CORTEX_MCP_TOKEN}`, which the CLI expands from
+//! the process environment, so the credential is never on the command line) and
+//! `--append-system-prompt` with the charter. The Core also denies, host-side,
+//! every tool request that is not a Cortex tool, so the flags are the second
+//! lock and not the only one. No skill is delivered: there is no tool to read it.
+//!
 //! Terminal mode (ADR 0006), the same executable in a pseudoconsole:
 //! `claude [--model <model>]` without `-p`, in the Project root, which is the
 //! CLI's own interactive interface. This CLI has no structured channel in
@@ -71,16 +82,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::agent::{AgentConfig, AgentRole, InteractionMode};
 use cortex_domain::approval::{PermissionAnswer, ToolRequest};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
 use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec};
 use cortex_domain::runtime::{
-    ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, RUNTIME_CONTRACT_VERSION,
-    RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity, RuntimeSession,
-    RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
+    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -288,6 +299,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             context_handoff: true,
             model_switching: true,
             permission_prompts: true,
+            orchestrator_role: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -299,12 +311,21 @@ impl AgentRuntime for ClaudeCodeRuntime {
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
         let terminal = request.interaction == InteractionMode::Terminal;
+        let orchestrator = request.role == AgentRole::Orchestrator;
+        if orchestrator && terminal {
+            // The terminal is the CLI's own interface, with all its tools.
+            return Err(orchestrator_in_terminal(correlation_id));
+        }
         let mut args = if terminal {
             model_arguments(&request.config, correlation_id)?
         } else {
             arguments(&request.config, correlation_id)?
         };
-        args.extend(skill_arguments(&request.skills));
+        if orchestrator {
+            args.extend(orchestrator_arguments());
+        } else {
+            args.extend(skill_arguments(&request.skills));
+        }
         let executable = self.resolve_executable(correlation_id)?;
         let spec = ProcessSpec {
             executable,
@@ -372,6 +393,50 @@ fn arguments(
     .to_vec();
     args.extend(model_arguments(config, correlation_id)?);
     Ok(args)
+}
+
+/// What the CLI calls the Cortex MCP server in an Orchestrator's session: its
+/// tools are `mcp__cortex__<tool>`, which is what the Core's tool policy
+/// recognises ([`cortex_domain::approval::CORTEX_TOOL_PREFIX`]).
+const CORTEX_SERVER: &str = "cortex";
+
+/// The flags that make a structured session an Orchestrator's (ADR 0035): no
+/// built-in tool, no MCP server but Cortex's, reached through the variables
+/// the Core gives the process, and the charter. The credential stays in the
+/// environment; the command line holds only the placeholders.
+fn orchestrator_arguments() -> Vec<String> {
+    let servers = json!({
+        "mcpServers": {
+            CORTEX_SERVER: {
+                "type": "http",
+                "url": "${CORTEX_MCP_URL}",
+                "headers": {"Authorization": "Bearer ${CORTEX_MCP_TOKEN}"},
+            }
+        }
+    });
+    [
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        &servers.to_string(),
+        "--append-system-prompt",
+        ORCHESTRATOR_CHARTER,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn orchestrator_in_terminal(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        "An orchestrator runs in the structured mode only",
+        correlation_id,
+    )
+    .with_remediation(
+        "A terminal session is the CLI's own interface, with every tool; use the structured mode.",
+    )
 }
 
 /// The flags of the Agent's config, which both modes share: only `model` is

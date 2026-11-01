@@ -89,7 +89,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use cortex_domain::agent::{AgentConfig, InteractionMode};
+use cortex_domain::agent::{AgentConfig, AgentRole, InteractionMode};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProcessId, RuntimeId};
 use cortex_domain::ports::{ProcessHandle, ProcessObserver, ProcessPort};
@@ -98,9 +98,9 @@ use cortex_domain::process::{
 };
 use cortex_domain::runtime::{
     ABORT_GRACE, AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport,
-    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
-    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
-    turn_in_progress,
+    ORCHESTRATOR_ROLE, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent,
+    RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure,
+    TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -297,6 +297,15 @@ impl AgentRuntime for OpenCodeRuntime {
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        // It cannot keep a session to the Cortex tools (ADR 0035), so it does
+        // not host an Orchestrator, in any mode, and never as a Worker.
+        if request.role == AgentRole::Orchestrator {
+            return Err(capability_missing(
+                RUNTIME_ID,
+                ORCHESTRATOR_ROLE,
+                correlation_id,
+            ));
+        }
         if request.interaction == InteractionMode::Terminal {
             return self.start_terminal(request, events, correlation_id);
         }

@@ -67,6 +67,13 @@ export interface CortexClient {
   startAgent(agentId: string): Promise<AgentDto>;
   stopAgent(agentId: string): Promise<AgentDto>;
   restartAgent(agentId: string): Promise<AgentDto>;
+  /**
+   * Holds an idle `READY` structured Agent (ADR 0035): `agent.state_conflict` unless it is `READY` with no turn
+   * running, `agent.pause_unsupported` for a terminal Agent.
+   */
+  pauseAgent(agentId: string): Promise<AgentDto>;
+  /** Takes a `PAUSED` Agent back to `READY`; `agent.state_conflict` for any other state but `READY`. */
+  resumeAgent(agentId: string): Promise<AgentDto>;
   /** `agent.state_conflict` while the Agent may have a live session; `agent.not_found` once it is gone. */
   removeAgent(agentId: string): Promise<void>;
   /** The model names the New agent dialog offers for a runtime: none when the runtime declares no list; `runtime.models_unavailable` when its CLI cannot list them. */

@@ -86,6 +86,7 @@ impl PlannerPort for RuntimePlanner {
                 terminal_size: TerminalSize::default(),
                 environment: Vec::new(),
                 skills: Vec::new(),
+                role: Default::default(),
             },
             Arc::clone(&answer) as Arc<dyn RuntimeEventSink>,
             correlation_id,

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
-    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentWork, CallContext, CortexApi,
-    CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
+    Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentRole, AgentWork, CallContext,
+    CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, Estimate, Execution, ExecutionId, FailureClass, Inbox,
     InteractionMode, KNOWN_REQUIREMENTS, MAX_DEDUPE_KEY_CHARS, MAX_MESSAGE_BODY_BYTES,
     MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_OUTPUTS_PER_TASK, MAX_PATHS_PER_TASK,
@@ -17,7 +17,7 @@ use cortex_application::{
     ProposalId, ProposalSource, ProposalState, ReadMessagesRequest, RoutingExclusion, RuntimeView,
     SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource, SkillState, SkillsView,
     TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority, TaskType, TaskView,
-    with_rfc3339_timestamps,
+    UpdateAgentRequest, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -81,8 +81,32 @@ pub(crate) fn catalog() -> Value {
                         "description": "Optional runtime settings, as text values.",
                         "additionalProperties": { "type": "string" },
                     },
+                    "role": {
+                        "type": "string",
+                        "enum": ["worker", "orchestrator"],
+                        "description": "worker (the default) does the work. orchestrator only coordinates other agents and may be set by the user, never by an agent: an orchestrator creates workers in its own project and nothing else.",
+                    },
                 }),
                 &["display_name", "project_id", "runtime_id"],
+            ),
+            Hints::Write,
+        ),
+        tool(
+            "update_agent",
+            "Rename or reconfigure a CREATED, STOPPED, FAILED or CRASHED agent of the project. \
+             It fails with a state conflict while the agent has a live session (stop it first). \
+             A role is not changed here.",
+            schema(
+                json!({
+                    "agent_id": agent_id(),
+                    "display_name": { "type": "string", "description": "New name; omit to keep it." },
+                    "config": {
+                        "type": "object",
+                        "description": "Replaces the runtime settings as a whole, as text values; omit to keep them.",
+                        "additionalProperties": { "type": "string" },
+                    },
+                }),
+                &["agent_id"],
             ),
             Hints::Write,
         ),
@@ -738,6 +762,16 @@ struct CreateArguments {
     runtime_id: String,
     #[serde(default)]
     config: BTreeMap<String, String>,
+    #[serde(default)]
+    role: AgentRole,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateArguments {
+    agent_id: Id,
+    display_name: Option<String>,
+    config: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -1017,10 +1051,27 @@ pub(crate) fn call(
                         runtime_id: input.runtime_id,
                         config: input.config,
                         interaction: InteractionMode::Structured,
+                        role: input.role,
                     },
                 )
                 .map_err(Failure::core)?;
             Ok(json!({ "agent": agent(api, &created) }))
+        }),
+        "update_agent" => parse::<UpdateArguments>(name, arguments).and_then(|input| {
+            let agent_id = AgentId::from_string(input.agent_id.0.as_str());
+            let updated = api
+                .update_agent_as(
+                    context,
+                    &agent_id,
+                    UpdateAgentRequest {
+                        display_name: input.display_name,
+                        config: input.config,
+                        interaction: None,
+                        role: None,
+                    },
+                )
+                .map_err(Failure::on_agent(&input.agent_id.0))?;
+            Ok(json!({ "agent": agent(api, &updated) }))
         }),
         "start_agent" => parse::<AgentArguments>(name, arguments).and_then(|input| {
             let agent_id = AgentId::from_string(input.agent_id.0.as_str());
@@ -1426,6 +1477,7 @@ fn agent(api: &CortexApi, agent: &Agent) -> Value {
             InteractionMode::Structured => "structured",
             InteractionMode::Terminal => "terminal",
         },
+        "role": agent.role().as_str(),
         "state": agent.state().as_str(),
         "config": config,
         "created_at": agent.created_at().to_rfc3339(),
@@ -1792,7 +1844,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_the_fifteen_tools_in_order() {
+    fn the_catalog_lists_its_tools_in_order() {
         let names: Vec<String> = tools()
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
@@ -1805,6 +1857,7 @@ mod tests {
                 "list_agents",
                 "get_agent_status",
                 "create_agent",
+                "update_agent",
                 "start_agent",
                 "send_message",
                 "interrupt_agent",
