@@ -178,7 +178,10 @@ fn production_sources(root: &Path) -> Vec<PathBuf> {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        if !name.starts_with("cortex-runtime-") {
+        // `cortex-cli` is Cortex's own command (ADR 0036): its flags, such as
+        // `--json`, are its interface, not a runtime CLI's, and it depends on
+        // no Cortex crate (see `ALLOWED`), so nothing of it reaches the Core.
+        if !name.starts_with("cortex-runtime-") && name != "cortex-cli" {
             collect(&crate_dir.join("src"), &["rs"], &mut files);
         }
     }

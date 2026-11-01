@@ -378,6 +378,37 @@ fn a_plain_call_of_the_cortex_command_parses_into_its_words() {
         ["send", "--text", "revisão da ação: não há erro — ok"],
         "accents and dashes are text; only quote marks end a literal"
     );
+    // The command's grouped names (ADR 0036) are plain calls too.
+    assert_eq!(
+        words("cortex --json agents message agent-2 --kind request --message 'Review it, please.'"),
+        [
+            "--json",
+            "agents",
+            "message",
+            "agent-2",
+            "--kind",
+            "request",
+            "--message",
+            "Review it, please."
+        ]
+    );
+    assert_eq!(
+        words(
+            "cortex agents create --name W --project p1 --runtime claude-code --config model=opus"
+        ),
+        [
+            "agents",
+            "create",
+            "--name",
+            "W",
+            "--project",
+            "p1",
+            "--runtime",
+            "claude-code",
+            "--config",
+            "model=opus"
+        ]
+    );
 }
 
 #[test]
@@ -433,6 +464,9 @@ fn anything_a_shell_could_read_as_more_than_one_plain_call_is_not_one() {
         "cortex peers @list",
         "cortex peers !!",
         "'cortex' peers; id",
+        // `tools call --args` takes JSON, whose quotes are not plain: it waits
+        // for the person like any other shell command.
+        "cortex tools call stop_agent --args '{\"agent_id\":\"a2\"}'",
     ] {
         assert_eq!(parse_cli_call(command), None, "{command:?}");
     }
@@ -442,13 +476,16 @@ fn anything_a_shell_could_read_as_more_than_one_plain_call_is_not_one() {
 fn the_skill_names_every_command_the_cli_has() {
     for command in [
         "cortex status",
+        "cortex agents peers",
+        "cortex agents list",
+        "cortex agents inspect",
+        "cortex agents message",
+        "cortex agents inbox",
+        "cortex agents ack",
+        "cortex tasks delegate",
+        "cortex tasks delegations",
         "cortex peers",
-        "cortex send",
-        "cortex inbox",
-        "cortex ack",
-        "cortex delegate",
-        "cortex delegations",
-        "cortex delegation",
+        "cortex send --to",
     ] {
         assert!(SKILL_TEXT.contains(command), "{command}");
     }
