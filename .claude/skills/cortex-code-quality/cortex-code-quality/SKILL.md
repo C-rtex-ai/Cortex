@@ -24,6 +24,8 @@ Keep responsibilities aligned with the Cortex model:
 - Process Manager owns process coordination and process lifecycle.
 - Context Manager owns context assembly, limits, and persistence policy.
 - Event Bus owns event publication and subscription mechanics.
+- The MCP server and the `cortex` CLI are thin surfaces over the same `*_as` use cases: no rule, no state, no second transport. A new operation gets its MCP tool and its CLI row together (see the `cortex-mcp` skill).
+- Agents talk to each other through the Cortex message bus (`cortex agents message`, `post_message`), never through temporary or shared files.
 
 Use these names only when the repository already contains the corresponding boundary. Do not create a new manager merely because a function crosses two layers. Keep Core, V1.5, and V2 concerns separated when those boundaries exist; do not pull future-version behavior into the current path “for flexibility.”
 

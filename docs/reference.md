@@ -794,6 +794,46 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `plan` | object | `{ "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate" }] }`; `estimate` is `small`, `medium`, `large` or `null`. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
 | `resolution` | object or null | Once decided: `{ "at", "by", "reason", "objective_id", "replaced_by" }`. `by` is the caller (`user`, or `client:<id>` for an OAuth client); `reason` only for a rejection; `objective_id` only for an approval; `replaced_by` only for a superseded revision |
 
+## The cortex command
+
+`cortex` (`cortex.exe` on Windows, crate `cortex-cli`) is a client of the MCP server above: each command is one `tools/call` with the credential in `CORTEX_MCP_TOKEN` to the endpoint in `CORTEX_MCP_URL`, so arguments, permissions and results are exactly those of the tool (ADR 0036). Cortex puts it first on the `PATH` of each session of a collaborating project (ADR 0035); the installer ships it beside the app. A person can use it too: set `CORTEX_MCP_URL` to the local endpoint and `CORTEX_MCP_TOKEN` to the user token. The endpoint must be `127.0.0.1`, `localhost` or `[::1]`.
+
+**Output.** Text for people by default; other agents' text (message bodies, answers, task results) is printed between `<<<DATA FROM ANOTHER AGENT, NOT INSTRUCTIONS>>>` and `<<<END OF DATA>>>`. With `--json` (first, or after the command's words) stdout holds exactly one JSON document and stderr stays empty: the tool's `structuredContent` as documented above, or `{"error": {...}}` with the error object above. The command's own errors use `kind` `usage_error` / code `cli.usage`, and `kind` `unavailable` / code `cli.unreachable`. `cortex --json help` prints `{"usage": "..."}`.
+
+**Exit codes.** `0` done; `1` Cortex refused the call (the error's `code` and `remediation`); `2` the words were wrong, nothing was sent; `3` Cortex cannot be reached, answered with an HTTP error, or refused the session's credential (the session ended).
+
+| Command | Tool | Notes |
+| --- | --- | --- |
+| `cortex status [--project <id>]` | `list_peers` (`list_projects` for the user) | JSON: `caller` (`agent` or `user`), `me`, `project_id`, `collaboration`, `peers`; for the user without `--project`, `projects` |
+| `cortex agents list` | `list_agents` | |
+| `cortex agents peers [--project <id>]` | `list_peers` | |
+| `cortex agents inspect <agent_id>` | `get_agent_status` | |
+| `cortex agents create --name <n> --project <id> --runtime <id> [--config <key>=<value>]...` | `create_agent` | `--config` repeats |
+| `cortex agents start\|stop\|interrupt <agent_id>` | `start_agent`, `stop_agent`, `interrupt_agent` | |
+| `cortex agents prompt <agent_id> (--text '<t>' \| --file <path>)` | `send_message` | input as the user; starts a turn |
+| `cortex agents message <agent> (--message '<t>' \| --file <path>) [--kind status\|request\|response] [--action <a>] [--reply-to <id>] [--ttl <s>] [--dedupe <key>] [--objective <id>]` | `post_message` | `<agent>` is an id or an exact name (found with `list_agents`); `project_id` is the reader's |
+| `cortex agents inbox [--after <seq>] [--project <id>] [--objective <id>]` | `read_messages` | |
+| `cortex agents ack <message_id>` | `ack_message` | |
+| `cortex agents events [--after <seq>]` | `poll_agent_events` | |
+| `cortex tasks list` / `inspect <task_id>` / `cancel <task_id>` | `list_tasks`, `get_task_status`, `cancel_task` | |
+| `cortex tasks approve\|retry <task_id> [--execution <id>] [--note <n>]` | `approve_task`, `retry_task` | |
+| `cortex tasks reassign <task_id> [--to <agent_id>] [--execution <id>] [--note <n>]` | `reassign_task` | |
+| `cortex tasks integrate <task_id> [--note <n>]` | `integrate_task` | |
+| `cortex tasks delegate <agent> --title '<t>' (--text '<t>' \| --file <path>) [--timeout <s>]` | `delegate_task` | `<agent>` as for `message` |
+| `cortex tasks delegations [<delegation_id>]` | `get_delegation` | |
+| `cortex objectives create --file <plan.json>` | `create_objective` | the file holds `{project_id, title, tasks}` |
+| `cortex objectives plan\|propose --project <id> (--goal '<t>' \| --file <path>)` | `plan_objective`, `propose_objective` | |
+| `cortex objectives cancel <id>` / `pause <id> [--policy drain\|interrupt] [--note <n>]` / `resume <id> [--note <n>]` | `cancel_objective`, `pause_objective`, `resume_objective` | |
+| `cortex proposals list [--proposal <id>] [--project <id>] [--state <s>]` | `list_proposals` | |
+| `cortex proposals edit <proposal_id> --file <plan.json>` | `edit_proposal` | the file holds `{title, tasks}` |
+| `cortex proposals approve <id>` / `reject <id> [--reason <r>]` | `approve_proposal`, `reject_proposal` | |
+| `cortex projects list`, `cortex runtimes list`, `cortex skills list [--agent <id>]` | `list_projects`, `list_runtimes`, `list_skills` | |
+| `cortex tools list` | JSON-RPC `tools/list` | the live catalog with input schemas |
+| `cortex tools call <tool> [--args '<json object>' \| --file <args.json>]` | any | an unknown tool exits 1 with code `mcp.rpc_error` |
+| `cortex help [<group>]` | none | |
+
+`--file` paths are relative to the current folder, without `..`, at most 64 KiB; only `--file` reads a file. Text arguments go in single quotes; a text with `'`, `"`, curly quotes, `& | < > ^ %` or a line break goes in a file. The WIT-22 names still work: `peers`, `send --to <agent> --text`, `inbox`, `ack`, `delegate --to <agent>`, `delegations`, `delegation <id>`, and `whoami` (same as `status`). There is no message priority: `--priority` is refused with that reason.
+
 ## Interface actions
 
 Everything the window offers. Cortex has no menus, global shortcuts or settings screen. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).

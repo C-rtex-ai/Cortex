@@ -22,7 +22,7 @@ pub const CORTEX_CLI: &str = "cortex_cli";
 /// The skill Cortex delivers to the Agents of a collaborating project.
 pub const SKILL_NAME: &str = "cortex-collaboration";
 /// Raise it when [`SKILL_TEXT`] changes.
-pub const SKILL_VERSION: &str = "1.0.0";
+pub const SKILL_VERSION: &str = "1.1.0";
 pub const SKILL_DESCRIPTION: &str =
     "Find peer agents, message them and hand work to them with the cortex command.";
 /// What the Agents read, byte for byte; the Application checks the copy on

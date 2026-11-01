@@ -371,6 +371,44 @@ RuntimeEvent {
 
 Events must not contain secrets, unrestricted tool inputs, or unbounded output. Redaction belongs at the appropriate security/observability boundary, while the runtime guarantees that sensitive payloads are not emitted accidentally.
 
+## Cortex CLI & Agent Communication
+
+Agents that Cortex runs talk to Cortex, and to each other, through the `cortex` command (`crates/cortex-cli`, ADR 0035 and ADR 0036). Every command is one call of a Cortex MCP tool, sent with the credential of the session it runs in. When you work on Cortex, or as an agent inside it, communicate through these official mechanisms: never through temporary files, ad-hoc shared folders or channels outside Cortex. For how the command relates to the MCP server, see the `cortex-mcp` skill. The text agents receive is the embedded skill `crates/cortex-domain/src/collaboration/SKILL.md`; the command reference is `cortex help` and `docs/reference.md`.
+
+How an agent session uses it:
+
+| Step | Command | What it shows |
+| --- | --- | --- |
+| Find the CLI | `cortex help` (it is first on the session `PATH` of a collaborating project) | every command and the MCP tool behind it |
+| Check connectivity and identity | `cortex status` | `caller` (`agent` or `user`), `me` (agent id, name, state), project, collaboration on/off; exit 3 when Cortex cannot be reached |
+| List agents | `cortex agents list`, `cortex agents peers` | state of each agent; who `can_message` and `can_delegate` |
+| Inspect another agent | `cortex agents inspect <id>` | state, runtime, config, last failure, current work |
+| Send | `cortex agents message <agent> --kind request --message '<text>'` | `message_id`, `sequence`, `duplicate` |
+| Read and acknowledge | `cortex agents inbox`, `cortex agents ack <message_id>` | messages, bodies framed as data |
+| Delegate | `cortex tasks delegate <agent> --title '<t>' --text '<what>'` | the delegation; its outcome later arrives in the inbox |
+| Machine-readable | `cortex --json <command>` | one JSON document on stdout: the tool's result, or `{"error": {kind, code, message, remediation, correlation_id}}` |
+
+Real exchange (`--json`, abbreviated):
+
+```text
+$ cortex --json agents message Reviewer --kind request --message 'Please review the parser'
+{"duplicate":false,"message":{"message_id":"01a1…","sequence":2,"kind":"request","state":"PENDING",…}}
+$ cortex --json agents stop a2
+{"error":{"kind":"authorization_error","code":"permission.denied","message":"…","correlation_id":"…"}}
+```
+
+Rules that keep it safe (enforced by the Core, not by the command):
+
+- **Identity** comes from `CORTEX_MCP_TOKEN`, the credential the Core issued to this session. There is no sender flag, and `post_message` refuses unknown fields: an agent cannot speak as another. The credential dies with the session (exit 3, `cli.unreachable`).
+- **Permissions** are the session's. An agent may read its own project, post, read and acknowledge messages, and delegate; `agents create|start|stop|interrupt|prompt`, objectives, proposals and task decisions are `permission.denied`. Knowing another agent's id grants nothing.
+- **Delivery** is the message bus of ADR 0025: persisted, ordered by `sequence`, deduplicated by `--dedupe`, TTL 1 s to 24 h, 32 waiting per inbox. A message to a stopped agent waits for its next session; the command says so. There is no priority.
+- **Approval**: a joined agent's plain `cortex …` call (single-quoted text, no shell metacharacters, `--file` inside the project) runs without a click (`approval.cortex_cli`); any other shape waits for the person. Only `--file` may read a file.
+- **Orchestrator**: no agent holds that role yet (WIT-26). Do not build a workaround; agents ask the person, or a peer with `--kind request`.
+
+Failure handling: exit 1 is a refusal of the Core (follow `remediation`, do not retry blindly), 2 is a usage error (nothing was sent), 3 means Cortex is unreachable or the session ended (tell the person once, carry on).
+
+When you add a Cortex operation an agent or a user should reach, add the MCP tool and its `cortex` row (`crates/cortex-cli/src/commands.rs`, `SPECS`) in the same change; `every_mcp_tool_has_a_command` and the composition-root test `every_tool_of_the_endpoint_has_a_command` fail otherwise.
+
 ## Cancellation, timeout, backpressure, and concurrency
 
 ### Cancellation
