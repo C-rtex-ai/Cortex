@@ -4,6 +4,7 @@
 - request · function · L15-L17 — function request(clientName: string)
 - clientsTable · function · L19-L21 — function clientsTable()
 - clientRows · function · L24-L29 — function clientRows(): string[][]
-- running · function · L97-L99 — function running(core: FakeCore)
-- open · function · L268-L271 — open = async ()
-- badge · function · L733-L734 — badge = (count: number)
+- running · function · L101-L103 — function running(core: FakeCore)
+- open · function · L272-L275 — open = async ()
+- named · function · L740-L740 — named = (count: number)
+- badge · function · L741-L741 — badge = (count: number)

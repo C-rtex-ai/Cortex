@@ -40,23 +40,9 @@
   left: 0;
   right: 0;
   bottom: 0;
-  display: flex;
-  gap: 8px;
-  padding: 3px 10px;
+  max-height: 60%;
+  overflow: auto;
+  padding: 4px;
   border-top: 1px solid var(--border);
   background: var(--elevated);
-  color: var(--failure);
-}
-
-.noticeText {
-  min-width: 0;
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.noticeCode {
-  flex: none;
-  color: var(--text-disabled);
 }

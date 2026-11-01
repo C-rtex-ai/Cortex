@@ -119,7 +119,8 @@ describe("Tasks screen", () => {
     const waiting = within(row("Document the parser"));
     expect(waiting.getByText("CREATED")).toBeInTheDocument();
     expect(waiting.getByText("0")).toBeInTheDocument();
-    expect(waiting.getByText("Waiting for Write the parser")).toHaveAttribute("title", expect.stringContaining("waiting.dependencies"));
+    // The tooltip repeats the plain text; the code is not there, it is behind Show details.
+    expect(waiting.getByText("Waiting for Write the parser")).toHaveAttribute("title", "Waiting for Write the parser");
 
     const completed = within(row("Fix the login"));
     expect(completed.getByText("COMPLETED")).toBeInTheDocument();
@@ -539,14 +540,17 @@ describe("Orchestrator panel", () => {
       { title: "Newer" },
     );
     core.objectives = [first, second];
-    await renderApp(core);
+    const { user } = await renderApp(core);
 
     const groups = await within(log()).findAllByRole("group");
     expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual(["Objective Older", "Objective Newer"]);
 
     const older = within(groups[0]);
     expect(older.getAllByText("FAILED")).toHaveLength(2);
-    expect(older.getByText("The runtime crashed")).toHaveAttribute("title", "task.attempts_exhausted");
+    expect(older.getByText("The runtime crashed")).not.toHaveAttribute("title");
+    expect(older.queryByText("task.attempts_exhausted")).toBeNull();
+    await user.click(older.getByRole("button", { name: "Show details" }));
+    expect(older.getByText("task.attempts_exhausted")).toBeInTheDocument();
     // A Task with its own title is named.
     const newer = within(groups[1]);
     expect(newer.getByText("Build it")).toBeInTheDocument();
@@ -808,7 +812,7 @@ describe("Tasks screen: routing decisions", () => {
     const waiting = within(row("Nobody fits"));
     expect(waiting.getByText("No agent can take it: none has the git capability")).toHaveAttribute(
       "title",
-      expect.stringContaining("waiting.not_routable"),
+      "No agent can take it: none has the git capability",
     );
     const decision = within(routingRows()[0]);
     expect(decision.getByText("policy")).toBeInTheDocument();
@@ -834,7 +838,12 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
     const { user } = await openTasks(core);
     const cells = within(await waitFor(() => row("Fix the slug")));
     expect(cells.getByText("BLOCKED")).toBeInTheDocument();
-    expect(cells.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
+    // The Core's sentence is a command line: the plain one shows, and the command is behind Show details.
+    expect(cells.getByText(/The check for this task failed\./)).toBeInTheDocument();
+    const table = within(screen.getByRole("table", { name: "Tasks" }));
+    expect(table.queryByText("`npm test` exited with 1 (expected 0)")).toBeNull();
+    await user.click(table.getByRole("button", { name: "Show details" }));
+    expect(table.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
     expect(cells.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
     expect(cells.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
 

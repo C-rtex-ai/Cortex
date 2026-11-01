@@ -169,6 +169,7 @@ Default data directory: `%LOCALAPPDATA%\Cortex`, or `CORTEX_DATA_DIR` when set.
 | `mcp.json` | The user token of the MCP surface (64 hex characters), created on first start with MCP enabled. Whoever holds it acts as you through MCP. Treat as a secret. |
 | `mcp_oauth.json` | OAuth clients and refresh tokens you approved; created on first write. Stored in clear text. Treat as a secret. |
 | `setup.json` | When the first-run agent CLI setup was finished or skipped; created then. Delete it to see the setup again (it is offered only while no agent exists). |
+| `onboarding.json` | Progress of the Getting started guide and the answers of its interview; created by the first step you take in it. It belongs to you, not to a workspace, so it lives beside `preferences.json` in `%LOCALAPPDATA%\Cortex` and is not kept when `CORTEX_DATA_DIR` pins the data directory. Delete it, or choose **Start over** in the guide if it cannot be read, to begin the guide again. |
 | `cortex.lock` | Instance lock; one Cortex instance owns a data directory. |
 | `logs\cortex.log`, `cortex.1.log`, ... | Structured logs, newest in `cortex.log`. |
 | `%LOCALAPPDATA%\dev.cortex.desktop` | WebView2 profile of the window (Tauri default for the app identifier), outside the data directory. The UI keeps nothing of its own in browser storage. |

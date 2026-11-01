@@ -6,6 +6,7 @@ import {
   checkActivationCode,
   draftProblem,
   FEEDBACK_MESSAGE_LIMIT,
+  participantName,
   platformOf,
   submitFeedback,
 } from "../feedback/betaFeedback";
@@ -118,5 +119,11 @@ describe("activation codes", () => {
       throw new TypeError("Failed to fetch");
     });
     expect(await checkActivationCode("A".repeat(43), offline as unknown as typeof fetch)).toEqual({ kind: "unreachable" });
+  });
+
+  it("reads the participant's name from the access route, and says nothing when it cannot", async () => {
+    expect(await participantName("A".repeat(43), answering(200, { ok: true, participant: { name: " Ana " } }) as typeof fetch)).toBe("Ana");
+    expect(await participantName("A".repeat(43), answering(200, { ok: true, participant: {} }) as typeof fetch)).toBeNull();
+    expect(await participantName("A".repeat(43), answering(401, { ok: false, error: "unauthorized" }) as typeof fetch)).toBeNull();
   });
 });

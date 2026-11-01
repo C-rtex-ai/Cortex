@@ -262,6 +262,16 @@
   overflow-wrap: anywhere;
 }
 
+.failureNext {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
 /* The terminal asks the user something before the CLI takes input (QA-001). */
 .question {
   padding: 6px 12px 0;

@@ -1,0 +1,187 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.heading:focus {
+  outline: none;
+}
+
+.lead {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+/* Said in words ("1 of 3 parts done"), not by a bar that has to be read by color. */
+.progress {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.notice {
+  margin: 4px 0;
+}
+
+.parts {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.part {
+  padding: 10px 0 12px;
+  border-top: 1px solid var(--border);
+}
+
+.partHead {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.partTitle {
+  margin: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.text {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-disabled);
+}
+
+.problem {
+  margin: 0;
+  color: var(--failure);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.question {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.counter {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.option input {
+  margin-top: 3px;
+  accent-color: var(--primary);
+}
+
+.optionHint {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.separator {
+  margin: 4px 0 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.answers {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: baseline;
+}
+
+.answers dt {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.answers dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

@@ -124,3 +124,42 @@
   color: var(--text-disabled);
   cursor: default;
 }
+
+/* The toggle of the options a first agent does not need, with what they are set to while closed. */
+.advanced {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.advancedToggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.advancedToggle:hover {
+  color: var(--text);
+}
+
+.advancedToggle:focus-visible {
+  outline: 1px solid var(--primary-hover);
+  outline-offset: 2px;
+}
+
+.advancedSummary {
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+
+.advancedFields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

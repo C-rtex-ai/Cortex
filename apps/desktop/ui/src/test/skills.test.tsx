@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import type { EffectiveSkillStatus, SkillDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeEffectiveSkill, makeSkill } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openConfig, renderApp } from "./renderApp";
 
 async function openSkills(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Skills" }));
+  await openConfig(rendered.user, "Skills");
   await screen.findByRole("heading", { name: "Skills" });
   return rendered;
 }
@@ -64,7 +64,7 @@ function seed() {
 }
 
 describe("Skills screen", () => {
-  it("opens from the sidebar, replacing the other screens, and lists the skills of the Core", async () => {
+  it("opens from the Configuration sidebar, replacing the other screens, and lists the skills of the Core", async () => {
     const { core } = seed();
     await openSkills(core);
 
@@ -192,6 +192,10 @@ describe("Skills screen", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("The skill global/style is not valid");
+    expect(alert).toHaveTextContent("Fix the skill's manifest file, then rescan.");
+    expect(alert).not.toHaveTextContent("skill.json");
+    expect(alert).not.toHaveTextContent("skill.invalid_manifest");
+    await user.click(within(alert).getByRole("button", { name: "Show details" }));
     expect(alert).toHaveTextContent("Fix its skill.json.");
     expect(alert).toHaveTextContent("skill.invalid_manifest");
     expect(within(rowOf("Skills", "style")).getByText("disabled")).toBeInTheDocument();

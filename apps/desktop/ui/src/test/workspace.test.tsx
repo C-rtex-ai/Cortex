@@ -69,6 +69,8 @@ describe("Workspace switch", () => {
     await user.click(dialog.getByRole("button", { name: "Stop agents and switch" }));
 
     expect(await dialog.findByRole("alert")).toHaveTextContent("is not empty and is not a Cortex workspace");
+    expect(dialog.getByRole("alert")).not.toHaveTextContent("workspace.not_a_workspace");
+    await user.click(dialog.getByRole("button", { name: "Show details" }));
     expect(dialog.getByRole("alert")).toHaveTextContent("workspace.not_a_workspace");
     expect(dialog.getByRole("button", { name: "Stop agents and switch" })).toBeEnabled();
     expect(core.callsTo("coreStatus")).toHaveLength(statusCalls);
@@ -120,6 +122,9 @@ describe("Workspace switch", () => {
     expect(reopened.getByText(/Could not open/)).toHaveTextContent(
       "Could not open D:\\Broken. This workspace runs again.",
     );
+    expect(reopened.getByRole("alert")).toHaveTextContent("Cortex's settings file has a mistake.");
+    expect(reopened.getByRole("alert")).not.toHaveTextContent("config.invalid");
+    await user.click(reopened.getByRole("button", { name: "Show details" }));
     expect(reopened.getByRole("alert")).toHaveTextContent("config.invalid");
     expect(sidebarShows("~\\AppData\\Local\\Cortex")).toBe(true);
 

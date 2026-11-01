@@ -1,4 +1,5 @@
 import type { AgentDto, AttemptDto, ObjectiveDto, RoutingDecisionDto, TaskDto } from "./api/types";
+import { plainReason } from "./plainError";
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
 export function isOpenTask(task: TaskDto): boolean {
@@ -105,12 +106,23 @@ export function routedAttempts(task: TaskDto): { attempt: AttemptDto; routing: R
 /** What is worth reading about a Task now: why it waits, what it reported, or why it ended without a result. */
 export interface TaskDetail {
   kind: "waiting" | "result" | "cause";
-  /** The full text; the screens shorten it where space is tight. */
+  /** What a person reads: plain English for a wait or a cause, the agent's own text for a result. */
   text: string;
-  /** Stable code of the waiting reason or cause, for the tooltip. */
+  /** Stable code of the waiting reason or cause; for "Show details", never for the line itself. */
   code?: string;
+  /** The Core's own wording behind `text`; for "Show details". */
+  raw?: string;
   /** The result was cut by the Core. */
   truncated?: boolean;
+}
+
+/** A wait or a cause, said in plain English; the code and the Core's sentence ride along for "Show details". */
+function reason(kind: "waiting" | "cause", code: string, message: string): TaskDetail {
+  const fallback =
+    kind === "waiting"
+      ? "This task is waiting. Open Show details for the reason."
+      : "This task did not finish. Open Show details for the reason.";
+  return { kind, text: plainReason(code, message, fallback), code, raw: message };
 }
 
 /**
@@ -119,7 +131,7 @@ export interface TaskDetail {
  */
 export function taskDetail(task: TaskDto): TaskDetail | null {
   if ((task.status === "CREATED" || task.status === "READY") && task.waiting) {
-    return { kind: "waiting", text: task.waiting.message, code: task.waiting.code };
+    return reason("waiting", task.waiting.code, task.waiting.message);
   }
   if (task.status === "RUNNING") {
     const verification = lastAttempt(task)?.verification;
@@ -128,7 +140,7 @@ export function taskDetail(task: TaskDto): TaskDetail | null {
     }
   }
   if (task.status === "BLOCKED" && task.cause) {
-    return { kind: "cause", text: task.cause.message, code: task.cause.code };
+    return reason("cause", task.cause.code, task.cause.message);
   }
   if (task.status === "COMPLETED") {
     return task.result?.text
@@ -137,7 +149,7 @@ export function taskDetail(task: TaskDto): TaskDetail | null {
   }
   if (task.status === "FAILED" || task.status === "CANCELLED") {
     const cause = task.cause ?? lastAttempt(task)?.cause ?? null;
-    if (cause) return { kind: "cause", text: cause.message, code: cause.code };
+    if (cause) return reason("cause", cause.code, cause.message);
   }
   return null;
 }

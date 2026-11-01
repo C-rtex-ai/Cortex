@@ -96,3 +96,9 @@
 - ApprovalDto · interface · L862-L880 — interface ApprovalDto
 - PreferencesDto · interface · L883-L899 — interface PreferencesDto
 - PreferencesUpdate · type · L901-L901 — type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
+- OnboardingQuestion · type · L904-L904 — type OnboardingQuestion = "tools" | "project_kind" | "work_style";
+- OnboardingPart · type · L906-L906 — type OnboardingPart = "interview" | "guide" | "notifications";
+- OnboardingPartState · type · L908-L908 — type OnboardingPartState = "open" | "done" | "skipped";
+- OnboardingAnswer · type · L913-L913 — type OnboardingAnswer = { state: "skipped" } | { state: "answered"; values: string[] };
+- OnboardingDto · interface · L916-L925 — interface OnboardingDto
+- OnboardingChange · type · L928-L935 — type OnboardingChange = | { kind: "answer"; question: OnboardingQuestion; values: string[] } | { kind: "skip_question"; question: OnboardingQuestion } | { kind: "finish_part"; part: OnboardingPart } | { kind: "skip_part"; part: OnboardingPart } | { kind: "reopen_part"; part: OnboardingPart } | { kind: "skip_all" } | { kind: "reset" };

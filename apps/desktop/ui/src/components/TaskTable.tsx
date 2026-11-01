@@ -18,6 +18,7 @@ import {
   type TaskLinks,
 } from "../taskView";
 import { Button } from "./Button";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import { RoutingDecision, WaitingExclusions } from "./RoutingDecision";
 import { TaskEvidence } from "./TaskEvidence";
@@ -129,7 +130,7 @@ export function TaskTable() {
                 <span
                   role="cell"
                   className={`${styles.name} ${task.status === "FAILED" || task.status === "BLOCKED" ? styles.cause : ""}`}
-                  title={detail ? (detail.code ? `${detail.text} (${detail.code})` : detail.text) : undefined}
+                  title={detail?.text}
                 >
                   {detail ? excerpt(detail.text) : ""}
                   {detail?.truncated ? " (truncated)" : ""}
@@ -185,6 +186,16 @@ export function TaskTable() {
                   ) : null}
                 </span>
               </div>
+              {detail?.raw !== undefined ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <Details>
+                      <Fact label="Code">{detail.code}</Fact>
+                      <Fact label="Message">{detail.raw}</Fact>
+                    </Details>
+                  </div>
+                </div>
+              ) : null}
               {graph ? (
                 <div role="row" className={styles.routing}>
                   <div role="cell" aria-colspan={6} className={styles.graph}>

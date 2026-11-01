@@ -7,6 +7,7 @@ import { useTasks } from "../state/TasksProvider";
 import { agentName, lastAttempt, taskDetail } from "../taskView";
 import { Button } from "./Button";
 import { Composer } from "./Composer";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./OrchestratorPanel.module.css";
 import { TaskStatus } from "./TaskStatus";
@@ -79,12 +80,15 @@ function TaskEntry({ objective, task }: { objective: ObjectiveDto; task: TaskDto
           {detail.truncated ? <span className={styles.meta}> (truncated)</span> : null}
         </div>
       ) : detail ? (
-        <p
-          className={`${styles.note} ${task.status === "FAILED" ? styles.failure : ""}`}
-          title={detail.code}
-        >
-          {detail.text}
-        </p>
+        <>
+          <p className={`${styles.note} ${task.status === "FAILED" ? styles.failure : ""}`}>{detail.text}</p>
+          {detail.raw !== undefined ? (
+            <Details>
+              <Fact label="Code">{detail.code}</Fact>
+              <Fact label="Message">{detail.raw}</Fact>
+            </Details>
+          ) : null}
+        </>
       ) : null}
     </div>
   );

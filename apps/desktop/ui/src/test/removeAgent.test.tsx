@@ -77,7 +77,10 @@ describe("Remove from the card", () => {
     await user.click(back.getByRole("button", { name: "Remove" }));
     await user.click(back.getByRole("button", { name: "Confirm remove" }));
 
-    await waitFor(() => expect(back.getByText(/may have a live session/)).toBeInTheDocument());
+    await waitFor(() => expect(back.getByText("The agent is not in a state that allows that.")).toBeInTheDocument());
+    expect(back.getByText("Stop the agent first.")).toBeInTheDocument();
+    // The Core's sentence carries the agent's id: it is not shown by default.
+    expect(back.queryByText(/may have a live session/)).toBeNull();
     expect(core.agents).toHaveLength(1);
     expect(back.getByRole("button", { name: "Confirm remove" })).toBeEnabled();
   });

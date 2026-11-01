@@ -5,7 +5,7 @@
  */
 
 /** A fix the shell can do in one click. */
-export type FixId = "open-runtimes" | "open-processes" | "open-mcp";
+export type FixId = "open-runtimes" | "open-processes";
 
 export interface PlainError {
   /** What happened. */
@@ -27,7 +27,6 @@ export interface ErrorLike {
 
 const OPEN_RUNTIMES = { id: "open-runtimes", label: "Set up agent CLIs" } as const;
 const OPEN_PROCESSES = { id: "open-processes", label: "See what is running" } as const;
-const OPEN_MCP = { id: "open-mcp", label: "Open the MCP page" } as const;
 
 /** By Core code. Stable codes only; anything else falls back below. */
 const PLAIN: Record<string, PlainError> = {
@@ -139,18 +138,6 @@ const PLAIN: Record<string, PlainError> = {
   "mcp.bind_failed": {
     title: "The MCP server could not start.",
     next: "Another program may be using its port. Change the port in the config file, then restart Cortex.",
-  },
-  // Collaboration between agents. Neutral warnings: the switch cannot work yet, nothing broke.
-  "collaboration.mcp_off": {
-    title: "Collaboration needs the MCP server, which is off.",
-    next: "Turn the MCP server on in the config file, then restart Cortex. The MCP page shows which setting.",
-    fix: OPEN_MCP,
-    warning: true,
-  },
-  "collaboration.cli_missing": {
-    title: "The cortex command is missing from this install.",
-    next: "Reinstall Cortex, then turn collaboration on again.",
-    warning: true,
   },
   "oauth.request_not_found": {
     title: "That request is no longer waiting.",
@@ -351,8 +338,6 @@ const APPROVAL_REASONS: Record<string, string> = {
   "approval.dangerous_command": "Looks like a dangerous command",
   "approval.outside_workspace": "Reaches outside the project",
   "approval.no_path": "Does not say which file it touches",
-  "approval.cortex_cli": "Runs the cortex command of collaboration",
-  "approval.cortex_skill": "Reads the collaboration skill",
 };
 
 /** Why a permission request carries its risk, in words; a code this version does not know says only that a rule applied. */

@@ -37,38 +37,7 @@
   overflow-wrap: anywhere;
 }
 
-.meta {
+.actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-disabled);
-  overflow-wrap: anywhere;
-}
-
-.error .code {
-  color: var(--failure);
-}
-
-.warning .code {
-  color: var(--text-secondary);
-}
-
-.causes {
-  color: var(--text-secondary);
-}
-
-.causes summary {
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.causes ul {
-  margin: 4px 0 0;
-  padding-left: 16px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  overflow-wrap: anywhere;
+  gap: 8px;
 }

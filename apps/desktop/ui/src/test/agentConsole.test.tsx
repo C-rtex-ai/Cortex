@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentState } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -90,7 +90,7 @@ describe("Agent console", () => {
   });
 
   // QA-006: the message and what to do are in sight; the code and correlation id wait behind Details.
-  it("puts the code and the correlation id of an error behind Details", async () => {
+  it("puts the code and the reference of an error behind Show details, closed until a person opens it", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
     core.startAgent = async () => {
       throw errorDto("runtime.not_installed", "Claude Code is not installed", {
@@ -103,11 +103,17 @@ describe("Agent console", () => {
     await user.click(panel.getByRole("button", { name: "Start" }));
 
     const notice = await panel.findByRole("alert");
-    const details = notice.querySelector("details")!;
-    expect(details).not.toHaveAttribute("open");
-    expect(within(details).getByText("runtime.not_installed")).toBeInTheDocument();
-    expect(within(details).getByText("correlation corr-7")).toBeInTheDocument();
+    // The plain message and what to do are in sight; the technical side is not rendered at all.
+    expect(within(notice).getByText("Claude Code is not installed")).toBeVisible();
     expect(within(notice).getByText("Install it from Runtimes.")).toBeVisible();
+    expect(notice).not.toHaveTextContent("runtime.not_installed");
+    expect(notice).not.toHaveTextContent("corr-7");
+    expect(within(notice).getByRole("button", { name: "Show details" })).toHaveAttribute("aria-expanded", "false");
+
+    await showDetails(user, notice);
+    expect(within(notice).getByText("runtime.not_installed")).toBeInTheDocument();
+    expect(within(notice).getByText("corr-7")).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Hide details" })).toHaveAttribute("aria-expanded", "true");
   });
 
   // QA-001: while the terminal asks whether to trust the folder, the console says so and takes no instruction.
@@ -199,6 +205,11 @@ describe("Agent console", () => {
     await user.type(box, "do it{Enter}");
     const notice = await panel.findByRole("alert");
     expect(notice).toHaveTextContent("The agent cannot take input");
+    // "Wait for READY." names a state: a plain next step stands in for it, and the Core's words are in the details.
+    expect(notice).toHaveTextContent("Check what you entered and try again.");
+    expect(notice).not.toHaveTextContent("READY");
+    expect(notice).not.toHaveTextContent("agent.not_ready");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("Wait for READY.");
     expect(notice).toHaveTextContent("agent.not_ready");
     expect(notice).toHaveTextContent("corr-5");
@@ -288,6 +299,8 @@ describe("Agent console", () => {
 
     const notice = panel.getByRole("alert");
     expect(notice).toHaveTextContent("process exited unexpectedly");
+    expect(notice).not.toHaveTextContent("agent.crashed");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("agent.crashed");
   });
 

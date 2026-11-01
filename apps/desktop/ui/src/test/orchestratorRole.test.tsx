@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -67,7 +67,8 @@ describe("Set orchestrator role when adding an agent", () => {
     const { user } = await renderApp(core);
     const dialog = await openAddDialog(user);
     await user.type(dialog.getByRole("textbox", { name: "Name" }), "Conductor");
-    // Terminal is the default for a runtime that has one.
+    // Terminal is the default for a runtime that has one; its choice sits behind Advanced options.
+    await user.click(dialog.getByRole("button", { name: "Advanced options" }));
     expect(dialog.getByRole("combobox", { name: "Interaction" })).toHaveValue("terminal");
 
     await user.click(dialog.getByRole("checkbox", { name: "Set orchestrator role" }));
@@ -100,6 +101,7 @@ describe("Set orchestrator role when adding an agent", () => {
     const { user } = await renderApp(core);
     const dialog = await openAddDialog(user);
     const option = dialog.getByRole("checkbox", { name: "Set orchestrator role" });
+    await user.click(dialog.getByRole("button", { name: "Advanced options" }));
 
     await user.click(option);
     await user.click(option);
@@ -144,6 +146,7 @@ describe("Set orchestrator role when adding an agent", () => {
 
     await user.click(dialog.getByRole("button", { name: "Create agent" }));
 
+    await showDetails(user, screen.getByRole("dialog", { name: "Add agent" }));
     expect(await dialog.findByText(/does not support `orchestrator_role`/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Add agent" })).toBeInTheDocument();
     expect(core.agents).toEqual([]);
@@ -232,6 +235,7 @@ describe("the orchestrator role of an existing agent", () => {
     await user.click(dialog.getByRole("checkbox", { name: "Set orchestrator role" }));
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
+    await showDetails(user, screen.getByRole("dialog", { name: "Edit agent" }));
     expect(await dialog.findByText(/READY/)).toBeInTheDocument();
     expect(core.agents[0]!.role).toBe("worker");
   });

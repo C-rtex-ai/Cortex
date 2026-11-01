@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentDto } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, showDetails, inConsole } from "./renderApp";
 
 function consolePanel() {
   return screen.getByRole("complementary", { name: "Agent console" });
@@ -54,12 +54,12 @@ describe("Agent state comes from the Core", () => {
     };
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
 
     await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "STARTING" })).toBeInTheDocument());
     expect(within(consolePanel()).getByText("STARTING")).toBeInTheDocument();
     expect(within(card("alpha")).queryByRole("img", { name: "READY" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(inConsole("Start")).toBeDisabled();
     // Stop stays available while the Agent is STARTING: it cancels a start that hangs.
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
 
@@ -81,7 +81,7 @@ describe("Agent state comes from the Core", () => {
     };
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
     await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "STARTING" })).toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: "Stop" }));
@@ -92,7 +92,7 @@ describe("Agent state comes from the Core", () => {
     await act(async () => interruptedStart.reject(errorDto("agent.state_conflict", "A stop interrupted the start")));
     expect(await within(consolePanel()).findByText("A stop interrupted the start")).toBeInTheDocument();
     expect(within(card("alpha")).getByRole("img", { name: "STOPPED" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    expect(inConsole("Start")).toBeEnabled();
   });
 
   it("stops a ready Agent and shows STOPPED", async () => {
@@ -123,22 +123,30 @@ describe("Agent state comes from the Core", () => {
     };
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
 
     const notice = await screen.findByRole("alert");
-    expect(notice).toHaveTextContent("claude exited with code 1");
+    // "claude exited with code 1" is wording for a report: the plain sentence of its category shows instead.
+    expect(notice).toHaveTextContent("A tool Cortex relies on did not respond.");
     expect(notice).toHaveTextContent("Check that Claude Code is installed.");
+    expect(notice).not.toHaveTextContent("claude exited with code 1");
+    expect(notice).not.toHaveTextContent("agent.start_failed");
+    expect(within(notice).queryByText("exit status: 1")).toBeNull();
+    await showDetails(user, notice);
+    expect(notice).toHaveTextContent("claude exited with code 1");
     expect(notice).toHaveTextContent("agent.start_failed");
     expect(notice).toHaveTextContent("corr-77");
-    const causes = within(notice).getByText("exit status: 1").closest("details");
-    expect(causes).not.toHaveAttribute("open");
+    expect(within(notice).getByText("exit status: 1")).toBeInTheDocument();
 
     await waitFor(() => expect(within(card("alpha")).getByRole("img", { name: "FAILED" })).toBeInTheDocument());
-    expect(within(card("alpha")).getByText("claude exited with code 1")).toBeInTheDocument();
-    expect(within(card("alpha")).getByTitle(/\(agent\.start_failed\)$/)).toBeInTheDocument();
+    // The card says what the command that was just issued answered, in the same words as the console.
+    expect(within(card("alpha")).getByText("A tool Cortex relies on did not respond.")).toBeInTheDocument();
+    expect(within(card("alpha")).getByText("Check that Claude Code is installed.")).toBeInTheDocument();
+    expect(within(card("alpha")).queryByText("claude exited with code 1")).toBeNull();
+    expect(within(card("alpha")).queryByTitle(/agent\.start_failed/)).toBeNull();
     // The persisted failure and the command error are the same failure: one notice, not two.
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    expect(inConsole("Start")).toBeEnabled();
   });
 
   it("renders agent.state_conflict as a neutral warning, not an error", async () => {
@@ -149,11 +157,12 @@ describe("Agent state comes from the Core", () => {
     };
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
 
     const warning = await screen.findByRole("status");
     expect(warning).toHaveTextContent("Agent is already starting");
-    expect(warning).toHaveTextContent("Wait for it to be READY.");
+    expect(warning).toHaveTextContent("Check its state on the card, then try again.");
+    expect(warning).not.toHaveTextContent("READY");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -163,10 +172,12 @@ describe("Agent state comes from the Core", () => {
     core.startAgent = () => Promise.reject("socket closed");
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
 
     const notice = await screen.findByRole("alert");
     expect(notice).toHaveTextContent("socket closed");
+    expect(notice).not.toHaveTextContent("ipc.failed");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("ipc.failed");
   });
 
@@ -178,7 +189,7 @@ describe("Agent state comes from the Core", () => {
     };
     const { user } = await renderApp(core, { tab: "console" });
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(inConsole("Start"));
     await user.click(await screen.findByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });

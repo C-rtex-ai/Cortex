@@ -12,6 +12,7 @@ import {
   type TerminalScreen,
   type TerminalSize,
 } from "../state/terminalLink";
+import { ErrorNotice } from "./ErrorNotice";
 import styles from "./TerminalView.module.css";
 
 /** Lines the emulator keeps above the screen. */
@@ -244,9 +245,8 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
         </div>
       ) : null}
       {error ? (
-        <div className={styles.notice} role="alert" title={error.remediation ?? undefined}>
-          <span className={styles.noticeText}>{error.message}</span>
-          <span className={styles.noticeCode}>{error.code}</span>
+        <div className={styles.notice}>
+          <ErrorNotice error={error} />
         </div>
       ) : null}
     </div>

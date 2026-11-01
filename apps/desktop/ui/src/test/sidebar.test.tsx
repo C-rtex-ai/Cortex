@@ -21,98 +21,49 @@ function renderSidebar(screen: Screen = "agents", onNavigate = vi.fn(), pendingA
   return onNavigate;
 }
 
+const MAIN = ["Agents", "Tasks", "Approvals", "Processes", "Runtimes"] as const;
+const MAIN_SCREENS: Record<(typeof MAIN)[number], Screen> = {
+  Agents: "agents",
+  Tasks: "tasks",
+  Approvals: "approvals",
+  Processes: "processes",
+  Runtimes: "runtimes",
+};
+
 describe("Sidebar", () => {
-  it("lists the sections of the approved layout", () => {
+  it("lists exactly the five sections of the core loop, in order, with no group headers", () => {
     renderSidebar();
+    const nav = within(screen.getByRole("navigation", { name: "Primary" }));
+    const items = nav.getAllByRole("button").filter((button) => MAIN.includes(button.textContent as never));
+    expect(items.map((item) => item.textContent)).toEqual([...MAIN]);
     for (const label of ["CORE", "SYSTEM", "EXTENSIONS", "GLOBALS"]) {
-      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+      expect(screen.queryByText(label)).toBeNull();
     }
     expect(screen.getByText("CORTEX")).toBeInTheDocument();
   });
+
+  it.each(["MCP", "Skills", "Hooks", "Behaviours", "Context", "Resources", "Events", "Tools"])(
+    "does not list %s: it is in Settings, or it was never available",
+    (name) => {
+      renderSidebar();
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    },
+  );
 
   it("has Agents selected and enabled", () => {
     renderSidebar();
     const agents = screen.getByRole("button", { name: "Agents" });
     expect(agents).toHaveAttribute("aria-current", "page");
-    expect(agents).not.toHaveAttribute("aria-disabled");
+    expect(agents).toBeEnabled();
   });
 
-  it("enables Processes and navigates to it, marking the current screen", async () => {
-    const onNavigate = renderSidebar();
-    const processes = screen.getByRole("button", { name: "Processes" });
-    expect(processes).not.toHaveAttribute("aria-disabled");
-    expect(processes).not.toHaveAttribute("title");
-    expect(processes).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(processes);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("processes");
-  });
-
-  it("marks Processes, not Agents, as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar("processes");
-    expect(screen.getByRole("button", { name: "Processes" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(screen.getByRole("button", { name: "Agents" }));
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("agents");
-  });
-
-  it("enables Tasks and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const tasks = screen.getByRole("button", { name: "Tasks" });
-    expect(tasks).not.toHaveAttribute("aria-disabled");
-    expect(tasks).not.toHaveAttribute("title");
-    expect(tasks).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(tasks);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("tasks");
-
-    cleanup();
-    renderSidebar("tasks");
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("enables MCP and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const mcp = screen.getByRole("button", { name: "MCP" });
-    expect(mcp).not.toHaveAttribute("aria-disabled");
-    expect(mcp).not.toHaveAttribute("title");
-    expect(mcp).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(mcp);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("mcp");
-
-    cleanup();
-    renderSidebar("mcp");
-    expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("enables Skills and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const skills = screen.getByRole("button", { name: "Skills" });
-    expect(skills).not.toHaveAttribute("aria-disabled");
-    expect(skills).not.toHaveAttribute("title");
-    expect(skills).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(skills);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("skills");
-
-    cleanup();
-    renderSidebar("skills");
-    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it.each([
-    ["Hooks", "hooks"],
-    ["Behaviours", "behaviours"],
-] as const)("enables %s and navigates to it, marking it as the current screen when it is open", async (name, target) => {
+  it.each(MAIN)("opens %s and marks it as the current screen when it is open", async (name) => {
+    const target = MAIN_SCREENS[name];
     const onNavigate = renderSidebar();
     const item = screen.getByRole("button", { name });
-    expect(item).not.toHaveAttribute("aria-disabled");
+    expect(item).toBeEnabled();
     expect(item).not.toHaveAttribute("title");
+    if (name !== "Agents") expect(item).not.toHaveAttribute("aria-current");
 
     await userEvent.click(item);
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith(target);
@@ -120,97 +71,62 @@ describe("Sidebar", () => {
     cleanup();
     renderSidebar(target);
     expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+    if (name !== "Agents") expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
   });
 
-  it("enables Runtimes right after Processes in SYSTEM and navigates to it, marking it when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const system = screen.getByText("SYSTEM").parentElement!;
-    // The category label is a button too; the items are the ones without aria-expanded.
-    expect(
-      within(system)
-        .getAllByRole("button")
-        .filter((item) => !item.hasAttribute("aria-expanded"))
-        .map((item) => item.textContent),
-    ).toEqual([
-      "Processes",
-      "Runtimes",
-      "Resources",
-      "Events",
-    ]);
-    const runtimes = screen.getByRole("button", { name: "Runtimes" });
-    expect(runtimes).not.toHaveAttribute("aria-disabled");
-    expect(runtimes).not.toHaveAttribute("title");
-    expect(runtimes).not.toHaveAttribute("aria-current");
-    expect(runtimes.querySelector("svg path")).toHaveAttribute("d");
-
-    await userEvent.click(runtimes);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("runtimes");
-
-    cleanup();
-    renderSidebar("runtimes");
-    expect(screen.getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("opens and closes a category from its label, hiding its items when closed", async () => {
+  it("gives Runtimes an icon, like the other items", () => {
     renderSidebar();
-    const core = screen.getByRole("button", { name: "CORE" });
-    expect(core).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Runtimes" }).querySelector("svg path")).toHaveAttribute("d");
+  });
 
-    await userEvent.click(core);
-    expect(core).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
+  describe("Settings gear", () => {
+    it("opens Settings", async () => {
+      const onNavigate = renderSidebar();
+      await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("settings");
+    });
 
-    await userEvent.click(core);
-    expect(core).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
+    it.each(["settings", "mcp", "skills", "hooks", "behaviours"] as const)(
+      "is the current place while the %s screen of Settings is open",
+      (target) => {
+        renderSidebar(target);
+        expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+        expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+      },
+    );
+
+    it("is not the current place on a core-loop screen", () => {
+      renderSidebar("tasks");
+      expect(screen.getByRole("button", { name: "Settings" })).not.toHaveAttribute("aria-current");
+    });
   });
 
   describe("pending authorizations badge", () => {
     it("shows nothing while no request is pending", () => {
       renderSidebar();
       expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
       cleanup();
       renderSidebar("agents", vi.fn(), 0);
-      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.getByRole("button", { name: "Settings" })).toHaveTextContent("");
     });
 
-    it("counts the pending requests on the MCP item, with a name that says what it counts", () => {
+    it("counts the pending requests on the Settings gear, with a name that says what it counts", () => {
       renderSidebar("agents", vi.fn(), 2);
-      const mcp = screen.getByRole("button", { name: "MCP 2 pending authorization requests" });
-      expect(within(mcp).getByRole("img", { name: "2 pending authorization requests" })).toHaveTextContent("2");
-      // No other item carries a badge.
-      expect(screen.getAllByRole("img")).toHaveLength(1);
+      const gear = screen.getByRole("button", { name: "Settings 2 pending authorization requests" });
+      expect(gear).toHaveTextContent("2");
     });
 
     it("says request in the singular for one", () => {
       renderSidebar("agents", vi.fn(), 1);
-      expect(screen.getByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Settings 1 pending authorization request" })).toBeInTheDocument();
     });
 
-    it("stays on the MCP item while another screen is open", () => {
+    it("stays on the gear while another screen is open", () => {
       renderSidebar("processes", vi.fn(), 3);
-      expect(screen.getByRole("img", { name: "3 pending authorization requests" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Settings 3 pending authorization requests" })).toBeInTheDocument();
     });
   });
-
-  it.each(["Context", "Resources", "Events", "Tools"])(
-    "keeps %s inert and labeled as unavailable",
-    async (name) => {
-      const onNavigate = renderSidebar();
-      const item = screen.getByRole("button", { name });
-      expect(item).toBeDisabled();
-      expect(item).toHaveAttribute("title", "Not available yet");
-      expect(item).not.toHaveAttribute("aria-current");
-
-      await userEvent.click(item);
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
-      expect(item).not.toHaveAttribute("aria-current");
-    },
-  );
 
   it("shows the real Core phase and version on the WORKSPACE row", () => {
     renderSidebar();
@@ -254,6 +170,12 @@ describe("Sidebar", () => {
       const menu = screen.queryByRole("group", { name: "Account" });
       return menu ? within(menu).getAllByRole("button") : [];
     };
+
+    it("shows the beta participant's name, with its initial, when it is given", () => {
+      render(<Sidebar core={READY} screen="agents" onNavigate={vi.fn()} accountName="Artur Daros" />);
+      expect(within(trigger()).getByText("Artur Daros")).toBeInTheDocument();
+      expect(within(trigger()).getByText("A")).toBeInTheDocument();
+    });
 
     it("shows placeholders only: nothing of the design's sample account", () => {
       renderSidebar();

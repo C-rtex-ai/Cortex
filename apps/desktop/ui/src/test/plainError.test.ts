@@ -120,34 +120,6 @@ describe("plainError", () => {
     }
   });
 
-  it("explains collaboration problems without a config key or a file name, and with a way forward", () => {
-    const off = plainError({
-      code: "collaboration.mcp_off",
-      category: "user",
-      message: "Collaboration needs the Cortex MCP server, which is off",
-      remediation: "Turn the MCP server on in Cortex's config (mcp.enabled) and restart Cortex.",
-    });
-    expect(off.title).toBe("Collaboration needs the Cortex MCP server, which is off");
-    expect(off.next).not.toMatch(/mcp\.enabled/);
-    expect(isPlainText(off.next)).toBe(true);
-    expect(off.fix).toEqual({ id: "open-mcp", label: "Open the MCP page" });
-    expect(off.warning).toBe(true);
-
-    const missing = plainError({
-      code: "collaboration.cli_missing",
-      category: "integration",
-      message: "The cortex.exe command is not next to the app",
-      remediation: "Reinstall Cortex, or build the `cortex` command (cargo build -p cortex-cli) next to the app.",
-    });
-    expect(missing.title).toBe("The cortex command is missing from this install.");
-    expect(missing.next).toBe("Reinstall Cortex, then turn collaboration on again.");
-  });
-
-  it("says in words why the collaboration command and its skill were allowed without asking", () => {
-    expect(plainApprovalReason("approval.cortex_cli")).toBe("Runs the cortex command of collaboration");
-    expect(plainApprovalReason("approval.cortex_skill")).toBe("Reads the collaboration skill");
-  });
-
   it("covers the failures a new developer meets first", () => {
     for (const code of [
       "runtime.not_installed",

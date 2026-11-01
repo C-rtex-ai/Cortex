@@ -30,7 +30,11 @@ describe("Approvals", () => {
     const waiting = within(screen.getByRole("region", { name: "Waiting for you" }));
     const pushRow = within(waiting.getByRole("listitem", { name: "Bash git push --force" }));
     expect(pushRow.getByText("high risk")).toBeInTheDocument();
-    expect(pushRow.getByText(/approval\.dangerous_command/)).toBeInTheDocument();
+    // Why it is risky is said in words; the rule's code and the agent's id are behind Show details.
+    expect(pushRow.getByText(/Looks like a dangerous command/)).toBeInTheDocument();
+    expect(pushRow.queryByText("approval.dangerous_command")).toBeNull();
+    await user.click(pushRow.getByRole("button", { name: "Show details" }));
+    expect(pushRow.getByText("approval.dangerous_command")).toBeInTheDocument();
     const decided = within(screen.getByRole("region", { name: "Decided" }));
     expect(decided.getByText(/allowed by Automatic Decisions/)).toBeInTheDocument();
 
