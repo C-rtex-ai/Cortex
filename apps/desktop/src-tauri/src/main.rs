@@ -167,6 +167,8 @@ fn main() -> ExitCode {
                 commands::decide_approval,
                 commands::get_preferences,
                 commands::update_preferences,
+                commands::get_onboarding,
+                commands::update_onboarding,
                 commands::open_logs_folder,
             ])
             .setup(move |app| {

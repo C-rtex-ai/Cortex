@@ -13,7 +13,7 @@ use cortex_application::{
     PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
     SkillId, TaskId, UpdateAgentRequest,
 };
-use cortex_bootstrap::AppPreferences;
+use cortex_bootstrap::{AppPreferences, OnboardingChange, OnboardingView};
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
@@ -1036,6 +1036,21 @@ pub async fn update_preferences(
         .clamp_card_size(),
         preferences.launch_at_sign_in,
     )
+}
+
+/// The progress of the getting-started guide and the answers of its interview (WIT-28).
+#[tauri::command]
+pub async fn get_onboarding(state: State<'_, CoreState>) -> Result<OnboardingView, ErrorDto> {
+    state.onboarding()
+}
+
+/// One step through the guide: an answer, a skip, a finished part. Returns the progress after it.
+#[tauri::command]
+pub async fn update_onboarding(
+    state: State<'_, CoreState>,
+    change: OnboardingChange,
+) -> Result<OnboardingView, ErrorDto> {
+    state.update_onboarding(&change)
 }
 
 /// Opens the logs folder of the workspace that runs in Explorer.
@@ -3587,6 +3602,35 @@ mod tests {
             !harness.state().feedback_invitation_due(),
             "a confirmed submission survives a settings save"
         );
+    }
+
+    /// The progress of the getting-started guide (WIT-28): a step is kept and read back through the commands, and an
+    /// answer outside the closed vocabulary is refused with the Core's code.
+    #[test]
+    fn the_guide_progress_is_kept_through_the_commands_and_a_foreign_answer_is_refused() {
+        let harness = Harness::start();
+        let change = |value: serde_json::Value| -> OnboardingChange {
+            serde_json::from_value(value).unwrap()
+        };
+
+        let fresh = block_on(get_onboarding(harness.state())).unwrap();
+        assert!(!fresh.started && fresh.remembered);
+
+        let saved = block_on(update_onboarding(
+            harness.state(),
+            change(json!({"kind": "answer", "question": "work_style", "values": ["console"]})),
+        ))
+        .unwrap();
+        assert!(saved.started);
+        let again = block_on(get_onboarding(harness.state())).unwrap();
+        assert_eq!(again, saved, "what was kept is what is read back");
+
+        let error = block_on(update_onboarding(
+            harness.state(),
+            change(json!({"kind": "answer", "question": "work_style", "values": ["vim"]})),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "onboarding.invalid_answer");
     }
 
     /// The per-user preferences (S13.1): kept beside the workspace history,

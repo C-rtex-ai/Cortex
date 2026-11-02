@@ -3,6 +3,8 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { toErrorDto } from "../api/errors";
 import type { CoreStatusDto, ErrorDto } from "../api/types";
 import { CARD_HEIGHT, CARD_WIDTH, DEFAULT_CARD_SIZE, cardSizeOf, readCardSize, type CardSize } from "../cardSize";
+import { progress } from "../onboarding/model";
+import { useOnboarding } from "../state/OnboardingProvider";
 import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
@@ -39,8 +41,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
  * preferences (notices, startup, default workspace) apply as soon as they are saved. What Cortex does not have yet is
  * said plainly: no accounts, one theme.
  */
-export function SettingsView({ core }: { core: CoreStatusDto }) {
+export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpenGuide?: () => void }) {
   const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder } = useSettings();
+  const guide = useOnboarding();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
@@ -117,6 +120,28 @@ export function SettingsView({ core }: { core: CoreStatusDto }) {
         <p className={styles.text}>Not connected.</p>
         <p className={styles.hint}>Cortex has no accounts yet: nothing here signs you in or syncs anything.</p>
       </Section>
+
+      {onOpenGuide ? (
+        <Section title="Getting started">
+          <p className={styles.text}>
+            {guide.onboarding
+              ? guide.onboarding.started
+                ? progress(guide.onboarding).text
+                : "Not started."
+              : guide.loaded
+                ? "Its progress could not be read."
+                : "Loading…"}
+          </p>
+          <p className={styles.hint}>
+            A short interview, the first steps and the notices. Skip any part now and come back to it here.
+          </p>
+          <div className={styles.actions}>
+            <Button onClick={onOpenGuide}>
+              {guide.onboarding?.finished ? "Open the guide" : guide.onboarding?.started ? "Resume the guide" : "Start the guide"}
+            </Button>
+          </div>
+        </Section>
+      ) : null}
 
       <Section title="Automatic Decisions">
         {settings ? (

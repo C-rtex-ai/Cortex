@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { PANEL_TAB_KEY, recall, remember } from "../windowMemory";
+import { shouldAutoOpen, type GuideActionKind } from "../onboarding/model";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
 import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
+import { useOnboarding } from "../state/OnboardingProvider";
 import { useProcesses } from "../state/ProcessesProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSettings } from "../state/SettingsProvider";
@@ -21,6 +23,7 @@ import { Header } from "./Header";
 import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
 import { FeedbackStack } from "./FeedbackStack";
+import { GettingStarted } from "./GettingStarted";
 import { Notices } from "./Notices";
 import { ProcessTable } from "./ProcessTable";
 import { RuntimesView } from "./RuntimesView";
@@ -48,11 +51,14 @@ export function Shell({ core }: { core: CoreStatusDto }) {
   const hooks = useHooks();
   const behaviours = useBehaviours();
   const runtimeSetup = useRuntimeSetup();
+  const onboarding = useOnboarding();
   const { approvals } = useSettings();
   const pendingApprovals = approvals?.filter((approval) => approval.state === "pending").length ?? 0;
   const [screen, setScreen] = useState<Screen>("agents");
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
   const [firstRun, setFirstRun] = useState(false);
+  // The getting-started guide, open over the screens until it is closed or the sidebar goes somewhere else.
+  const [guideOpen, setGuideOpen] = useState(false);
   const startup = useRef(true);
   const [query, setQuery] = useState("");
   // Open by default; the tab and the visibility outlive the screen change.
@@ -71,21 +77,48 @@ export function Shell({ core }: { core: CoreStatusDto }) {
 
   // Each screen filters its own list, so a filter does not follow the user to the other one.
   const navigate = (next: Screen) => {
+    setGuideOpen(false);
     if (next === screen) return;
     setScreen(next);
     setQuery("");
   };
   const togglePanel = () => setPanelOpen((open) => !open);
 
-  // The first answer about the CLIs decides whether the app opens on their setup; without one it opens on the Agents.
+  // The first answers about the guide and the CLIs decide what the app opens on: the guide, or the setup of the CLIs,
+  // or the Agents. A guide that could not be read does not hold the app back: it falls through to what came before it.
   useEffect(() => {
-    if (!startup.current || !runtimeSetup.started) return;
+    if (!startup.current || !runtimeSetup.started || !onboarding.loaded) return;
     startup.current = false;
-    if (runtimeSetup.setup?.first_run) {
+    const neverSetUp = runtimeSetup.setup?.first_run === true;
+    // The guide sends the person to Runtimes itself, so that screen does not also open on its own.
+    if (onboarding.onboarding && shouldAutoOpen(onboarding.onboarding, neverSetUp)) {
+      setGuideOpen(true);
+      return;
+    }
+    if (neverSetUp) {
       setFirstRun(true);
       setScreen((current) => (current === "agents" ? "runtimes" : current));
     }
-  }, [runtimeSetup.started, runtimeSetup.setup]);
+  }, [runtimeSetup.started, runtimeSetup.setup, onboarding.loaded, onboarding.onboarding]);
+
+  /** What the guide's steps do: the same screens and dialogs the sidebar and the buttons reach. */
+  const guideAction = (kind: GuideActionKind) => {
+    setGuideOpen(false);
+    setQuery("");
+    if (kind === "open-runtimes") {
+      // While the CLIs were never set up, Runtimes offers the same first-run choice as at start.
+      setFirstRun(runtimeSetup.setup?.first_run === true);
+      setScreen("runtimes");
+      return;
+    }
+    setScreen("agents");
+    if (kind === "new-agent") {
+      setAdding(true);
+      return;
+    }
+    setPanelOpen(true);
+    setTab(kind === "open-console" ? "console" : "orchestrator");
+  };
 
   const endFirstRun = () => {
     setFirstRun(false);
@@ -106,7 +139,14 @@ export function Shell({ core }: { core: CoreStatusDto }) {
         onSwitchWorkspace={() => setSwitchingWorkspace(true)}
       />
       <main className={styles.main}>
-        {screen === "agents" ? (
+        {guideOpen ? (
+          <>
+            <Header title="Getting started" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              {null}
+            </Header>
+            <GettingStarted onClose={() => setGuideOpen(false)} onAction={guideAction} />
+          </>
+        ) : screen === "agents" ? (
           <>
             <Header
               title="Agents"
@@ -115,6 +155,9 @@ export function Shell({ core }: { core: CoreStatusDto }) {
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
             >
+              {onboarding.onboarding?.started && !onboarding.onboarding.finished ? (
+                <Button onClick={() => setGuideOpen(true)}>Resume guide</Button>
+              ) : null}
               <Button
                 variant="primary"
                 onClick={() => setAdding(true)}
@@ -172,7 +215,7 @@ export function Shell({ core }: { core: CoreStatusDto }) {
             <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
               {null}
             </Header>
-            <SettingsView core={core} />
+            <SettingsView core={core} onOpenGuide={() => setGuideOpen(true)} />
           </>
         ) : screen === "processes" ? (
           <>

@@ -13,6 +13,7 @@ import { FeedbackSessionProvider } from "./feedback/FeedbackSession";
 import { FeedbackProvider } from "./state/FeedbackProvider";
 import { HooksProvider } from "./state/HooksProvider";
 import { McpProvider } from "./state/McpProvider";
+import { OnboardingProvider } from "./state/OnboardingProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
 import { RuntimeSetupProvider } from "./state/RuntimeSetupProvider";
 import { SettingsProvider } from "./state/SettingsProvider";
@@ -127,7 +128,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                           <SettingsProvider client={client}>
                             <FeedbackProvider>
                               <FeedbackSessionProvider client={client}>
-                                <Shell core={gate.status} />
+                                <OnboardingProvider client={client}>
+                                  <Shell core={gate.status} />
+                                </OnboardingProvider>
                               </FeedbackSessionProvider>
                             </FeedbackProvider>
                           </SettingsProvider>

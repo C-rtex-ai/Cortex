@@ -12,6 +12,8 @@ import type {
   HooksDto,
   LocalTokenDto,
   ObjectiveDto,
+  OnboardingChange,
+  OnboardingDto,
   OutputSliceDto,
   PausePolicy,
   PendingAuthorizationDto,
@@ -177,6 +179,16 @@ export interface CortexClient {
   getPreferences(): Promise<PreferencesDto>;
   /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */
   updatePreferences(preferences: PreferencesUpdate): Promise<PreferencesDto>;
+  /**
+   * The progress of the getting-started guide and the answers of its interview. Rejects with `storage.corrupt_record`
+   * for a saved record that cannot be read; `{ kind: "reset" }` replaces it.
+   */
+  getOnboarding(): Promise<OnboardingDto>;
+  /**
+   * One step through the guide; resolves to the progress after it. `onboarding.invalid_answer` for a value the question
+   * does not offer. When the write fails nothing changed, and the same step can be sent again.
+   */
+  updateOnboarding(change: OnboardingChange): Promise<OnboardingDto>;
   /** Whether this launch invites feedback. Asked once per launch: any later question answers false. */
   feedbackInvitationDue(): Promise<boolean>;
   /** Records a feedback entry the beta backend confirmed; the invitation never returns after it. */
