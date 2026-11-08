@@ -28,6 +28,7 @@ use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
+use cortex_domain::feed::{FeedEntry, FeedSender};
 use cortex_domain::handoff::{
     self, ArtifactState, Checked, Context, Handoff, HandoffOutcome, OutputSealer, render_context,
 };
@@ -41,7 +42,9 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{
     ClockPort, IdPort, LogLevel, LogPort, LogRecord, ProjectRepository, RuntimeRegistryPort,
+    TranscriptStore,
 };
+use cortex_domain::redaction::Redactor;
 use cortex_domain::routing::{self, Exclusion, RoutingDecision};
 use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities, RuntimeSession};
 use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
@@ -58,6 +61,7 @@ use cortex_domain::workspace::{Workspace, WorkspacePort};
 use crate::CortexApi;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
+use crate::feed::keep;
 use crate::messages::InboxNotifier;
 use crate::model_routing::ModelRouting;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
@@ -1199,6 +1203,8 @@ pub(crate) struct Orchestration {
     pub(crate) workspaces: Arc<dyn WorkspacePort>,
     /// The model of each attempt's turn (S13.1, ADR 0030).
     pub(crate) models: Arc<ModelRouting>,
+    /// Where the Task a turn starts with is kept for the console feed.
+    pub(crate) transcripts: Arc<dyn TranscriptStore>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1799,10 +1805,10 @@ impl Orchestration {
             // `workspace.*`: the Task waits BLOCKED for a person.
             Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
         };
-        let input = objective
+        let instruction = objective
             .instruction_for(task_id, &context.text)
             .expect("the started task is in its objective");
-        let input = self.notifier.notify(agent_id, &input, correlation_id);
+        let input = self.notifier.notify(agent_id, &instruction, correlation_id);
         let turn = match self
             .sessions
             .begin_turn(agent_id, Some(&execution_id), correlation_id)
@@ -1850,6 +1856,26 @@ impl Orchestration {
                 return self.fail(agent_id, &execution_id, &error, correlation_id);
             }
         }
+        // Before the send, so the feed shows the Task ahead of what it causes.
+        // It is the instruction without the notice of the inbox. Recording
+        // never fails and never holds the send.
+        keep(
+            &self.sessions,
+            self.transcripts.as_ref(),
+            &Redactor::default(),
+            agent_id,
+            Some(&turn.session_id),
+            FeedEntry::Message {
+                from: FeedSender::Task {
+                    task_id: task_id.as_str().to_owned(),
+                    title: objective
+                        .task(task_id)
+                        .map(|task| task.title().to_owned())
+                        .unwrap_or_default(),
+                },
+                text: instruction,
+            },
+        );
         // An adapter that panics refuses the Task like one that errs, so its
         // turn is given back and the Agent released.
         let sent = panic::catch_unwind(AssertUnwindSafe(|| match &workspace {

@@ -488,7 +488,8 @@ impl ProcessObserver for JobObserver {
         }
         let mut state = lock(&self.job.state);
         let tail = match stream {
-            OutputStream::Stdout => &mut state.stdout,
+            // A process writes no feed line: that stream is Cortex's own.
+            OutputStream::Stdout | OutputStream::Event => &mut state.stdout,
             OutputStream::Stderr => &mut state.stderr,
         };
         tail.push(line.len(), cleaned);

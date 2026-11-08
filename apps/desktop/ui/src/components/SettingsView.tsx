@@ -5,11 +5,13 @@ import type { CoreStatusDto, ErrorDto } from "../api/types";
 import { CARD_HEIGHT, CARD_WIDTH, DEFAULT_CARD_SIZE, cardSizeOf, readCardSize, type CardSize } from "../cardSize";
 import { progress } from "../onboarding/model";
 import { useOnboarding } from "../state/OnboardingProvider";
+import { THEMES, storedTheme } from "../theme";
 import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
 import { Button } from "./Button";
 import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./SettingsView.module.css";
+import { ThemeDialog } from "./ThemeDialog";
 
 const ROUTER_STATES: Record<string, string> = {
   not_configured: "not configured",
@@ -40,7 +42,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 /**
  * The Settings screen (S13.1, ADR 0030). The Core's settings (Automatic Decisions, the Default Model) and the user's
  * preferences (notices, startup, default workspace) apply as soon as they are saved. What Cortex does not have yet is
- * said plainly: no accounts, one theme.
+ * said plainly: no accounts.
  */
 export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpenGuide?: () => void }) {
   const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder } = useSettings();
@@ -48,6 +50,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pickingTheme, setPickingTheme] = useState(false);
   const workspaceId = useId();
   const modelId = useId();
   const cardWidthId = useId();
@@ -236,8 +239,12 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
       </Section>
 
       <Section title="Appearance">
-        <p className={styles.text}>Dark</p>
-        <p className={styles.hint}>Cortex has one theme. There is no light theme to switch to.</p>
+        <p className={styles.text}>{THEMES.find((theme) => theme.id === storedTheme())?.name}</p>
+        <p className={styles.hint}>Applies to the whole window at once and is kept for the next runs.</p>
+        <div className={styles.actions}>
+          <Button onClick={() => setPickingTheme(true)}>Change theme</Button>
+        </div>
+        {pickingTheme ? <ThemeDialog onClose={() => setPickingTheme(false)} /> : null}
       </Section>
 
       <Section title="Agent card size">

@@ -9,8 +9,9 @@ use std::thread;
 use std::time::Duration;
 
 use crate::agent::{Agent, AgentRole, InteractionMode};
-use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
+use crate::collaboration::CollaborationLog;
 use crate::conversation::Conversation;
+use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
@@ -19,15 +20,16 @@ use crate::message::MessageLog;
 use crate::model_routing::MODEL_SWITCHING;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort,
+    AgentRepository, ClockPort, CollaborationAssets, CollaborationRepository,
+    ConversationRepository, EventBusPort, FilesystemPort, IdPort, InstalledSkill,
     JitterPort, MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle,
     ProcessObserver, ProcessPort, ProjectRepository, ProposalRepository, RouterStatus,
     RuntimeRegistryPort, SettingsRepository, SetupRecordRepository, SkillApprovalRepository,
     SkillSourcePort,
 };
 use crate::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
-    ProcessState,
+    EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot,
+    ProcessSpec, ProcessState,
 };
 use crate::project::Project;
 use crate::proposal::ProposalLog;
@@ -701,6 +703,125 @@ impl MessageRepository for InMemoryMessageRepository {
     }
 }
 
+/// The collaboration in memory, like the file repository: replaced whole.
+#[derive(Default)]
+pub struct InMemoryCollaborationRepository {
+    log: Mutex<CollaborationLog>,
+    fail_writes: AtomicBool,
+}
+
+impl InMemoryCollaborationRepository {
+    /// While `true`, `save` fails with an `Integration` error and changes
+    /// nothing.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl CollaborationRepository for InMemoryCollaborationRepository {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError> {
+        Ok(lock(&self.log).clone())
+    }
+
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        *lock(&self.log) = log.clone();
+        Ok(())
+    }
+}
+
+/// The skill and the `cortex` command of collaboration, without a disk: the
+/// skill's reference is fixed and the path variable is `PATH=<folder>`.
+pub struct FakeCollaborationAssets {
+    folder: PathBuf,
+    missing_cli: AtomicBool,
+    fail_install: AtomicBool,
+    repaired: AtomicBool,
+    installs: AtomicUsize,
+}
+
+impl Default for FakeCollaborationAssets {
+    fn default() -> Self {
+        Self {
+            folder: PathBuf::from(r"C:\fake\cortex-collaboration"),
+            missing_cli: AtomicBool::new(false),
+            fail_install: AtomicBool::new(false),
+            repaired: AtomicBool::new(false),
+            installs: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl FakeCollaborationAssets {
+    /// While `true`, `cli_path` says the `cortex` command is not there.
+    pub fn missing_cli(&self, missing: bool) {
+        self.missing_cli.store(missing, Ordering::SeqCst);
+    }
+
+    /// While `true`, `install_skill` fails.
+    pub fn fail_install(&self, fail: bool) {
+        self.fail_install.store(fail, Ordering::SeqCst);
+    }
+
+    /// The next installs report that they wrote the file again.
+    pub fn repaired(&self, repaired: bool) {
+        self.repaired.store(repaired, Ordering::SeqCst);
+    }
+
+    /// How many times the skill was installed or checked.
+    pub fn installs(&self) -> usize {
+        self.installs.load(Ordering::SeqCst)
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.folder.clone()
+    }
+}
+
+impl CollaborationAssets for FakeCollaborationAssets {
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError> {
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        if self.fail_install.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        Ok(InstalledSkill {
+            skill: SkillRef {
+                name: crate::collaboration::SKILL_NAME.to_owned(),
+                version: crate::collaboration::SKILL_VERSION.to_owned(),
+                description: crate::collaboration::SKILL_DESCRIPTION.to_owned(),
+                content_path: self.folder.join("SKILL.md"),
+            },
+            digest: "fake-digest".to_owned(),
+            repaired: self.repaired.load(Ordering::SeqCst),
+        })
+    }
+
+    fn cli_path(&self, correlation_id: &CorrelationId) -> Result<EnvVar, CortexError> {
+        if self.missing_cli.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "collaboration.cli_missing",
+                ErrorCategory::Integration,
+                "The cortex command is not next to the app",
+                correlation_id,
+            ));
+        }
+        Ok(EnvVar {
+            name: "PATH".to_owned(),
+            value: crate::secret::Secret::new(r"C:\fake\bin"),
+        })
+    }
+
+    fn skill_folder(&self) -> PathBuf {
+        self.folder.clone()
+    }
+}
+
 /// The plan proposals in memory, like the file repository: replaced whole.
 #[derive(Default)]
 pub struct InMemoryProposalRepository {
@@ -1139,6 +1260,21 @@ impl FakeRuntime {
             RuntimeCapabilities {
                 permission_prompts: true,
                 orchestrator_role: true,
+                ..Self::turn_capabilities(ProcessStrategy::Persistent)
+            },
+        )
+    }
+
+    /// A persistent fake like Claude Code (WIT-22): it takes skills, sends its
+    /// tool permission requests to the host and its sessions run the `cortex`
+    /// command of collaboration.
+    pub fn collaborating(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                skills: true,
+                cortex_cli: true,
+                permission_prompts: true,
                 ..Self::turn_capabilities(ProcessStrategy::Persistent)
             },
         )

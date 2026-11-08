@@ -6,7 +6,7 @@ import { FakeCore, makeAgent } from "./fakeCore";
 import { card, renderApp } from "./renderApp";
 
 function lines(...texts: string[]): OutputLineDto[] {
-  return texts.map((text, seq) => ({ seq, stream: "stdout", text }));
+  return texts.map((text, seq) => ({ seq, stream: "stdout", text, at: null }));
 }
 
 function miniTerminal(name: string) {
@@ -119,8 +119,8 @@ describe("Mini-terminal on the card front", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, [
-      { seq: 0, stream: "stdout", text: "compiling" },
-      { seq: 1, stream: "stderr", text: "warning: unused variable" },
+      { seq: 0, stream: "stdout", text: "compiling", at: null },
+      { seq: 1, stream: "stderr", text: "warning: unused variable", at: null },
     ]);
     await renderApp(core);
 
@@ -134,7 +134,7 @@ describe("Mini-terminal on the card front", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, lines("one", "two"));
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     const consoleLog = within(await screen.findByRole("log", { name: "Agent output" }));

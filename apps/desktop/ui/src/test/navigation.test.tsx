@@ -133,7 +133,7 @@ describe("One-click fixes in an error", () => {
         remediation: "Set `runtimes.claude-code.executable` in config.json",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(screen.getByRole("group", { name: "alpha" }));
     await user.click(inConsole("Start"));
 
@@ -155,7 +155,7 @@ describe("One-click fixes in an error", () => {
         remediation: "Raise resources.max_active_processes in config.json.",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(screen.getByRole("group", { name: "alpha" }));
     await user.click(inConsole("Start"));
 

@@ -5,19 +5,19 @@
 - as_str · function · L40-L51 — pub fn as_str(self) -> &'static str
 - transition_to · function · L55-L71 — pub fn transition_to(self, next: Self) -> Result<Self, InvalidStateTransition>
 - ProcessExit · struct · L76-L81 — pub struct ProcessExit
-- OutputStream · enum · L85-L88 — pub enum OutputStream
-- as_str · function · L91-L96 — pub fn as_str(self) -> &'static str
-- ProcessOwner · struct · L102-L105 — pub struct ProcessOwner
-- ProcessIo · enum · L109-L116 — pub enum ProcessIo
-- EnvVar · struct · L123-L126 — pub struct EnvVar
-- eq · function · L129-L131 — fn eq(&self, other: &Self) -> bool
-- ProcessSpec · struct · L141-L154 — pub struct ProcessSpec
-- SpawnOptions · struct · L160-L169 — pub struct SpawnOptions
-- ProcessSnapshot · struct · L174-L187 — pub struct ProcessSnapshot
-- OrphanReconciliation · struct · L192-L198 — pub struct OrphanReconciliation
-- tests · module · L201-L288 — mod tests
-- ALL · constant · L204-L213 — const ALL: [ProcessState; 8] = [
-- VALID · constant · L215-L231 — const VALID: [(ProcessState, ProcessState); 15] = [
-- accepts_exactly_the_documented_transitions · function · L234-L253 — fn accepts_exactly_the_documented_transitions()
-- an_environment_variable_never_shows_its_value · function · L256-L274 — fn an_environment_variable_never_shows_its_value()
-- an_ended_process_never_runs_again · function · L277-L287 — fn an_ended_process_never_runs_again()
+- OutputStream · enum · L87-L91 — pub enum OutputStream
+- as_str · function · L94-L100 — pub fn as_str(self) -> &'static str
+- ProcessOwner · struct · L106-L109 — pub struct ProcessOwner
+- ProcessIo · enum · L113-L120 — pub enum ProcessIo
+- EnvVar · struct · L127-L130 — pub struct EnvVar
+- eq · function · L133-L135 — fn eq(&self, other: &Self) -> bool
+- ProcessSpec · struct · L145-L158 — pub struct ProcessSpec
+- SpawnOptions · struct · L164-L173 — pub struct SpawnOptions
+- ProcessSnapshot · struct · L178-L191 — pub struct ProcessSnapshot
+- OrphanReconciliation · struct · L196-L202 — pub struct OrphanReconciliation
+- tests · module · L205-L292 — mod tests
+- ALL · constant · L208-L217 — const ALL: [ProcessState; 8] = [
+- VALID · constant · L219-L235 — const VALID: [(ProcessState, ProcessState); 15] = [
+- accepts_exactly_the_documented_transitions · function · L238-L257 — fn accepts_exactly_the_documented_transitions()
+- an_environment_variable_never_shows_its_value · function · L260-L278 — fn an_environment_variable_never_shows_its_value()
+- an_ended_process_never_runs_again · function · L281-L291 — fn an_ended_process_never_runs_again()

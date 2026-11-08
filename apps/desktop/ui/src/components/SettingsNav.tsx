@@ -14,7 +14,7 @@ interface SettingsNavProps {
  */
 export function SettingsNav({ screen, onNavigate, pendingAuthorizations = 0 }: SettingsNavProps) {
   return (
-    <nav className={styles.nav} aria-label="Configuration">
+    <nav className={styles.nav} aria-label="Configuration" data-tour="config">
       {/* Level with the headers beside it: together they are the title bar. */}
       <div className={styles.head} data-tauri-drag-region="deep">
         <h2 className={styles.title}>Configuration</h2>

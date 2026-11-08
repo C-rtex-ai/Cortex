@@ -101,7 +101,7 @@ use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 
 mod trust_prompt;
-use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::{Value, json};
 use trust_prompt::TrustPromptWatch;
 
@@ -300,6 +300,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
             model_switching: true,
             permission_prompts: true,
             orchestrator_role: true,
+            // Its Bash tool runs the `cortex` command (WIT-22), checked with
+            // the real CLI in `cortex-bootstrap/tests/collaboration_real.rs`.
+            cortex_cli: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -720,10 +723,51 @@ fn assistant_blocks(message: &Value) -> Vec<Block> {
                 blocks.extend(text.lines().map(|line| Block::Text(line.to_owned())));
             }
             Some("tool_use") => blocks.extend(tool_use(block).map(Block::Activity)),
+            // Only text the CLI really gave: the thinking of a model whose reasoning
+            // is not shared arrives empty.
+            Some("thinking") => {
+                let text = block["thinking"].as_str().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    blocks.push(Block::Activity(RuntimeActivity::Reasoning {
+                        text: text.to_owned(),
+                    }));
+                }
+            }
             _ => {}
         }
     }
     blocks
+}
+
+/// What a tool call acts on, as its input says: a file, a pattern, a URL or a
+/// query. A shell command is the `ToolKind`'s own, and other tools' inputs have
+/// no known shape.
+fn tool_target(name: &str, input: &Value) -> Option<String> {
+    let field = match name {
+        "Read" | "Edit" | "MultiEdit" | "Write" => "file_path",
+        "NotebookRead" | "NotebookEdit" => "notebook_path",
+        "LS" => "path",
+        "Grep" | "Glob" => "pattern",
+        "WebFetch" => "url",
+        "WebSearch" => "query",
+        "Task" => "description",
+        _ => return None,
+    };
+    input[field].as_str().map(str::to_owned)
+}
+
+/// The text a `tool_result` carries: a string, or a list of text blocks.
+fn result_text(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// What a `tool_use` block started: the plan for `TodoWrite`, else a tool call.
@@ -750,6 +794,10 @@ fn tool_use(block: &Value) -> Option<RuntimeActivity> {
     Some(RuntimeActivity::ToolStarted {
         call_id: block["id"].as_str()?.to_owned(),
         tool,
+        detail: ToolDetail {
+            name: Some(name.to_owned()),
+            target: tool_target(name, input),
+        },
     })
 }
 
@@ -778,6 +826,7 @@ fn tool_results(message: &Value) -> Vec<Block> {
             Some(Block::Activity(RuntimeActivity::ToolFinished {
                 call_id: block["tool_use_id"].as_str()?.to_owned(),
                 succeeded: block["is_error"] != true,
+                output: result_text(&block["content"]),
             }))
         })
         .collect()

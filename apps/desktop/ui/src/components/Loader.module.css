@@ -29,6 +29,7 @@
 }
 
 .logo {
+  filter: var(--logo-filter);
   width: 112px;
   height: auto;
   display: block;

@@ -18,6 +18,7 @@ const line = (seq: number, text = `line ${seq}`, stream: OutputLineDto["stream"]
   seq,
   stream,
   text,
+  at: null,
 });
 
 describe("snapshots", () => {

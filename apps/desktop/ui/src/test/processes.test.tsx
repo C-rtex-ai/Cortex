@@ -58,7 +58,7 @@ describe("Processes screen", () => {
     );
     expect(await screen.findByText("2 processes")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
-    expect(screen.getByRole("complementary", { name: "Orchestrator" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
   });
 
   it("shows the processes the Core reports, owned by their Agent, with memory as a dash", async () => {

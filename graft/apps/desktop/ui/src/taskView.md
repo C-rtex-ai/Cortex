@@ -15,3 +15,4 @@
 - reason · function · L120-L126 — function reason(kind: "waiting" | "cause", code: string, message: string): TaskDetail
 - taskDetail · function · L132-L155 — function taskDetail(task: TaskDto): TaskDetail | null
 - excerpt · function · L158-L162 — function excerpt(text: string, max = 140): string
+- titleOf · function · L174-L177 — function titleOf(text: string): string

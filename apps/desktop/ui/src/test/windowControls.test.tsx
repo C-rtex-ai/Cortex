@@ -40,7 +40,7 @@ class FakeWindow implements DesktopWindow {
   }
 }
 
-const panel = () => screen.getByRole("complementary", { name: "Orchestrator" });
+const panel = () => screen.getByRole("complementary", { name: "Agent console" });
 const header = () => screen.getByRole("heading", { name: "Agents" }).closest("header") as HTMLElement;
 const controlsIn = (zone: HTMLElement) => within(zone).queryByRole("group", { name: "Window" });
 
@@ -52,7 +52,7 @@ describe("Frameless window: the title bar", () => {
     expect(await within(panel()).findByRole("group", { name: "Window" })).toBeInTheDocument();
     expect(controlsIn(header())).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
+    await user.click(screen.getByRole("button", { name: "Hide console" }));
     expect(controlsIn(header())).not.toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
   });
@@ -78,7 +78,7 @@ describe("Frameless window: the title bar", () => {
     const { user } = await renderApp(new FakeCore(), { desktopWindow: host });
 
     expect(await within(panel()).findByRole("button", { name: "Restore" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
+    await user.click(screen.getByRole("button", { name: "Hide console" }));
     expect(within(header()).getByRole("button", { name: "Restore" })).toBeInTheDocument();
     expect(host.subscribers).toBe(1);
   });
@@ -128,7 +128,7 @@ describe("Frameless window: the title bar", () => {
       timeout: 2000,
     });
     expect(screen.queryByRole("group", { name: "Window" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
+    await user.click(screen.getByRole("button", { name: "Hide console" }));
     expect(screen.queryByRole("group", { name: "Window" })).toBeNull();
     expect(host.subscribers).toBe(0);
   });

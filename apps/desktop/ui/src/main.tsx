@@ -11,6 +11,10 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { inDesktopApp, tauriClient, tauriDesktopWindow } from "./api/tauriClient";
+import { storedTheme } from "./theme";
+
+// `theme-boot.js` applied it before the first paint; this keeps it applied should that script not have run.
+document.documentElement.dataset.theme = storedTheme();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");

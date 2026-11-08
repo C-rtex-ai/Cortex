@@ -1,4 +1,4 @@
-//! Collaboration (WIT-22, ADR 0035) through the real composition root and the
+//! Collaboration (WIT-22, ADR 0037) through the real composition root and the
 //! real `cortex` command: the command is built, put first on the `PATH` of
 //! each session by the Core, and run as a child process with only what a
 //! session's environment holds. It talks to the real MCP server, so what these
@@ -145,6 +145,7 @@ impl Harness {
                 runtime_id: RUNTIME.to_owned(),
                 config: Default::default(),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap();
         let agent = self.core.api().start_agent(agent.agent_id()).unwrap();

@@ -25,12 +25,13 @@ Workspace members are listed in the root `Cargo.toml` (edition 2024, `rust-versi
 | `cortex-infrastructure` | `crates/cortex-infrastructure` | Port implementations: file storage with atomic writes, JSON-lines logger, in-memory event bus, Process Manager (Job Objects, ConPTY, orphan reconciliation), instance lock, directories, `config.json` loading, repositories, OAuth store, secrets, clock and ids. |
 | `cortex-runtime-claude-code`, `-codex`, `-opencode` | `crates/cortex-runtime-*` | One adapter per CLI. The only code that knows executables, flags and protocols. |
 | `cortex-mcp` | `crates/cortex-mcp` | MCP server over HTTP on `127.0.0.1` (std sockets, one thread per connection). Holds no state or business rule. |
+| `cortex-cli` | `crates/cortex-cli` | The `cortex` command an agent runs to see its peers, message them and hand work over ([ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)). Only `serde_json`; each subcommand is one MCP call with the session's own credential, and it decides nothing. Ships beside the app as `cortex.exe`. |
 | `cortex-bootstrap` | `crates/cortex-bootstrap` | Composition root. `start` / `start_with` wire every layer and return a `RunningCore`; `shutdown` drains and stops it. |
-| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 28 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
+| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 71 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
 | UI | `apps/desktop/ui` | React 19, TypeScript, Vite, Vitest. Talks to the host only through `src/api/tauriClient.ts`. Frameless window with its own title bar (`WindowControls.tsx`, `DesktopWindowProvider.tsx`). |
 
 Not part of the app or the Cargo workspace: `apps/landing` (public static site, separate `npm`
-project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a Remotion video project) and
+project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a HyperFrames video project) and
 `Cortex-layout/` (the visual reference the UI was built from).
 
 ### Layering rules
@@ -69,14 +70,17 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 32 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+the 35 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
 messages, events, objectives, tasks, plan proposals ([ADR 0031](adr/0031-proposta-de-plano-aprovada-pelo-usuario.md): a planner's DAG is stored apart and only the user's approval creates the objective), skills and the message bus between agents. Every request is
 authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
 the user and authorized OAuth clients do what the desktop can, and lets an agent (Session
 credential) read and use the message bus (`post_message`, `ack_message`;
-[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. An agent with the Orchestrator role
+[ADR 0025](adr/0025-message-bus-de-agentes.md)) and, through the `cortex` command, see its peers and
+delegate (`list_peers`, `delegate_task`, `get_delegation`;
+[ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)), nothing else. An agent with the Orchestrator role
 ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)) may also `create_agent`, `update_agent` and
-`start_agent` for the Workers of its own project, and nothing more. If the
+`start_agent` for the Workers of its own project, and nothing more. Turning collaboration on or
+off is the window's alone: no MCP tool does it. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
@@ -292,6 +296,15 @@ settings of `apps/desktop/src-tauri/tauri.conf.json`. Versioning, the build, sig
 validation and the release list are in [release.md](release.md). On Windows the window is
 frameless (`tauri.windows.conf.json`); the title bar is drawn by the UI
 (`components/WindowControls.tsx`, `state/DesktopWindowProvider.tsx`).
+
+Collaboration ([ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)) needs the `cortex` command
+(`crates/cortex-cli`) in the same folder as the app. `Start.bat` builds both. `npm run installer` builds
+`cortex-cli` in release and stages it as a Tauri sidecar (`scripts/stage-cli.mjs` copies it to
+`src-tauri/binaries/cortex-<target triple>.exe`, which is git-ignored), and
+`src-tauri/tauri.installer.conf.json` (`bundle.externalBin`) is applied only to that build, so the
+installer puts `cortex.exe` beside `cortex-desktop.exe` while `cargo build` and `tauri dev` never need
+the staged file. A bare `cargo build -p cortex-desktop` does not build the command; turning
+collaboration on then fails with `collaboration.cli_missing`.
 
 ## 9. Where to read more
 

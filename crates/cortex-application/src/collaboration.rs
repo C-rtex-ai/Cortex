@@ -1,4 +1,4 @@
-//! Collaboration (WIT-22, ADR 0035): a person turns it on per project; the
+//! Collaboration (WIT-22, ADR 0037): a person turns it on per project; the
 //! Agents of that project started afterwards get the collaboration skill and
 //! the `cortex` command on their `PATH`, which talks to the Cortex endpoint
 //! with the credential of their own session. They can then see their peers,
@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use cortex_domain::agent::{Agent, InteractionMode};
+use cortex_domain::agent::{Agent, AgentRole, InteractionMode};
 use cortex_domain::collaboration::{
     Ask, CollaborationLog, DEFAULT_TIMEOUT_SECS, Delegation, MAX_INSTRUCTION_BYTES,
     MAX_TITLE_CHARS, NewDelegation, Outcome, SKILL_NAME, SKILL_VERSION, Wake, WakeLedger,
@@ -666,6 +666,8 @@ impl CortexApi {
             || !capabilities.cortex_cli
             || !capabilities.skills
             || agent.interaction() != InteractionMode::Structured
+            // An Orchestrator has no shell: it coordinates through Cortex tools.
+            || agent.role() == AgentRole::Orchestrator
         {
             return None;
         }
@@ -862,7 +864,9 @@ impl CortexApi {
     ) -> Result<Vec<Participant>, CortexError> {
         let mut participants = Vec::new();
         for agent in self.agents.list(correlation_id)? {
-            if agent.project_id() != project_id {
+            // An Orchestrator coordinates through Cortex tools and has no
+            // shell, so it never takes part.
+            if agent.project_id() != project_id || agent.role() == AgentRole::Orchestrator {
                 continue;
             }
             let runtime = self.runtimes.runtime(agent.runtime_id());
@@ -1284,7 +1288,7 @@ impl CortexApi {
                 }
                 Wake::Now => {
                     let sent = self.run_use_case("collaboration_wake", Access::Write, |cid| {
-                        self.deliver_input(agent.agent_id(), &wake_text(waiting), false, cid)
+                        self.deliver_input(agent.agent_id(), &wake_text(waiting), false, None, cid)
                     });
                     match sent {
                         Ok(()) => {

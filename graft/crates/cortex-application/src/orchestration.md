@@ -1,104 +1,104 @@
 # crates/cortex-application/src/orchestration.rs
 
-- MODULE · constant · L67-L67 — const MODULE: &str = "application.orchestration";
-- TERMINAL_QUIET_PERIOD · constant · L71-L71 — pub(crate) const TERMINAL_QUIET_PERIOD: Duration = Duration::from_secs(15);
-- ENTER_AFTER_PASTE · constant · L73-L73 — const ENTER_AFTER_PASTE: Duration = Duration::from_millis(400);
-- PASTE_START · constant · L75-L75 — const PASTE_START: [u8; 6] = [0x1b, b'[', b'2', b'0', b'0', b'~'];
-- PASTE_END · constant · L76-L76 — const PASTE_END: [u8; 6] = [0x1b, b'[', b'2', b'0', b'1', b'~'];
-- ENTER · constant · L77-L77 — const ENTER: u8 = 0x0d;
-- RETRY_AFTER_ERROR · constant · L81-L81 — const RETRY_AFTER_ERROR: Duration = Duration::from_secs(5);
-- RETRY_AFTER_ERROR · constant · L83-L83 — const RETRY_AFTER_ERROR: Duration = Duration::from_millis(100);
-- OrchestrationConfig · struct · L87-L91 — pub struct OrchestrationConfig
-- CreateObjectiveRequest · struct · L95-L99 — pub struct CreateObjectiveRequest
-- CreateTaskRequest · struct · L105-L125 — pub struct CreateTaskRequest
-- ObjectiveView · struct · L130-L134 — pub struct ObjectiveView
-- TaskView · struct · L137-L144 — pub struct TaskView
-- Waiting · struct · L147-L153 — pub struct Waiting
-- create_objective · function · L161-L166 — pub fn create_objective(
-- create_objective_as · function · L169-L177 — pub fn create_objective_as(
-- create_objective_in · function · L182-L277 — pub(crate) fn create_objective_in(
-- plan_objective · function · L284-L290 — pub fn plan_objective(
-- plan_objective_as · function · L294-L323 — pub fn plan_objective_as(
-- list_conversations · function · L327-L333 — pub fn list_conversations(&self) -> Result<Vec<Conversation>, CortexError>
-- create_conversation · function · L337-L349 — pub fn create_conversation(&self) -> Result<Conversation, CortexError>
-- current_conversation · function · L353-L368 — fn current_conversation(
-- new_conversation · function · L370-L379 — fn new_conversation(
-- adopt_unassigned_objectives · function · L385-L411 — pub fn adopt_unassigned_objectives(
-- list_objectives · function · L414-L416 — pub fn list_objectives(&self) -> Result<Vec<ObjectiveView>, CortexError>
-- list_objectives_as · function · L418-L434 — pub fn list_objectives_as(
-- get_task · function · L437-L439 — pub fn get_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError>
-- get_task_as · function · L441-L458 — pub fn get_task_as(
-- cancel_task · function · L466-L468 — pub fn cancel_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError>
-- cancel_task_as · function · L471-L497 — pub fn cancel_task_as(
-- cancel_objective · function · L501-L506 — pub fn cancel_objective(
-- cancel_objective_as · function · L509-L531 — pub fn cancel_objective_as(
-- approve_task · function · L536-L543 — pub fn approve_task(
-- approve_task_as · function · L548-L568 — pub fn approve_task_as(
-- retry_task · function · L571-L578 — pub fn retry_task(
-- retry_task_as · function · L581-L601 — pub fn retry_task_as(
-- integrate_task · function · L611-L617 — pub fn integrate_task(
-- integrate_task_as · function · L621-L681 — pub fn integrate_task_as(
-- log_decision · function · L684-L703 — pub(crate) fn log_decision(
-- wake_dispatcher · function · L705-L707 — pub(crate) fn wake_dispatcher(&self)
-- stop_agent_of_attempt · function · L711-L742 — pub(crate) fn stop_agent_of_attempt(
-- end_cancelled_attempt · function · L753-L795 — pub(crate) fn end_cancelled_attempt(
-- ensure_can_run_tasks · function · L798-L837 — pub(crate) fn ensure_can_run_tasks(
-- view · function · L839-L847 — pub(crate) fn view(
-- dispatch_facts · function · L851-L887 — fn dispatch_facts(
-- DispatchFacts · struct · L891-L894 — struct DispatchFacts
-- view · function · L897-L915 — fn view(&self, objective: &Objective) -> ObjectiveView
-- task_view · function · L918-L928 — pub(crate) fn task_view(
-- candidates · function · L932-L943 — fn candidates(
-- candidate · function · L952-L985 — fn candidate(
-- declared_by · function · L990-L1002 — fn declared_by(agent: &Agent, capabilities: Option<&RuntimeCapabilities>) -> Vec<&'static str>
-- type_task · function · L1006-L1022 — fn type_task(
-- routing_policy · function · L1025-L1032 — fn routing_policy(
-- stale_candidate · function · L1036-L1052 — fn stale_candidate(
-- release · function · L1056-L1079 — pub(crate) fn release(
-- approver_of · function · L1082-L1087 — pub(crate) fn approver_of(context: &CallContext) -> Approver
-- valid_note · function · L1089-L1101 — pub(crate) fn valid_note(
-- log_problem · function · L1103-L1116 — fn log_problem(
-- class_of · function · L1121-L1127 — fn class_of(error: &CortexError) -> FailureClass
-- end_without_agent · function · L1134-L1168 — fn end_without_agent(
-- Orchestration · struct · L1172-L1202 — pub(crate) struct Orchestration
-- TaskFacts · struct · L1208-L1208 — pub(crate) struct TaskFacts(pub(crate) Arc<Orchestration>);
-- on_event · function · L1211-L1242 — fn on_event(&self, event: &Event) -> Result<(), CortexError>
-- text · function · L1245-L1247 — fn text<'a>(event: &'a Event, field: &str) -> Option<&'a str>
-- turn_ended · function · L1253-L1308 — fn turn_ended(&self, event: &Event, execution_id: &ExecutionId)
-- verify_turn · function · L1314-L1357 — fn verify_turn(
-- running_task · function · L1360-L1376 — fn running_task(
-- left_busy · function · L1381-L1402 — fn left_busy(&self, event: &Event, execution_id: &ExecutionId)
-- round · function · L1414-L1508 — fn round(&self) -> Round
-- sweep · function · L1516-L1556 — fn sweep(
-- lost · function · L1560-L1590 — fn lost(
-- hosts · function · L1593-L1602 — fn hosts(
-- claim · function · L1614-L1715 — fn claim(
-- models_of · function · L1720-L1762 — fn models_of(
-- instruct · function · L1767-L1908 — fn instruct(
-- workspace · function · L1918-L1958 — fn workspace(
-- handoff_context · function · L1966-L2059 — fn handoff_context(
-- fail · function · L2063-L2101 — fn fail(
-- release · function · L2103-L2119 — fn release(
-- still_running · function · L2121-L2136 — fn still_running(
-- log_skipped · function · L2138-L2151 — fn log_skipped(&self, task_id: &TaskId, agent_id: &AgentId, error: &CortexError)
-- Claimed · struct · L2156-L2162 — struct Claimed
-- Unclaimed · enum · L2165-L2170 — enum Unclaimed
-- panicked · function · L2173-L2180 — fn panicked(what: &str, correlation_id: &CorrelationId) -> CortexError
-- Round · struct · L2183-L2188 — struct Round
-- PAUSE_TIMEOUT · constant · L2191-L2191 — const PAUSE_TIMEOUT: Duration = Duration::from_secs(30);
-- Mode · enum · L2196-L2200 — enum Mode
-- SignalState · struct · L2202-L2208 — struct SignalState
-- Signal · struct · L2212-L2215 — pub(crate) struct Signal
-- new · function · L2218-L2227 — pub(crate) fn new() -> Self
-- wake · function · L2229-L2233 — pub(crate) fn wake(&self)
-- lock · function · L2235-L2237 — fn lock(&self) -> MutexGuard<'_, SignalState>
-- Dispatcher · struct · L2242-L2245 — pub(crate) struct Dispatcher
-- start · function · L2248-L2269 — pub(crate) fn start(orchestration: Arc<Orchestration>) -> Self
-- wake · function · L2272-L2274 — pub(crate) fn wake(&self)
-- resume · function · L2277-L2285 — pub(crate) fn resume(&self)
-- pause · function · L2290-L2308 — pub(crate) fn pause(&self)
-- stop · function · L2311-L2326 — pub(crate) fn stop(&self)
-- drop · function · L2330-L2332 — fn drop(&mut self)
-- wait_quiet · function · L2339-L2348 — pub(crate) fn wait_quiet(&self)
-- run · function · L2351-L2426 — fn run(orchestration: &Orchestration)
-- tests · module · L2429-L2429 — mod tests;
+- MODULE · constant · L71-L71 — const MODULE: &str = "application.orchestration";
+- TERMINAL_QUIET_PERIOD · constant · L75-L75 — pub(crate) const TERMINAL_QUIET_PERIOD: Duration = Duration::from_secs(15);
+- ENTER_AFTER_PASTE · constant · L77-L77 — const ENTER_AFTER_PASTE: Duration = Duration::from_millis(400);
+- PASTE_START · constant · L79-L79 — const PASTE_START: [u8; 6] = [0x1b, b'[', b'2', b'0', b'0', b'~'];
+- PASTE_END · constant · L80-L80 — const PASTE_END: [u8; 6] = [0x1b, b'[', b'2', b'0', b'1', b'~'];
+- ENTER · constant · L81-L81 — const ENTER: u8 = 0x0d;
+- RETRY_AFTER_ERROR · constant · L85-L85 — const RETRY_AFTER_ERROR: Duration = Duration::from_secs(5);
+- RETRY_AFTER_ERROR · constant · L87-L87 — const RETRY_AFTER_ERROR: Duration = Duration::from_millis(100);
+- OrchestrationConfig · struct · L91-L95 — pub struct OrchestrationConfig
+- CreateObjectiveRequest · struct · L99-L103 — pub struct CreateObjectiveRequest
+- CreateTaskRequest · struct · L109-L129 — pub struct CreateTaskRequest
+- ObjectiveView · struct · L134-L138 — pub struct ObjectiveView
+- TaskView · struct · L141-L148 — pub struct TaskView
+- Waiting · struct · L151-L157 — pub struct Waiting
+- create_objective · function · L165-L170 — pub fn create_objective(
+- create_objective_as · function · L173-L181 — pub fn create_objective_as(
+- create_objective_in · function · L186-L281 — pub(crate) fn create_objective_in(
+- plan_objective · function · L288-L294 — pub fn plan_objective(
+- plan_objective_as · function · L298-L327 — pub fn plan_objective_as(
+- list_conversations · function · L331-L337 — pub fn list_conversations(&self) -> Result<Vec<Conversation>, CortexError>
+- create_conversation · function · L341-L353 — pub fn create_conversation(&self) -> Result<Conversation, CortexError>
+- current_conversation · function · L357-L372 — fn current_conversation(
+- new_conversation · function · L374-L383 — fn new_conversation(
+- adopt_unassigned_objectives · function · L389-L415 — pub fn adopt_unassigned_objectives(
+- list_objectives · function · L418-L420 — pub fn list_objectives(&self) -> Result<Vec<ObjectiveView>, CortexError>
+- list_objectives_as · function · L422-L438 — pub fn list_objectives_as(
+- get_task · function · L441-L443 — pub fn get_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError>
+- get_task_as · function · L445-L462 — pub fn get_task_as(
+- cancel_task · function · L470-L472 — pub fn cancel_task(&self, task_id: &TaskId) -> Result<TaskView, CortexError>
+- cancel_task_as · function · L475-L501 — pub fn cancel_task_as(
+- cancel_objective · function · L505-L510 — pub fn cancel_objective(
+- cancel_objective_as · function · L513-L535 — pub fn cancel_objective_as(
+- approve_task · function · L540-L547 — pub fn approve_task(
+- approve_task_as · function · L552-L572 — pub fn approve_task_as(
+- retry_task · function · L575-L582 — pub fn retry_task(
+- retry_task_as · function · L585-L605 — pub fn retry_task_as(
+- integrate_task · function · L615-L621 — pub fn integrate_task(
+- integrate_task_as · function · L625-L685 — pub fn integrate_task_as(
+- log_decision · function · L688-L707 — pub(crate) fn log_decision(
+- wake_dispatcher · function · L709-L711 — pub(crate) fn wake_dispatcher(&self)
+- stop_agent_of_attempt · function · L715-L746 — pub(crate) fn stop_agent_of_attempt(
+- end_cancelled_attempt · function · L757-L799 — pub(crate) fn end_cancelled_attempt(
+- ensure_can_run_tasks · function · L802-L841 — pub(crate) fn ensure_can_run_tasks(
+- view · function · L843-L851 — pub(crate) fn view(
+- dispatch_facts · function · L855-L891 — fn dispatch_facts(
+- DispatchFacts · struct · L895-L898 — struct DispatchFacts
+- view · function · L901-L919 — fn view(&self, objective: &Objective) -> ObjectiveView
+- task_view · function · L922-L932 — pub(crate) fn task_view(
+- candidates · function · L936-L947 — fn candidates(
+- candidate · function · L956-L989 — fn candidate(
+- declared_by · function · L994-L1006 — fn declared_by(agent: &Agent, capabilities: Option<&RuntimeCapabilities>) -> Vec<&'static str>
+- type_task · function · L1010-L1026 — fn type_task(
+- routing_policy · function · L1029-L1036 — fn routing_policy(
+- stale_candidate · function · L1040-L1056 — fn stale_candidate(
+- release · function · L1060-L1083 — pub(crate) fn release(
+- approver_of · function · L1086-L1091 — pub(crate) fn approver_of(context: &CallContext) -> Approver
+- valid_note · function · L1093-L1105 — pub(crate) fn valid_note(
+- log_problem · function · L1107-L1120 — fn log_problem(
+- class_of · function · L1125-L1131 — fn class_of(error: &CortexError) -> FailureClass
+- end_without_agent · function · L1138-L1172 — fn end_without_agent(
+- Orchestration · struct · L1176-L1208 — pub(crate) struct Orchestration
+- TaskFacts · struct · L1214-L1214 — pub(crate) struct TaskFacts(pub(crate) Arc<Orchestration>);
+- on_event · function · L1217-L1248 — fn on_event(&self, event: &Event) -> Result<(), CortexError>
+- text · function · L1251-L1253 — fn text<'a>(event: &'a Event, field: &str) -> Option<&'a str>
+- turn_ended · function · L1259-L1314 — fn turn_ended(&self, event: &Event, execution_id: &ExecutionId)
+- verify_turn · function · L1320-L1363 — fn verify_turn(
+- running_task · function · L1366-L1382 — fn running_task(
+- left_busy · function · L1387-L1408 — fn left_busy(&self, event: &Event, execution_id: &ExecutionId)
+- round · function · L1420-L1514 — fn round(&self) -> Round
+- sweep · function · L1522-L1562 — fn sweep(
+- lost · function · L1566-L1596 — fn lost(
+- hosts · function · L1599-L1608 — fn hosts(
+- claim · function · L1620-L1721 — fn claim(
+- models_of · function · L1726-L1768 — fn models_of(
+- instruct · function · L1773-L1934 — fn instruct(
+- workspace · function · L1944-L1984 — fn workspace(
+- handoff_context · function · L1992-L2085 — fn handoff_context(
+- fail · function · L2089-L2127 — fn fail(
+- release · function · L2129-L2145 — fn release(
+- still_running · function · L2147-L2162 — fn still_running(
+- log_skipped · function · L2164-L2177 — fn log_skipped(&self, task_id: &TaskId, agent_id: &AgentId, error: &CortexError)
+- Claimed · struct · L2182-L2188 — struct Claimed
+- Unclaimed · enum · L2191-L2196 — enum Unclaimed
+- panicked · function · L2199-L2206 — fn panicked(what: &str, correlation_id: &CorrelationId) -> CortexError
+- Round · struct · L2209-L2214 — struct Round
+- PAUSE_TIMEOUT · constant · L2217-L2217 — const PAUSE_TIMEOUT: Duration = Duration::from_secs(30);
+- Mode · enum · L2222-L2226 — enum Mode
+- SignalState · struct · L2228-L2234 — struct SignalState
+- Signal · struct · L2238-L2241 — pub(crate) struct Signal
+- new · function · L2244-L2253 — pub(crate) fn new() -> Self
+- wake · function · L2255-L2259 — pub(crate) fn wake(&self)
+- lock · function · L2261-L2263 — fn lock(&self) -> MutexGuard<'_, SignalState>
+- Dispatcher · struct · L2268-L2271 — pub(crate) struct Dispatcher
+- start · function · L2274-L2295 — pub(crate) fn start(orchestration: Arc<Orchestration>) -> Self
+- wake · function · L2298-L2300 — pub(crate) fn wake(&self)
+- resume · function · L2303-L2311 — pub(crate) fn resume(&self)
+- pause · function · L2316-L2334 — pub(crate) fn pause(&self)
+- stop · function · L2337-L2352 — pub(crate) fn stop(&self)
+- drop · function · L2356-L2358 — fn drop(&mut self)
+- wait_quiet · function · L2365-L2374 — pub(crate) fn wait_quiet(&self)
+- run · function · L2377-L2452 — fn run(orchestration: &Orchestration)
+- tests · module · L2455-L2455 — mod tests;

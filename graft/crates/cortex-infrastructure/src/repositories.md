@@ -1,107 +1,114 @@
 # crates/cortex-infrastructure/src/repositories.rs
 
-- PROJECTS_RECORD · constant · L28-L28 — const PROJECTS_RECORD: &str = "projects";
-- AGENTS_RECORD · constant · L29-L29 — const AGENTS_RECORD: &str = "agents";
-- OBJECTIVES_RECORD · constant · L30-L30 — const OBJECTIVES_RECORD: &str = "objectives";
-- CONVERSATIONS_RECORD · constant · L31-L31 — const CONVERSATIONS_RECORD: &str = "conversations";
-- SKILLS_RECORD · constant · L32-L32 — const SKILLS_RECORD: &str = "skills";
-- SETUP_RECORD · constant · L33-L33 — const SETUP_RECORD: &str = "setup";
-- MESSAGES_RECORD · constant · L34-L34 — const MESSAGES_RECORD: &str = "messages";
-- PROPOSALS_RECORD · constant · L35-L35 — const PROPOSALS_RECORD: &str = "proposals";
-- SCHEMA_VERSION · constant · L36-L36 — const SCHEMA_VERSION: u32 = 1;
-- OBJECTIVES_SCHEMA_VERSION · constant · L39-L39 — pub const OBJECTIVES_SCHEMA_VERSION: u32 = 3;
-- OBJECTIVES_V1 · constant · L41-L41 — const OBJECTIVES_V1: u32 = 1;
-- OBJECTIVES_V2 · constant · L44-L44 — const OBJECTIVES_V2: u32 = 2;
-- OBJECTIVES_V1_BACKUP · constant · L47-L47 — pub const OBJECTIVES_V1_BACKUP: &str = "objectives.v1.json.bak";
-- OBJECTIVES_V2_BACKUP · constant · L48-L48 — pub const OBJECTIVES_V2_BACKUP: &str = "objectives.v2.json.bak";
-- FileProjectRepository · struct · L51-L53 — pub struct FileProjectRepository
-- new · function · L56-L62 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- insert · function · L66-L82 — fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- get · function · L84-L94 — fn get(
-- list · function · L96-L98 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>
-- FileAgentRepository · struct · L102-L104 — pub struct FileAgentRepository
-- new · function · L107-L111 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- insert · function · L115-L131 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- update · function · L133-L142 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- remove · function · L144-L157 — fn remove(
-- get · function · L159-L169 — fn get(
-- list · function · L171-L173 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
-- ObjectivesMigration · enum · L178-L184 — pub enum ObjectivesMigration
-- migrate_objectives · function · L196-L258 — pub fn migrate_objectives(
-- executions_out_of_tasks · function · L268-L332 — fn executions_out_of_tasks(fields: &mut Value) -> Result<(), String>
-- FileConversationRepository · struct · L336-L338 — pub struct FileConversationRepository
-- new · function · L341-L347 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- insert · function · L351-L374 — fn insert(
-- list · function · L376-L378 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>
-- FileObjectiveRepository · struct · L383-L385 — pub struct FileObjectiveRepository
-- new · function · L388-L397 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- insert · function · L401-L421 — fn insert(
-- update · function · L423-L438 — fn update(
-- get · function · L440-L450 — fn get(
-- list · function · L452-L454 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
-- FileSkillApprovals · struct · L459-L461 — pub struct FileSkillApprovals
-- new · function · L464-L470 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- list · function · L474-L476 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>
-- save · function · L478-L493 — fn save(
-- FileSetupRecord · struct · L498-L501 — pub struct FileSetupRecord
-- SetupFields · struct · L505-L507 — struct SetupFields
-- new · function · L510-L515 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- finished_at · function · L519-L543 — fn finished_at(
-- finish · function · L545-L562 — fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- FileSettings · struct · L569-L571 — pub struct FileSettings
-- new · function · L574-L576 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- load · function · L580-L602 — fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>
-- save · function · L604-L624 — fn save(
-- FileMessageRepository · struct · L631-L633 — pub struct FileMessageRepository
-- new · function · L636-L638 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- corrupt · function · L640-L650 — fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError
-- load · function · L654-L671 — fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>
-- save · function · L673-L685 — fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- FileProposalRepository · struct · L691-L693 — pub struct FileProposalRepository
-- new · function · L696-L698 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
-- corrupt · function · L700-L710 — fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError
-- load · function · L714-L731 — fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>
-- save · function · L733-L745 — fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- Collection · struct · L754-L762 — pub(crate) struct Collection<T>
-- new · function · L765-L771 — pub(crate) fn new(
-- with_version · function · L773-L787 — pub(crate) fn with_version(
-- load · function · L789-L815 — pub(crate) fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError>
-- modify · function · L819-L839 — pub(crate) fn modify(
-- corrupt · function · L841-L849 — fn corrupt(&self, problem: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L853-L2351 — mod tests
-- cid · function · L873-L875 — fn cid() -> CorrelationId
-- data_dir · function · L877-L882 — fn data_dir() -> TempDir
-- repositories · function · L884-L893 — fn repositories(dir: &Path) -> (FileProjectRepository, FileAgentRepository)
-- name · function · L895-L897 — fn name(raw: &str) -> DisplayName
-- project · function · L899-L906 — fn project(id: &str, project_name: &str) -> Project
-- agent_at · function · L908-L925 — fn agent_at(id: &str, display_name: &str, created_at: i64) -> Agent
-- agent · function · L927-L929 — fn agent(id: &str, display_name: &str) -> Agent
-- ids · function · L931-L936 — fn ids(agents: &[Agent]) -> Vec<&str>
-- write_record_file · function · L938-L942 — fn write_record_file(dir: &Path, key: &str, contents: &str) -> PathBuf
-- nothing_is_stored_until_the_first_insert · function · L945-L956 — fn nothing_is_stored_until_the_first_insert()
-- conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once · function · L959-L996 — fn conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once()
-- projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory · function · L999-L1027 — fn projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory()
-- a_duplicate_id_is_rejected_and_keeps_the_stored_entry · function · L1030-L1051 — fn a_duplicate_id_is_rejected_and_keeps_the_stored_entry()
-- update_replaces_in_place_and_remove_keeps_the_order_of_the_rest · function · L1054-L1076 — fn update_replaces_in_place_and_remove_keeps_the_order_of_the_rest()
-- updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing · function · L1079-L1102 — fn updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing()
-- records_are_stored_as_a_versioned_collection_per_aggregate · function · L1105-L1123 — fn records_are_stored_as_a_versioned_collection_per_aggregate()
-- an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path · function · L1126-L1154 — fn an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path()
-- an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path · function · L1157-L1171 — fn an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path()
-- a_record_that_is_not_json_or_lacks_the_collection_is_corrupt · function · L1174-L1187 — fn a_record_that_is_not_json_or_lacks_the_collection_is_corrupt()
-- a_record_that_repeats_an_id_is_corrupt_and_never_overwritten · function · L1192-L1211 — fn a_record_that_repeats_an_id_is_corrupt_and_never_overwritten()
-- a_record_with_another_schema_version_is_refused · function · L1214-L1230 — fn a_record_with_another_schema_version_is_refused()
-- concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection · function · L1233-L1274 — fn concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection()
-- WRITERS · constant · L1234-L1234 — const WRITERS: usize = 6;
-- PER_WRITER · constant · L1235-L1235 — const PER_WRITER: usize = 6;
-- objectives_stored_before_hooks_and_behaviors_still_load · function · L1279-L1344 — fn objectives_stored_before_hooks_and_behaviors_still_load()
-- objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository · function · L1347-L1508 — fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository()
-- a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither · function · L1511-L1648 — fn a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither()
-- a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept · function · L1651-L1738 — fn a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept()
-- objectives_v2 · function · L1745-L1814 — fn objectives_v2() -> Value
-- a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field · function · L1817-L1978 — fn a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field()
-- an_objectives_file_that_cannot_be_migrated_is_left_as_it_was · function · L1981-L2054 — fn an_objectives_file_that_cannot_be_migrated_is_left_as_it_was()
-- skill_approvals_replace_by_skill_and_survive_a_reload · function · L2057-L2100 — fn skill_approvals_replace_by_skill_and_survive_a_reload()
-- the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart · function · L2103-L2149 — fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart()
-- the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file · function · L2152-L2196 — fn the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file()
-- the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused · function · L2199-L2274 — fn the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused()
-- the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused · function · L2277-L2350 — fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused()
+- PROJECTS_RECORD · constant · L29-L29 — const PROJECTS_RECORD: &str = "projects";
+- AGENTS_RECORD · constant · L30-L30 — const AGENTS_RECORD: &str = "agents";
+- OBJECTIVES_RECORD · constant · L31-L31 — const OBJECTIVES_RECORD: &str = "objectives";
+- CONVERSATIONS_RECORD · constant · L32-L32 — const CONVERSATIONS_RECORD: &str = "conversations";
+- SKILLS_RECORD · constant · L33-L33 — const SKILLS_RECORD: &str = "skills";
+- SETUP_RECORD · constant · L34-L34 — const SETUP_RECORD: &str = "setup";
+- MESSAGES_RECORD · constant · L35-L35 — const MESSAGES_RECORD: &str = "messages";
+- PROPOSALS_RECORD · constant · L36-L36 — const PROPOSALS_RECORD: &str = "proposals";
+- COLLABORATION_RECORD · constant · L37-L37 — const COLLABORATION_RECORD: &str = "collaboration";
+- SCHEMA_VERSION · constant · L38-L38 — const SCHEMA_VERSION: u32 = 1;
+- OBJECTIVES_SCHEMA_VERSION · constant · L41-L41 — pub const OBJECTIVES_SCHEMA_VERSION: u32 = 3;
+- OBJECTIVES_V1 · constant · L43-L43 — const OBJECTIVES_V1: u32 = 1;
+- OBJECTIVES_V2 · constant · L46-L46 — const OBJECTIVES_V2: u32 = 2;
+- OBJECTIVES_V1_BACKUP · constant · L49-L49 — pub const OBJECTIVES_V1_BACKUP: &str = "objectives.v1.json.bak";
+- OBJECTIVES_V2_BACKUP · constant · L50-L50 — pub const OBJECTIVES_V2_BACKUP: &str = "objectives.v2.json.bak";
+- FileProjectRepository · struct · L53-L55 — pub struct FileProjectRepository
+- new · function · L58-L64 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- insert · function · L68-L84 — fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- get · function · L86-L96 — fn get(
+- list · function · L98-L100 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>
+- FileAgentRepository · struct · L104-L106 — pub struct FileAgentRepository
+- new · function · L109-L113 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- insert · function · L117-L133 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- update · function · L135-L144 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- remove · function · L146-L159 — fn remove(
+- get · function · L161-L171 — fn get(
+- list · function · L173-L175 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
+- ObjectivesMigration · enum · L180-L186 — pub enum ObjectivesMigration
+- migrate_objectives · function · L198-L260 — pub fn migrate_objectives(
+- executions_out_of_tasks · function · L270-L334 — fn executions_out_of_tasks(fields: &mut Value) -> Result<(), String>
+- FileConversationRepository · struct · L338-L340 — pub struct FileConversationRepository
+- new · function · L343-L349 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- insert · function · L353-L376 — fn insert(
+- list · function · L378-L380 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>
+- FileObjectiveRepository · struct · L385-L387 — pub struct FileObjectiveRepository
+- new · function · L390-L399 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- insert · function · L403-L423 — fn insert(
+- update · function · L425-L440 — fn update(
+- get · function · L442-L452 — fn get(
+- list · function · L454-L456 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
+- FileSkillApprovals · struct · L461-L463 — pub struct FileSkillApprovals
+- new · function · L466-L472 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- list · function · L476-L478 — fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>
+- save · function · L480-L495 — fn save(
+- FileSetupRecord · struct · L500-L503 — pub struct FileSetupRecord
+- SetupFields · struct · L507-L509 — struct SetupFields
+- new · function · L512-L517 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- finished_at · function · L521-L545 — fn finished_at(
+- finish · function · L547-L564 — fn finish(&self, at: Timestamp, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- FileSettings · struct · L571-L573 — pub struct FileSettings
+- new · function · L576-L578 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- load · function · L582-L604 — fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>
+- save · function · L606-L626 — fn save(
+- FileMessageRepository · struct · L633-L635 — pub struct FileMessageRepository
+- new · function · L638-L640 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- corrupt · function · L642-L652 — fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError
+- load · function · L656-L673 — fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>
+- save · function · L675-L687 — fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- FileProposalRepository · struct · L693-L695 — pub struct FileProposalRepository
+- new · function · L698-L700 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- corrupt · function · L702-L712 — fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError
+- load · function · L716-L733 — fn load(&self, correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>
+- save · function · L735-L747 — fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- FileCollaborationRepository · struct · L754-L756 — pub struct FileCollaborationRepository
+- new · function · L759-L761 — pub fn new(storage: Arc<dyn StoragePort>) -> Self
+- corrupt · function · L763-L773 — fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError
+- load · function · L777-L794 — fn load(&self, correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError>
+- save · function · L796-L816 — fn save(
+- Collection · struct · L825-L833 — pub(crate) struct Collection<T>
+- new · function · L836-L842 — pub(crate) fn new(
+- with_version · function · L844-L858 — pub(crate) fn with_version(
+- load · function · L860-L886 — pub(crate) fn load(&self, correlation_id: &CorrelationId) -> Result<Vec<T>, CortexError>
+- modify · function · L890-L910 — pub(crate) fn modify(
+- corrupt · function · L912-L920 — fn corrupt(&self, problem: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L924-L2483 — mod tests
+- cid · function · L944-L946 — fn cid() -> CorrelationId
+- data_dir · function · L948-L953 — fn data_dir() -> TempDir
+- repositories · function · L955-L964 — fn repositories(dir: &Path) -> (FileProjectRepository, FileAgentRepository)
+- name · function · L966-L968 — fn name(raw: &str) -> DisplayName
+- project · function · L970-L977 — fn project(id: &str, project_name: &str) -> Project
+- agent_at · function · L979-L996 — fn agent_at(id: &str, display_name: &str, created_at: i64) -> Agent
+- agent · function · L998-L1000 — fn agent(id: &str, display_name: &str) -> Agent
+- ids · function · L1002-L1007 — fn ids(agents: &[Agent]) -> Vec<&str>
+- write_record_file · function · L1009-L1013 — fn write_record_file(dir: &Path, key: &str, contents: &str) -> PathBuf
+- nothing_is_stored_until_the_first_insert · function · L1016-L1027 — fn nothing_is_stored_until_the_first_insert()
+- conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once · function · L1030-L1067 — fn conversations_survive_a_restart_oldest_first_and_an_id_is_stored_once()
+- projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory · function · L1070-L1098 — fn projects_and_agents_survive_rebuilding_the_repositories_on_the_same_directory()
+- a_duplicate_id_is_rejected_and_keeps_the_stored_entry · function · L1101-L1122 — fn a_duplicate_id_is_rejected_and_keeps_the_stored_entry()
+- update_replaces_in_place_and_remove_keeps_the_order_of_the_rest · function · L1125-L1147 — fn update_replaces_in_place_and_remove_keeps_the_order_of_the_rest()
+- updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing · function · L1150-L1173 — fn updating_or_removing_a_missing_agent_is_agent_not_found_and_changes_nothing()
+- records_are_stored_as_a_versioned_collection_per_aggregate · function · L1176-L1194 — fn records_are_stored_as_a_versioned_collection_per_aggregate()
+- an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path · function · L1197-L1225 — fn an_unknown_state_is_a_corrupt_record_naming_the_key_and_the_path()
+- an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path · function · L1228-L1242 — fn an_invalid_project_entry_is_a_corrupt_record_naming_the_key_and_the_path()
+- a_record_that_is_not_json_or_lacks_the_collection_is_corrupt · function · L1245-L1258 — fn a_record_that_is_not_json_or_lacks_the_collection_is_corrupt()
+- a_record_that_repeats_an_id_is_corrupt_and_never_overwritten · function · L1263-L1282 — fn a_record_that_repeats_an_id_is_corrupt_and_never_overwritten()
+- a_record_with_another_schema_version_is_refused · function · L1285-L1301 — fn a_record_with_another_schema_version_is_refused()
+- concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection · function · L1304-L1345 — fn concurrent_inserts_lose_nothing_while_readers_always_see_a_valid_collection()
+- WRITERS · constant · L1305-L1305 — const WRITERS: usize = 6;
+- PER_WRITER · constant · L1306-L1306 — const PER_WRITER: usize = 6;
+- objectives_stored_before_hooks_and_behaviors_still_load · function · L1350-L1415 — fn objectives_stored_before_hooks_and_behaviors_still_load()
+- objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository · function · L1418-L1579 — fn objectives_with_their_tasks_and_attempts_survive_rebuilding_the_repository()
+- a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither · function · L1582-L1719 — fn a_pause_and_a_reassignment_survive_a_reload_and_an_objective_nobody_controlled_writes_neither()
+- a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept · function · L1722-L1809 — fn a_v1_objectives_file_is_migrated_once_with_a_backup_and_its_data_kept()
+- objectives_v2 · function · L1816-L1885 — fn objectives_v2() -> Value
+- a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field · function · L1888-L2049 — fn a_v2_objectives_file_becomes_executions_without_losing_an_attempt_or_a_field()
+- an_objectives_file_that_cannot_be_migrated_is_left_as_it_was · function · L2052-L2125 — fn an_objectives_file_that_cannot_be_migrated_is_left_as_it_was()
+- skill_approvals_replace_by_skill_and_survive_a_reload · function · L2128-L2171 — fn skill_approvals_replace_by_skill_and_survive_a_reload()
+- the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart · function · L2174-L2220 — fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart()
+- the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file · function · L2223-L2267 — fn the_setup_record_keeps_the_first_finish_and_rejects_a_broken_file()
+- the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused · function · L2270-L2345 — fn the_message_log_survives_a_reload_and_a_broken_or_newer_file_is_refused()
+- the_collaboration_survives_a_reload_and_a_broken_or_newer_file_is_refused · function · L2348-L2406 — fn the_collaboration_survives_a_reload_and_a_broken_or_newer_file_is_refused()
+- the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused · function · L2409-L2482 — fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused()

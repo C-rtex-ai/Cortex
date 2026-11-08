@@ -33,13 +33,13 @@
 - wait · function · L445-L464 — fn wait(&self, deadline: Instant) -> Ended
 - tails · function · L466-L469 — fn tails(&self) -> (OutputTail, OutputTail)
 - JobObserver · struct · L473-L476 — struct JobObserver
-- on_output · function · L479-L495 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L497-L497 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L499-L502 — fn on_exit(&self, exit: &ProcessExit)
-- Tail · struct · L507-L512 — struct Tail
-- push · function · L515-L528 — fn push(&mut self, raw_bytes: usize, line: String)
-- persisted · function · L531-L544 — fn persisted(&self) -> OutputTail
-- lock · function · L547-L549 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L552-L604 — mod tests
-- the_fingerprint_names_the_spec_and_changes_with_it · function · L556-L574 — fn the_fingerprint_names_the_spec_and_changes_with_it()
-- a_tail_keeps_whole_recent_lines_and_says_what_it_dropped · function · L577-L603 — fn a_tail_keeps_whole_recent_lines_and_says_what_it_dropped()
+- on_output · function · L479-L496 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L498-L498 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L500-L503 — fn on_exit(&self, exit: &ProcessExit)
+- Tail · struct · L508-L513 — struct Tail
+- push · function · L516-L529 — fn push(&mut self, raw_bytes: usize, line: String)
+- persisted · function · L532-L545 — fn persisted(&self) -> OutputTail
+- lock · function · L548-L550 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L553-L605 — mod tests
+- the_fingerprint_names_the_spec_and_changes_with_it · function · L557-L575 — fn the_fingerprint_names_the_spec_and_changes_with_it()
+- a_tail_keeps_whole_recent_lines_and_says_what_it_dropped · function · L578-L604 — fn a_tail_keeps_whole_recent_lines_and_says_what_it_dropped()

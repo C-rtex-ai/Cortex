@@ -1,9 +1,8 @@
 /**
- * What the window keeps across a reload of its page (QA-012): the selected Agent and the tab of the right panel.
+ * What the window keeps across a reload of its page (QA-012): the selected Agent.
  * Session storage only, so it dies with the window; it may be missing or refuse, and then nothing is kept.
  */
 export const SELECTED_AGENT_KEY = "cortex.selectedAgent";
-export const PANEL_TAB_KEY = "cortex.panelTab";
 
 export function recall(key: string): string | null {
   try {

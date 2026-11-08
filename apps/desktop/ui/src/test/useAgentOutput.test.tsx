@@ -40,7 +40,7 @@ async function mount(core: FakeCore, agentId: string, options?: Parameters<typeo
 }
 
 function lines(...texts: string[]) {
-  return texts.map((text, seq) => ({ seq, stream: "stdout" as const, text }));
+  return texts.map((text, seq) => ({ seq, stream: "stdout" as const, text, at: null }));
 }
 
 describe("useAgentOutput", () => {

@@ -36,9 +36,8 @@ describe("Settings screen", () => {
     }
     expect(section("My Account").getByText("Not connected.")).toBeInTheDocument();
     expect(section("My Account").queryByRole("button")).toBeNull();
-    expect(section("Appearance").getByText("Dark")).toBeInTheDocument();
-    expect(section("Appearance").queryByRole("checkbox")).toBeNull();
-    expect(section("Appearance").queryByRole("combobox")).toBeNull();
+    expect(section("Appearance").getByText("Cortex Dark")).toBeInTheDocument();
+    expect(section("Appearance").getByRole("button", { name: "Change theme" })).toBeInTheDocument();
   });
 
   it("turns Automatic Decisions on and shows the router's state", async () => {

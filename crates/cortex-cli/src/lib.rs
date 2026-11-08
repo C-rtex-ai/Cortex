@@ -1,4 +1,4 @@
-//! The `cortex` command (WIT-22, ADR 0035): how an Agent of a collaborating
+//! The `cortex` command (WIT-22, ADR 0037): how an Agent of a collaborating
 //! project sees its peers, messages them and hands them work. Cortex puts it
 //! first on the `PATH` of the session and gives the session an endpoint and a
 //! credential of its own (`CORTEX_MCP_URL`, `CORTEX_MCP_TOKEN`); nothing is

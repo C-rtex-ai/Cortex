@@ -23,32 +23,11 @@
   padding-right: 0;
 }
 
-.tabs {
-  align-self: stretch;
-  flex: none;
-  display: flex;
-  gap: 16px;
-}
-
-/* The tab style of the design: 12px, the selected one underlined with an inset 2px bar. */
-.tab {
-  display: flex;
-  align-items: center;
-  padding: 0;
-  border: 0;
-  background: transparent;
+.title {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.tab:focus-visible {
-  outline-offset: -2px;
-}
-
-.selected {
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--primary-hover);
 }
 
 .body {

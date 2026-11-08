@@ -14,6 +14,7 @@ import {
 } from "../state/terminalLink";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./TerminalView.module.css";
+import { THEME_EVENT } from "../theme";
 
 /** Lines the emulator keeps above the screen. */
 const SCROLLBACK_LINES = 1000;
@@ -36,6 +37,17 @@ function token(name: string): string | undefined {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || undefined;
 }
 
+/** The emulator's colors, read from the design tokens of the theme in use. */
+function terminalTheme() {
+  return {
+    background: token("--bg"),
+    foreground: token("--text"),
+    cursor: token("--primary-hover"),
+    cursorAccent: token("--bg"),
+    selectionBackground: token("--primary"),
+  };
+}
+
 /** The emulator takes its colors and font from the design tokens, never from literals. */
 function createEmulator(
   box: HTMLElement,
@@ -50,13 +62,7 @@ function createEmulator(
     scrollback: SCROLLBACK_LINES,
     fontSize: FONT_SIZE_PX,
     ...(font ? { fontFamily: font } : {}),
-    theme: {
-      background: token("--bg"),
-      foreground: token("--text"),
-      cursor: token("--primary-hover"),
-      cursorAccent: token("--bg"),
-      selectionBackground: token("--primary"),
-    },
+    theme: terminalTheme(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -136,6 +142,15 @@ export function TerminalView({ agent }: { agent: AgentDto }) {
   else if (agent.state !== "BUSY") ready.current = null;
   const session =
     agent.state === "READY" ? agent.updated_at : agent.state === "BUSY" ? (ready.current ?? agent.updated_at) : null;
+
+  // A theme change repaints an open screen with the new tokens.
+  useEffect(() => {
+    const repaint = () => {
+      if (emulator.current) emulator.current.term.options.theme = terminalTheme();
+    };
+    window.addEventListener(THEME_EVENT, repaint);
+    return () => window.removeEventListener(THEME_EVENT, repaint);
+  }, []);
 
   useEffect(
     () => () => {

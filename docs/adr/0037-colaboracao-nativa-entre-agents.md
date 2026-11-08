@@ -1,4 +1,4 @@
-# ADR 0035 — Colaboração nativa entre agents: um interruptor, um comando, o barramento que já existia
+# ADR 0037 — Colaboração nativa entre agents: um interruptor, um comando, o barramento que já existia
 
 - **Status:** aceito e implementado (branch `feat/native-collaboration`, 2026-10-31; issue Linear WIT-22).
 - **Data:** 2026-10-31
@@ -90,3 +90,4 @@ O instalador leva `cortex.exe` ao lado de `cortex-desktop.exe` como sidecar do T
 - A pasta do app fica na frente do `PATH` da sessão; quem pudesse gravar ali poderia sombrear um comando — mesma exposição que a pasta de dados já tem, e fora do alcance de um agent sem aprovação.
 - A regra de aprovação do comando vale só para as ferramentas `Bash` e `PowerShell` (`SHELL_TOOLS`), que acham `cortex` pelo `PATH` e não na pasta atual. Um shell que procurasse primeiro na pasta atual (o `cmd.exe`) deixaria um `cortex.exe` do workspace tomar o lugar do comando já aprovado; por isso a regra não se estende a ferramentas desse tipo.
 - Testado no Windows; nenhum outro sistema foi exercitado.
+- Um agent com o papel Orchestrator ([ADR 0035](0035-papel-orquestrador-e-pausa-de-agent.md)) não participa: não tem shell, só as ferramentas do Cortex. Fica fora da lista de participantes, não recebe a skill nem o comando e `delegate_task` lhe é negado.

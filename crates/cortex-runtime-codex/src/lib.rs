@@ -103,7 +103,7 @@ use cortex_domain::setup::{
 };
 use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
-use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
@@ -518,10 +518,16 @@ enum Translated {
     Tool {
         call_id: String,
         tool: ToolKind,
+        /// What the item says it acts on.
+        detail: ToolDetail,
         /// `Some(succeeded)` once the call ended (`item.completed`) and the
         /// item says how.
         finished: Option<bool>,
+        /// The output a command printed, once it ended.
+        output: Option<String>,
     },
+    /// A `reasoning` item with text: Codex's own summary of its thinking.
+    Reasoning(String),
     /// A `todo_list` item: the plan as Codex last wrote it.
     Plan(Vec<PlanStepStatus>),
     TurnCompleted,
@@ -562,6 +568,9 @@ fn translate(line: &str) -> Translated {
                         .unwrap_or("unknown error")
                         .to_owned(),
                 ),
+                (Some("reasoning"), Some(text)) if completed && !text.trim().is_empty() => {
+                    Translated::Reasoning(text.trim().to_owned())
+                }
                 (Some("todo_list"), _) => plan_item(item),
                 _ => tool_item(item, completed),
             }
@@ -598,6 +607,7 @@ fn plan_item(item: &Value) -> Translated {
 /// A tool call item: a command, a file change, a web search or an MCP call.
 /// Reasoning, messages and anything this adapter does not know report nothing.
 fn tool_item(item: &Value, completed: bool) -> Translated {
+    let mut detail = ToolDetail::default();
     let (tool, outcome) = match item["type"].as_str() {
         Some("command_execution") => (
             ToolKind::Execute {
@@ -605,18 +615,44 @@ fn tool_item(item: &Value, completed: bool) -> Translated {
             },
             command_outcome(item),
         ),
-        Some("file_change") => (ToolKind::Edit, status_outcome(item)),
+        Some("file_change") => {
+            let paths: Vec<_> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| change["path"].as_str())
+                .collect();
+            detail.target = (!paths.is_empty()).then(|| paths.join(", "));
+            (ToolKind::Edit, status_outcome(item))
+        }
         // A search has no status: how it ended is not said.
-        Some("web_search") => (ToolKind::Fetch, None),
-        Some("mcp_tool_call") => (ToolKind::Other, status_outcome(item)),
+        Some("web_search") => {
+            detail.target = item["query"].as_str().map(str::to_owned);
+            (ToolKind::Fetch, None)
+        }
+        Some("mcp_tool_call") => {
+            detail.name = match (item["server"].as_str(), item["tool"].as_str()) {
+                (Some(server), Some(tool)) => Some(format!("{server}/{tool}")),
+                (None, Some(tool)) => Some(tool.to_owned()),
+                _ => None,
+            };
+            (ToolKind::Other, status_outcome(item))
+        }
         _ => return Translated::Nothing,
     };
+    let finished = outcome.filter(|_| completed);
+    let output = finished
+        .and(item["aggregated_output"].as_str())
+        .filter(|output| !output.trim().is_empty())
+        .map(str::to_owned);
     item["id"]
         .as_str()
         .map_or(Translated::Nothing, |call_id| Translated::Tool {
             call_id: call_id.to_owned(),
             tool,
-            finished: outcome.filter(|_| completed),
+            detail,
+            finished,
+            output,
         })
 }
 
@@ -805,7 +841,9 @@ impl Run {
         &mut self,
         call_id: String,
         tool: ToolKind,
+        detail: ToolDetail,
         finished: Option<bool>,
+        output: Option<String>,
     ) -> Vec<RuntimeActivity> {
         let mut activities = Vec::new();
         let known = self.started_calls.contains(&call_id);
@@ -817,10 +855,15 @@ impl Run {
             activities.push(RuntimeActivity::ToolStarted {
                 call_id: call_id.clone(),
                 tool,
+                detail,
             });
         }
         if let Some(succeeded) = finished {
-            activities.push(RuntimeActivity::ToolFinished { call_id, succeeded });
+            activities.push(RuntimeActivity::ToolFinished {
+                call_id,
+                succeeded,
+                output,
+            });
         }
         activities
     }
@@ -1019,8 +1062,13 @@ impl Shared {
                 Translated::Tool {
                     call_id,
                     tool,
+                    detail,
                     finished,
-                } => activities = run.tool_activity(call_id, tool, finished),
+                    output,
+                } => activities = run.tool_activity(call_id, tool, detail, finished, output),
+                Translated::Reasoning(text) => {
+                    activities.push(RuntimeActivity::Reasoning { text });
+                }
                 Translated::Plan(steps) => {
                     activities.push(RuntimeActivity::PlanUpdated { steps });
                 }

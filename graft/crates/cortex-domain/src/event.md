@@ -7,7 +7,7 @@
 - Subscription · struct · L46-L48 — pub struct Subscription
 - new · function · L51-L55 — pub fn new(cancel: impl FnOnce() + Send + Sync + 'static) -> Self
 - drop · function · L59-L63 — fn drop(&mut self)
-- event_types · module · L70-L173 — pub mod event_types
+- event_types · module · L70-L186 — pub mod event_types
 - CORE_READY · constant · L71-L71 — pub const CORE_READY: &str = "core.ready";
 - CORE_SHUTDOWN_STARTED · constant · L72-L72 — pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
 - CORE_RECOVERY_COMPLETED · constant · L73-L73 — pub const CORE_RECOVERY_COMPLETED: &str = "core.recovery_completed";
@@ -66,18 +66,23 @@
 - PROPOSAL_EDITED · constant · L170-L170 — pub const PROPOSAL_EDITED: &str = "proposal.edited";
 - PROPOSAL_APPROVED · constant · L171-L171 — pub const PROPOSAL_APPROVED: &str = "proposal.approved";
 - PROPOSAL_REJECTED · constant · L172-L172 — pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
-- Outbox · struct · L184-L184 — pub(crate) struct Outbox(Mutex<OutboxState>);
-- OutboxState · struct · L187-L191 — struct OutboxState
-- push · function · L194-L196 — pub(crate) fn push(&self, event: Event)
-- flush · function · L201-L208 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
-- Delivery · struct · L215-L218 — struct Delivery<'a>
-- start · function · L221-L231 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
-- next_event · function · L233-L241 — fn next_event(&mut self) -> Option<Event>
-- drop · function · L245-L249 — fn drop(&mut self)
-- lock · function · L252-L254 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- agent_state_event_type · function · L258-L270 — pub fn agent_state_event_type(state: AgentState) -> &'static str
-- tests · module · L273-L331 — mod tests
-- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L280-L291 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
-- a_subscription_can_be_shared_and_sent_between_threads · function · L296-L299 — fn a_subscription_can_be_shared_and_sent_between_threads()
-- assert_send_sync · function · L297-L297 — fn assert_send_sync<T: Send + Sync>() {}
-- each_state_has_its_own_event_type · function · L302-L330 — fn each_state_has_its_own_event_type()
+- COLLABORATION_CHANGED · constant · L175-L175 — pub const COLLABORATION_CHANGED: &str = "collaboration.changed";
+- DELEGATION_CREATED · constant · L179-L179 — pub const DELEGATION_CREATED: &str = "delegation.created";
+- DELEGATION_FINISHED · constant · L180-L180 — pub const DELEGATION_FINISHED: &str = "delegation.finished";
+- COLLABORATION_WOKE · constant · L184-L184 — pub const COLLABORATION_WOKE: &str = "collaboration.woke";
+- COLLABORATION_WAKE_HELD · constant · L185-L185 — pub const COLLABORATION_WAKE_HELD: &str = "collaboration.wake_held";
+- Outbox · struct · L197-L197 — pub(crate) struct Outbox(Mutex<OutboxState>);
+- OutboxState · struct · L200-L204 — struct OutboxState
+- push · function · L207-L209 — pub(crate) fn push(&self, event: Event)
+- flush · function · L214-L221 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
+- Delivery · struct · L228-L231 — struct Delivery<'a>
+- start · function · L234-L244 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
+- next_event · function · L246-L254 — fn next_event(&mut self) -> Option<Event>
+- drop · function · L258-L262 — fn drop(&mut self)
+- lock · function · L265-L267 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- agent_state_event_type · function · L271-L283 — pub fn agent_state_event_type(state: AgentState) -> &'static str
+- tests · module · L286-L344 — mod tests
+- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L293-L304 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
+- a_subscription_can_be_shared_and_sent_between_threads · function · L309-L312 — fn a_subscription_can_be_shared_and_sent_between_threads()
+- assert_send_sync · function · L310-L310 — fn assert_send_sync<T: Send + Sync>() {}
+- each_state_has_its_own_event_type · function · L315-L343 — fn each_state_has_its_own_event_type()

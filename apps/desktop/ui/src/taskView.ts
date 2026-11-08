@@ -160,3 +160,18 @@ export function excerpt(text: string, max = 140): string {
   const chars = Array.from(line);
   return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;
 }
+
+/** The Core's limit for a Task title; the first line of the instruction is cut to it. */
+export const MAX_TITLE_CHARS = 200;
+
+/** Control characters (a tab included), which the Core refuses in a title. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]+/g;
+
+/**
+ * The title of the Objective and its Task: the first line of the instruction that is not blank, with control
+ * characters turned into spaces. The description keeps the text as typed.
+ */
+export function titleOf(text: string): string {
+  const line = text.split(/\r?\n/).find((candidate) => candidate.trim() !== "") ?? "";
+  return Array.from(line.replace(CONTROL, " ").trim()).slice(0, MAX_TITLE_CHARS).join("").trimEnd();
+}

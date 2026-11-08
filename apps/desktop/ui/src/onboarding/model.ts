@@ -65,7 +65,7 @@ export const QUESTIONS: QuestionSpec[] = [
     options: [
       { id: "terminal", label: "In the agent's terminal", hint: "I type to the CLI myself." },
       { id: "console", label: "From a console", hint: "I send instructions and read the structured output." },
-      { id: "orchestrator", label: "By handing over tasks", hint: "I describe a goal in the Orchestrator and review the result." },
+      { id: "orchestrator", label: "By handing over tasks", hint: "I create a task on the Tasks screen and review the result." },
     ],
   },
 ];
@@ -151,7 +151,7 @@ export function shouldAutoOpen(onboarding: OnboardingDto, firstRun: boolean): bo
   return onboarding.remembered && !onboarding.finished && (onboarding.started || firstRun);
 }
 
-export type GuideActionKind = "open-runtimes" | "new-agent" | "open-orchestrator" | "open-console";
+export type GuideActionKind = "open-runtimes" | "new-agent" | "open-console";
 export type StepState = "checking" | "todo" | "done";
 
 export interface GuideStep {
@@ -241,7 +241,7 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
     return {
       ...base,
       state: "todo",
-      text: "Press Start on the card, then send instructions from the Console tab of the right panel.",
+      text: "Press Start on the card, then send instructions from the Console in the right panel.",
       action: { kind: "open-console", label: "Open Console" },
     };
   }
@@ -249,8 +249,8 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
     return {
       ...base,
       state: "todo",
-      text: "Press Start on the card, then describe a goal in the Orchestrator. Cortex hands it to an agent that is ready.",
-      action: { kind: "open-orchestrator", label: "Open Orchestrator" },
+      text: "Press Start on the card, then create a task on the Tasks screen. Cortex hands it to an agent that is ready.",
+      action: { kind: "open-console", label: "Open Console" },
     };
   }
   return {
@@ -259,7 +259,7 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
     text:
       style === "terminal"
         ? "Press Start on the card. The CLI's own terminal opens there and you type to it directly."
-        : "Press Start on the card. The right panel has the Orchestrator and the Console.",
+        : "Press Start on the card. The Console in the right panel takes instructions; tasks are made on the Tasks screen.",
     action: null,
   };
 }

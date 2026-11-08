@@ -63,6 +63,7 @@ fn named(fixture: &Fixture, name: &str, runtime_id: &str) -> Agent {
             runtime_id: runtime_id.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }
@@ -320,6 +321,51 @@ fn a_session_started_after_the_switch_gets_the_skill_first_and_the_command_on_it
 }
 
 #[test]
+fn an_orchestrator_has_no_shell_so_it_never_takes_part_nor_gets_the_command() {
+    const ORCHESTRATOR: &str = "orchestrator-collab";
+    let base = FakeRuntime::orchestrating(ORCHESTRATOR).capabilities();
+    let runtime = FakeRuntime::declaring(
+        ORCHESTRATOR,
+        cortex_domain::runtime::RuntimeCapabilities {
+            skills: true,
+            cortex_cli: true,
+            ..base
+        },
+    );
+    let fixture = Fixture::with_mcp_runtimes(registry().with_runtime(runtime));
+    turn_on(&fixture);
+    let project = fixture.project();
+    let boss = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Boss".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: ORCHESTRATOR.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+            role: cortex_domain::agent::AgentRole::Orchestrator,
+        })
+        .unwrap();
+    fixture.api.start_agent(boss.agent_id()).unwrap();
+    let worker = started(&fixture, "Worker");
+
+    let environment = &fixture.runtimes.fake(ORCHESTRATOR).environments()[0];
+    assert!(
+        environment.iter().all(|(name, _)| name != "PATH"),
+        "no command folder for it: {environment:?}"
+    );
+    assert!(fixture.runtimes.fake(ORCHESTRATOR).skills()[0].is_empty());
+    let view = fixture
+        .api
+        .get_collaboration_as(&user(), project.project_id())
+        .unwrap();
+    assert_eq!(view.participants.len(), 1, "{view:?}");
+    assert_eq!(view.participants[0].agent_id, *worker.agent_id());
+    let peers = fixture.api.list_peers_as(&as_agent(&worker), None).unwrap();
+    assert!(peers.peers.is_empty(), "{peers:?}");
+}
+
+#[test]
 fn a_session_started_before_the_switch_says_it_needs_a_restart_and_joins_after_one() {
     let fixture = fixture();
     let a = started(&fixture, "A");
@@ -411,6 +457,7 @@ fn a_terminal_agent_does_not_join() {
             runtime_id: "term".to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
 
@@ -440,6 +487,7 @@ fn an_agent_sees_the_peers_of_its_own_project_and_who_it_can_reach() {
             runtime_id: COLLAB.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(stranger.agent_id()).unwrap();
@@ -825,6 +873,7 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
             runtime_id: COLLAB.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(stranger.agent_id()).unwrap();
@@ -1106,6 +1155,15 @@ fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
     wait_for(&fixture, &task, |view| {
         view.task.status() == TaskState::Running
     });
+    // `Running` is recorded just before the turn is sent: end it only once it was.
+    let deadline = Instant::now() + PATIENCE;
+    while session_of(&fixture, 2).inputs().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the Task's turn never reached the session"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     post(&b);
     assert!(
         session_of(&fixture, 2).inputs().len() <= 1,

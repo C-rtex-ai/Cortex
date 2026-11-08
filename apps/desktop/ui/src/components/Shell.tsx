@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CoreStatusDto } from "../api/types";
 import { useFeedbackSession } from "../feedback/FeedbackSession";
 import type { FixId } from "../plainError";
-import { PANEL_TAB_KEY, recall, remember } from "../windowMemory";
 import { shouldAutoOpen, type GuideActionKind } from "../onboarding/model";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
@@ -18,6 +17,7 @@ import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { useWorkspace } from "../state/WorkspaceProvider";
 import { AddAgentDialog } from "./AddAgentDialog";
+import { NewTaskDialog } from "./NewTaskDialog";
 import { ApprovalsView } from "./ApprovalsView";
 import { AgentGrid } from "./AgentGrid";
 import { BehavioursView } from "./BehavioursView";
@@ -34,10 +34,11 @@ import { SearchBar } from "./SearchBar";
 import { SettingsNav } from "./SettingsNav";
 import { SettingsView } from "./SettingsView";
 import { Sidebar, isConfigScreen, type Screen } from "./Sidebar";
-import { SidePanel, type PanelTab } from "./SidePanel";
+import { SidePanel } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
 import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
+import { CliTour } from "./CliTour";
 import { Tour } from "./Tour";
 import styles from "./Shell.module.css";
 
@@ -45,7 +46,7 @@ function count(total: number | null, singular: string, plural: string): string {
   return total === null ? "—" : `${total} ${total === 1 ? singular : plural}`;
 }
 
-/** The three zones: sidebar, the screen picked in it, and the right panel (Orchestrator or the Agent console). */
+/** The three zones: sidebar, the screen picked in it, and the right panel (the Agent console). */
 export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?: string | null }) {
   const { state } = useAgents();
   const { processes, refresh } = useProcesses();
@@ -68,17 +69,35 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const [tourAt, setTourAt] = useState(0);
   // The tour was taken past its first screen and not finished or skipped: a person who left it to do a step comes back to it.
   const tourInProgress = tourAt > 0 && onboarding.onboarding?.parts.guide === "open";
+  // The guided tour of the app (`Tour`), opened from the guide or Settings, with the step it opens on.
+  const [guidedOpen, setGuidedOpen] = useState(false);
+  /** Leaving the CLI tour (closed, finished or skipped) leads into the guided tour while its questions are open. */
+  // The guide was opened by hand: the guided tour follows it even once its questions were answered.
+  const [guidedNext, setGuidedNext] = useState(false);
+  /** What follows the guide: the guided tour, while it is still to do or when the guide was opened by hand. */
+  const followGuide = () => {
+    if (guidedNext || onboarding.onboarding?.parts.interview === "open") setGuidedOpen(true);
+    setGuidedNext(false);
+  };
+  const closeGuide = () => {
+    setGuideOpen(false);
+    followGuide();
+  };
+  /** The one way in from Settings: the CLI tour over the guide, then the guided tour once the guide is closed. */
+  const openTours = () => {
+    setGuidedNext(true);
+    setTourOpen(true);
+  };
   const startup = useRef(true);
   const [query, setQuery] = useState("");
-  // Open by default; the tab and the visibility outlive the screen change.
+  // Open by default; the visibility outlives the screen change.
   const [panelOpen, setPanelOpen] = useState(true);
-  // A reload of the page keeps the tab (QA-012).
-  const [tab, setTab] = useState<PanelTab>(() =>
-    recall(PANEL_TAB_KEY) === "console" ? "console" : "orchestrator",
-  );
-  useEffect(() => remember(PANEL_TAB_KEY, tab), [tab]);
-  const [adding, setAdding] = useState(false);
+  // `true`, or the runtime the guided tour chose for the New agent dialog.
+  const [adding, setAdding] = useState<boolean | string>(false);
   const closeDialog = useCallback(() => setAdding(false), []);
+  // The New task dialog of the Tasks screen.
+  const [creatingTask, setCreatingTask] = useState(false);
+  const closeTaskDialog = useCallback(() => setCreatingTask(false), []);
   // A switch that did not reach its target reopens the dialog with why, once the views reloaded.
   const workspace = useWorkspace();
   const [switchingWorkspace, setSwitchingWorkspace] = useState(() => workspace.failure !== null);
@@ -128,7 +147,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
       return;
     }
     setPanelOpen(true);
-    setTab(kind === "open-console" ? "console" : "orchestrator");
   };
 
   const endFirstRun = () => {
@@ -139,7 +157,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const { openFeedback } = useFeedbackSession();
 
   /** The one-click fixes an error notice offers: they take the person to the screen that solves it. */
-  const runFix = (fix: FixId) => navigate(fix === "open-runtimes" ? "runtimes" : "processes");
+  const runFix = (fix: FixId) =>
+    navigate(fix === "open-runtimes" ? "runtimes" : fix === "open-mcp" ? "mcp" : "processes");
 
   return (
     <ErrorFixesContext.Provider value={runFix}>
@@ -160,17 +179,19 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
         <main className={styles.main}>
           {guideOpen ? (
             <>
-              <Header title="Getting started" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header title="Getting started" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
                 {null}
               </Header>
-              <GettingStarted onClose={() => setGuideOpen(false)} onTour={() => setTourOpen(true)} />
+              <GettingStarted
+                onClose={closeGuide}
+                onTour={() => setTourOpen(true)}
+              />
             </>
           ) : screen === "agents" ? (
             <>
               <Header
                 title="Agents"
                 count={count(state.loaded ? state.agents.length : null, "agent", "agents")}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -186,6 +207,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 ) : null}
                 <Button
                   variant="primary"
+                  data-tour="new-agent"
                   onClick={() => setAdding(true)}
                   disabled={!state.loaded}
                   title={state.loaded ? undefined : "Waiting for the agents and projects from the Core"}
@@ -213,12 +235,14 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                   "task",
                   "tasks",
                 )}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void tasks.refresh()}>
                   Refresh
+                </Button>
+                <Button variant="primary" onClick={() => setCreatingTask(true)}>
+                  New task
                 </Button>
               </Header>
               <TaskTable />
@@ -228,7 +252,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <Header
                 title="Approvals"
                 count={approvals === null ? "—" : `${pendingApprovals} waiting`}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -238,20 +261,22 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           ) : screen === "settings" ? (
             <>
-              <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header title="Settings" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
                 {null}
               </Header>
-              <SettingsView core={core} onOpenGuide={() => {
+              <SettingsView
+                core={core}
+                onOpenGuide={() => {
                   setGuideOpen(true);
-                  setTourOpen(true);
-                }} />
+                  openTours();
+                }}
+              />
             </>
           ) : screen === "processes" ? (
             <>
               <Header
                 title="Processes"
                 count={count(processes === null ? null : processes.length, "process", "processes")}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -272,7 +297,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <Header
                 title="Runtimes"
                 count={count(runtimeSetup.setup ? runtimeSetup.setup.runtimes.length : null, "CLI", "CLIs")}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -291,7 +315,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <Header
                 title="Skills"
                 count={count(skills.skills ? skills.skills.skills.length : null, "skill", "skills")}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -306,7 +329,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <Header
                 title="Hooks"
                 count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -325,7 +347,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                   "behaviour",
                   "behaviours",
                 )}
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -344,7 +365,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                     ? `${mcp.pending.length} pending · ${mcp.clients.length} ${mcp.clients.length === 1 ? "client" : "clients"}`
                     : "—"
                 }
-                panelName={tab}
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
@@ -356,19 +376,34 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           )}
         </main>
-        {panelOpen ? <SidePanel tab={tab} onTabChange={setTab} /> : null}
+        {panelOpen ? <SidePanel onOpenTasks={() => navigate("tasks")} /> : null}
         {tourOpen ? (
-          <Tour
+          <CliTour
             at={tourAt}
             onAt={setTourAt}
             onClose={() => setTourOpen(false)}
             onAction={(kind) => {
               setTourOpen(false);
               guideAction(kind);
+              // The Console is the end of the first steps: the guided tour takes over from there.
+              if (kind === "open-console") followGuide();
             }}
           />
         ) : null}
-        {adding ? <AddAgentDialog onClose={closeDialog} /> : null}
+        {guidedOpen && !tourOpen ? (
+          <Tour
+            onNavigate={navigate}
+            onClose={() => setGuidedOpen(false)}
+            onCreateAgent={(runtimeId) => {
+              setGuidedOpen(false);
+              setAdding(runtimeId);
+            }}
+          />
+        ) : null}
+        {creatingTask ? <NewTaskDialog onClose={closeTaskDialog} /> : null}
+        {adding ? (
+          <AddAgentDialog onClose={closeDialog} initialRuntimeId={typeof adding === "string" ? adding : undefined} />
+        ) : null}
         {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
         <FeedbackStack />
         <Notices onReviewApprovals={() => navigate("approvals")} />

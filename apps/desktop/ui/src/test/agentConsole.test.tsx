@@ -15,14 +15,14 @@ async function selectAgent(user: User, name: string) {
 describe("Agent console", () => {
   it("asks to select an Agent when none is selected", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    await renderApp(core, { tab: "console" });
+    await renderApp(core);
     expect(within(screen.getByRole("complementary", { name: "Agent console" })).getByText("Select an agent.")).toBeInTheDocument();
   });
 
   it("shows the selected Agent: name, state, runtime and project, context and hint", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ projects: [makeProject({ name: "cortex" })], agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("heading", { name: "alpha" })).toBeInTheDocument();
@@ -44,7 +44,7 @@ describe("Agent console", () => {
     ["CRASHED", true, false, true, false],
   ])("in %s enables Start=%s, Stop=%s, Restart=%s and the instruction box=%s", async (state, start, stop, restart, send) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("button", { name: "Start" }).hasAttribute("disabled")).toBe(!start);
@@ -58,7 +58,7 @@ describe("Agent console", () => {
   it("says the agent is replying and holds Send, keeping the draft, until the reply ends", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "running", phase: "unclassified" }));
@@ -79,7 +79,7 @@ describe("Agent console", () => {
   it("keeps the selected agent and the tab across a reload of the page", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [makeAgent({ display_name: "beta" }), alpha] });
-    const { user, unmount } = await renderApp(core, { tab: "console" });
+    const { user, unmount } = await renderApp(core);
     await selectAgent(user, "alpha");
     unmount();
 
@@ -98,7 +98,7 @@ describe("Agent console", () => {
         correlation_id: "corr-7",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     await user.click(panel.getByRole("button", { name: "Start" }));
 
@@ -125,7 +125,7 @@ describe("Agent console", () => {
       terminal_prompt: "trust_folder",
     });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("status")).toHaveTextContent(/asking whether to trust this folder/);
@@ -135,7 +135,7 @@ describe("Agent console", () => {
 
   it("explains why an action is unavailable and tells a non-READY Agent to start", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("button", { name: "Stop" })).toHaveAttribute("title", "Cannot stop an agent that is STOPPED");
@@ -151,7 +151,7 @@ describe("Agent console", () => {
       core.calls.push({ method: "sendToAgent", args: [agentId, input] });
       return answer.promise;
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
@@ -170,7 +170,7 @@ describe("Agent console", () => {
 
   it("does not send an empty or whitespace-only instruction", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
@@ -182,7 +182,7 @@ describe("Agent console", () => {
   it("sends with the Send button too", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     await user.type(panel.getByRole("textbox", { name: "Instruction for alpha" }), "run the tests");
@@ -198,7 +198,7 @@ describe("Agent console", () => {
         correlation_id: "corr-5",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
@@ -220,7 +220,7 @@ describe("Agent console", () => {
     const core = new FakeCore({
       agents: [makeAgent({ display_name: "alpha", state: "READY" }), makeAgent({ display_name: "beta", state: "READY" })],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
     await user.type(screen.getByRole("textbox", { name: "Instruction for alpha" }), "for alpha");
     await selectAgent(user, "beta");
@@ -229,26 +229,14 @@ describe("Agent console", () => {
     expect(screen.getByRole("textbox", { name: "Instruction for alpha" })).toHaveValue("for alpha");
   });
 
-  it("keeps the draft across a switch to the Orchestrator tab and back", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core, { tab: "console" });
-    await selectAgent(user, "alpha");
-    await user.type(screen.getByRole("textbox", { name: "Instruction for alpha" }), "half typed");
-
-    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
-
-    expect(screen.getByRole("textbox", { name: "Instruction for alpha" })).toHaveValue("half typed");
-  });
-
   it("shows the output with stderr marked apart from stdout", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, [
-      { seq: 0, stream: "stdout", text: "compiling" },
-      { seq: 1, stream: "stderr", text: "warning: unused variable" },
+      { seq: 0, stream: "stdout", text: "compiling", at: null },
+      { seq: 1, stream: "stderr", text: "warning: unused variable", at: null },
     ]);
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
     const log = await screen.findByRole("log", { name: "Agent output" });
@@ -264,8 +252,8 @@ describe("Agent console", () => {
   it("tells the user when earlier output was dropped", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "STOPPED" });
     const core = new FakeCore({ agents: [alpha] });
-    core.agentOutput = async () => ({ lines: [{ seq: 40, stream: "stdout", text: "tail" }], dropped: 40 });
-    const { user } = await renderApp(core, { tab: "console" });
+    core.agentOutput = async () => ({ lines: [{ seq: 40, stream: "stdout", text: "tail", at: null }], dropped: 40 });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
     const log = await screen.findByRole("log", { name: "Agent output" });
@@ -277,7 +265,7 @@ describe("Agent console", () => {
     const core = new FakeCore({
       agents: [makeAgent({ display_name: "alpha", state: "READY" }), makeAgent({ display_name: "beta", state: "STOPPED" })],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
     expect(await screen.findByText("No output yet.")).toBeInTheDocument();
     await selectAgent(user, "beta");
@@ -294,7 +282,7 @@ describe("Agent console", () => {
         }),
       ],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     const notice = panel.getByRole("alert");
@@ -306,7 +294,7 @@ describe("Agent console", () => {
 
   it("hides and shows the console from the header, keeping the selection", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
     await user.click(screen.getByRole("button", { name: "Hide console" }));

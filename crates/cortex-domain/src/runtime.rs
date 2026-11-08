@@ -232,6 +232,11 @@ pub struct RuntimeCapabilities {
     /// ([`Self::permission_prompts`]), which refuses all that is not a Cortex
     /// tool. A runtime that cannot guarantee both must not declare it.
     pub orchestrator_role: bool,
+    /// The session's CLI runs shell commands that find the `cortex` command
+    /// on the `PATH` Cortex gives the session and reach the Cortex endpoint
+    /// with the session's credential: the route of collaboration (WIT-22, ADR
+    /// 0037). Declared only for a CLI whose shell tool was seen to do it.
+    pub cortex_cli: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -251,6 +256,7 @@ impl RuntimeCapabilities {
             (self.model_switching, model_routing::MODEL_SWITCHING),
             (self.permission_prompts, approval::PERMISSION_PROMPTS),
             (self.orchestrator_role, ORCHESTRATOR_ROLE),
+            (self.cortex_cli, crate::collaboration::CORTEX_CLI),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -674,5 +680,10 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(coordinating.declared(), ["orchestrator_role"]);
+        let collaborating = RuntimeCapabilities {
+            cortex_cli: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(collaborating.declared(), ["cortex_cli"]);
     }
 }

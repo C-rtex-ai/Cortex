@@ -88,7 +88,7 @@ export function TaskTable() {
 
   let empty: string | null = null;
   if (objectives === null) empty = error ? null : "Loading tasks…";
-  else if (rows.length === 0) empty = "No tasks yet. Send an instruction to the orchestrator.";
+  else if (rows.length === 0) empty = "No tasks yet. Create one with New task.";
 
   return (
     <div className={styles.area}>

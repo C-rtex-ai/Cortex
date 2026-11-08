@@ -2,12 +2,12 @@
 
 - openTasks · function · L16-L21 — async function openTasks(core: FakeCore)
 - orchestrator · function · L23-L23 — orchestrator = ()
-- field · function · L24-L24 — field = ()
-- log · function · L25-L25 — log = ()
-- row · function · L28-L34 — function row(text: string): HTMLElement
-- seed · function · L36-L92 — function seed()
-- newConversation · function · L427-L427 — newConversation = ()
-- routed · function · L648-L700 — function routed()
-- routingRows · function · L702-L705 — routingRows = ()
-- blocked · function · L828-L834 — function blocked(code: string, message: string)
-- failed · function · L869-L888 — function failed()
+- tasksStrip · function · L24-L24 — tasksStrip = ()
+- row · function · L27-L33 — function row(text: string): HTMLElement
+- seed · function · L35-L91 — function seed()
+- openDialog · function · L277-L285 — async function openDialog(core: FakeCore, selectAgent?: string)
+- create · function · L286-L286 — create = (dialog: ReturnType<typeof within>)
+- routed · function · L542-L594 — function routed()
+- routingRows · function · L596-L599 — routingRows = ()
+- blocked · function · L722-L728 — function blocked(code: string, message: string)
+- failed · function · L763-L782 — function failed()

@@ -170,6 +170,19 @@ pub mod event_types {
     pub const PROPOSAL_EDITED: &str = "proposal.edited";
     pub const PROPOSAL_APPROVED: &str = "proposal.approved";
     pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
+    /// A person turned the collaboration of a project on or off (WIT-22, ADR
+    /// 0037); the payload names the project and the new state.
+    pub const COLLABORATION_CHANGED: &str = "collaboration.changed";
+    /// An Agent asked another to do a Task (`delegation.created`), and the
+    /// outcome reached the requester's inbox (`delegation.finished`). Facts
+    /// carry ids and the outcome's state, never the instruction nor the result.
+    pub const DELEGATION_CREATED: &str = "delegation.created";
+    pub const DELEGATION_FINISHED: &str = "delegation.finished";
+    /// Cortex started a turn on an idle Agent to tell it of its inbox
+    /// (`collaboration.woke`), or held that back and said why
+    /// (`collaboration.wake_held`).
+    pub const COLLABORATION_WOKE: &str = "collaboration.woke";
+    pub const COLLABORATION_WAKE_HELD: &str = "collaboration.wake_held";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

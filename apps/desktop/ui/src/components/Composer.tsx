@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 import { Button } from "./Button";
 import styles from "./Composer.module.css";
@@ -6,6 +6,8 @@ import styles from "./Composer.module.css";
 interface ComposerProps {
   /** What the instruction is about, e.g. an Agent or the workspace. */
   context: string;
+  /** Drawn between the context and the field. */
+  destination?: ReactNode;
   label: string;
   placeholder: string;
   value: string;
@@ -19,9 +21,10 @@ interface ComposerProps {
   sendTitle?: string;
 }
 
-/** The footer of the right panel: context line, instruction field and Send (design: Orchestrator). */
+/** The footer of the right panel: context line, instruction field and Send. */
 export function Composer({
   context,
+  destination,
   label,
   placeholder,
   value,
@@ -42,6 +45,7 @@ export function Composer({
   return (
     <div className={styles.composer}>
       <div className={styles.context}>context: {context}</div>
+      {destination}
       <textarea
         className={styles.input}
         rows={3}

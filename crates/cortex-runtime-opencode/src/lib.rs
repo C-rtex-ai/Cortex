@@ -109,7 +109,7 @@ use cortex_domain::setup::{
 };
 use cortex_domain::skill::SkillRef;
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
-use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "opencode";
@@ -940,7 +940,25 @@ fn tool_call(update: &Value) -> Vec<RuntimeActivity> {
     let Some(call_id) = update["toolCallId"].as_str() else {
         return Vec::new();
     };
-    let tool = match update["kind"].as_str() {
+    let Some(tool) = tool_kind(update) else {
+        return Vec::new();
+    };
+    let mut activities = vec![RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+        detail: ToolDetail {
+            name: update["title"].as_str().map(str::to_owned),
+            target: tool_target(update),
+        },
+    }];
+    activities.extend(tool_finished(call_id, update));
+    activities
+}
+
+/// The kind of a tool call by its ACP `kind`; `None` for the agent thinking,
+/// which is not a tool.
+fn tool_kind(update: &Value) -> Option<ToolKind> {
+    Some(match update["kind"].as_str() {
         Some("read") => ToolKind::Read,
         Some("search") => ToolKind::Search,
         Some("fetch") => ToolKind::Fetch,
@@ -948,26 +966,73 @@ fn tool_call(update: &Value) -> Vec<RuntimeActivity> {
         Some("execute") => ToolKind::Execute {
             command: update["rawInput"]["command"].as_str().map(str::to_owned),
         },
-        // The agent thinking is not a tool.
-        Some("think") => return Vec::new(),
+        Some("think") => return None,
         _ => ToolKind::Other,
+    })
+}
+
+/// What a tool call acts on, as the CLI's input says (a file, a pattern, a URL,
+/// a query), else the first location ACP lists. A shell command is the
+/// `ToolKind`'s own.
+fn tool_target(update: &Value) -> Option<String> {
+    let input = &update["rawInput"];
+    ["filePath", "path", "pattern", "url", "query"]
+        .iter()
+        .find_map(|field| input[*field].as_str())
+        .or_else(|| update["locations"][0]["path"].as_str())
+        .map(str::to_owned)
+}
+
+/// The text an ended tool call came back with: its `content` blocks, else its
+/// `rawOutput`.
+fn tool_output(update: &Value) -> Option<String> {
+    let text = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["content"]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    let text = if text.trim().is_empty() {
+        update["rawOutput"]["output"]
+            .as_str()
+            .or_else(|| update["rawOutput"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        text
     };
-    let mut activities = vec![RuntimeActivity::ToolStarted {
-        call_id: call_id.to_owned(),
-        tool,
-    }];
-    activities.extend(tool_finished(call_id, update));
-    activities
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// The end of a tool call, when the update says it ended; any other status
 /// (`pending`, `in_progress`) reports nothing.
 fn tool_call_update(update: &Value) -> Vec<RuntimeActivity> {
-    update["toolCallId"]
-        .as_str()
-        .and_then(|call_id| tool_finished(call_id, update))
-        .into_iter()
-        .collect()
+    let Some(call_id) = update["toolCallId"].as_str() else {
+        return Vec::new();
+    };
+    let mut activities = Vec::new();
+    // OpenCode announces a call with an empty input and sends what it acts on in
+    // an update: the start is reported again with it (once, see `on_activity`).
+    // A shell command has its own way (`session_update`).
+    if let Some(target) = tool_target(update)
+        && let Some(tool) =
+            tool_kind(update).filter(|tool| !matches!(tool, ToolKind::Execute { .. }))
+    {
+        activities.push(RuntimeActivity::ToolStarted {
+            call_id: call_id.to_owned(),
+            tool,
+            detail: ToolDetail {
+                name: update["title"].as_str().map(str::to_owned),
+                target: Some(target),
+            },
+        });
+    }
+    activities.extend(tool_finished(call_id, update));
+    activities
 }
 
 fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity> {
@@ -979,6 +1044,7 @@ fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity> {
     Some(RuntimeActivity::ToolFinished {
         call_id: call_id.to_owned(),
         succeeded,
+        output: tool_output(update),
     })
 }
 
@@ -1468,9 +1534,10 @@ impl Protocol {
     }
 
     /// Tool calls and plans of the opened session, reported as they came. A
-    /// shell call announced without its command is reported started again,
-    /// once, when an update brings the command, so the Core can tell a test
-    /// run from another command; nothing else is reported twice.
+    /// call announced without what it acts on (a shell call without its
+    /// command, a file tool without its path) is reported started again, once,
+    /// when an update brings it, so the Core can tell a test run from another
+    /// command and the console can name the file; nothing else is reported twice.
     fn on_activity(
         &self,
         session_id: Option<&str>,
@@ -1494,20 +1561,31 @@ impl Protocol {
                     tool: ToolKind::Execute {
                         command: Some(command),
                     },
+                    detail: ToolDetail::default(),
                 });
             }
             for activity in activities {
                 if let RuntimeActivity::ToolStarted {
                     call_id,
-                    tool: ToolKind::Execute { command },
+                    tool,
+                    detail,
                 } = &activity
                     && let Some(calls) = calls.as_deref_mut()
                 {
-                    if calls.contains_key(call_id) {
-                        continue;
-                    }
-                    if calls.len() < MAX_EXECUTE_CALLS {
-                        calls.insert(call_id.clone(), command.is_some());
+                    let known = match tool {
+                        ToolKind::Execute { command } => command.is_some(),
+                        _ => detail.target.is_some(),
+                    };
+                    match calls.get(call_id) {
+                        // Announced without what it acts on: reported again with it.
+                        Some(false) if known => {
+                            calls.insert(call_id.clone(), true);
+                        }
+                        Some(_) => continue,
+                        None if calls.len() < MAX_EXECUTE_CALLS => {
+                            calls.insert(call_id.clone(), known);
+                        }
+                        None => {}
                     }
                 }
                 reported.push(activity);

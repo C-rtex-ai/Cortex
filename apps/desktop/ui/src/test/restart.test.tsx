@@ -16,6 +16,12 @@ function consolePanel() {
   return within(screen.getByRole("complementary", { name: "Agent console" }));
 }
 
+/** The console's header: the agent's name and its state (the feed also notes each change). */
+function consoleHeader(name: string) {
+  const heading = within(screen.getByRole("complementary", { name: "Agent console" })).getByRole("heading", { name });
+  return within(heading.parentElement as HTMLElement);
+}
+
 async function openBack(user: User, name: string) {
   await user.click(within(card(name)).getByRole("button", { name: "Stats" }));
   return within(screen.getByRole("group", { name: `${name} details` }));
@@ -35,7 +41,7 @@ describe("Restart from the console", () => {
   it("restarts the selected Agent and shows the state the Core reports", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
@@ -43,25 +49,25 @@ describe("Restart from the console", () => {
     expect(core.callsTo("restartAgent")).toEqual([[alpha.agent_id]]);
     expect(core.callsTo("startAgent")).toEqual([]);
     expect(core.callsTo("stopAgent")).toEqual([]);
-    await waitFor(() => expect(consolePanel().getByText("READY")).toBeInTheDocument());
+    await waitFor(() => expect(consoleHeader("alpha").getByText("READY")).toBeInTheDocument());
     expect(consolePanel().queryByRole("alert")).toBeNull();
   });
 
   it("restarts a STOPPED Agent too (the Core makes it a start)", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "STOPPED" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
     expect(core.callsTo("restartAgent")).toEqual([[alpha.agent_id]]);
-    await waitFor(() => expect(consolePanel().getByText("READY")).toBeInTheDocument());
+    await waitFor(() => expect(consoleHeader("alpha").getByText("READY")).toBeInTheDocument());
   });
 
   it("explains why Restart is unavailable and does not call the Core", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "CREATED" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     const restart = consolePanel().getByRole("button", { name: "Restart" });
@@ -80,7 +86,7 @@ describe("Restart from the console", () => {
       await answer.promise;
       return core.snapshot(agentId);
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
@@ -101,7 +107,7 @@ describe("Restart from the console", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     refuseRestart(core, alpha);
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
@@ -116,8 +122,8 @@ describe("Restart from the console", () => {
     expect(notice).toHaveTextContent("Stop another agent, or raise resources.max_active_processes in config.json.");
     expect(notice).toHaveTextContent("resource.limit_reached");
     expect(notice).toHaveTextContent("corr-limit");
-    await waitFor(() => expect(consolePanel().getByText("STOPPED")).toBeInTheDocument());
-    expect(consolePanel().queryByText("READY")).toBeNull();
+    await waitFor(() => expect(consoleHeader("alpha").getByText("STOPPED")).toBeInTheDocument());
+    expect(consoleHeader("alpha").queryByText("READY")).toBeNull();
     expect(consolePanel().getByRole("button", { name: "Start" })).toBeEnabled();
   });
 
@@ -126,7 +132,7 @@ describe("Restart from the console", () => {
     core.restartAgent = async () => {
       throw errorDto("agent.state_conflict", "The agent is stopping", { remediation: "Try again when it is stopped." });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
@@ -140,7 +146,7 @@ describe("Restart from the console", () => {
 describe("Actions on the back of the card", () => {
   it("has Pause, Start, Stop, Restart and Edit enabled by the state", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     // Pause is real (ADR 0035): an idle READY agent can be held.
@@ -164,7 +170,7 @@ describe("Actions on the back of the card", () => {
     ["CRASHED", true, false, true],
   ])("in %s enables Start=%s, Stop=%s, Restart=%s", async (state, start, stop, restart) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     expect(back.getByRole("button", { name: "Start" }).hasAttribute("disabled")).toBe(!start);
@@ -175,7 +181,7 @@ describe("Actions on the back of the card", () => {
   it("restarts from the back without selecting the card, and follows the state of the Core", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     await user.click(back.getByRole("button", { name: "Restart" }));
@@ -189,7 +195,7 @@ describe("Actions on the back of the card", () => {
   it("stops from the back through the Core", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     await user.click(back.getByRole("button", { name: "Stop" }));
@@ -202,7 +208,7 @@ describe("Actions on the back of the card", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     refuseRestart(core, alpha);
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     await user.click(back.getByRole("button", { name: "Restart" }));
@@ -229,7 +235,7 @@ describe("Actions on the back of the card", () => {
       await answer.promise;
       return core.snapshot(agentId);
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const back = await openBack(user, "alpha");
 
     await user.click(back.getByRole("button", { name: "Start" }));

@@ -1,12 +1,19 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
 import { REPLYING_NOTE, TERMINAL_QUESTION_NOTE, agentActions, isReplying } from "../agentActions";
+import type { AgentDto } from "../api/types";
+import { buildFeed, type FeedStatus } from "../feed";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
+import { useSettings } from "../state/SettingsProvider";
 import { isProducingOutput, useAgentOutput } from "../state/useAgentOutput";
 import { shortId } from "./AgentCard";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
+import { Button } from "./Button";
 import { Composer } from "./Composer";
+import { ConsoleTasks } from "./ConsoleTasks";
 import { ErrorNotice } from "./ErrorNotice";
-import { OutputLog } from "./OutputLog";
+import { Feed } from "./Feed";
 import { StateIndicator } from "./StateIndicator";
 import styles from "./AgentConsole.module.css";
 
@@ -17,39 +24,76 @@ export const TERMINAL_MODE_NOTE =
 /** Why a `BUSY` Agent takes no instruction: it hosts a Task, and only cancelling the Task frees it (ADR 0011). */
 export const TASK_RUNNING_NOTE = "This agent is running a task. Cancel the task to send instructions.";
 
-/** Unsent instructions by Agent id, kept by the right panel so a tab switch does not lose them. */
-export type Drafts = Record<string, string>;
+/** Why the instruction field is off while no Agent is selected. */
+const NO_AGENT_NOTE = "Select an agent first";
 
-interface AgentConsoleProps {
-  drafts: Drafts;
-  setDrafts: (update: (held: Drafts) => Drafts) => void;
+/** Unsent instructions by Agent id. */
+type Drafts = Record<string, string>;
+
+/** The most state changes kept in the feed. */
+const STATE_CHANGES_KEPT = 50;
+const NO_CHANGES: FeedStatus[] = [];
+
+/**
+ * The state changes of the Agent seen while its console is open. The Core reports the current state only, so what
+ * happened before the console opened is not known and not shown.
+ */
+function useStateChanges(agent: AgentDto | null): FeedStatus[] {
+  const agentId = agent?.agent_id ?? null;
+  const current = agent?.state ?? null;
+  const [changes, setChanges] = useState<{ agentId: string; rows: FeedStatus[] }>({ agentId: "", rows: [] });
+  const last = useRef<{ agentId: string; state: string } | null>(null);
+
+  useEffect(() => {
+    const before = last.current;
+    last.current = agentId !== null && current !== null ? { agentId, state: current } : null;
+    if (agentId === null || current === null || before?.agentId !== agentId || before.state === current) return;
+    setChanges((held) => {
+      const rows = held.agentId === agentId ? held.rows : [];
+      const row = { key: `state-${rows.length}`, at: new Date().toISOString(), state: current };
+      return { agentId, rows: [...rows, row].slice(-STATE_CHANGES_KEPT) };
+    });
+  }, [agentId, current]);
+
+  return changes.agentId === agentId ? changes.rows : NO_CHANGES;
 }
 
-/** The console of the selected Agent: the "Console" tab of the right panel. */
-export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
+/**
+ * The right panel: the feed of the selected Agent, the Objectives that run with their decisions, and the instruction
+ * field of the Agent. A new task is made on the Tasks screen, which the "New task" button opens.
+ */
+export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   const { state, sendInstruction, dismissCommandError } = useAgents();
+  const { approvals } = useSettings();
+  const [drafts, setDrafts] = useState<Drafts>({});
   const agent = state.agents.find((candidate) => candidate.agent_id === state.selectedId) ?? null;
   // A terminal-mode Agent has no structured output to read: its terminal is in its card.
   useAgentOutput(agent?.interaction === "terminal" ? null : agent);
+  const changes = useStateChanges(agent);
 
-  if (!agent) {
-    return <p className={styles.placeholder}>Select an agent.</p>;
-  }
+  const id = agent?.agent_id ?? null;
+  const lines = id === null ? undefined : state.output[id]?.lines;
+  const items = useMemo(
+    () =>
+      buildFeed(lines ?? [], {
+        statuses: changes,
+        approvals: (approvals ?? []).filter((approval) => approval.agent_id === id && approval.state === "pending"),
+      }),
+    [lines, changes, approvals, id],
+  );
 
-  const id = agent.agent_id;
-  const terminalMode = agent.interaction === "terminal";
+  const terminalMode = agent?.interaction === "terminal";
   // The terminal asks the user something first: typed text would answer it (QA-001).
-  const question = terminalMode && agent.terminal_prompt ? TERMINAL_QUESTION_NOTE[agent.terminal_prompt] : null;
-  const canSend = agentActions(agent.state).canSend && question === null;
-  const replying = isReplying(agent, state.work[id] ?? agent.work);
-  const busy = (state.pending[id] ?? []).length > 0;
-  const project = state.projects.find((candidate) => candidate.project_id === agent.project_id);
-  const output = state.output[id];
-  const draft = drafts[id] ?? "";
+  const question = agent && terminalMode && agent.terminal_prompt ? TERMINAL_QUESTION_NOTE[agent.terminal_prompt] : null;
+  const canSend = agent !== null && agentActions(agent.state).canSend && question === null;
+  const replying = agent !== null && isReplying(agent, state.work[agent.agent_id] ?? agent.work);
+  const busy = id !== null && (state.pending[id] ?? []).length > 0;
+  const draft = id === null ? "" : (drafts[id] ?? "");
   // While a reply runs a second instruction would only queue unseen (QUAL-002); the draft stays.
   const canSubmit = canSend && !busy && !replying && draft.trim() !== "";
-  const commandError = state.commandError[id];
+  const commandError = agent ? state.commandError[agent.agent_id] : undefined;
   const persistedFailure =
+    agent &&
     (agent.state === "FAILED" || agent.state === "CRASHED") &&
     agent.last_failure &&
     agent.last_failure.code !== commandError?.code
@@ -57,15 +101,15 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
       : null;
 
   const submit = async () => {
-    if (!canSubmit) return;
+    if (!agent || !canSubmit) return;
     const sent = draft;
-    if (await sendInstruction(id, sent, terminalMode)) {
+    if (await sendInstruction(agent.agent_id, sent, terminalMode)) {
       // Keep whatever was typed while the Core was answering.
-      setDrafts((held) => (held[id] === sent ? { ...held, [id]: "" } : held));
+      setDrafts((held) => (held[agent.agent_id] === sent ? { ...held, [agent.agent_id]: "" } : held));
     }
   };
   const sendTitle =
-    agent.state === "BUSY"
+    agent?.state === "BUSY"
       ? TASK_RUNNING_NOTE
       : question
         ? question
@@ -79,26 +123,62 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
                 ? "Type an instruction first"
                 : undefined;
 
+  const composer = agent
+    ? {
+        context: `${agent.display_name} (${shortId(agent.agent_id)})`,
+        label: `Instruction for ${agent.display_name}`,
+        placeholder: canSend
+          ? terminalMode
+            ? `Type into ${agent.display_name}'s terminal`
+            : `Send an instruction to ${agent.display_name}`
+          : agent.state === "BUSY"
+            ? TASK_RUNNING_NOTE
+            : question
+              ? "Answer the question in the terminal first"
+              : "Start the agent to send instructions",
+        onSubmit: () => void submit(),
+        inputDisabled: !canSend,
+        sendDisabled: !canSubmit,
+        sendTitle,
+      }
+    : {
+        context: "workspace",
+        label: "Instruction",
+        placeholder: "Select an agent to send an instruction",
+        onSubmit: () => {},
+        inputDisabled: true,
+        inputTitle: NO_AGENT_NOTE,
+        sendDisabled: true,
+        sendTitle: NO_AGENT_NOTE,
+      };
+
   return (
     <div className={styles.console}>
-      <div className={styles.head}>
-        <h2 className={styles.name} title={agent.display_name}>
-          {agent.display_name}
-        </h2>
-        <span className={styles.state}>
-          <StateIndicator state={agent.state} label />
-          {replying ? <span className={styles.replying}>Replying…</span> : null}
-        </span>
-      </div>
-      <div className={styles.actions}>
-        <span className={styles.meta}>
-          {runtimeLabel(agent.runtime_id, state.runtimes)} · {project?.name ?? "—"}
-        </span>
-        <AgentControls agent={agent} primaryStart />
-      </div>
+      {agent ? (
+        <>
+          <div className={styles.head}>
+            <h2 className={styles.name} title={agent.display_name}>
+              {agent.display_name}
+            </h2>
+            <span className={styles.state}>
+              <StateIndicator state={agent.state} label />
+              {replying ? <span className={styles.replying}>Replying…</span> : null}
+            </span>
+          </div>
+          <div className={styles.actions}>
+            <span className={styles.meta}>
+              {runtimeLabel(agent.runtime_id, state.runtimes)} ·{" "}
+              {state.projects.find((candidate) => candidate.project_id === agent.project_id)?.name ?? "—"}
+            </span>
+            <AgentControls agent={agent} primaryStart />
+          </div>
+        </>
+      ) : null}
       {commandError || persistedFailure ? (
         <div className={styles.notices}>
-          {commandError ? <ErrorNotice error={commandError} onDismiss={() => dismissCommandError(id)} /> : null}
+          {agent && commandError ? (
+            <ErrorNotice error={commandError} onDismiss={() => dismissCommandError(agent.agent_id)} />
+          ) : null}
           {persistedFailure ? <ErrorNotice error={persistedFailure} /> : null}
         </div>
       ) : null}
@@ -107,36 +187,38 @@ export function AgentConsole({ drafts, setDrafts }: AgentConsoleProps) {
           {question}
         </p>
       ) : null}
-      {terminalMode ? (
-        <p className={styles.terminalNote}>{TERMINAL_MODE_NOTE}</p>
+      {agent === null ? (
+        <p className={styles.placeholder}>Select an agent.</p>
       ) : (
-        <OutputLog
-          key={id}
-          lines={output?.lines ?? []}
-          dropped={output?.dropped ?? 0}
-          emptyText={isProducingOutput(agent.state) ? "No output yet." : "Start the agent to see its output."}
-        />
+        <>
+          {terminalMode ? (
+            <p className={items.length === 0 ? styles.terminalNote : styles.terminalLine}>{TERMINAL_MODE_NOTE}</p>
+          ) : null}
+          {!terminalMode || items.length > 0 ? (
+            <Feed
+              key={agent.agent_id}
+              items={items}
+              agentId={agent.agent_id}
+              dropped={state.output[agent.agent_id]?.dropped ?? 0}
+              emptyText={isProducingOutput(agent.state) ? "No output yet." : "Start the agent to see its output."}
+            />
+          ) : null}
+        </>
       )}
+      <ConsoleTasks onOpenTasks={onOpenTasks} />
       <Composer
-        context={`${agent.display_name} (${shortId(id)})`}
-        label={`Instruction for ${agent.display_name}`}
-        placeholder={
-          canSend
-            ? terminalMode
-              ? `Type into ${agent.display_name}'s terminal`
-              : `Send an instruction to ${agent.display_name}`
-            : agent.state === "BUSY"
-              ? TASK_RUNNING_NOTE
-              : question
-                ? "Answer the question in the terminal first"
-                : "Start the agent to send instructions"
+        {...composer}
+        destination={
+          <div className={styles.newTask}>
+            <Button size="sm" title="Open the Tasks screen to create a task" onClick={onOpenTasks}>
+              New task
+            </Button>
+          </div>
         }
         value={draft}
-        onChange={(value) => setDrafts((held) => ({ ...held, [id]: value }))}
-        onSubmit={() => void submit()}
-        inputDisabled={!canSend}
-        sendDisabled={!canSubmit}
-        sendTitle={sendTitle}
+        onChange={(value) => {
+          if (id !== null) setDrafts((held) => ({ ...held, [id]: value }));
+        }}
       />
     </div>
   );

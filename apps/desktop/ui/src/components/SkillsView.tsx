@@ -15,6 +15,7 @@ import { useAgents } from "../state/AgentsProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { shortId } from "./AgentCard";
 import { Button } from "./Button";
+import { CollaborationSection } from "./CollaborationSection";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./SkillsView.module.css";
 
@@ -283,6 +284,7 @@ export function SkillsView({ dataDir }: { dataDir: string | null }) {
 
   return (
     <div className={styles.area}>
+      <CollaborationSection />
       {error || actionError ? (
         <div className={styles.notice}>
           {error ? <ErrorNotice error={error} /> : null}

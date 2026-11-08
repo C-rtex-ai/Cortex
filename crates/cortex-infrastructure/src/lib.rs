@@ -5,6 +5,7 @@
 pub mod artifacts;
 pub mod beta_access;
 pub mod clock;
+pub mod collaboration;
 pub mod commands;
 pub mod config;
 pub mod dirs;

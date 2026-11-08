@@ -17,6 +17,7 @@ use cortex_domain::agent_manager::{
     AgentManager, PauseRequest, ResumeRequest, StartRequest, StopRequest,
 };
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::feed::{FeedEntry, FeedSender};
 use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::output::OutputSlice;
@@ -39,6 +40,7 @@ use crate::agent::{ensure_orchestrator_capable, project_not_found, runtime_not_r
 use crate::approvals::Approvals;
 use crate::context::CallContext;
 use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
+use crate::feed::keep;
 use crate::terminal::ensure_terminal_capable;
 use crate::threads::on_a_thread_or_here;
 use crate::{Access, CortexApi};
@@ -164,39 +166,63 @@ impl CortexApi {
                 )
                 .with_remediation("Write a non-empty message within the limit."));
             }
-            let agent = self.agents.get(agent_id, correlation_id)?;
-            if agent.interaction() == InteractionMode::Terminal {
-                return Err(unsupported_in_terminal_mode(correlation_id));
-            }
-            if agent.state() != AgentState::Ready {
-                return Err(CortexError::new(
-                    "agent.state_conflict",
-                    ErrorCategory::User,
-                    format!(
-                        "Agent \"{}\" ({}) is {} and cannot receive input",
-                        agent.display_name(),
-                        agent.agent_id(),
-                        agent.state().as_str()
-                    ),
-                    correlation_id,
-                )
-                .with_remediation(match agent.state() {
-                    AgentState::Busy => {
-                        "The agent is working on a task: wait until it ends, or cancel the task."
-                    }
-                    AgentState::Paused => "The agent is paused: resume it first.",
-                    _ => "Start the agent and wait until it is READY.",
-                }));
-            }
-            // The Session counts the turn, so the Orchestrator never binds a
-            // Task to it while this input runs.
-            let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
-            let input = self.notifier.notify(agent_id, input, correlation_id);
-            turn.runtime.send(&input, correlation_id).inspect_err(|_| {
-                self.sessions.abandon_turn(agent_id, &turn.session_id);
-                // The Agent may be free for a Task again.
-                self.dispatcher.wake();
-            })
+            let from = self.feed_sender(context, correlation_id);
+            self.deliver_input(agent_id, input, true, Some(from), correlation_id)
+        })
+    }
+
+    /// Starts a turn on a `READY` structured Agent with `input`, followed by
+    /// the notice of its inbox when `with_inbox_notice` (a turn that only
+    /// wakes the Agent for its inbox says that itself). `from` is who sent
+    /// the input, for the Agent's console feed; a wake has no one to name.
+    pub(crate) fn deliver_input(
+        &self,
+        agent_id: &AgentId,
+        input: &str,
+        with_inbox_notice: bool,
+        from: Option<FeedSender>,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let agent = self.agents.get(agent_id, correlation_id)?;
+        if agent.interaction() == InteractionMode::Terminal {
+            return Err(unsupported_in_terminal_mode(correlation_id));
+        }
+        if agent.state() != AgentState::Ready {
+            return Err(CortexError::new(
+                "agent.state_conflict",
+                ErrorCategory::User,
+                format!(
+                    "Agent \"{}\" ({}) is {} and cannot receive input",
+                    agent.display_name(),
+                    agent.agent_id(),
+                    agent.state().as_str()
+                ),
+                correlation_id,
+            )
+            .with_remediation(match agent.state() {
+                AgentState::Busy => {
+                    "The agent is working on a task: wait until it ends, or cancel the task."
+                }
+                AgentState::Paused => "The agent is paused: resume it first.",
+                _ => "Start the agent and wait until it is READY.",
+            }));
+        }
+        // The Session counts the turn, so the Orchestrator never binds a
+        // Task to it while this input runs.
+        let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
+        // Before the send, so the feed shows the input ahead of what it causes.
+        if let Some(from) = from {
+            self.feed_input(agent_id, &turn.session_id, from, input);
+        }
+        let input = if with_inbox_notice {
+            self.notifier.notify(agent_id, input, correlation_id)
+        } else {
+            input.to_owned()
+        };
+        turn.runtime.send(&input, correlation_id).inspect_err(|_| {
+            self.sessions.abandon_turn(agent_id, &turn.session_id);
+            // The Agent may be free for a Task again.
+            self.dispatcher.wake();
         })
     }
 
@@ -550,11 +576,17 @@ impl CortexApi {
             return Err(root_gone(project.root_path(), correlation_id));
         }
         // An Orchestrator has no tool to read a skill's files, so it gets none.
-        let skills = if agent.role() == AgentRole::Orchestrator {
+        let mut skills = if agent.role() == AgentRole::Orchestrator {
             Vec::new()
         } else {
             self.session_skills(&agent, &project, runtime.as_ref(), correlation_id)?
         };
+        // A project that collaborates (WIT-22): the skill first, and the
+        // `cortex` command on the `PATH` of the session.
+        let joining = self.joining(&agent, runtime.as_ref(), correlation_id);
+        if let Some(joining) = &joining {
+            skills.insert(0, joining.skill.clone());
+        }
         // Admission and `STARTING` are one step: the session, which takes the
         // process slot, opens under the Agent's lock, so a duplicate start
         // never reaches it and a refused one changes nothing.
@@ -581,7 +613,11 @@ impl CortexApi {
             }
         }
         let session_id = opened.expect("an admitted start opened its session");
-        let environment = self.session_environment(agent_id, &session_id);
+        let mut environment = self.session_environment(agent_id, &session_id);
+        if let Some(joining) = joining {
+            environment.push(joining.path);
+            self.note_joined(agent_id, &session_id);
+        }
         let events = Arc::new(SessionEvents {
             agent_id: agent_id.clone(),
             session_id: session_id.clone(),
@@ -816,6 +852,9 @@ impl RuntimeEventSink for SessionEvents {
                     .record_terminal(&self.agent_id, &self.session_id, &bytes);
             }
             RuntimeEvent::Activity(activity) => {
+                if let Some(entry) = FeedEntry::from_activity(&activity) {
+                    self.feed(entry);
+                }
                 self.sessions
                     .record_activity(&self.agent_id, &self.session_id, &activity);
             }
@@ -832,6 +871,9 @@ impl RuntimeEventSink for SessionEvents {
                     .record_heartbeat(&self.agent_id, &self.session_id);
             }
             RuntimeEvent::TurnEnded(outcome) => {
+                // Before the turn is counted out: that wakes the Orchestrator,
+                // whose next Task must come after this entry in the feed.
+                self.feed(FeedEntry::from_turn(&outcome));
                 self.approvals
                     .turn_ended(&self.session_id, &self.correlation_id);
                 self.sessions.record_turn(
@@ -864,6 +906,18 @@ impl RuntimeEventSink for SessionEvents {
 }
 
 impl SessionEvents {
+    /// Keeps a console feed entry of this session.
+    fn feed(&self, entry: FeedEntry) {
+        keep(
+            &self.sessions,
+            self.transcripts.as_ref(),
+            &self.redactor,
+            &self.agent_id,
+            Some(&self.session_id),
+            entry,
+        );
+    }
+
     /// An exit while the session opens or closes belongs to that start or
     /// stop. Of an `ACTIVE` session it is a crash: the Agent has no
     /// `COMPLETED`, and stays `STOPPING` if a stop got there first. The one

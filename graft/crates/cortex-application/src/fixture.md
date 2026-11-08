@@ -1,84 +1,87 @@
 # crates/cortex-application/src/fixture.rs
 
-- RUNTIME · constant · L49-L49 — pub(crate) const RUNTIME: &str = "test-runtime";
-- TERMINAL_RUNTIME · constant · L51-L51 — pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
-- TURN_RUNTIME · constant · L53-L53 — pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
-- PER_TURN_RUNTIME · constant · L55-L55 — pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
-- ORCHESTRATOR_RUNTIME · constant · L59-L59 — pub(crate) const ORCHESTRATOR_RUNTIME: &str = "orchestrator-runtime";
-- PROCESS_LIMIT · constant · L61-L61 — pub(crate) const PROCESS_LIMIT: usize = 6;
-- PARALLEL_TASKS · constant · L63-L63 — pub(crate) const PARALLEL_TASKS: usize = 2;
-- DEFAULT_LIMITS · constant · L64-L64 — const DEFAULT_LIMITS: ParallelLimits = ParallelLimits::tasks(PARALLEL_TASKS);
-- MCP_ENDPOINT · constant · L66-L66 — pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
-- USER_TOKEN · constant · L67-L67 — pub(crate) const USER_TOKEN: &str = "user-token";
-- PUBLIC_URL · constant · L69-L69 — pub(crate) const PUBLIC_URL: &str = "https://cortex.example.dev";
-- Mcp · enum · L73-L77 — enum Mcp
-- SequentialSecrets · struct · L81-L81 — pub(crate) struct SequentialSecrets(AtomicUsize);
-- new_secret · function · L84-L89 — fn new_secret(&self) -> Secret
-- RecordingTokenStore · struct · L94-L94 — pub(crate) struct RecordingTokenStore(Mutex<Vec<UserToken>>);
-- saved · function · L97-L102 — pub(crate) fn saved(&self) -> Vec<UserToken>
-- save · function · L106-L112 — fn save(&self, token: &UserToken, _correlation_id: &CorrelationId) -> Result<(), CortexError>
-- MemoryTranscripts · struct · L117-L117 — pub(crate) struct MemoryTranscripts(Mutex<HashMap<AgentId, Vec<(OutputStream, String)>>>);
-- put · function · L120-L122 — pub(crate) fn put(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>)
-- kept · function · L124-L126 — pub(crate) fn kept(&self, agent_id: &AgentId) -> Option<Vec<(OutputStream, String)>>
-- lock · function · L128-L130 — fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, Vec<(OutputStream, String)>>>
-- append · function · L134-L139 — fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str)
-- load · function · L141-L143 — fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)>
-- remove · function · L145-L147 — fn remove(&self, agent_id: &AgentId)
-- RecordingLog · struct · L151-L151 — pub(crate) struct RecordingLog(Mutex<Vec<LogRecord>>);
-- records · function · L154-L159 — pub(crate) fn records(&self) -> Vec<LogRecord>
-- failures · function · L162-L166 — pub(crate) fn failures(&self) -> Vec<LogRecord>
-- log · function · L170-L175 — fn log(&self, record: LogRecord)
-- ProcessFaults · struct · L181-L185 — pub(crate) struct ProcessFaults
-- refuse_spawn · function · L189-L191 — pub(crate) fn refuse_spawn(&self, refuse: bool)
-- fail_stop · function · L195-L197 — pub(crate) fn fail_stop(&self, fail: bool)
-- stops · function · L200-L202 — pub(crate) fn stops(&self) -> usize
-- FaultyProcessPort · struct · L205-L208 — struct FaultyProcessPort
-- spawn · function · L211-L230 — fn spawn(
-- processes · function · L232-L234 — fn processes(&self) -> Vec<ProcessSnapshot>
-- reconcile_orphans · function · L236-L241 — fn reconcile_orphans(
-- FaultyHandle · struct · L244-L247 — struct FaultyHandle
-- process_id · function · L250-L252 — fn process_id(&self) -> &ProcessId
-- write_stdin · function · L254-L256 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- close_stdin · function · L258-L260 — fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize_terminal · function · L262-L268 — fn resize_terminal(
-- stop · function · L270-L285 — fn stop(
-- FakePlanner · struct · L292-L296 — pub(crate) struct FakePlanner
-- answer · function · L299-L302 — pub(crate) fn answer(&self, outcome: Result<&str, &'static str>)
-- goals · function · L305-L310 — pub(crate) fn goals(&self) -> Vec<String>
-- stopped · function · L312-L314 — pub(crate) fn stopped(&self) -> bool
-- propose · function · L318-L342 — fn propose(
-- origin · function · L344-L349 — fn origin(&self) -> PlannerOrigin
-- stop · function · L351-L353 — fn stop(&self)
-- VerificationGate · struct · L360-L365 — pub(crate) struct VerificationGate
-- GATE_PATIENCE · constant · L369-L369 — const GATE_PATIENCE: Duration = Duration::from_secs(10);
-- close · function · L372-L374 — pub(crate) fn close(&self)
-- open · function · L376-L379 — pub(crate) fn open(&self)
-- held · function · L382-L384 — pub(crate) fn held(&self) -> usize
-- prepare · function · L388-L404 — fn prepare(
-- secret_values · function · L406-L408 — fn secret_values(&self) -> Vec<Secret>
-- Fixture · struct · L411-L445 — pub(crate) struct Fixture
-- Routing · struct · L449-L452 — pub(crate) struct Routing
-- default · function · L455-L460 — fn default() -> Self
-- new · function · L465-L467 — pub(crate) fn new() -> Self
-- with_limit · function · L470-L472 — pub(crate) fn with_limit(limit: usize) -> Self
-- with_directories · function · L475-L477 — pub(crate) fn with_directories(directories: &[PathBuf]) -> Self
-- with_mcp · function · L481-L483 — pub(crate) fn with_mcp() -> Self
-- with_public_mcp · function · L486-L488 — pub(crate) fn with_public_mcp() -> Self
-- restarted · function · L492-L494 — pub(crate) fn restarted(oauth: Arc<InMemoryOAuthStore>) -> Self
-- ready · function · L496-L498 — fn ready(directories: &[PathBuf], limit: usize) -> Self
-- ready_with · function · L500-L507 — fn ready_with(
-- orchestrating · function · L511-L522 — pub(crate) fn orchestrating(mcp: bool) -> Self
-- with_runtimes · function · L525-L536 — pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self
-- with_routing · function · L539-L550 — pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
-- with_parallel_limits · function · L553-L564 — pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self
-- with_policies · function · L568-L582 — pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self
-- ready_over · function · L584-L599 — fn ready_over(fixture: Self) -> Self
-- project · function · L604-L619 — pub(crate) fn project(&self) -> Project
-- agent_on · function · L622-L634 — pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent
-- orchestrator · function · L638-L650 — pub(crate) fn orchestrator(&self) -> Agent
-- caller_of · function · L655-L674 — pub(crate) fn caller_of(&self, agent: &Agent) -> crate::CallContext
-- starting · function · L677-L679 — pub(crate) fn starting() -> Self
-- build · function · L681-L697 — fn build(
-- build_over · function · L700-L835 — fn build_over(
-- Policies · struct · L840-L843 — struct Policies
-- standard_runtimes · function · L845-L850 — fn standard_runtimes() -> FakeRuntimeRegistry
+- RUNTIME · constant · L50-L50 — pub(crate) const RUNTIME: &str = "test-runtime";
+- TERMINAL_RUNTIME · constant · L52-L52 — pub(crate) const TERMINAL_RUNTIME: &str = "terminal-runtime";
+- TURN_RUNTIME · constant · L54-L54 — pub(crate) const TURN_RUNTIME: &str = "turn-runtime";
+- PER_TURN_RUNTIME · constant · L56-L56 — pub(crate) const PER_TURN_RUNTIME: &str = "per-turn-runtime";
+- ORCHESTRATOR_RUNTIME · constant · L60-L60 — pub(crate) const ORCHESTRATOR_RUNTIME: &str = "orchestrator-runtime";
+- PROCESS_LIMIT · constant · L62-L62 — pub(crate) const PROCESS_LIMIT: usize = 6;
+- PARALLEL_TASKS · constant · L64-L64 — pub(crate) const PARALLEL_TASKS: usize = 2;
+- DEFAULT_LIMITS · constant · L65-L65 — const DEFAULT_LIMITS: ParallelLimits = ParallelLimits::tasks(PARALLEL_TASKS);
+- MCP_ENDPOINT · constant · L67-L67 — pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
+- USER_TOKEN · constant · L68-L68 — pub(crate) const USER_TOKEN: &str = "user-token";
+- PUBLIC_URL · constant · L70-L70 — pub(crate) const PUBLIC_URL: &str = "https://cortex.example.dev";
+- Mcp · enum · L74-L78 — enum Mcp
+- SequentialSecrets · struct · L82-L82 — pub(crate) struct SequentialSecrets(AtomicUsize);
+- new_secret · function · L85-L90 — fn new_secret(&self) -> Secret
+- RecordingTokenStore · struct · L95-L95 — pub(crate) struct RecordingTokenStore(Mutex<Vec<UserToken>>);
+- saved · function · L98-L103 — pub(crate) fn saved(&self) -> Vec<UserToken>
+- save · function · L107-L113 — fn save(&self, token: &UserToken, _correlation_id: &CorrelationId) -> Result<(), CortexError>
+- MemoryTranscripts · struct · L118-L118 — pub(crate) struct MemoryTranscripts(Mutex<HashMap<AgentId, Vec<(OutputStream, String)>>>);
+- put · function · L121-L123 — pub(crate) fn put(&self, agent_id: &AgentId, lines: Vec<(OutputStream, String)>)
+- kept · function · L125-L127 — pub(crate) fn kept(&self, agent_id: &AgentId) -> Option<Vec<(OutputStream, String)>>
+- lock · function · L129-L131 — fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, Vec<(OutputStream, String)>>>
+- append · function · L135-L140 — fn append(&self, agent_id: &AgentId, stream: OutputStream, text: &str)
+- load · function · L142-L144 — fn load(&self, agent_id: &AgentId) -> Vec<(OutputStream, String)>
+- remove · function · L146-L148 — fn remove(&self, agent_id: &AgentId)
+- RecordingLog · struct · L152-L152 — pub(crate) struct RecordingLog(Mutex<Vec<LogRecord>>);
+- records · function · L155-L160 — pub(crate) fn records(&self) -> Vec<LogRecord>
+- failures · function · L163-L167 — pub(crate) fn failures(&self) -> Vec<LogRecord>
+- log · function · L171-L176 — fn log(&self, record: LogRecord)
+- ProcessFaults · struct · L182-L186 — pub(crate) struct ProcessFaults
+- refuse_spawn · function · L190-L192 — pub(crate) fn refuse_spawn(&self, refuse: bool)
+- fail_stop · function · L196-L198 — pub(crate) fn fail_stop(&self, fail: bool)
+- stops · function · L201-L203 — pub(crate) fn stops(&self) -> usize
+- FaultyProcessPort · struct · L206-L209 — struct FaultyProcessPort
+- spawn · function · L212-L231 — fn spawn(
+- processes · function · L233-L235 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L237-L242 — fn reconcile_orphans(
+- FaultyHandle · struct · L245-L248 — struct FaultyHandle
+- process_id · function · L251-L253 — fn process_id(&self) -> &ProcessId
+- write_stdin · function · L255-L257 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- close_stdin · function · L259-L261 — fn close_stdin(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L263-L269 — fn resize_terminal(
+- stop · function · L271-L286 — fn stop(
+- FakePlanner · struct · L293-L297 — pub(crate) struct FakePlanner
+- answer · function · L300-L303 — pub(crate) fn answer(&self, outcome: Result<&str, &'static str>)
+- goals · function · L306-L311 — pub(crate) fn goals(&self) -> Vec<String>
+- stopped · function · L313-L315 — pub(crate) fn stopped(&self) -> bool
+- propose · function · L319-L343 — fn propose(
+- origin · function · L345-L350 — fn origin(&self) -> PlannerOrigin
+- stop · function · L352-L354 — fn stop(&self)
+- VerificationGate · struct · L361-L366 — pub(crate) struct VerificationGate
+- GATE_PATIENCE · constant · L370-L370 — const GATE_PATIENCE: Duration = Duration::from_secs(10);
+- close · function · L373-L375 — pub(crate) fn close(&self)
+- open · function · L377-L380 — pub(crate) fn open(&self)
+- held · function · L383-L385 — pub(crate) fn held(&self) -> usize
+- prepare · function · L389-L405 — fn prepare(
+- secret_values · function · L407-L409 — fn secret_values(&self) -> Vec<Secret>
+- Fixture · struct · L412-L450 — pub(crate) struct Fixture
+- Routing · struct · L454-L457 — pub(crate) struct Routing
+- default · function · L460-L465 — fn default() -> Self
+- new · function · L470-L472 — pub(crate) fn new() -> Self
+- with_limit · function · L475-L477 — pub(crate) fn with_limit(limit: usize) -> Self
+- with_directories · function · L480-L482 — pub(crate) fn with_directories(directories: &[PathBuf]) -> Self
+- with_mcp · function · L486-L488 — pub(crate) fn with_mcp() -> Self
+- with_public_mcp · function · L491-L493 — pub(crate) fn with_public_mcp() -> Self
+- restarted · function · L497-L499 — pub(crate) fn restarted(oauth: Arc<InMemoryOAuthStore>) -> Self
+- ready · function · L501-L503 — fn ready(directories: &[PathBuf], limit: usize) -> Self
+- ready_with · function · L505-L512 — fn ready_with(
+- orchestrating · function · L516-L527 — pub(crate) fn orchestrating(mcp: bool) -> Self
+- with_runtimes · function · L530-L541 — pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self
+- with_mcp_runtimes · function · L545-L547 — pub(crate) fn with_mcp_runtimes(runtimes: FakeRuntimeRegistry) -> Self
+- with_mcp_limits · function · L550-L561 — pub(crate) fn with_mcp_limits(runtimes: FakeRuntimeRegistry, limits: ParallelLimits) -> Self
+- with_mcp_routing · function · L564-L575 — pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
+- with_routing · function · L578-L589 — pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
+- with_parallel_limits · function · L592-L603 — pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self
+- with_policies · function · L607-L621 — pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self
+- ready_over · function · L623-L639 — fn ready_over(fixture: Self) -> Self
+- project · function · L644-L659 — pub(crate) fn project(&self) -> Project
+- agent_on · function · L662-L674 — pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent
+- orchestrator · function · L678-L690 — pub(crate) fn orchestrator(&self) -> Agent
+- caller_of · function · L695-L714 — pub(crate) fn caller_of(&self, agent: &Agent) -> crate::CallContext
+- starting · function · L717-L719 — pub(crate) fn starting() -> Self
+- build · function · L721-L737 — fn build(
+- build_over · function · L740-L881 — fn build_over(
+- Policies · struct · L886-L889 — struct Policies
+- standard_runtimes · function · L891-L896 — fn standard_runtimes() -> FakeRuntimeRegistry

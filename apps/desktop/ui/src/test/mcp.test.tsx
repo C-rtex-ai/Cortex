@@ -44,7 +44,7 @@ describe("MCP screen", () => {
     for (const section of ["Server", "Authorization requests", "Connected clients"]) {
       expect(screen.getByRole("heading", { name: section })).toBeInTheDocument();
     }
-    expect(screen.getByRole("complementary", { name: "Orchestrator" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
   });
 
   it("counts the requests and the clients in the header", async () => {

@@ -12,8 +12,8 @@ import {
 } from "./fakeCore";
 import { renderApp } from "./renderApp";
 
-const orchestrator = () => within(screen.getByRole("complementary", { name: "Orchestrator" }));
-const log = () => orchestrator().getByRole("log", { name: "Orchestrator messages" });
+const orchestrator = () => within(screen.getByRole("complementary", { name: "Agent console" }));
+const log = () => orchestrator().getByRole("region", { name: "Tasks" });
 
 async function openTasks(core: FakeCore) {
   const rendered = await renderApp(core);
@@ -48,7 +48,7 @@ function jobs() {
   return { core, alpha, objective };
 }
 
-describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () => {
+describe("Console tasks: pause and resume (S15 actions, S16 surface)", () => {
   it("pauses an Objective, says what the pause does, and resumes it", async () => {
     const { core, objective } = jobs();
     const { user } = await renderApp(core);
@@ -59,7 +59,6 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
     const entry = within(await within(log()).findByRole("group", { name: "Objective Jobs" }));
     expect(await entry.findByText("PAUSED")).toBeInTheDocument();
     expect(entry.getByText("Paused · running attempts end by themselves")).toBeInTheDocument();
-    expect(entry.getByText("The objective is paused")).toBeInTheDocument(); // why "Next job" waits
     expect(entry.queryByRole("button", { name: "Pause objective Jobs" })).toBeNull();
     // A pause that only drains may still be tightened, and the Objective still cancels.
     expect(entry.getByRole("button", { name: /^Pause objective Jobs and interrupt/ })).toBeEnabled();
@@ -69,7 +68,6 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
 
     expect(core.callsTo("resumeObjective")).toEqual([[objective.objective_id, undefined]]);
     await waitFor(() => expect(entry.queryByText(/^Paused/)).toBeNull());
-    expect(entry.getByText("Waiting for Long job")).toBeInTheDocument();
     expect(entry.getByRole("button", { name: "Pause objective Jobs" })).toBeEnabled();
   });
 
@@ -181,7 +179,10 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
       return onEvent(handler);
     };
     await renderApp(core, { awaitLoad: false });
-    await within(log()).findByRole("button", { name: "Pause objective Jobs" });
+    // The strip appears once the Objectives are read.
+    await within(await orchestrator().findByRole("region", { name: "Tasks" })).findByRole("button", {
+      name: "Pause objective Jobs",
+    });
 
     // Nobody hears this announcement: the subscription is not made yet.
     await act(async () => {

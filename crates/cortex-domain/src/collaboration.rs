@@ -1,4 +1,4 @@
-//! Native collaboration between the Agents of a project (WIT-22, ADR 0035).
+//! Native collaboration between the Agents of a project (WIT-22, ADR 0037).
 //! A person turns it on per project. From then on the Agents of that project
 //! that were started with the `cortex` command and the collaboration skill can
 //! see each other, exchange messages over the Message Bus (ADR 0025) and ask

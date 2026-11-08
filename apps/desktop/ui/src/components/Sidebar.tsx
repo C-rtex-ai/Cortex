@@ -92,6 +92,7 @@ export function Sidebar({
               type="button"
               className={`${styles.item} ${current ? styles.selected : styles.link}`}
               aria-current={current ? "page" : undefined}
+              data-tour={target}
               onClick={() => onNavigate(target)}
             >
               <svg

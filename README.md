@@ -11,7 +11,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 - Projects and Agents kept in JSON files in a per-user data directory; Agent state is tracked (CREATED, STARTING, READY, BUSY, PAUSED, STOPPING, STOPPED, FAILED, CRASHED) and Start / Stop / Restart / Pause are available from the window, from the card or from a right-click menu on it. An agent can be given the orchestrator role: it coordinates other agents and cannot read, change or run anything in the project.
 - Three runtime adapters: Claude Code (structured or terminal mode), Codex (structured, read-only sandbox) and OpenCode (structured, over ACP). The window creates only Claude Code agents; Codex and OpenCode agents are created through the MCP `create_agent` tool.
 - Orchestrator panel and Tasks screen: one instruction becomes one Objective with one Task, taken by an eligible READY structured Agent of the project. Retries, waiting reasons and Cancel are supported.
-- MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 32 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
+- MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 35 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
 - Runtimes screen, opened on first start: shows for each CLI whether it is found, its version and whether it is signed in, and installs the missing ones you select with their official installers (winget for Claude Code, OpenAI's installer for Codex, npm for OpenCode). Existing installs are kept; signing in stays with each CLI. A CLI installed while Cortex runs is found without a restart.
 - Processes screen, structured JSON logs with rotation, and a configuration file read at startup.
 
@@ -97,7 +97,7 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 - [docs/installation.md](docs/installation.md): prerequisites, building, configuration, data and logs, troubleshooting, cleanup
 - [docs/user-guide.md](docs/user-guide.md): what the app does today, screens, workflows, limitations
 - [docs/development.md](docs/development.md): architecture, lifecycle, build and test
-- [docs/reference.md](docs/reference.md): command reference, the 32 MCP tools with parameters and results, and the actions of the window
+- [docs/reference.md](docs/reference.md): command reference, the 35 MCP tools with parameters and results, and the actions of the window
 - [docs/release.md](docs/release.md): versioning, building the installer, signing and validation
 - [docs/releases.md](docs/releases.md): the releases built so far (0.1.0, 0.2.0), with size and SHA-256
 - [docs/adr/](docs/adr/): design record, ADR 0001 to 0013 (Portuguese)

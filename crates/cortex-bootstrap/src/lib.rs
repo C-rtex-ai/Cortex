@@ -26,6 +26,7 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
 use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::clock::SystemClock;
+use cortex_infrastructure::collaboration::CollaborationFiles;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
@@ -390,6 +391,8 @@ pub fn start_with(
         )),
         None => Arc::new(NoRouter),
     };
+    let collaboration_files =
+        CollaborationFiles::new(Arc::clone(&filesystem), dirs.data_dir(), command_dir());
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -422,6 +425,10 @@ pub fn start_with(
         jitter: Arc::new(SystemJitter),
         settings: Arc::new(FileSettings::new(storage.clone())),
         router: Arc::clone(&router),
+        collaboration: Arc::new(repositories::FileCollaborationRepository::new(
+            storage.clone(),
+        )),
+        collaboration_assets: Arc::new(collaboration_files),
         transcripts: Arc::new(FileTranscripts::new(
             dirs.data_dir().join("transcripts"),
             log.clone(),
@@ -947,4 +954,17 @@ impl RunningCore {
         drop(lock);
         Ok(())
     }
+}
+
+/// The folder the `cortex` command is installed in (WIT-22): beside the app.
+/// A test binary of cargo sits in `deps`, one folder below the build output.
+fn command_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let in_deps = dir.file_name().is_some_and(|name| name == "deps");
+    Some(if in_deps {
+        dir.parent()?.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    })
 }

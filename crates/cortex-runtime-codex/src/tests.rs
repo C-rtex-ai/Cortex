@@ -1135,6 +1135,9 @@ fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not
     assert_eq!(
         fixture.sink.events(),
         [
+            RuntimeEvent::Activity(RuntimeActivity::Reasoning {
+                text: "thinking".to_owned()
+            }),
             out("line one"),
             out("line two"),
             out("Error: Model metadata not found"),
@@ -1146,9 +1149,14 @@ fn agent_messages_notices_and_unparsed_lines_become_output_and_the_rest_does_not
 }
 
 fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeEvent {
+    tool_called(call_id, tool, ToolDetail::default())
+}
+
+fn tool_called(call_id: &str, tool: ToolKind, detail: ToolDetail) -> RuntimeEvent {
     RuntimeEvent::Activity(RuntimeActivity::ToolStarted {
         call_id: call_id.to_owned(),
         tool,
+        detail,
     })
 }
 
@@ -1156,6 +1164,7 @@ fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeEvent {
     RuntimeEvent::Activity(RuntimeActivity::ToolFinished {
         call_id: call_id.to_owned(),
         succeeded,
+        output: None,
     })
 }
 
@@ -1273,8 +1282,44 @@ fn a_command_ends_well_only_when_completed_with_exit_code_zero() {
         Translated::Tool {
             call_id: "c".to_owned(),
             tool: ToolKind::Execute { command: None },
+            detail: ToolDetail::default(),
             finished: None,
+            output: None,
         }
+    );
+}
+
+#[test]
+fn a_finished_command_reports_what_it_printed_and_a_reasoning_item_its_text() {
+    let fixture = Fixture::new();
+    let session = fixture.ready(&[]);
+    let turn = fixture.turn(session.as_ref(), "hello");
+    let mut done = command_item("item_1", "cargo test", "completed", Some(101));
+    done["aggregated_output"] = json!("2 failed");
+
+    turn.say(&item_event("item.completed", done));
+    turn.say(&item_event(
+        "item.completed",
+        json!({"id": "item_2", "type": "reasoning", "text": "  Look at the failing test  "}),
+    ));
+    turn.say(&item_event(
+        "item.completed",
+        json!({"id": "item_3", "type": "reasoning", "text": "  "}),
+    ));
+
+    assert_eq!(
+        fixture.sink.events(),
+        [
+            tool_started("item_1", execute("cargo test")),
+            RuntimeEvent::Activity(RuntimeActivity::ToolFinished {
+                call_id: "item_1".to_owned(),
+                succeeded: false,
+                output: Some("2 failed".to_owned()),
+            }),
+            RuntimeEvent::Activity(RuntimeActivity::Reasoning {
+                text: "Look at the failing test".to_owned()
+            }),
+        ]
     );
 }
 
@@ -1306,16 +1351,30 @@ fn file_changes_searches_and_mcp_calls_are_tool_calls_of_their_kind() {
         fixture.sink.events(),
         [
             // A search says nothing about how it ended.
-            tool_started("item_1", ToolKind::Fetch),
-            tool_started("item_2", ToolKind::Other),
+            tool_called("item_1", ToolKind::Fetch, target("serde json")),
+            tool_called(
+                "item_2",
+                ToolKind::Other,
+                ToolDetail {
+                    name: Some("docs/search".to_owned()),
+                    target: None
+                }
+            ),
             tool_finished("item_2", false),
-            tool_started("item_3", ToolKind::Edit),
+            tool_called("item_3", ToolKind::Edit, target("src/lib.rs")),
             tool_finished("item_3", true),
-            tool_started("item_4", ToolKind::Edit),
+            tool_called("item_4", ToolKind::Edit, target("src/lib.rs")),
             tool_finished("item_4", false),
-            tool_started("item_5", ToolKind::Edit),
+            tool_called("item_5", ToolKind::Edit, target("src/lib.rs")),
         ]
     );
+}
+
+fn target(target: &str) -> ToolDetail {
+    ToolDetail {
+        name: None,
+        target: Some(target.to_owned()),
+    }
 }
 
 #[test]
@@ -1384,19 +1443,38 @@ fn what_is_not_a_tool_call_or_cannot_be_read_reports_no_activity() {
 fn only_the_first_calls_of_a_turn_are_tracked_so_a_runaway_turn_stays_bounded() {
     let mut run = Run::new(1, RunKind::Turn, &cid());
     for number in 0..MAX_TRACKED_CALLS {
-        let started = run.tool_activity(format!("item_{number}"), ToolKind::Read, None);
+        let started = run.tool_activity(
+            format!("item_{number}"),
+            ToolKind::Read,
+            ToolDetail::default(),
+            None,
+            None,
+        );
         assert_eq!(started.len(), 1);
     }
     // Past the bound a new call is not reported, but a known one still ends.
     assert!(
-        run.tool_activity("late".to_owned(), ToolKind::Read, Some(true))
-            .is_empty()
+        run.tool_activity(
+            "late".to_owned(),
+            ToolKind::Read,
+            ToolDetail::default(),
+            Some(true),
+            None
+        )
+        .is_empty()
     );
     assert_eq!(
-        run.tool_activity("item_0".to_owned(), ToolKind::Read, Some(true)),
+        run.tool_activity(
+            "item_0".to_owned(),
+            ToolKind::Read,
+            ToolDetail::default(),
+            Some(true),
+            None
+        ),
         [RuntimeActivity::ToolFinished {
             call_id: "item_0".to_owned(),
-            succeeded: true
+            succeeded: true,
+            output: None
         }]
     );
     assert_eq!(run.started_calls.len(), MAX_TRACKED_CALLS);

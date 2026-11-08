@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::agent::InteractionMode;
 use crate::error::{CortexError, ErrorCategory, InvalidStateTransition};
 use crate::event::{Event, Outbox, event_types};
+use crate::feed::FeedEntry;
 use crate::ids::{AgentId, CorrelationId, EventId, ExecutionId, RuntimeId, SessionId, TaskId};
 use crate::output::{OutputBuffer, OutputSlice};
 use crate::ports::{ClockPort, EventBusPort, IdPort};
@@ -883,8 +884,32 @@ impl SessionRegistry {
         let Some(buffer) = registry.outputs.get_mut(agent_id) else {
             return false;
         };
-        buffer.push(stream, text);
+        buffer.push_at(stream, text, now);
         true
+    }
+
+    /// Keeps a Console feed entry (WIT-30) in the Agent's output, as an
+    /// `event` line among its text, unless the session is no longer the
+    /// Agent's current one. Returns the line kept, for the transcript: a
+    /// stale session records nothing. It is no sign of use of the session.
+    pub fn record_feed(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        entry: &FeedEntry,
+    ) -> Option<String> {
+        let now = self.clock.now();
+        let mut registry = self.lock();
+        current(&registry, agent_id, session_id)?;
+        push_feed(&mut registry, agent_id, entry, now)
+    }
+
+    /// [`Self::record_feed`] for a fact about the Agent that no session
+    /// produced (a delegation): kept while the Agent has an output, whether
+    /// or not it has a session.
+    pub fn record_agent_feed(&self, agent_id: &AgentId, entry: &FeedEntry) -> Option<String> {
+        let now = self.clock.now();
+        push_feed(&mut self.lock(), agent_id, entry, now)
     }
 
     /// Puts the output an earlier run of Cortex kept for the Agent (QA-002)
@@ -1507,6 +1532,18 @@ fn current_mut<'a>(
         .filter(|entry| entry.session_id == *session_id)
 }
 
+fn push_feed(
+    registry: &mut Registry,
+    agent_id: &AgentId,
+    entry: &FeedEntry,
+    now: Timestamp,
+) -> Option<String> {
+    let buffer = registry.outputs.get_mut(agent_id)?;
+    let line = entry.to_line(now);
+    buffer.push_at(OutputStream::Event, &line, now);
+    Some(line)
+}
+
 /// The Agent's terminal bytes, if they are those of `session_id`.
 fn stream<'a>(
     registry: &'a Registry,
@@ -1996,6 +2033,42 @@ mod tests {
         assert_eq!(lines, ["kept"]);
         registry.forget_output(&agent);
         assert!(registry.output(&agent, None).lines.is_empty());
+    }
+
+    #[test]
+    fn a_feed_entry_is_kept_in_order_with_the_text_and_a_stale_session_records_none() {
+        let (registry, _bus) = registry();
+        let agent = AgentId::from_string("agent-1");
+        let session = registry
+            .open(&agent, &runtime_id(), InteractionMode::Structured, &cid())
+            .unwrap();
+        let entry = FeedEntry::Denied { call_id: None };
+
+        registry.record_output(&agent, &session, OutputStream::Stdout, "before");
+        let kept = registry.record_feed(&agent, &session, &entry);
+        let stale = registry.record_feed(&agent, &SessionId::from_string("old"), &entry);
+        registry.record_output(&agent, &session, OutputStream::Stdout, "after");
+        let about_the_agent = registry.record_agent_feed(&agent, &entry);
+        let unknown = registry.record_agent_feed(&AgentId::from_string("other"), &entry);
+
+        let lines = registry.output(&agent, None).lines;
+        let seen: Vec<_> = lines.iter().map(|line| (line.seq, line.stream)).collect();
+        assert_eq!(
+            seen,
+            [
+                (0, OutputStream::Stdout),
+                (1, OutputStream::Event),
+                (2, OutputStream::Stdout),
+                (3, OutputStream::Event),
+            ]
+        );
+        assert_eq!(kept.as_deref(), Some(lines[1].text.as_str()));
+        assert_eq!(about_the_agent.as_deref(), Some(lines[3].text.as_str()));
+        assert!(lines.iter().all(|line| line.at.is_some()));
+        assert_eq!(stale, None, "a session that is not current records nothing");
+        assert_eq!(unknown, None, "an Agent without an output records nothing");
+        registry.discard(&agent, &session);
+        assert_eq!(registry.record_feed(&agent, &session, &entry), None);
     }
 
     /// The shutdown cancels an opening whose runtime is attached and waiting
@@ -2767,13 +2840,14 @@ mod tests {
     mod work {
         use super::*;
         use crate::work::{
-            AgentWork, PlanStepStatus, RuntimeActivity, ToolKind, WorkPhase, WorkTurn,
+            AgentWork, PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind, WorkPhase, WorkTurn,
         };
 
         fn edit(call_id: &str) -> RuntimeActivity {
             RuntimeActivity::ToolStarted {
                 call_id: call_id.to_owned(),
                 tool: ToolKind::Edit,
+                detail: ToolDetail::default(),
             }
         }
 

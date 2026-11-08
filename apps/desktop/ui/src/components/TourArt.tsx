@@ -2,7 +2,7 @@ import { useId, type CSSProperties } from "react";
 
 import logoUrl from "../assets/logo.png";
 import type { StepState } from "../onboarding/model";
-import type { TourArtId } from "../onboarding/tour";
+import type { TourArtId } from "../onboarding/cliTour";
 import styles from "./TourArt.module.css";
 
 /*
@@ -118,7 +118,7 @@ function Welcome({ p, runtimes }: { p: string; runtimes: ArtRuntime[] }) {
           <rect x={CX - 64} y={CY - 64} width={128} height={128} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} />
           <rect x={CX - 63} y={CY - 63} width={126} height={126} rx={0} fill="none" className={styles.lineSoft} opacity={0.5} />
         </g>
-        <image href={logoUrl} x={CX - 36} y={CY - 36} width={72} height={72} />
+        <image href={logoUrl} x={CX - 36} y={CY - 36} width={72} height={72} className={styles.logo} />
       </g>
       <circle cx={92} cy={118} r={4} className={`${styles.leaf} ${styles.floatAlt}`} />
       <circle cx={556} cy={404} r={5} className={`${styles.faint} ${styles.float}`} />

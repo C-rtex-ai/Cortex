@@ -1032,6 +1032,8 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             // Hosts an Orchestrator (ADR 0035): no built-in tool, the Cortex
             // MCP server only, and every tool request answered by the Core.
             orchestrator_role: true,
+            // Its Bash tool runs the `cortex` command (WIT-22).
+            cortex_cli: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );
@@ -1450,17 +1452,27 @@ fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask() {
     );
 }
 
-fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
+fn tool_started(
+    call_id: &str,
+    tool: ToolKind,
+    name: &str,
+    target: Option<&str>,
+) -> RuntimeActivity {
     RuntimeActivity::ToolStarted {
         call_id: call_id.to_owned(),
         tool,
+        detail: ToolDetail {
+            name: Some(name.to_owned()),
+            target: target.map(str::to_owned),
+        },
     }
 }
 
-fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
+fn tool_finished(call_id: &str, succeeded: bool, output: Option<&str>) -> RuntimeActivity {
     RuntimeActivity::ToolFinished {
         call_id: call_id.to_owned(),
         succeeded,
+        output: output.map(str::to_owned),
     }
 }
 
@@ -1515,11 +1527,21 @@ fn a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output() {
         [
             output("Reading"),
             output("the file"),
-            RuntimeEvent::Activity(tool_started("toolu_read", ToolKind::Read)),
-            RuntimeEvent::Activity(tool_started("toolu_test", execute(Some("cargo test")))),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_read",
+                ToolKind::Read,
+                "Read",
+                Some("src/lib.rs")
+            )),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_test",
+                execute(Some("cargo test")),
+                "Bash",
+                None
+            )),
             output("Waiting"),
-            RuntimeEvent::Activity(tool_finished("toolu_read", true)),
-            RuntimeEvent::Activity(tool_finished("toolu_test", false)),
+            RuntimeEvent::Activity(tool_finished("toolu_read", true, Some("1	fn main() {}"))),
+            RuntimeEvent::Activity(tool_finished("toolu_test", false, Some("2 failed"))),
             RuntimeEvent::TurnEnded(completed(Some("Waiting"))),
         ]
     );
@@ -1555,7 +1577,7 @@ fn every_tool_is_reported_as_the_kind_of_work_it_does() {
     for (name, kind) in kinds {
         let expected: Vec<_> = kind
             .into_iter()
-            .map(|kind| tool_started("toolu_1", kind))
+            .map(|kind| tool_started("toolu_1", kind, name, None))
             .collect();
         assert_eq!(activities(&tool_use_line(name, "{}")), expected, "{name}");
     }
@@ -1566,16 +1588,76 @@ fn a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text() {
     for name in ["Bash", "PowerShell"] {
         assert_eq!(
             activities(&tool_use_line(name, r#"{"command":"cargo test -p core"}"#)),
-            [tool_started("toolu_1", execute(Some("cargo test -p core")))]
+            [tool_started(
+                "toolu_1",
+                execute(Some("cargo test -p core")),
+                name,
+                None
+            )]
         );
         for input in ["{}", r#"{"command":7}"#, r#"{"command":null}"#, "null"] {
             assert_eq!(
                 activities(&tool_use_line(name, input)),
-                [tool_started("toolu_1", execute(None))],
+                [tool_started("toolu_1", execute(None), name, None)],
                 "{input}"
             );
         }
     }
+}
+
+#[test]
+fn a_tool_reports_its_name_and_what_it_acts_on_as_the_cli_wrote_it() {
+    for (name, input, target) in [
+        ("Read", r#"{"file_path":"src/a.rs"}"#, Some("src/a.rs")),
+        (
+            "NotebookEdit",
+            r#"{"notebook_path":"n.ipynb"}"#,
+            Some("n.ipynb"),
+        ),
+        ("Grep", r#"{"pattern":"todo","path":"src"}"#, Some("todo")),
+        (
+            "WebFetch",
+            r#"{"url":"https://example.dev"}"#,
+            Some("https://example.dev"),
+        ),
+        (
+            "Task",
+            r#"{"description":"Find callers"}"#,
+            Some("Find callers"),
+        ),
+        // An input of no known shape says nothing: nothing is guessed.
+        ("mcp__github__create_issue", r#"{"title":"t"}"#, None),
+        ("Read", "{}", None),
+    ] {
+        let found = activities(&tool_use_line(name, input));
+        let [RuntimeActivity::ToolStarted { detail, .. }] = found.as_slice() else {
+            panic!("one tool call for {name}: {found:?}");
+        };
+        assert_eq!(
+            detail,
+            &ToolDetail {
+                name: Some(name.to_owned()),
+                target: target.map(str::to_owned),
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reasoning_is_reported_only_when_the_cli_gave_text() {
+    let line = |thinking: &str| {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"thinking","thinking":"{thinking}"}}]}}}}"#
+        )
+    };
+    assert_eq!(activities(&line("")), []);
+    assert_eq!(
+        activities(&line("Check the tests first")),
+        [RuntimeActivity::Reasoning {
+            text: "Check the tests first".to_owned()
+        }]
+    );
 }
 
 #[test]
@@ -1656,16 +1738,29 @@ fn a_tool_result_ends_its_call_and_only_is_error_says_it_failed() {
             r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9"{fields}}}]}}}}"#
         )
     };
-    for (fields, succeeded) in [
-        ("", true),
-        (r#","is_error":false"#, true),
-        (r#","is_error":true"#, false),
+    for (fields, succeeded, output) in [
+        ("", true, None),
+        (r#","is_error":false"#, true, None),
+        (r#","is_error":true"#, false, None),
         // Text that sounds like a failure is not the field.
-        (r#","content":"Error: exit code 1""#, true),
+        (
+            r#","content":"Error: exit code 1""#,
+            true,
+            Some("Error: exit code 1"),
+        ),
+        // A list of text blocks is the output too.
+        (
+            r#","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]"#,
+            true,
+            Some(
+                "a
+b",
+            ),
+        ),
     ] {
         assert_eq!(
             activities(&result(fields)),
-            [tool_finished("toolu_9", succeeded)],
+            [tool_finished("toolu_9", succeeded, output)],
             "{fields}"
         );
     }
@@ -1690,11 +1785,20 @@ fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_t
     assert_eq!(
         fixture.sink.events(),
         [
-            RuntimeEvent::Activity(tool_started("toolu_w", ToolKind::Edit)),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_w",
+                ToolKind::Edit,
+                "Write",
+                Some("out.txt")
+            )),
             RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
                 call_id: Some("toolu_w".to_owned())
             }),
-            RuntimeEvent::Activity(tool_finished("toolu_w", false)),
+            RuntimeEvent::Activity(tool_finished(
+                "toolu_w",
+                false,
+                Some("Permission for this tool use was denied.")
+            )),
             RuntimeEvent::TurnEnded(completed(Some("Blocked"))),
         ]
     );

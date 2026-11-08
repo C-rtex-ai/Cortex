@@ -17,7 +17,8 @@ use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
+    ClockPort, CollaborationAssets, CollaborationRepository, ConversationRepository,
+    EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
     LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
     ProcessPort, ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort,
     SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
@@ -31,8 +32,10 @@ use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
 
 use crate::approvals::{Approvals, ApprovalsDeps};
+use crate::collaboration::Collaborators;
 use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
+use crate::feed::DelegationFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
 use crate::messages::InboxNotifier;
@@ -49,9 +52,11 @@ use crate::verification::Verifications;
 mod agent;
 mod approvals;
 mod behaviors;
+mod collaboration;
 mod context;
 mod credentials;
 mod events;
+mod feed;
 #[cfg(test)]
 mod fixture;
 mod flow;
@@ -77,12 +82,19 @@ mod verification;
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
+pub use collaboration::{
+    CollaborationView, DelegateRequest, DelegationView, Participant, Peers, Standing,
+};
 pub use context::{CallContext, Caller, Origin};
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, AgentRole, InteractionMode};
 pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
+};
+pub use cortex_domain::collaboration::{
+    Delegation, MAX_DELEGATION_DEPTH, MAX_INSTRUCTION_BYTES as MAX_DELEGATION_INSTRUCTION_BYTES,
+    MAX_TITLE_CHARS as MAX_DELEGATION_TITLE_CHARS, SKILL_NAME as COLLABORATION_SKILL_NAME,
 };
 pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::error::{CortexError, ErrorCategory};
@@ -92,8 +104,8 @@ pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDO
 pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
-    TaskId,
+    AgentId, DelegationId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId,
+    SessionId, TaskId,
 };
 pub use cortex_domain::lifecycle::AgentState;
 pub use cortex_domain::message::{
@@ -241,6 +253,11 @@ pub struct ApiDependencies {
     /// Each Agent's console output kept between runs (QA-002);
     /// [`cortex_domain::ports::NoTranscripts`] keeps none.
     pub transcripts: Arc<dyn TranscriptStore>,
+    /// Which projects collaborate and the delegations between their Agents
+    /// (WIT-22, ADR 0037).
+    pub collaboration: Arc<dyn CollaborationRepository>,
+    /// The skill of collaboration on disk and the `cortex` command.
+    pub collaboration_assets: Arc<dyn CollaborationAssets>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -271,6 +288,8 @@ pub struct CortexApi {
     agent_events: Arc<AgentEventFeed>,
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
+    /// Keeps the delegations in the Agents' console feed (WIT-30).
+    _delegation_feed: Subscription,
     runtime_health: Arc<RuntimeHealthBoard>,
     /// Starts the threads of the shutdown's runtime stops; tests replace it
     /// with one the OS refuses.
@@ -325,6 +344,16 @@ pub struct CortexApi {
     /// The tool permission requests of the running turns.
     pub(crate) approvals: Arc<Approvals>,
     transcripts: Arc<dyn TranscriptStore>,
+    /// Which projects collaborate and the delegations, and the lock of their
+    /// writes (WIT-22, ADR 0037).
+    collaboration: Arc<dyn CollaborationRepository>,
+    collaboration_writer: Mutex<()>,
+    collaboration_assets: Arc<dyn CollaborationAssets>,
+    /// Keeps the collaboration engine woken by what it reacts to.
+    _collaboration_wake: Subscription,
+    /// Delivers the outcomes of delegations and wakes idle Agents while the
+    /// Core is `READY`.
+    collaborators: Collaborators,
 }
 
 impl CortexApi {
@@ -345,6 +374,11 @@ impl CortexApi {
         let behaviors = Arc::new(deps.behaviors);
         let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
         let feed = deps.events.subscribe(agent_events.clone());
+        let delegation_feed = deps.events.subscribe(Arc::new(DelegationFeed {
+            agents: Arc::clone(&deps.agents),
+            sessions: Arc::clone(&deps.sessions),
+            transcripts: Arc::clone(&deps.transcripts),
+        }));
         let runtime_health = Arc::new(RuntimeHealthBoard::new(
             deps.events.clone(),
             deps.clock.clone(),
@@ -409,6 +443,7 @@ impl CortexApi {
             projects: Arc::clone(&deps.projects),
             workspaces: Arc::clone(&deps.workspaces),
             models,
+            transcripts: Arc::clone(&deps.transcripts),
         });
         let task_facts = deps
             .events
@@ -439,6 +474,8 @@ impl CortexApi {
         let idle_wake = deps.events.subscribe(Arc::new(idle_monitor.waker()));
         let supervisor = Supervisor::start(me.clone(), deps.log.clone(), deps.ids.clone());
         let supervisor_wake = deps.events.subscribe(Arc::new(supervisor.waker()));
+        let collaborators = Collaborators::start(me.clone(), deps.log.clone(), deps.ids.clone());
+        let collaboration_wake = deps.events.subscribe(Arc::new(collaborators.waker()));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -465,6 +502,7 @@ impl CortexApi {
             registrations_logged: LogThrottle::default(),
             agent_events,
             _agent_events_feed: feed,
+            _delegation_feed: delegation_feed,
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
             orchestrator,
@@ -496,6 +534,11 @@ impl CortexApi {
             router: deps.router,
             approvals,
             transcripts: deps.transcripts,
+            collaboration: deps.collaboration,
+            collaboration_writer: Mutex::new(()),
+            collaboration_assets: deps.collaboration_assets,
+            _collaboration_wake: collaboration_wake,
+            collaborators,
         }
     }
 
@@ -532,6 +575,7 @@ impl CortexApi {
             self.hooks.stop();
             self.idle_monitor.stop();
             self.supervisor.stop();
+            self.collaborators.stop();
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -563,6 +607,7 @@ impl CortexApi {
                 self.hooks.resume();
                 self.idle_monitor.resume();
                 self.supervisor.resume();
+                self.collaborators.resume();
             }
             CorePhase::Draining => {
                 self.verifications.stop_accepting();
@@ -570,6 +615,7 @@ impl CortexApi {
                 self.hooks.pause();
                 self.idle_monitor.pause();
                 self.supervisor.pause();
+                self.collaborators.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
             }

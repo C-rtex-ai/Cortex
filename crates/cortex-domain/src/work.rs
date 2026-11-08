@@ -23,10 +23,19 @@ use crate::time::Timestamp;
 pub enum RuntimeActivity {
     /// The runtime started a tool call. `call_id` is the runtime's own id of
     /// the call, used only to match its end.
-    ToolStarted { call_id: String, tool: ToolKind },
+    ToolStarted {
+        call_id: String,
+        tool: ToolKind,
+        detail: ToolDetail,
+    },
     /// A tool call ended; `succeeded` is false when the runtime reported it
-    /// failed (an error result, a non-zero exit code).
-    ToolFinished { call_id: String, succeeded: bool },
+    /// failed (an error result, a non-zero exit code). `output` is the text
+    /// the runtime gave as its result, when it gave one.
+    ToolFinished {
+        call_id: String,
+        succeeded: bool,
+        output: Option<String>,
+    },
     /// The runtime wrote its plan (Claude Code `TodoWrite`, Codex `todo_list`,
     /// ACP `plan`): every step, as the runtime last wrote it.
     PlanUpdated { steps: Vec<PlanStepStatus> },
@@ -35,6 +44,21 @@ pub enum RuntimeActivity {
     /// request is denied). `call_id` names the tool call that needed it, when
     /// the runtime says: its failed end is the denial, not a result.
     PermissionDenied { call_id: Option<String> },
+    /// Text the runtime gave as its reasoning, only when it supplied some:
+    /// the Console feed shows it and the tracker ignores it.
+    Reasoning { text: String },
+}
+
+/// What a runtime said about the tool call it started, as its CLI reported
+/// it; a field is `None` when the CLI did not say. Shown in the Console feed,
+/// never read to classify the call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolDetail {
+    /// The CLI's own name of the tool (what tells apart the `Other` ones:
+    /// subagents, MCP tools).
+    pub name: Option<String>,
+    /// The file path, the pattern or query, the URL or the command it acts on.
+    pub target: Option<String>,
 }
 
 /// The kind of a tool call, as the adapter recognized it.
@@ -48,8 +72,9 @@ pub enum ToolKind {
     Fetch,
     /// Creates, changes, moves or deletes files.
     Edit,
-    /// Runs a shell command; `command` when the runtime gave its text, which
-    /// only the classifier reads and nothing publishes.
+    /// Runs a shell command; `command` when the runtime gave its text: the
+    /// classifier reads it, and the Console feed shows it unless the call's
+    /// `ToolDetail` already has a target.
     Execute { command: Option<String> },
     /// A tool whose only purpose is planning (Claude Code `ExitPlanMode`).
     Plan,
@@ -418,7 +443,7 @@ impl WorkTracker {
         }
         let progress = self.progress;
         match activity {
-            RuntimeActivity::ToolStarted { call_id, tool } => {
+            RuntimeActivity::ToolStarted { call_id, tool, .. } => {
                 let (phase, reason) = match tool {
                     ToolKind::Plan => (WorkPhase::Planning, WorkReason::Tool(tool.reason())),
                     ToolKind::Read | ToolKind::Search | ToolKind::Fetch => {
@@ -445,12 +470,15 @@ impl WorkTracker {
                 }
                 self.apply(WorkTurn::Running, Some(phase), progress, reason, now)
             }
-            RuntimeActivity::ToolFinished { call_id, succeeded } => {
+            RuntimeActivity::ToolFinished {
+                call_id, succeeded, ..
+            } => {
                 if self.open_tests.remove(call_id) {
                     self.tests_failing = !succeeded;
                 }
                 None
             }
+            RuntimeActivity::Reasoning { .. } => None,
             RuntimeActivity::PlanUpdated { steps } => {
                 let phase = if self.worked {
                     self.phase
@@ -777,6 +805,7 @@ mod tests {
         RuntimeActivity::ToolStarted {
             call_id: call_id.to_owned(),
             tool,
+            detail: ToolDetail::default(),
         }
     }
 
@@ -793,6 +822,7 @@ mod tests {
         RuntimeActivity::ToolFinished {
             call_id: call_id.to_owned(),
             succeeded,
+            output: None,
         }
     }
 

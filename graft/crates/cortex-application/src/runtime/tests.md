@@ -26,34 +26,40 @@
 - a_restart_starts_an_agent_that_is_at_rest · function · L482-L505 — fn a_restart_starts_an_agent_that_is_at_rest()
 - an_unrequested_exit_loses_the_session_and_crashes_the_agent_even_with_code_0 · function · L508-L529 — fn an_unrequested_exit_loses_the_session_and_crashes_the_agent_even_with_code_0()
 - events_of_an_earlier_session_never_reach_the_current_one · function · L532-L545 — fn events_of_an_earlier_session_never_reach_the_current_one()
-- the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session · function · L548-L659 — fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session()
-- input_reaches_a_ready_agent_and_its_output_is_read_by_cursor · function · L662-L698 — fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor()
-- the_kept_transcript_is_redacted · function · L703-L721 — fn the_kept_transcript_is_redacted()
-- the_shutdown_stops_every_running_agent_and_opens_no_session_after · function · L724-L761 — fn the_shutdown_stops_every_running_agent_and_opens_no_session_after()
-- the_shutdown_stops_run_in_parallel · function · L766-L788 — fn the_shutdown_stops_run_in_parallel()
-- STOP · constant · L767-L767 — const STOP: Duration = Duration::from_millis(300);
-- the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones · function · L793-L814 — fn the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones()
-- a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process · function · L817-L836 — fn a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process()
-- concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched · function · L839-L895 — fn concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched()
-- LIMIT · constant · L840-L840 — const LIMIT: usize = 2;
-- AGENTS · constant · L841-L841 — const AGENTS: usize = 8;
-- every_way_a_session_ends_frees_its_slot_for_the_next_start · function · L900-L933 — fn every_way_a_session_ends_frees_its_slot_for_the_next_start()
-- the_processes_view_lists_what_the_process_manager_reports_even_while_draining · function · L936-L964 — fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining()
-- turn_events · function · L967-L980 — fn turn_events(fixture: &Fixture) -> Vec<(&'static str, serde_json::Value)>
-- latest_session · function · L983-L990 — fn latest_session(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntimeSession>
-- the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready · function · L993-L1016 — fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready()
-- interrupting_ends_the_running_turn_and_keeps_the_session · function · L1019-L1045 — fn interrupting_ends_the_running_turn_and_keeps_the_session()
-- interrupting_a_runtime_without_the_capability_is_refused_explicitly · function · L1048-L1064 — fn interrupting_a_runtime_without_the_capability_is_refused_explicitly()
-- interrupting_an_agent_that_is_not_ready_is_a_state_conflict · function · L1067-L1075 — fn interrupting_an_agent_that_is_not_ready_is_a_state_conflict()
-- a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns · function · L1078-L1109 — fn a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns()
-- paused_agent · function · L1113-L1118 — fn paused_agent() -> (Fixture, Agent)
-- started_on_turn_runtime · function · L1122-L1127 — fn started_on_turn_runtime() -> (Fixture, Agent)
-- wait_idle · function · L1129-L1135 — fn wait_idle(fixture: &Fixture, agent: &Agent)
-- a_paused_agent_keeps_its_session_and_process_takes_no_input_and_takes_it_again_once_resumed · function · L1138-L1202 — fn a_paused_agent_keeps_its_session_and_process_takes_no_input_and_takes_it_again_once_resumed()
-- pause_and_resume_are_refused_in_every_state_that_is_not_theirs · function · L1205-L1240 — fn pause_and_resume_are_refused_in_every_state_that_is_not_theirs()
-- an_agent_that_is_replying_is_not_paused_and_can_be_once_the_reply_ends · function · L1243-L1285 — fn an_agent_that_is_replying_is_not_paused_and_can_be_once_the_reply_ends()
-- runtime_of · function · L1287-L1289 — fn runtime_of(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntime>
-- a_terminal_agent_cannot_be_paused_because_the_user_types_into_it · function · L1292-L1316 — fn a_terminal_agent_cannot_be_paused_because_the_user_types_into_it()
-- a_paused_agent_is_stopped_restarted_or_crashed_like_a_live_one · function · L1319-L1358 — fn a_paused_agent_is_stopped_restarted_or_crashed_like_a_live_one()
-- a_paused_agent_cannot_be_edited_or_removed_until_it_is_stopped · function · L1361-L1387 — fn a_paused_agent_cannot_be_edited_or_removed_until_it_is_stopped()
-- the_shutdown_ends_a_paused_agent_with_the_others · function · L1390-L1402 — fn the_shutdown_ends_a_paused_agent_with_the_others()
+- the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session · function · L548-L663 — fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session()
+- input_reaches_a_ready_agent_and_its_output_is_read_by_cursor · function · L666-L715 — fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor()
+- the_kept_transcript_is_redacted · function · L720-L738 — fn the_kept_transcript_is_redacted()
+- outline · function · L742-L751 — fn outline(slice: &OutputSlice) -> Vec<String>
+- entry · function · L753-L755 — fn entry(text: &str) -> serde_json::Value
+- what_the_runtime_reports_is_kept_as_feed_lines_among_the_text_and_redacted · function · L760-L859 — fn what_the_runtime_reports_is_kept_as_feed_lines_among_the_text_and_redacted()
+- a_failed_turn_is_a_feed_entry_with_its_cause · function · L863-L893 — fn a_failed_turn_is_a_feed_entry_with_its_cause()
+- an_input_that_was_refused_is_not_in_the_feed · function · L897-L906 — fn an_input_that_was_refused_is_not_in_the_feed()
+- a_feed_entry_of_an_earlier_session_is_dropped · function · L911-L925 — fn a_feed_entry_of_an_earlier_session_is_dropped()
+- the_shutdown_stops_every_running_agent_and_opens_no_session_after · function · L928-L965 — fn the_shutdown_stops_every_running_agent_and_opens_no_session_after()
+- the_shutdown_stops_run_in_parallel · function · L970-L992 — fn the_shutdown_stops_run_in_parallel()
+- STOP · constant · L971-L971 — const STOP: Duration = Duration::from_millis(300);
+- the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones · function · L997-L1018 — fn the_shutdown_stops_agents_on_its_own_thread_when_the_os_refuses_new_ones()
+- a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process · function · L1021-L1040 — fn a_start_in_flight_during_the_shutdown_ends_stopped_without_a_process()
+- concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched · function · L1043-L1099 — fn concurrent_starts_over_the_limit_admit_exactly_the_limit_and_refuse_the_rest_untouched()
+- LIMIT · constant · L1044-L1044 — const LIMIT: usize = 2;
+- AGENTS · constant · L1045-L1045 — const AGENTS: usize = 8;
+- every_way_a_session_ends_frees_its_slot_for_the_next_start · function · L1104-L1137 — fn every_way_a_session_ends_frees_its_slot_for_the_next_start()
+- the_processes_view_lists_what_the_process_manager_reports_even_while_draining · function · L1140-L1168 — fn the_processes_view_lists_what_the_process_manager_reports_even_while_draining()
+- turn_events · function · L1171-L1184 — fn turn_events(fixture: &Fixture) -> Vec<(&'static str, serde_json::Value)>
+- latest_session · function · L1187-L1194 — fn latest_session(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntimeSession>
+- the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready · function · L1197-L1220 — fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready()
+- interrupting_ends_the_running_turn_and_keeps_the_session · function · L1223-L1249 — fn interrupting_ends_the_running_turn_and_keeps_the_session()
+- interrupting_a_runtime_without_the_capability_is_refused_explicitly · function · L1252-L1268 — fn interrupting_a_runtime_without_the_capability_is_refused_explicitly()
+- interrupting_an_agent_that_is_not_ready_is_a_state_conflict · function · L1271-L1279 — fn interrupting_an_agent_that_is_not_ready_is_a_state_conflict()
+- a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns · function · L1282-L1313 — fn a_per_turn_session_keeps_its_slot_and_has_no_process_between_turns()
+- paused_agent · function · L1317-L1322 — fn paused_agent() -> (Fixture, Agent)
+- started_on_turn_runtime · function · L1326-L1331 — fn started_on_turn_runtime() -> (Fixture, Agent)
+- wait_idle · function · L1333-L1339 — fn wait_idle(fixture: &Fixture, agent: &Agent)
+- a_paused_agent_keeps_its_session_and_process_takes_no_input_and_takes_it_again_once_resumed · function · L1342-L1406 — fn a_paused_agent_keeps_its_session_and_process_takes_no_input_and_takes_it_again_once_resumed()
+- pause_and_resume_are_refused_in_every_state_that_is_not_theirs · function · L1409-L1444 — fn pause_and_resume_are_refused_in_every_state_that_is_not_theirs()
+- an_agent_that_is_replying_is_not_paused_and_can_be_once_the_reply_ends · function · L1447-L1489 — fn an_agent_that_is_replying_is_not_paused_and_can_be_once_the_reply_ends()
+- runtime_of · function · L1491-L1493 — fn runtime_of(fixture: &Fixture, runtime_id: &str) -> Arc<FakeRuntime>
+- a_terminal_agent_cannot_be_paused_because_the_user_types_into_it · function · L1496-L1520 — fn a_terminal_agent_cannot_be_paused_because_the_user_types_into_it()
+- a_paused_agent_is_stopped_restarted_or_crashed_like_a_live_one · function · L1523-L1562 — fn a_paused_agent_is_stopped_restarted_or_crashed_like_a_live_one()
+- a_paused_agent_cannot_be_edited_or_removed_until_it_is_stopped · function · L1565-L1591 — fn a_paused_agent_cannot_be_edited_or_removed_until_it_is_stopped()
+- the_shutdown_ends_a_paused_agent_with_the_others · function · L1594-L1606 — fn the_shutdown_ends_a_paused_agent_with_the_others()

@@ -9,6 +9,8 @@ import type {
 import { isPlainText } from "../plainError";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { Button } from "./Button";
+import { CollaborationSection } from "./CollaborationSection";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./RuntimesView.module.css";
@@ -270,6 +272,8 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
     finish,
   } = useRuntimeSetup();
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set());
+  // Nothing is installed until the person has seen what will run and said yes.
+  const [confirming, setConfirming] = useState(false);
   const finished = useRef(false);
 
   // Opening the screen shows what the Core knows now.
@@ -376,7 +380,7 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
           <Button
             variant={firstRun && jobEnded ? "secondary" : "primary"}
             disabled={busy || setup === null || selectedIds.length === 0}
-            onClick={() => void startInstall()}
+            onClick={() => setConfirming(true)}
           >
             Install selected
           </Button>
@@ -395,6 +399,48 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
           gives no account, subscription or credits: each CLI signs in with its own login.
         </p>
       </section>
+
+      {firstRun ? (
+        <CollaborationSection
+          whenNoProject={
+            <p className={styles.firstRunNote}>
+              The collaboration skill lets the agents of a project message each other and hand work over. It is turned
+              on per project: once you have one, turn it on here or in Settings › Skills.
+            </p>
+          }
+        />
+      ) : null}
+
+      {confirming ? (
+        <ConfirmDialog
+          title={selectedIds.length === 1 ? "Install 1 agent CLI?" : `Install ${selectedIds.length} agent CLIs?`}
+          confirmLabel="Install"
+          busyLabel="Starting…"
+          onConfirm={startInstall}
+          onClose={() => setConfirming(false)}
+        >
+          <p>Cortex will run these official installers on this computer:</p>
+          <ul aria-label="What will run">
+            {items
+              .filter((item) => selectedIds.includes(item.runtime_id))
+              .map((item) => (
+                <li key={item.runtime_id}>
+                  {item.display_name}
+                  {item.install ? (
+                    <>
+                      {" "}
+                      — {item.install.source}: <code>{item.install.manual_command}</code>
+                    </>
+                  ) : null}
+                </li>
+              ))}
+          </ul>
+          <p>
+            They run for your Windows user, without administrator rights, and accept each tool&apos;s license terms.
+            A CLI already installed is kept as it is.
+          </p>
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }

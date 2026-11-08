@@ -251,6 +251,41 @@ fn an_objective_runs_on_an_existing_agent_and_ends_with_the_turn_result() {
     );
 }
 
+/// WIT-30: the Task is the first line of the Agent's feed, from the Task,
+/// and the end of its turn follows what it caused.
+#[test]
+fn a_dispatched_task_is_a_feed_message_from_the_task_ahead_of_its_turn() {
+    use cortex_domain::process::OutputStream;
+
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Completed);
+
+    let lines = fixture
+        .api
+        .agent_output(agent.agent_id(), None)
+        .unwrap()
+        .lines;
+    let streams: Vec<_> = lines.iter().map(|line| line.stream).collect();
+    assert_eq!(
+        streams,
+        [OutputStream::Event, OutputStream::Stdout, OutputStream::Event]
+    );
+    let message: serde_json::Value = serde_json::from_str(&lines[0].text).unwrap();
+    assert_eq!(message["kind"], "message");
+    assert_eq!(
+        message["from"],
+        serde_json::json!({"type": "task", "task_id": id.as_str(), "title": "Task a"})
+    );
+    assert!(message["text"].as_str().unwrap().contains("Do a."));
+    let turn: serde_json::Value = serde_json::from_str(&lines[2].text).unwrap();
+    assert_eq!(turn["kind"], "turn");
+    assert_eq!(turn["outcome"], "completed");
+}
+
 #[test]
 fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
     let fixture = Fixture::new();

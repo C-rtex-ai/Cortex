@@ -1,272 +1,287 @@
 # crates/cortex-domain/src/testing.rs
 
-- runtime_contract · module · L52-L52 — pub mod runtime_contract;
-- TERMINAL_BANNER · constant · L55-L55 — const TERMINAL_BANNER: &[u8] = b"fake terminal ready\r\n";
-- lock · function · L57-L59 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- write_failed · function · L61-L69 — fn write_failed(correlation_id: &CorrelationId) -> CortexError
-- SequentialIds · struct · L72-L75 — pub struct SequentialIds
-- new · function · L78-L83 — pub fn new(prefix: impl Into<String>) -> Self
-- new_id · function · L87-L93 — fn new_id(&self) -> String
-- FakeClock · struct · L97-L97 — pub struct FakeClock(AtomicI64);
-- new · function · L100-L102 — pub fn new(millis: i64) -> Self
-- set · function · L104-L106 — pub fn set(&self, millis: i64)
-- advance · function · L108-L110 — pub fn advance(&self, millis: i64)
-- now · function · L114-L116 — fn now(&self) -> Timestamp
-- FixedJitter · struct · L120-L120 — pub struct FixedJitter(AtomicU32);
-- new · function · L123-L125 — pub fn new(permille: u32) -> Self
-- set · function · L127-L129 — pub fn set(&self, permille: u32)
-- permille · function · L133-L135 — fn permille(&self) -> u32
-- InMemoryProjectRepository · struct · L139-L142 — pub struct InMemoryProjectRepository
-- new · function · L145-L147 — pub fn new() -> Self
-- fail_writes · function · L150-L152 — pub fn fail_writes(&self, fail: bool)
-- insert · function · L156-L174 — fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- get · function · L176-L186 — fn get(
-- list · function · L188-L190 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>
-- InMemoryAgentRepository · struct · L194-L197 — pub struct InMemoryAgentRepository
-- new · function · L200-L202 — pub fn new() -> Self
-- fail_writes · function · L206-L208 — pub fn fail_writes(&self, fail: bool)
-- insert · function · L212-L230 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- update · function · L232-L243 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- remove · function · L245-L260 — fn remove(
-- get · function · L262-L272 — fn get(
-- list · function · L274-L276 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
-- FakeSkillSource · struct · L282-L284 — pub struct FakeSkillSource
-- set · function · L287-L289 — pub fn set(&self, catalog: SkillCatalog)
-- discover · function · L293-L315 — fn discover(&self, projects: &[Project]) -> SkillCatalog
-- InMemorySkillApprovals · struct · L319-L321 — pub struct InMemorySkillApprovals
-- list · function · L324-L326 — fn list(&self, _: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>
-- save · function · L328-L338 — fn save(&self, approval: &SkillApproval, _: &CorrelationId) -> Result<(), CortexError>
-- ScriptedSealer · struct · L346-L352 — pub struct ScriptedSealer
-- new · function · L355-L357 — pub fn new() -> Self
-- with_file · function · L360-L363 — pub fn with_file(self, path: &str, bytes: u64, sha256: &str) -> Self
-- add_file · function · L366-L372 — pub fn add_file(&self, path: &str, bytes: u64, sha256: &str)
-- set_state · function · L375-L379 — pub fn set_state(&self, path: &str, state: ArtifactState)
-- sealed · function · L382-L384 — pub fn sealed(&self) -> Vec<String>
-- roots · function · L388-L390 — pub fn roots(&self) -> Vec<Option<PathBuf>>
-- seal · function · L394-L415 — fn seal(&self, _: &ProjectId, workspace: Option<&Path>, outputs: &[String]) -> Vec<Sealed>
-- check · function · L417-L423 — fn check(&self, _: &ProjectId, workspace: Option<&Path>, artifact: &Artifact) -> ArtifactState
-- FakeWorkspaces · struct · L430-L437 — pub struct FakeWorkspaces
-- new · function · L440-L449 — pub fn new(base: impl Into<PathBuf>) -> Self
-- path_of · function · L452-L454 — pub fn path_of(&self, task_id: &TaskId) -> PathBuf
-- fail_prepare · function · L458-L460 — pub fn fail_prepare(&self, code: Option<&'static str>)
-- fail_integrate · function · L463-L465 — pub fn fail_integrate(&self, code: Option<&'static str>)
-- prepared · function · L468-L470 — pub fn prepared(&self) -> Vec<(TaskId, Option<Workspace>)>
-- integrated · function · L473-L475 — pub fn integrated(&self) -> Vec<(PathBuf, TaskId)>
-- removed · function · L477-L479 — pub fn removed(&self) -> Vec<TaskId>
-- injected · function · L481-L489 — fn injected(code: &'static str, correlation_id: &CorrelationId) -> CortexError
-- prepare · function · L493-L509 — fn prepare(
-- integrate · function · L511-L527 — fn integrate(
-- remove · function · L529-L538 — fn remove(
-- InMemoryObjectiveRepository · struct · L544-L547 — pub struct InMemoryObjectiveRepository
-- new · function · L550-L552 — pub fn new() -> Self
-- fail_writes · function · L556-L558 — pub fn fail_writes(&self, fail: bool)
-- insert · function · L562-L584 — fn insert(
-- update · function · L586-L601 — fn update(
-- get · function · L603-L612 — fn get(
-- list · function · L614-L616 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
-- InMemoryConversationRepository · struct · L621-L623 — pub struct InMemoryConversationRepository
-- new · function · L626-L628 — pub fn new() -> Self
-- insert · function · L632-L654 — fn insert(
-- list · function · L656-L658 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>
-- InMemoryMessageRepository · struct · L663-L667 — pub struct InMemoryMessageRepository
-- fail_loads · function · L671-L673 — pub fn fail_loads(&self, fail: bool)
-- fail_writes · function · L677-L679 — pub fn fail_writes(&self, fail: bool)
-- load · function · L683-L693 — fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>
-- save · function · L695-L701 — fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- InMemoryProposalRepository · struct · L706-L709 — pub struct InMemoryProposalRepository
-- fail_writes · function · L714-L716 — pub fn fail_writes(&self, fail: bool)
-- load · function · L720-L722 — fn load(&self, _correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>
-- save · function · L724-L730 — fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- InMemoryOAuthStore · struct · L735-L740 — pub struct InMemoryOAuthStore
-- new · function · L743-L745 — pub fn new() -> Self
-- records · function · L748-L750 — pub fn records(&self) -> OAuthRecords
-- seed · function · L752-L754 — pub fn seed(&self, records: OAuthRecords)
-- fail_loads · function · L757-L759 — pub fn fail_loads(&self, fail: bool)
-- fail_saves · function · L763-L765 — pub fn fail_saves(&self, fail: bool)
-- saves · function · L768-L770 — pub fn saves(&self) -> usize
-- load · function · L774-L785 — fn load(&self, correlation_id: &CorrelationId) -> Result<OAuthRecords, CortexError>
-- save · function · L787-L798 — fn save(
-- Subscribers · type · L801-L801 — type Subscribers = Vec<(u64, Arc<dyn EventSubscriber>)>;
-- RecordingEventBus · struct · L807-L811 — pub struct RecordingEventBus
-- new · function · L814-L816 — pub fn new() -> Self
-- published · function · L818-L820 — pub fn published(&self) -> Vec<Event>
-- clear · function · L823-L825 — pub fn clear(&self)
-- publish · function · L829-L838 — fn publish(&self, event: Event)
-- subscribe · function · L840-L854 — fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
-- FakeFilesystem · struct · L860-L862 — pub struct FakeFilesystem
-- with_directories · function · L865-L869 — pub fn with_directories(directories: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self
-- create_dir_all · function · L873-L879 — fn create_dir_all(
-- is_directory · function · L881-L887 — fn is_directory(
-- read_file · function · L889-L895 — fn read_file(
-- write_file_atomic · function · L897-L904 — fn write_file_atomic(
-- FakeRuntimeRegistry · struct · L909-L911 — pub struct FakeRuntimeRegistry
-- with · function · L914-L921 — pub fn with(runtime_ids: impl IntoIterator<Item = impl Into<String>>) -> Self
-- with_terminal · function · L924-L926 — pub fn with_terminal(self, runtime_id: &str) -> Self
-- with_runtime · function · L929-L932 — pub fn with_runtime(mut self, runtime: FakeRuntime) -> Self
-- fake · function · L934-L940 — pub fn fake(&self, runtime_id: &str) -> Arc<FakeRuntime>
-- runtime · function · L944-L949 — fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>>
-- runtimes · function · L951-L959 — fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>>
-- FakeStart · enum · L964-L977 — pub enum FakeStart
-- FakeTurns · enum · L981-L992 — pub enum FakeTurns
-- FakeRuntime · struct · L1001-L1019 — pub struct FakeRuntime
-- new · function · L1022-L1024 — pub fn new(runtime_id: &str) -> Self
-- with_models · function · L1027-L1030 — pub fn with_models(mut self, options: ModelOptions) -> Self
-- declaring · function · L1033-L1053 — pub fn declaring(runtime_id: &str, capabilities: RuntimeCapabilities) -> Self
-- terminal_capable · function · L1056-L1064 — pub fn terminal_capable(runtime_id: &str) -> Self
-- taking_skills · function · L1067-L1075 — pub fn taking_skills(runtime_id: &str) -> Self
-- with_turns · function · L1079-L1084 — pub fn with_turns(runtime_id: &str) -> Self
-- per_turn · function · L1087-L1092 — pub fn per_turn(runtime_id: &str) -> Self
-- isolating · function · L1096-L1104 — pub fn isolating(runtime_id: &str) -> Self
-- heartbeating · function · L1108-L1116 — pub fn heartbeating(runtime_id: &str) -> Self
-- switching · function · L1121-L1131 — pub fn switching(runtime_id: &str) -> Self
-- orchestrating · function · L1136-L1145 — pub fn orchestrating(runtime_id: &str) -> Self
-- turn_capabilities · function · L1147-L1156 — fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities
-- set_start · function · L1158-L1160 — pub fn set_start(&self, start: FakeStart)
-- set_turns · function · L1163-L1165 — pub fn set_turns(&self, turns: FakeTurns)
-- set_stop_delay · function · L1169-L1171 — pub fn set_stop_delay(&self, delay: Duration)
-- set_sends · function · L1175-L1177 — pub fn set_sends(&self, delay: Duration, panicking: bool)
-- set_unavailable · function · L1181-L1183 — pub fn set_unavailable(&self, reason: Option<&str>)
-- set_setup · function · L1186-L1188 — pub fn set_setup(&self, setup: Option<RuntimeSetup>)
-- set_health_delay · function · L1191-L1193 — pub fn set_health_delay(&self, delay: Duration)
-- health_checks · function · L1196-L1198 — pub fn health_checks(&self) -> usize
-- sessions · function · L1201-L1203 — pub fn sessions(&self) -> Vec<Arc<FakeRuntimeSession>>
-- environments · function · L1207-L1209 — pub fn environments(&self) -> Vec<Vec<(String, String)>>
-- skills · function · L1212-L1214 — pub fn skills(&self) -> Vec<Vec<SkillRef>>
-- roles · function · L1218-L1220 — pub fn roles(&self) -> Vec<AgentRole>
-- running · function · L1224-L1229 — pub fn running(&self) -> usize
-- peak_running · function · L1232-L1234 — pub fn peak_running(&self) -> usize
-- runtime_id · function · L1238-L1240 — fn runtime_id(&self) -> &RuntimeId
-- contract_version · function · L1242-L1244 — fn contract_version(&self) -> u32
-- identity · function · L1246-L1253 — fn identity(&self) -> RuntimeIdentity
-- capabilities · function · L1255-L1257 — fn capabilities(&self) -> RuntimeCapabilities
-- models · function · L1259-L1265 — fn models(&self) -> ModelSupport
-- health · function · L1267-L1283 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- setup · function · L1285-L1287 — fn setup(&self) -> Option<RuntimeSetup>
-- start · function · L1289-L1349 — fn start(
-- FakeRuntimeSession · struct · L1353-L1363 — pub struct FakeRuntimeSession
-- FakeProcess · struct · L1366-L1407 — struct FakeProcess
-- new · function · L1411-L1423 — pub fn new(process_id: &str) -> Self
-- fail_sends · function · L1427-L1429 — pub fn fail_sends(&self, fail: bool)
-- set_turns · function · L1432-L1434 — pub fn set_turns(&self, turns: FakeTurns)
-- set_send_delay · function · L1437-L1439 — pub fn set_send_delay(&self, delay: Duration)
-- panic_on_send · function · L1442-L1444 — pub fn panic_on_send(&self, panic: bool)
-- per_turn · function · L1446-L1448 — fn per_turn(&self) -> bool
-- inputs · function · L1450-L1452 — pub fn inputs(&self) -> Vec<String>
-- dirs · function · L1456-L1458 — pub fn dirs(&self) -> Vec<Option<PathBuf>>
-- terminal_writes · function · L1461-L1463 — pub fn terminal_writes(&self) -> Vec<Vec<u8>>
-- terminal_size · function · L1466-L1469 — pub fn terminal_size(&self) -> (TerminalSize, usize)
-- emit_terminal · function · L1472-L1474 — pub fn emit_terminal(&self, bytes: &[u8])
-- stops · function · L1476-L1478 — pub fn stops(&self) -> usize
-- aborts · function · L1481-L1483 — pub fn aborts(&self) -> usize
-- is_running · function · L1487-L1494 — pub fn is_running(&self) -> bool
-- turn_running · function · L1497-L1499 — pub fn turn_running(&self) -> bool
-- exit_by_itself · function · L1505-L1527 — pub fn exit_by_itself(&self, code: i32)
-- emit_output · function · L1529-L1534 — pub fn emit_output(&self, stream: OutputStream, text: &str)
-- emit_activity · function · L1537-L1539 — pub fn emit_activity(&self, activity: RuntimeActivity)
-- emit_heartbeat · function · L1542-L1544 — pub fn emit_heartbeat(&self)
-- emit_terminal_prompt · function · L1547-L1549 — pub fn emit_terminal_prompt(&self, prompt: crate::runtime::TerminalPrompt)
-- ask_permission · function · L1552-L1554 — pub fn ask_permission(&self, request: ToolRequest)
-- withdraw_permission · function · L1557-L1561 — pub fn withdraw_permission(&self, request_id: &str)
-- models · function · L1564-L1566 — pub fn models(&self) -> Vec<String>
-- turn_models · function · L1569-L1571 — pub fn turn_models(&self) -> Vec<Option<String>>
-- fail_model_switch · function · L1574-L1576 — pub fn fail_model_switch(&self, fail: bool)
-- ignore_interrupts · function · L1580-L1582 — pub fn ignore_interrupts(&self, ignore: bool)
-- interrupts · function · L1585-L1587 — pub fn interrupts(&self) -> usize
-- permission_answers · function · L1590-L1592 — pub fn permission_answers(&self) -> Vec<(String, PermissionAnswer)>
-- wait_permission_answers · function · L1595-L1606 — pub fn wait_permission_answers(
-- complete_turn · function · L1610-L1617 — pub fn complete_turn(&self, result: &str)
-- end · function · L1622-L1635 — fn end(&self, exit: Option<ProcessExit>) -> Option<ProcessExit>
-- end_turn · function · L1637-L1639 — fn end_turn(&self, outcome: TurnOutcome)
-- report · function · L1641-L1645 — fn report(&self, event: RuntimeEvent)
-- FakeSessionHandle · struct · L1649-L1649 — struct FakeSessionHandle(Arc<FakeRuntimeSession>);
-- process_id · function · L1652-L1654 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1656-L1662 — fn wait_ready(
-- send · function · L1664-L1666 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- send_in · function · L1668-L1675 — fn send_in(
-- interrupt · function · L1677-L1679 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- set_model · function · L1681-L1687 — fn set_model(
-- answer_permission · function · L1689-L1696 — fn answer_permission(
-- terminal · function · L1698-L1700 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
-- stop · function · L1702-L1704 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- abort · function · L1706-L1708 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- process_id · function · L1712-L1718 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1720-L1772 — fn wait_ready(
-- send · function · L1776-L1833 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- send_in · function · L1837-L1852 — fn send_in(
-- set_model · function · L1856-L1876 — fn set_model(
-- answer_permission · function · L1879-L1897 — fn answer_permission(
-- interrupt · function · L1899-L1922 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- terminal · function · L1924-L1926 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
-- stop · function · L1931-L1952 — fn stop(&self, _correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- abort · function · L1955-L1958 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- write · function · L1963-L1969 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize · function · L1971-L1980 — fn resize(
-- while_running · function · L1985-L2001 — fn while_running(
-- FakeProcessPort · struct · L2012-L2025 — pub struct FakeProcessPort
-- FakeExit · enum · L2030-L2035 — pub enum FakeExit
-- default · function · L2038-L2040 — fn default() -> Self
-- FakeVerificationCommands · struct · L2047-L2050 — pub struct FakeVerificationCommands
-- refuse · function · L2054-L2056 — pub fn refuse(&self, reason: Option<&str>)
-- set_secrets · function · L2059-L2061 — pub fn set_secrets(&self, secrets: &[&str])
-- prepare · function · L2065-L2085 — fn prepare(
-- secret_values · function · L2087-L2093 — fn secret_values(&self) -> Vec<crate::secret::Secret>
-- new · function · L2097-L2099 — pub fn new() -> Self
-- set_processes · function · L2101-L2103 — pub fn set_processes(&self, snapshots: Vec<ProcessSnapshot>)
-- set_orphans · function · L2106-L2108 — pub fn set_orphans(&self, orphans: OrphanReconciliation)
-- fail_reconcile · function · L2111-L2113 — pub fn fail_reconcile(&self, fail: bool)
-- reconciliations · function · L2116-L2118 — pub fn reconciliations(&self) -> usize
-- set_exit · function · L2121-L2123 — pub fn set_exit(&self, exit: FakeExit)
-- set_output · function · L2126-L2128 — pub fn set_output(&self, output: Vec<(OutputStream, String)>)
-- launches · function · L2131-L2133 — pub fn launches(&self) -> Vec<ProcessSpec>
-- alive · function · L2136-L2138 — pub fn alive(&self) -> usize
-- console_size · function · L2141-L2145 — pub fn console_size(&self) -> Option<TerminalSize>
-- crash_latest · function · L2148-L2156 — pub fn crash_latest(&self, exit_code: i32)
-- CONSOLE_SCREEN · constant · L2160-L2160 — const CONSOLE_SCREEN: &[u8] = b"\x1b[2J> ";
-- FakeLaunched · struct · L2163-L2170 — struct FakeLaunched
-- end · function · L2173-L2183 — fn end(&self, exit: ProcessExit) -> ProcessExit
-- process_id · function · L2187-L2189 — fn process_id(&self) -> &ProcessId
-- write_stdin · function · L2191-L2206 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
-- close_stdin · function · L2208-L2210 — fn close_stdin(&self, _correlation_id: &CorrelationId) -> Result<(), CortexError>
-- resize_terminal · function · L2212-L2235 — fn resize_terminal(
-- stop · function · L2237-L2246 — fn stop(
-- drop · function · L2250-L2255 — fn drop(&mut self)
-- spawn · function · L2259-L2303 — fn spawn(
-- processes · function · L2305-L2307 — fn processes(&self) -> Vec<ProcessSnapshot>
-- reconcile_orphans · function · L2309-L2323 — fn reconcile_orphans(
-- FakeAnswer · type · L2328-L2328 — pub type FakeAnswer = (Vec<String>, Result<CommandOutcome, CortexError>);
-- Responder · type · L2330-L2330 — type Responder = Box<dyn FnMut(&CommandSpec) -> FakeAnswer + Send>;
-- FakeCommands · struct · L2336-L2342 — pub struct FakeCommands
-- default · function · L2345-L2360 — fn default() -> Self
-- respond · function · L2364-L2366 — pub fn respond(&self, responder: impl FnMut(&CommandSpec) -> FakeAnswer + Send + 'static)
-- set_tools_missing · function · L2368-L2370 — pub fn set_tools_missing(&self, missing: bool)
-- hold_installs · function · L2372-L2374 — pub fn hold_installs(&self, hold: bool)
-- runs · function · L2377-L2379 — pub fn runs(&self) -> Vec<CommandSpec>
-- installs · function · L2382-L2387 — pub fn installs(&self) -> Vec<CommandSpec>
-- run · function · L2391-L2414 — fn run(
-- install_command · function · L2416-L2437 — fn install_command(
-- InMemorySetupRecord · struct · L2443-L2443 — pub struct InMemorySetupRecord(Mutex<Option<Timestamp>>, AtomicBool);
-- set_unreadable · function · L2446-L2448 — pub fn set_unreadable(&self, unreadable: bool)
-- finished_at · function · L2452-L2465 — fn finished_at(
-- finish · function · L2467-L2470 — fn finish(&self, at: Timestamp, _: &CorrelationId) -> Result<(), CortexError>
-- FixedLocator · struct · L2476-L2479 — pub struct FixedLocator
-- searching · function · L2482-L2487 — pub fn searching(dirs: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self
-- with_folder · function · L2489-L2492 — pub fn with_folder(mut self, folder: KnownFolder, path: impl Into<PathBuf>) -> Self
-- search_path · function · L2496-L2498 — fn search_path(&self) -> Vec<PathBuf>
-- known_folder · function · L2500-L2505 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>
-- InMemorySettings · struct · L2511-L2515 — pub struct InMemorySettings
-- with · function · L2518-L2522 — pub fn with(settings: CoreSettings) -> Self
-- set_unreadable · function · L2524-L2526 — pub fn set_unreadable(&self, unreadable: bool)
-- saved · function · L2528-L2530 — pub fn saved(&self) -> Option<CoreSettings>
-- saves · function · L2532-L2534 — pub fn saves(&self) -> usize
-- load · function · L2538-L2548 — fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>
-- save · function · L2550-L2554 — fn save(&self, settings: &CoreSettings, _: &CorrelationId) -> Result<(), CortexError>
-- FakeRoute · enum · L2559-L2564 — pub enum FakeRoute
-- FakeRouter · struct · L2567-L2571 — pub struct FakeRouter
-- answering · function · L2574-L2580 — pub fn answering(answer: &str) -> Self
-- set_route · function · L2582-L2584 — pub fn set_route(&self, route: FakeRoute)
-- requests · function · L2587-L2589 — pub fn requests(&self) -> Vec<serde_json::Value>
-- route · function · L2593-L2612 — fn route(
-- timeout · function · L2614-L2616 — fn timeout(&self) -> Duration
-- status · function · L2618-L2624 — fn status(&self) -> RouterStatus
-- tests · module · L2628-L2644 — mod tests
-- the_in_memory_agent_repository_reports_a_missing_agent_like_the_real_one · function · L2632-L2643 — fn the_in_memory_agent_repository_reports_a_missing_agent_like_the_real_one()
+- runtime_contract · module · L54-L54 — pub mod runtime_contract;
+- TERMINAL_BANNER · constant · L57-L57 — const TERMINAL_BANNER: &[u8] = b"fake terminal ready\r\n";
+- lock · function · L59-L61 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- write_failed · function · L63-L71 — fn write_failed(correlation_id: &CorrelationId) -> CortexError
+- SequentialIds · struct · L74-L77 — pub struct SequentialIds
+- new · function · L80-L85 — pub fn new(prefix: impl Into<String>) -> Self
+- new_id · function · L89-L95 — fn new_id(&self) -> String
+- FakeClock · struct · L99-L99 — pub struct FakeClock(AtomicI64);
+- new · function · L102-L104 — pub fn new(millis: i64) -> Self
+- set · function · L106-L108 — pub fn set(&self, millis: i64)
+- advance · function · L110-L112 — pub fn advance(&self, millis: i64)
+- now · function · L116-L118 — fn now(&self) -> Timestamp
+- FixedJitter · struct · L122-L122 — pub struct FixedJitter(AtomicU32);
+- new · function · L125-L127 — pub fn new(permille: u32) -> Self
+- set · function · L129-L131 — pub fn set(&self, permille: u32)
+- permille · function · L135-L137 — fn permille(&self) -> u32
+- InMemoryProjectRepository · struct · L141-L144 — pub struct InMemoryProjectRepository
+- new · function · L147-L149 — pub fn new() -> Self
+- fail_writes · function · L152-L154 — pub fn fail_writes(&self, fail: bool)
+- insert · function · L158-L176 — fn insert(&self, project: &Project, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- get · function · L178-L188 — fn get(
+- list · function · L190-L192 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>
+- InMemoryAgentRepository · struct · L196-L199 — pub struct InMemoryAgentRepository
+- new · function · L202-L204 — pub fn new() -> Self
+- fail_writes · function · L208-L210 — pub fn fail_writes(&self, fail: bool)
+- insert · function · L214-L232 — fn insert(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- update · function · L234-L245 — fn update(&self, agent: &Agent, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- remove · function · L247-L262 — fn remove(
+- get · function · L264-L274 — fn get(
+- list · function · L276-L278 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Agent>, CortexError>
+- FakeSkillSource · struct · L284-L286 — pub struct FakeSkillSource
+- set · function · L289-L291 — pub fn set(&self, catalog: SkillCatalog)
+- discover · function · L295-L317 — fn discover(&self, projects: &[Project]) -> SkillCatalog
+- InMemorySkillApprovals · struct · L321-L323 — pub struct InMemorySkillApprovals
+- list · function · L326-L328 — fn list(&self, _: &CorrelationId) -> Result<Vec<SkillApproval>, CortexError>
+- save · function · L330-L340 — fn save(&self, approval: &SkillApproval, _: &CorrelationId) -> Result<(), CortexError>
+- ScriptedSealer · struct · L348-L354 — pub struct ScriptedSealer
+- new · function · L357-L359 — pub fn new() -> Self
+- with_file · function · L362-L365 — pub fn with_file(self, path: &str, bytes: u64, sha256: &str) -> Self
+- add_file · function · L368-L374 — pub fn add_file(&self, path: &str, bytes: u64, sha256: &str)
+- set_state · function · L377-L381 — pub fn set_state(&self, path: &str, state: ArtifactState)
+- sealed · function · L384-L386 — pub fn sealed(&self) -> Vec<String>
+- roots · function · L390-L392 — pub fn roots(&self) -> Vec<Option<PathBuf>>
+- seal · function · L396-L417 — fn seal(&self, _: &ProjectId, workspace: Option<&Path>, outputs: &[String]) -> Vec<Sealed>
+- check · function · L419-L425 — fn check(&self, _: &ProjectId, workspace: Option<&Path>, artifact: &Artifact) -> ArtifactState
+- FakeWorkspaces · struct · L432-L439 — pub struct FakeWorkspaces
+- new · function · L442-L451 — pub fn new(base: impl Into<PathBuf>) -> Self
+- path_of · function · L454-L456 — pub fn path_of(&self, task_id: &TaskId) -> PathBuf
+- fail_prepare · function · L460-L462 — pub fn fail_prepare(&self, code: Option<&'static str>)
+- fail_integrate · function · L465-L467 — pub fn fail_integrate(&self, code: Option<&'static str>)
+- prepared · function · L470-L472 — pub fn prepared(&self) -> Vec<(TaskId, Option<Workspace>)>
+- integrated · function · L475-L477 — pub fn integrated(&self) -> Vec<(PathBuf, TaskId)>
+- removed · function · L479-L481 — pub fn removed(&self) -> Vec<TaskId>
+- injected · function · L483-L491 — fn injected(code: &'static str, correlation_id: &CorrelationId) -> CortexError
+- prepare · function · L495-L511 — fn prepare(
+- integrate · function · L513-L529 — fn integrate(
+- remove · function · L531-L540 — fn remove(
+- InMemoryObjectiveRepository · struct · L546-L549 — pub struct InMemoryObjectiveRepository
+- new · function · L552-L554 — pub fn new() -> Self
+- fail_writes · function · L558-L560 — pub fn fail_writes(&self, fail: bool)
+- insert · function · L564-L586 — fn insert(
+- update · function · L588-L603 — fn update(
+- get · function · L605-L614 — fn get(
+- list · function · L616-L618 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Objective>, CortexError>
+- InMemoryConversationRepository · struct · L623-L625 — pub struct InMemoryConversationRepository
+- new · function · L628-L630 — pub fn new() -> Self
+- insert · function · L634-L656 — fn insert(
+- list · function · L658-L660 — fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Conversation>, CortexError>
+- InMemoryMessageRepository · struct · L665-L669 — pub struct InMemoryMessageRepository
+- fail_loads · function · L673-L675 — pub fn fail_loads(&self, fail: bool)
+- fail_writes · function · L679-L681 — pub fn fail_writes(&self, fail: bool)
+- load · function · L685-L695 — fn load(&self, correlation_id: &CorrelationId) -> Result<MessageLog, CortexError>
+- save · function · L697-L703 — fn save(&self, log: &MessageLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- InMemoryCollaborationRepository · struct · L708-L711 — pub struct InMemoryCollaborationRepository
+- fail_writes · function · L716-L718 — pub fn fail_writes(&self, fail: bool)
+- load · function · L722-L724 — fn load(&self, _correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError>
+- save · function · L726-L736 — fn save(
+- FakeCollaborationAssets · struct · L741-L747 — pub struct FakeCollaborationAssets
+- default · function · L750-L758 — fn default() -> Self
+- missing_cli · function · L763-L765 — pub fn missing_cli(&self, missing: bool)
+- fail_install · function · L768-L770 — pub fn fail_install(&self, fail: bool)
+- repaired · function · L773-L775 — pub fn repaired(&self, repaired: bool)
+- installs · function · L778-L780 — pub fn installs(&self) -> usize
+- folder · function · L782-L784 — pub fn folder(&self) -> PathBuf
+- install_skill · function · L788-L803 — fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError>
+- cli_path · function · L805-L818 — fn cli_path(&self, correlation_id: &CorrelationId) -> Result<EnvVar, CortexError>
+- skill_folder · function · L820-L822 — fn skill_folder(&self) -> PathBuf
+- InMemoryProposalRepository · struct · L827-L830 — pub struct InMemoryProposalRepository
+- fail_writes · function · L835-L837 — pub fn fail_writes(&self, fail: bool)
+- load · function · L841-L843 — fn load(&self, _correlation_id: &CorrelationId) -> Result<ProposalLog, CortexError>
+- save · function · L845-L851 — fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- InMemoryOAuthStore · struct · L856-L861 — pub struct InMemoryOAuthStore
+- new · function · L864-L866 — pub fn new() -> Self
+- records · function · L869-L871 — pub fn records(&self) -> OAuthRecords
+- seed · function · L873-L875 — pub fn seed(&self, records: OAuthRecords)
+- fail_loads · function · L878-L880 — pub fn fail_loads(&self, fail: bool)
+- fail_saves · function · L884-L886 — pub fn fail_saves(&self, fail: bool)
+- saves · function · L889-L891 — pub fn saves(&self) -> usize
+- load · function · L895-L906 — fn load(&self, correlation_id: &CorrelationId) -> Result<OAuthRecords, CortexError>
+- save · function · L908-L919 — fn save(
+- Subscribers · type · L922-L922 — type Subscribers = Vec<(u64, Arc<dyn EventSubscriber>)>;
+- RecordingEventBus · struct · L928-L932 — pub struct RecordingEventBus
+- new · function · L935-L937 — pub fn new() -> Self
+- published · function · L939-L941 — pub fn published(&self) -> Vec<Event>
+- clear · function · L944-L946 — pub fn clear(&self)
+- publish · function · L950-L959 — fn publish(&self, event: Event)
+- subscribe · function · L961-L975 — fn subscribe(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- FakeFilesystem · struct · L981-L983 — pub struct FakeFilesystem
+- with_directories · function · L986-L990 — pub fn with_directories(directories: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self
+- create_dir_all · function · L994-L1000 — fn create_dir_all(
+- is_directory · function · L1002-L1008 — fn is_directory(
+- read_file · function · L1010-L1016 — fn read_file(
+- write_file_atomic · function · L1018-L1025 — fn write_file_atomic(
+- FakeRuntimeRegistry · struct · L1030-L1032 — pub struct FakeRuntimeRegistry
+- with · function · L1035-L1042 — pub fn with(runtime_ids: impl IntoIterator<Item = impl Into<String>>) -> Self
+- with_terminal · function · L1045-L1047 — pub fn with_terminal(self, runtime_id: &str) -> Self
+- with_runtime · function · L1050-L1053 — pub fn with_runtime(mut self, runtime: FakeRuntime) -> Self
+- fake · function · L1055-L1061 — pub fn fake(&self, runtime_id: &str) -> Arc<FakeRuntime>
+- runtime · function · L1065-L1070 — fn runtime(&self, runtime_id: &RuntimeId) -> Option<Arc<dyn AgentRuntime>>
+- runtimes · function · L1072-L1080 — fn runtimes(&self) -> Vec<Arc<dyn AgentRuntime>>
+- FakeStart · enum · L1085-L1098 — pub enum FakeStart
+- FakeTurns · enum · L1102-L1113 — pub enum FakeTurns
+- FakeRuntime · struct · L1122-L1140 — pub struct FakeRuntime
+- new · function · L1143-L1145 — pub fn new(runtime_id: &str) -> Self
+- with_models · function · L1148-L1151 — pub fn with_models(mut self, options: ModelOptions) -> Self
+- declaring · function · L1154-L1174 — pub fn declaring(runtime_id: &str, capabilities: RuntimeCapabilities) -> Self
+- terminal_capable · function · L1177-L1185 — pub fn terminal_capable(runtime_id: &str) -> Self
+- taking_skills · function · L1188-L1196 — pub fn taking_skills(runtime_id: &str) -> Self
+- with_turns · function · L1200-L1205 — pub fn with_turns(runtime_id: &str) -> Self
+- per_turn · function · L1208-L1213 — pub fn per_turn(runtime_id: &str) -> Self
+- isolating · function · L1217-L1225 — pub fn isolating(runtime_id: &str) -> Self
+- heartbeating · function · L1229-L1237 — pub fn heartbeating(runtime_id: &str) -> Self
+- switching · function · L1242-L1252 — pub fn switching(runtime_id: &str) -> Self
+- orchestrating · function · L1257-L1266 — pub fn orchestrating(runtime_id: &str) -> Self
+- collaborating · function · L1271-L1281 — pub fn collaborating(runtime_id: &str) -> Self
+- turn_capabilities · function · L1283-L1292 — fn turn_capabilities(process_strategy: ProcessStrategy) -> RuntimeCapabilities
+- set_start · function · L1294-L1296 — pub fn set_start(&self, start: FakeStart)
+- set_turns · function · L1299-L1301 — pub fn set_turns(&self, turns: FakeTurns)
+- set_stop_delay · function · L1305-L1307 — pub fn set_stop_delay(&self, delay: Duration)
+- set_sends · function · L1311-L1313 — pub fn set_sends(&self, delay: Duration, panicking: bool)
+- set_unavailable · function · L1317-L1319 — pub fn set_unavailable(&self, reason: Option<&str>)
+- set_setup · function · L1322-L1324 — pub fn set_setup(&self, setup: Option<RuntimeSetup>)
+- set_health_delay · function · L1327-L1329 — pub fn set_health_delay(&self, delay: Duration)
+- health_checks · function · L1332-L1334 — pub fn health_checks(&self) -> usize
+- sessions · function · L1337-L1339 — pub fn sessions(&self) -> Vec<Arc<FakeRuntimeSession>>
+- environments · function · L1343-L1345 — pub fn environments(&self) -> Vec<Vec<(String, String)>>
+- skills · function · L1348-L1350 — pub fn skills(&self) -> Vec<Vec<SkillRef>>
+- roles · function · L1354-L1356 — pub fn roles(&self) -> Vec<AgentRole>
+- running · function · L1360-L1365 — pub fn running(&self) -> usize
+- peak_running · function · L1368-L1370 — pub fn peak_running(&self) -> usize
+- runtime_id · function · L1374-L1376 — fn runtime_id(&self) -> &RuntimeId
+- contract_version · function · L1378-L1380 — fn contract_version(&self) -> u32
+- identity · function · L1382-L1389 — fn identity(&self) -> RuntimeIdentity
+- capabilities · function · L1391-L1393 — fn capabilities(&self) -> RuntimeCapabilities
+- models · function · L1395-L1401 — fn models(&self) -> ModelSupport
+- health · function · L1403-L1419 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- setup · function · L1421-L1423 — fn setup(&self) -> Option<RuntimeSetup>
+- start · function · L1425-L1485 — fn start(
+- FakeRuntimeSession · struct · L1489-L1499 — pub struct FakeRuntimeSession
+- FakeProcess · struct · L1502-L1543 — struct FakeProcess
+- new · function · L1547-L1559 — pub fn new(process_id: &str) -> Self
+- fail_sends · function · L1563-L1565 — pub fn fail_sends(&self, fail: bool)
+- set_turns · function · L1568-L1570 — pub fn set_turns(&self, turns: FakeTurns)
+- set_send_delay · function · L1573-L1575 — pub fn set_send_delay(&self, delay: Duration)
+- panic_on_send · function · L1578-L1580 — pub fn panic_on_send(&self, panic: bool)
+- per_turn · function · L1582-L1584 — fn per_turn(&self) -> bool
+- inputs · function · L1586-L1588 — pub fn inputs(&self) -> Vec<String>
+- dirs · function · L1592-L1594 — pub fn dirs(&self) -> Vec<Option<PathBuf>>
+- terminal_writes · function · L1597-L1599 — pub fn terminal_writes(&self) -> Vec<Vec<u8>>
+- terminal_size · function · L1602-L1605 — pub fn terminal_size(&self) -> (TerminalSize, usize)
+- emit_terminal · function · L1608-L1610 — pub fn emit_terminal(&self, bytes: &[u8])
+- stops · function · L1612-L1614 — pub fn stops(&self) -> usize
+- aborts · function · L1617-L1619 — pub fn aborts(&self) -> usize
+- is_running · function · L1623-L1630 — pub fn is_running(&self) -> bool
+- turn_running · function · L1633-L1635 — pub fn turn_running(&self) -> bool
+- exit_by_itself · function · L1641-L1663 — pub fn exit_by_itself(&self, code: i32)
+- emit_output · function · L1665-L1670 — pub fn emit_output(&self, stream: OutputStream, text: &str)
+- emit_activity · function · L1673-L1675 — pub fn emit_activity(&self, activity: RuntimeActivity)
+- emit_heartbeat · function · L1678-L1680 — pub fn emit_heartbeat(&self)
+- emit_terminal_prompt · function · L1683-L1685 — pub fn emit_terminal_prompt(&self, prompt: crate::runtime::TerminalPrompt)
+- ask_permission · function · L1688-L1690 — pub fn ask_permission(&self, request: ToolRequest)
+- withdraw_permission · function · L1693-L1697 — pub fn withdraw_permission(&self, request_id: &str)
+- models · function · L1700-L1702 — pub fn models(&self) -> Vec<String>
+- turn_models · function · L1705-L1707 — pub fn turn_models(&self) -> Vec<Option<String>>
+- fail_model_switch · function · L1710-L1712 — pub fn fail_model_switch(&self, fail: bool)
+- ignore_interrupts · function · L1716-L1718 — pub fn ignore_interrupts(&self, ignore: bool)
+- interrupts · function · L1721-L1723 — pub fn interrupts(&self) -> usize
+- permission_answers · function · L1726-L1728 — pub fn permission_answers(&self) -> Vec<(String, PermissionAnswer)>
+- wait_permission_answers · function · L1731-L1742 — pub fn wait_permission_answers(
+- complete_turn · function · L1746-L1753 — pub fn complete_turn(&self, result: &str)
+- end · function · L1758-L1771 — fn end(&self, exit: Option<ProcessExit>) -> Option<ProcessExit>
+- end_turn · function · L1773-L1775 — fn end_turn(&self, outcome: TurnOutcome)
+- report · function · L1777-L1781 — fn report(&self, event: RuntimeEvent)
+- FakeSessionHandle · struct · L1785-L1785 — struct FakeSessionHandle(Arc<FakeRuntimeSession>);
+- process_id · function · L1788-L1790 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1792-L1798 — fn wait_ready(
+- send · function · L1800-L1802 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- send_in · function · L1804-L1811 — fn send_in(
+- interrupt · function · L1813-L1815 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- set_model · function · L1817-L1823 — fn set_model(
+- answer_permission · function · L1825-L1832 — fn answer_permission(
+- terminal · function · L1834-L1836 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
+- stop · function · L1838-L1840 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- abort · function · L1842-L1844 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- process_id · function · L1848-L1854 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1856-L1908 — fn wait_ready(
+- send · function · L1912-L1969 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- send_in · function · L1973-L1988 — fn send_in(
+- set_model · function · L1992-L2012 — fn set_model(
+- answer_permission · function · L2015-L2033 — fn answer_permission(
+- interrupt · function · L2035-L2058 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- terminal · function · L2060-L2062 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
+- stop · function · L2067-L2088 — fn stop(&self, _correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- abort · function · L2091-L2094 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- write · function · L2099-L2105 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize · function · L2107-L2116 — fn resize(
+- while_running · function · L2121-L2137 — fn while_running(
+- FakeProcessPort · struct · L2148-L2161 — pub struct FakeProcessPort
+- FakeExit · enum · L2166-L2171 — pub enum FakeExit
+- default · function · L2174-L2176 — fn default() -> Self
+- FakeVerificationCommands · struct · L2183-L2186 — pub struct FakeVerificationCommands
+- refuse · function · L2190-L2192 — pub fn refuse(&self, reason: Option<&str>)
+- set_secrets · function · L2195-L2197 — pub fn set_secrets(&self, secrets: &[&str])
+- prepare · function · L2201-L2221 — fn prepare(
+- secret_values · function · L2223-L2229 — fn secret_values(&self) -> Vec<crate::secret::Secret>
+- new · function · L2233-L2235 — pub fn new() -> Self
+- set_processes · function · L2237-L2239 — pub fn set_processes(&self, snapshots: Vec<ProcessSnapshot>)
+- set_orphans · function · L2242-L2244 — pub fn set_orphans(&self, orphans: OrphanReconciliation)
+- fail_reconcile · function · L2247-L2249 — pub fn fail_reconcile(&self, fail: bool)
+- reconciliations · function · L2252-L2254 — pub fn reconciliations(&self) -> usize
+- set_exit · function · L2257-L2259 — pub fn set_exit(&self, exit: FakeExit)
+- set_output · function · L2262-L2264 — pub fn set_output(&self, output: Vec<(OutputStream, String)>)
+- launches · function · L2267-L2269 — pub fn launches(&self) -> Vec<ProcessSpec>
+- alive · function · L2272-L2274 — pub fn alive(&self) -> usize
+- console_size · function · L2277-L2281 — pub fn console_size(&self) -> Option<TerminalSize>
+- crash_latest · function · L2284-L2292 — pub fn crash_latest(&self, exit_code: i32)
+- CONSOLE_SCREEN · constant · L2296-L2296 — const CONSOLE_SCREEN: &[u8] = b"\x1b[2J> ";
+- FakeLaunched · struct · L2299-L2306 — struct FakeLaunched
+- end · function · L2309-L2319 — fn end(&self, exit: ProcessExit) -> ProcessExit
+- process_id · function · L2323-L2325 — fn process_id(&self) -> &ProcessId
+- write_stdin · function · L2327-L2342 — fn write_stdin(&self, data: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>
+- close_stdin · function · L2344-L2346 — fn close_stdin(&self, _correlation_id: &CorrelationId) -> Result<(), CortexError>
+- resize_terminal · function · L2348-L2371 — fn resize_terminal(
+- stop · function · L2373-L2382 — fn stop(
+- drop · function · L2386-L2391 — fn drop(&mut self)
+- spawn · function · L2395-L2439 — fn spawn(
+- processes · function · L2441-L2443 — fn processes(&self) -> Vec<ProcessSnapshot>
+- reconcile_orphans · function · L2445-L2459 — fn reconcile_orphans(
+- FakeAnswer · type · L2464-L2464 — pub type FakeAnswer = (Vec<String>, Result<CommandOutcome, CortexError>);
+- Responder · type · L2466-L2466 — type Responder = Box<dyn FnMut(&CommandSpec) -> FakeAnswer + Send>;
+- FakeCommands · struct · L2472-L2478 — pub struct FakeCommands
+- default · function · L2481-L2496 — fn default() -> Self
+- respond · function · L2500-L2502 — pub fn respond(&self, responder: impl FnMut(&CommandSpec) -> FakeAnswer + Send + 'static)
+- set_tools_missing · function · L2504-L2506 — pub fn set_tools_missing(&self, missing: bool)
+- hold_installs · function · L2508-L2510 — pub fn hold_installs(&self, hold: bool)
+- runs · function · L2513-L2515 — pub fn runs(&self) -> Vec<CommandSpec>
+- installs · function · L2518-L2523 — pub fn installs(&self) -> Vec<CommandSpec>
+- run · function · L2527-L2550 — fn run(
+- install_command · function · L2552-L2573 — fn install_command(
+- InMemorySetupRecord · struct · L2579-L2579 — pub struct InMemorySetupRecord(Mutex<Option<Timestamp>>, AtomicBool);
+- set_unreadable · function · L2582-L2584 — pub fn set_unreadable(&self, unreadable: bool)
+- finished_at · function · L2588-L2601 — fn finished_at(
+- finish · function · L2603-L2606 — fn finish(&self, at: Timestamp, _: &CorrelationId) -> Result<(), CortexError>
+- FixedLocator · struct · L2612-L2615 — pub struct FixedLocator
+- searching · function · L2618-L2623 — pub fn searching(dirs: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self
+- with_folder · function · L2625-L2628 — pub fn with_folder(mut self, folder: KnownFolder, path: impl Into<PathBuf>) -> Self
+- search_path · function · L2632-L2634 — fn search_path(&self) -> Vec<PathBuf>
+- known_folder · function · L2636-L2641 — fn known_folder(&self, folder: KnownFolder) -> Option<PathBuf>
+- InMemorySettings · struct · L2647-L2651 — pub struct InMemorySettings
+- with · function · L2654-L2658 — pub fn with(settings: CoreSettings) -> Self
+- set_unreadable · function · L2660-L2662 — pub fn set_unreadable(&self, unreadable: bool)
+- saved · function · L2664-L2666 — pub fn saved(&self) -> Option<CoreSettings>
+- saves · function · L2668-L2670 — pub fn saves(&self) -> usize
+- load · function · L2674-L2684 — fn load(&self, correlation_id: &CorrelationId) -> Result<Option<CoreSettings>, CortexError>
+- save · function · L2686-L2690 — fn save(&self, settings: &CoreSettings, _: &CorrelationId) -> Result<(), CortexError>
+- FakeRoute · enum · L2695-L2700 — pub enum FakeRoute
+- FakeRouter · struct · L2703-L2707 — pub struct FakeRouter
+- answering · function · L2710-L2716 — pub fn answering(answer: &str) -> Self
+- set_route · function · L2718-L2720 — pub fn set_route(&self, route: FakeRoute)
+- requests · function · L2723-L2725 — pub fn requests(&self) -> Vec<serde_json::Value>
+- route · function · L2729-L2748 — fn route(
+- timeout · function · L2750-L2752 — fn timeout(&self) -> Duration
+- status · function · L2754-L2760 — fn status(&self) -> RouterStatus
+- tests · module · L2764-L2780 — mod tests
+- the_in_memory_agent_repository_reports_a_missing_agent_like_the_real_one · function · L2768-L2779 — fn the_in_memory_agent_repository_reports_a_missing_agent_like_the_real_one()

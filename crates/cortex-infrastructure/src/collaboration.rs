@@ -1,4 +1,4 @@
-//! The files of collaboration (WIT-22, ADR 0035): the skill Cortex ships, put
+//! The files of collaboration (WIT-22, ADR 0037): the skill Cortex ships, put
 //! on disk where the Agents read it, and the folder of the `cortex` command,
 //! put first on the `PATH` of a session. The skill is compared with the text
 //! compiled into Cortex byte for byte on every call, so a copy an Agent or a

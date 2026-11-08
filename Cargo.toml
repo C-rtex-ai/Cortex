@@ -6,6 +6,7 @@ members = [
     "crates/cortex-infrastructure",
     "crates/cortex-bootstrap",
     "crates/cortex-mcp",
+    "crates/cortex-cli",
     "crates/cortex-runtime-claude-code",
     "crates/cortex-runtime-codex",
     "crates/cortex-runtime-opencode",

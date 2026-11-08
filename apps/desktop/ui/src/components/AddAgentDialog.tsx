@@ -104,7 +104,7 @@ export function trapFocus(event: KeyboardEvent<HTMLFormElement>) {
   }
 }
 
-export function AddAgentDialog({ onClose }: { onClose: () => void }) {
+export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID }: { onClose: () => void; initialRuntimeId?: string }) {
   const { state, createProject, createAgent, listRuntimeModels } = useAgents();
   const { projects } = state;
   const titleId = useId();
@@ -117,7 +117,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState<string | null>(projects[0]?.project_id ?? null);
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
-  const [runtimeId, setRuntimeId] = useState(DEFAULT_RUNTIME_ID);
+  const [runtimeId, setRuntimeId] = useState(initialRuntimeId);
   const [preferred, setInteraction] = useState<InteractionMode>("terminal");
   const [orchestratorChosen, setOrchestratorChosen] = useState(false);
   const [model, setModel] = useState("");

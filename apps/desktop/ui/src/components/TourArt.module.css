@@ -302,3 +302,8 @@
     animation: none;
   }
 }
+
+/* The logo is drawn light; a light theme darkens it. */
+.logo {
+  filter: var(--logo-filter);
+}

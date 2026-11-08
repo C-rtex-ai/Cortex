@@ -148,6 +148,7 @@ fn read_lines(file: &Path) -> Vec<(OutputStream, String)> {
             let stream = match value["stream"].as_str()? {
                 "stdout" => OutputStream::Stdout,
                 "stderr" => OutputStream::Stderr,
+                "event" => OutputStream::Event,
                 _ => return None,
             };
             Some((stream, value["text"].as_str()?.to_owned()))
@@ -205,6 +206,25 @@ mod tests {
             ]
         );
         assert!(second.load(&AgentId::from_string("agent-2")).is_empty());
+    }
+
+    #[test]
+    fn a_feed_event_line_comes_back_as_an_event_with_its_json_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, _) = store(dir.path());
+        let entry = r#"{"kind":"tool","call_id":"c1","tool":"read","target":"a \"b\".rs","at":"2026-01-01T00:00:00.000Z"}"#;
+        first.append(&agent(), OutputStream::Stdout, "text");
+        first.append(&agent(), OutputStream::Event, entry);
+
+        let (second, _) = store(dir.path());
+
+        assert_eq!(
+            second.load(&agent()),
+            [
+                (OutputStream::Stdout, "text".to_owned()),
+                (OutputStream::Event, entry.to_owned()),
+            ]
+        );
     }
 
     #[test]

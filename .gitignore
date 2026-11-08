@@ -19,3 +19,6 @@
 /graft/
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+
+# The cortex command staged as a sidecar by `npm run installer`
+apps/desktop/src-tauri/binaries/

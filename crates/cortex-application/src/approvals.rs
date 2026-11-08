@@ -16,7 +16,8 @@ use std::time::Duration;
 use cortex_domain::agent::AgentRole;
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::approval::{
-    APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess, orchestrator_answer,
+    APPROVAL_TIMEOUT_SECS, PermissionAnswer, Risk, ToolRequest, assess_reading, is_cortex_bridge,
+    orchestrator_answer,
 };
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::Event;
@@ -181,11 +182,20 @@ impl Approvals {
             self.requested_by_orchestrator(agent_id, session_id, &request, correlation_id);
             return;
         }
-        let assessment = assess(&request, &self.roots(agent_id, correlation_id));
+        let readable = self
+            .api
+            .upgrade()
+            .map(|api| api.readable_folders(agent_id))
+            .unwrap_or_default();
+        let assessment = assess_reading(&request, &self.roots(agent_id, correlation_id), &readable);
         let automatic = self.settings.current().automatic_decisions;
         let now = self.clock.now();
         let timeout = *lock(&self.timeout);
-        let allowed = automatic && assessment.risk == Risk::Low;
+        // The `cortex` command of collaboration and its skill need no click,
+        // with Automatic Decisions on or off: the command asks Cortex, which
+        // checks each call, and the skill is text Cortex wrote.
+        let allowed =
+            is_cortex_bridge(assessment.reason) || (automatic && assessment.risk == Risk::Low);
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),
             agent_id: agent_id.clone(),

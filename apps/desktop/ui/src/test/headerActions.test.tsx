@@ -16,10 +16,18 @@ describe("The dominant action of a screen", () => {
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
   });
 
-  it.each([
-    ["Tasks", "Refresh"],
-    ["Processes", "Refresh"],
-  ] as const)("is not the refresh button of %s", async (screenName, refresh) => {
+  it("is New task on the Tasks screen, and Refresh is not the dominant one", async () => {
+    const { user } = await renderApp(new FakeCore());
+    await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Tasks" }));
+    await screen.findByRole("heading", { name: "Tasks" });
+
+    const header = within(screen.getByRole("banner"));
+    expect(isPrimary(header.getByRole("button", { name: "New task" }))).toBe(true);
+    expect(isPrimary(header.getByRole("button", { name: "Refresh" }))).toBe(false);
+    expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
+  });
+
+  it.each([["Processes", "Refresh"]] as const)("is not the refresh button of %s", async (screenName, refresh) => {
     const { user } = await renderApp(new FakeCore());
     await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: screenName }));
     await screen.findByRole("heading", { name: screenName });

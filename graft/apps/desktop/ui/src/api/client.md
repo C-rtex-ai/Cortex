@@ -1,5 +1,5 @@
 # apps/desktop/ui/src/api/client.ts
 
-- TerminalClient · type · L37-L40 — type TerminalClient = Pick< CortexClient, "agentTerminal" | "readTerminal" | "writeTerminal" | "resizeTerminal" >;
-- CortexClient · interface · L46-L204 — interface CortexClient
-- DesktopWindow · interface · L212-L222 — interface DesktopWindow
+- TerminalClient · type · L38-L41 — type TerminalClient = Pick< CortexClient, "agentTerminal" | "readTerminal" | "writeTerminal" | "resizeTerminal" >;
+- CortexClient · interface · L47-L215 — interface CortexClient
+- DesktopWindow · interface · L223-L233 — interface DesktopWindow

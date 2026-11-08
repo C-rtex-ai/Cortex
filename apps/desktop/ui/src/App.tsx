@@ -10,6 +10,7 @@ import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AgentsProvider } from "./state/AgentsProvider";
 import { BehavioursProvider } from "./state/BehavioursProvider";
+import { CollaborationProvider } from "./state/CollaborationProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
 import { FeedbackSessionProvider } from "./feedback/FeedbackSession";
 import { FeedbackProvider } from "./state/FeedbackProvider";
@@ -155,7 +156,9 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                             <FeedbackProvider>
                               <FeedbackSessionProvider client={client}>
                                 <OnboardingProvider client={client}>
-                                  <Shell core={gate.status} accountName={accountName} />
+                                  <CollaborationProvider client={client}>
+                                    <Shell core={gate.status} accountName={accountName} />
+                                  </CollaborationProvider>
                                 </OnboardingProvider>
                               </FeedbackSessionProvider>
                             </FeedbackProvider>

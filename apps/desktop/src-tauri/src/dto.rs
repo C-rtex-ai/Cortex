@@ -22,7 +22,8 @@ use cortex_application::{
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
 use cortex_application::{
-    ApprovalView, Conversation, DecidedBy, LocalTokenStatus, SettingsView, TerminalPrompt,
+    ApprovalView, CollaborationView, Conversation, DecidedBy, DelegationView, LocalTokenStatus,
+    Message, MessageSender, Participant, SettingsView, TerminalPrompt,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -867,6 +868,8 @@ pub struct OutputLineDto {
     pub seq: u64,
     pub stream: &'static str,
     pub text: String,
+    /// RFC 3339; `None` for a line an earlier run of Cortex kept.
+    pub at: Option<String>,
 }
 
 impl From<&OutputLine> for OutputLineDto {
@@ -875,6 +878,7 @@ impl From<&OutputLine> for OutputLineDto {
             seq: line.seq,
             stream: line.stream.as_str(),
             text: line.text.clone(),
+            at: line.at.map(|at| at.to_rfc3339()),
         }
     }
 }
@@ -2156,5 +2160,164 @@ mod tests {
                 "correlation_id": real.correlation_id().to_string(),
             })
         );
+    }
+}
+
+// ------------------------------------------------------------ collaboration --
+
+/// An Agent of a collaborating project and how it stands (WIT-22): what the
+/// Collaboration section of the right panel lists.
+#[derive(Debug, Serialize)]
+pub struct ParticipantDto {
+    pub agent_id: String,
+    pub display_name: String,
+    pub runtime_id: String,
+    pub state: &'static str,
+    /// `joined`, `needs_restart`, `not_running`, `unsupported` or `terminal`.
+    pub standing: &'static str,
+    pub can_message: bool,
+    pub can_delegate: bool,
+}
+
+impl From<&Participant> for ParticipantDto {
+    fn from(participant: &Participant) -> Self {
+        Self {
+            agent_id: participant.agent_id.as_str().to_owned(),
+            display_name: participant.display_name.clone(),
+            runtime_id: participant.runtime_id.clone(),
+            state: participant.state.as_str(),
+            standing: participant.standing.as_str(),
+            can_message: participant.can_message,
+            can_delegate: participant.can_delegate,
+        }
+    }
+}
+
+/// A delegation and where it stands.
+#[derive(Debug, Serialize)]
+pub struct DelegationDto {
+    pub delegation_id: String,
+    pub from_agent_id: String,
+    pub from_name: String,
+    pub to_agent_id: String,
+    pub to_name: String,
+    pub title: String,
+    /// `waiting`, `running`, `completed`, `awaiting_approval`, `failed` or
+    /// `cancelled`.
+    pub state: &'static str,
+    pub objective_id: String,
+    pub task_id: String,
+    /// What the delegate wrote: data from another agent, shown as such.
+    pub answer: Option<String>,
+    pub reason: Option<String>,
+    pub created_at: String,
+    pub outcome_delivered_at: Option<String>,
+}
+
+impl From<&DelegationView> for DelegationDto {
+    fn from(view: &DelegationView) -> Self {
+        let delegation = &view.delegation;
+        Self {
+            delegation_id: delegation.delegation_id().as_str().to_owned(),
+            from_agent_id: delegation.from().as_str().to_owned(),
+            from_name: view.from_name.clone(),
+            to_agent_id: delegation.to().as_str().to_owned(),
+            to_name: view.to_name.clone(),
+            title: delegation.title().to_owned(),
+            state: view.state,
+            objective_id: delegation.objective_id().as_str().to_owned(),
+            task_id: delegation.task_id().as_str().to_owned(),
+            answer: view.answer.clone(),
+            reason: view.reason.clone(),
+            created_at: delegation.created_at().to_rfc3339(),
+            outcome_delivered_at: delegation.notified_at().map(|at| at.to_rfc3339()),
+        }
+    }
+}
+
+/// A message of the project's channel as the feed shows it: who, to whom, its
+/// kind and state, and the start of its text (the whole text stays in the Core).
+#[derive(Debug, Serialize)]
+pub struct CollaborationMessageDto {
+    pub message_id: String,
+    pub sequence: u64,
+    /// `user`, `core` or `agent`.
+    pub from_kind: &'static str,
+    pub from_agent_id: Option<String>,
+    pub to_agent_id: String,
+    pub kind: &'static str,
+    /// `PENDING`, `ACKED` or `EXPIRED`.
+    pub state: &'static str,
+    pub preview: String,
+    pub sent_at: String,
+}
+
+/// How many characters of a message the feed keeps.
+const MESSAGE_PREVIEW_CHARS: usize = 160;
+
+impl From<&Message> for CollaborationMessageDto {
+    fn from(message: &Message) -> Self {
+        let (from_kind, from_agent_id) = match message.sender() {
+            MessageSender::User => ("user", None),
+            MessageSender::Core => ("core", None),
+            MessageSender::Agent { agent_id, .. } => ("agent", Some(agent_id.as_str().to_owned())),
+        };
+        Self {
+            message_id: message.message_id().as_str().to_owned(),
+            sequence: message.sequence(),
+            from_kind,
+            from_agent_id,
+            to_agent_id: message.reader().as_str().to_owned(),
+            kind: message.kind().as_str(),
+            state: message.state().as_str(),
+            preview: message.body().chars().take(MESSAGE_PREVIEW_CHARS).collect(),
+            sent_at: message.sent_at().to_rfc3339(),
+        }
+    }
+}
+
+/// Why collaboration cannot work now: a stable code and a sentence.
+#[derive(Debug, Serialize)]
+pub struct CollaborationProblemDto {
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// The collaboration of one project: the switch, its problem if any, who takes
+/// part and the latest delegations and messages (WIT-22, ADR 0037).
+#[derive(Debug, Serialize)]
+pub struct CollaborationDto {
+    pub project_id: String,
+    pub enabled: bool,
+    pub problem: Option<CollaborationProblemDto>,
+    pub skill_name: &'static str,
+    pub skill_version: &'static str,
+    pub participants: Vec<ParticipantDto>,
+    pub delegations: Vec<DelegationDto>,
+    pub messages: Vec<CollaborationMessageDto>,
+}
+
+impl From<&CollaborationView> for CollaborationDto {
+    fn from(view: &CollaborationView) -> Self {
+        Self {
+            project_id: view.project_id.as_str().to_owned(),
+            enabled: view.enabled,
+            problem: view
+                .problem
+                .as_ref()
+                .map(|(code, message)| CollaborationProblemDto {
+                    code,
+                    message: message.clone(),
+                }),
+            skill_name: view.skill_name,
+            skill_version: view.skill_version,
+            participants: view.participants.iter().map(ParticipantDto::from).collect(),
+            delegations: view.delegations.iter().map(DelegationDto::from).collect(),
+            messages: view
+                .messages
+                .iter()
+                .map(CollaborationMessageDto::from)
+                .collect(),
+        }
     }
 }

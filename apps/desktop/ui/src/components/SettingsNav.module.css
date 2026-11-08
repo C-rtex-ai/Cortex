@@ -61,7 +61,7 @@
 
 .selected,
 .selected:hover {
-  background: var(--elevated);
+  background: var(--selected);
   color: var(--text);
   font-weight: 500;
 }

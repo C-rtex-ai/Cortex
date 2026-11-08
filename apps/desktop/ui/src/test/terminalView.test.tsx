@@ -787,7 +787,6 @@ describe("Interaction modes", () => {
     const { user } = await renderApp(core);
     await attached("alpha");
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
     await settle();
 
     expect(core.callsTo("agentOutput")).toEqual([]);
@@ -798,7 +797,6 @@ describe("Interaction modes", () => {
     const { user } = await renderApp(core);
     await attached("alpha");
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
 
     expect(screen.getByText(/^This agent runs in terminal mode/)).toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "Instruction for alpha" });
@@ -817,7 +815,7 @@ describe("Interaction modes", () => {
   it("starts, stops and restarts a terminal-mode Agent from its controls, with one session at a time", async () => {
     const agent = terminalAgent("alpha", "STOPPED");
     const core = new FakeCore({ agents: [agent] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await user.click(card("alpha"));
 
     await user.click(inConsole("Start"));

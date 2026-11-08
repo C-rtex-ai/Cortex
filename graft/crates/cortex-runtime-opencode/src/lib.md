@@ -59,52 +59,55 @@
 - truncated_request · function · L878-L901 — fn truncated_request(line: &str) -> Option<Incoming>
 - value_after · function · L904-L906 — fn value_after<'a>(text: &'a str, key: &str) -> Option<&'a str>
 - session_update · function · L910-L933 — fn session_update(params: &Value) -> Incoming
-- tool_call · function · L939-L961 — fn tool_call(update: &Value) -> Vec<RuntimeActivity>
-- tool_call_update · function · L965-L971 — fn tool_call_update(update: &Value) -> Vec<RuntimeActivity>
-- tool_finished · function · L973-L983 — fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity>
-- plan · function · L987-L1003 — fn plan(update: &Value) -> Vec<RuntimeActivity>
-- agent_text · function · L1006-L1019 — fn agent_text(params: &Value) -> Incoming
-- turn_outcome · function · L1023-L1067 — fn turn_outcome(
-- answer_request · function · L1073-L1100 — fn answer_request(
-- reject_option · function · L1102-L1113 — fn reject_option(options: &Value) -> Option<String>
-- denied_line · function · L1115-L1126 — fn denied_line(tool_call: &Value) -> String
-- take_lines · function · L1130-L1142 — fn take_lines(buffer: &mut String, fragment: &str) -> Vec<String>
-- Readiness · enum · L1146-L1154 — enum Readiness
-- Turn · struct · L1157-L1166 — struct Turn
-- State · struct · L1168-L1177 — struct State
-- Protocol · struct · L1182-L1197 — struct Protocol
-- new · function · L1200-L1227 — fn new(
-- attach · function · L1229-L1231 — fn attach(&self, process: &Arc<dyn ProcessHandle>)
-- write · function · L1233-L1243 — fn write(&self, message: &Value, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- call · function · L1246-L1258 — fn call(
-- advance · function · L1262-L1264 — fn advance(&self, call: Call, method: &str, params: Value)
-- settle · function · L1267-L1273 — fn settle(&self, outcome: Readiness)
-- output · function · L1275-L1277 — fn output(&self, stream: OutputStream, text: String)
-- exit_reason · function · L1280-L1288 — fn exit_reason(&self, exit: &ProcessExit) -> String
-- begin_turn · function · L1292-L1313 — fn begin_turn(&self, correlation_id: &CorrelationId) -> Result<(u64, String), CortexError>
-- abort_turn · function · L1316-L1326 — fn abort_turn(&self, id: u64)
-- begin_interrupt · function · L1329-L1339 — fn begin_interrupt(&self) -> Result<Option<String>, &'static str>
-- on_response · function · L1341-L1350 — fn on_response(&self, id: u64, outcome: Result<Value, RpcError>)
-- initialized · function · L1352-L1382 — fn initialized(&self, outcome: Result<Value, RpcError>)
-- session_opened · function · L1384-L1408 — fn session_opened(&self, outcome: Result<Value, RpcError>)
-- model_set · function · L1410-L1425 — fn model_set(&self, outcome: Result<Value, RpcError>)
-- turn_finished · function · L1429-L1448 — fn turn_finished(&self, id: u64, outcome: Result<Value, RpcError>)
-- on_agent_text · function · L1450-L1468 — fn on_agent_text(&self, session_id: Option<&str>, text: &str)
-- on_activity · function · L1474-L1519 — fn on_activity(
-- on_agent_request · function · L1521-L1539 — fn on_agent_request(&self, id: &Value, method: &str, params: &Value)
-- register · function · L1543-L1548 — fn register(&mut self, call: Call) -> u64
-- on_output · function · L1552-L1576 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L1579-L1579 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L1583-L1598 — fn on_exit(&self, exit: &ProcessExit)
-- OpenCodeSession · struct · L1601-L1609 — struct OpenCodeSession
-- process_id · function · L1612-L1614 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1616-L1653 — fn wait_ready(
-- send · function · L1655-L1672 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- interrupt · function · L1678-L1696 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L1698-L1700 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- abort · function · L1702-L1704 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- start_failed · function · L1707-L1715 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
-- send_failed · function · L1717-L1725 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- interrupt_failed · function · L1727-L1735 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- lock · function · L1737-L1739 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L1742-L1742 — mod tests;
+- tool_call · function · L939-L956 — fn tool_call(update: &Value) -> Vec<RuntimeActivity>
+- tool_kind · function · L960-L972 — fn tool_kind(update: &Value) -> Option<ToolKind>
+- tool_target · function · L977-L984 — fn tool_target(update: &Value) -> Option<String>
+- tool_output · function · L988-L1009 — fn tool_output(update: &Value) -> Option<String>
+- tool_call_update · function · L1013-L1036 — fn tool_call_update(update: &Value) -> Vec<RuntimeActivity>
+- tool_finished · function · L1038-L1049 — fn tool_finished(call_id: &str, update: &Value) -> Option<RuntimeActivity>
+- plan · function · L1053-L1069 — fn plan(update: &Value) -> Vec<RuntimeActivity>
+- agent_text · function · L1072-L1085 — fn agent_text(params: &Value) -> Incoming
+- turn_outcome · function · L1089-L1133 — fn turn_outcome(
+- answer_request · function · L1139-L1166 — fn answer_request(
+- reject_option · function · L1168-L1179 — fn reject_option(options: &Value) -> Option<String>
+- denied_line · function · L1181-L1192 — fn denied_line(tool_call: &Value) -> String
+- take_lines · function · L1196-L1208 — fn take_lines(buffer: &mut String, fragment: &str) -> Vec<String>
+- Readiness · enum · L1212-L1220 — enum Readiness
+- Turn · struct · L1223-L1232 — struct Turn
+- State · struct · L1234-L1243 — struct State
+- Protocol · struct · L1248-L1263 — struct Protocol
+- new · function · L1266-L1293 — fn new(
+- attach · function · L1295-L1297 — fn attach(&self, process: &Arc<dyn ProcessHandle>)
+- write · function · L1299-L1309 — fn write(&self, message: &Value, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- call · function · L1312-L1324 — fn call(
+- advance · function · L1328-L1330 — fn advance(&self, call: Call, method: &str, params: Value)
+- settle · function · L1333-L1339 — fn settle(&self, outcome: Readiness)
+- output · function · L1341-L1343 — fn output(&self, stream: OutputStream, text: String)
+- exit_reason · function · L1346-L1354 — fn exit_reason(&self, exit: &ProcessExit) -> String
+- begin_turn · function · L1358-L1379 — fn begin_turn(&self, correlation_id: &CorrelationId) -> Result<(u64, String), CortexError>
+- abort_turn · function · L1382-L1392 — fn abort_turn(&self, id: u64)
+- begin_interrupt · function · L1395-L1405 — fn begin_interrupt(&self) -> Result<Option<String>, &'static str>
+- on_response · function · L1407-L1416 — fn on_response(&self, id: u64, outcome: Result<Value, RpcError>)
+- initialized · function · L1418-L1448 — fn initialized(&self, outcome: Result<Value, RpcError>)
+- session_opened · function · L1450-L1474 — fn session_opened(&self, outcome: Result<Value, RpcError>)
+- model_set · function · L1476-L1491 — fn model_set(&self, outcome: Result<Value, RpcError>)
+- turn_finished · function · L1495-L1514 — fn turn_finished(&self, id: u64, outcome: Result<Value, RpcError>)
+- on_agent_text · function · L1516-L1534 — fn on_agent_text(&self, session_id: Option<&str>, text: &str)
+- on_activity · function · L1541-L1597 — fn on_activity(
+- on_agent_request · function · L1599-L1617 — fn on_agent_request(&self, id: &Value, method: &str, params: &Value)
+- register · function · L1621-L1626 — fn register(&mut self, call: Call) -> u64
+- on_output · function · L1630-L1654 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L1657-L1657 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L1661-L1676 — fn on_exit(&self, exit: &ProcessExit)
+- OpenCodeSession · struct · L1679-L1687 — struct OpenCodeSession
+- process_id · function · L1690-L1692 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1694-L1731 — fn wait_ready(
+- send · function · L1733-L1750 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- interrupt · function · L1756-L1774 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L1776-L1778 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- abort · function · L1780-L1782 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- start_failed · function · L1785-L1793 — fn start_failed(message: String, correlation_id: &CorrelationId) -> CortexError
+- send_failed · function · L1795-L1803 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- interrupt_failed · function · L1805-L1813 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- lock · function · L1815-L1817 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L1820-L1820 — mod tests;
