@@ -241,7 +241,10 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <Header title="Settings" count="" panelName={tab} panelOpen={panelOpen} onTogglePanel={togglePanel}>
                 {null}
               </Header>
-              <SettingsView core={core} onOpenGuide={() => setGuideOpen(true)} />
+              <SettingsView core={core} onOpenGuide={() => {
+                  setGuideOpen(true);
+                  setTourOpen(true);
+                }} />
             </>
           ) : screen === "processes" ? (
             <>

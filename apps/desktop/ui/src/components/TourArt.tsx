@@ -45,11 +45,11 @@ function Defs({ p }: { p: string }) {
         <stop offset="1" className={styles.stopPanelLo} />
       </linearGradient>
       <radialGradient id={`${p}-halo`}>
-        <stop offset="0" className={styles.stopHalo} stopOpacity="0.6" />
+        <stop offset="0" className={styles.stopHalo} stopOpacity="0" />
         <stop offset="1" className={styles.stopHalo} stopOpacity="0" />
       </radialGradient>
       <filter id={`${p}-shadow`} x="-30%" y="-30%" width="160%" height="175%">
-        <feDropShadow dx="0" dy="18" stdDeviation="16" floodOpacity="0.55" className={styles.shadow} />
+        <feDropShadow dx="0" dy="0" stdDeviation="0" floodOpacity="0" className={styles.shadow} />
       </filter>
     </defs>
   );
@@ -115,8 +115,8 @@ function Welcome({ p, runtimes }: { p: string; runtimes: ArtRuntime[] }) {
           </g>
         ))}
         <g filter={`url(#${p}-shadow)`}>
-          <rect x={CX - 64} y={CY - 64} width={128} height={128} rx={36} fill={`url(#${p}-panel)`} className={styles.stroked} />
-          <rect x={CX - 63} y={CY - 63} width={126} height={126} rx={35} fill="none" className={styles.lineSoft} opacity={0.5} />
+          <rect x={CX - 64} y={CY - 64} width={128} height={128} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} />
+          <rect x={CX - 63} y={CY - 63} width={126} height={126} rx={0} fill="none" className={styles.lineSoft} opacity={0.5} />
         </g>
         <image href={logoUrl} x={CX - 36} y={CY - 36} width={72} height={72} />
       </g>
@@ -141,26 +141,26 @@ function Cli({ p, state }: { p: string; state: StepState | null }) {
       <circle cx={CX} cy={CY} r={250} fill={`url(#${p}-halo)`} />
       <g className={styles.float}>
         <g transform={`rotate(4 ${CX + 20} ${CY})`}>
-          <rect x={150} y={128} width={400} height={252} rx={20} fill={`url(#${p}-panel)`} className={styles.stroked} opacity={0.5} />
+          <rect x={150} y={128} width={400} height={252} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} opacity={0.5} />
         </g>
         <g filter={`url(#${p}-shadow)`}>
-          <rect x={110} y={142} width={410} height={252} rx={20} fill={`url(#${p}-panel)`} className={styles.stroked} />
+          <rect x={110} y={142} width={410} height={252} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} />
         </g>
         <path d="M110 190H520" className={styles.line} />
         {[0, 1, 2].map((dot) => (
           <circle key={dot} cx={140 + dot * 20} cy={166} r={5.5} className={dot === 0 ? styles.leaf : styles.faint} opacity={dot === 0 ? 0.9 : 0.8} />
         ))}
         <path d="M142 226l13 9-13 9" className={`${styles.leafStroke} ${styles.draw}`} pathLength={1} strokeDasharray={1} style={delay(0.35)} />
-        <rect x={170} y={228} width={152} height={14} rx={7} className={styles.barStrong} />
-        <rect x={330} y={226} width={9} height={18} rx={2} className={`${styles.leaf} ${styles.blink}`} />
+        <rect x={170} y={228} width={152} height={14} rx={0} className={styles.barStrong} />
+        <rect x={330} y={226} width={9} height={18} rx={0} className={`${styles.leaf} ${styles.blink}`} />
         {rows.map((row, index) => (
           <g key={row.y} className={styles.pop} style={delay(0.45 + index * 0.1)}>
-            <rect x={142} y={row.y} width={row.w} height={10} rx={5} className={styles.bar} />
+            <rect x={142} y={row.y} width={row.w} height={10} rx={0} className={styles.bar} />
           </g>
         ))}
         <g transform="translate(372 340)">
           <g className={styles.pop} style={delay(0.75)}>
-            <rect width={168} height={48} rx={24} fill={tone === "ok" ? `url(#${p}-forest)` : `url(#${p}-panel)`} className={tone === "ok" ? undefined : styles.stroked} filter={`url(#${p}-shadow)`} />
+            <rect width={168} height={48} rx={0} fill={tone === "ok" ? `url(#${p}-forest)` : `url(#${p}-panel)`} className={tone === "ok" ? undefined : styles.stroked} filter={`url(#${p}-shadow)`} />
             {tone === "ok" ? (
               <>
                 <circle cx={26} cy={24} r={12} className={styles.onGreenFill} opacity={0.18} />
@@ -206,7 +206,7 @@ function Cli({ p, state }: { p: string; state: StepState | null }) {
 function AgentCard({ p, rotate, opacity }: { p: string; rotate: number; opacity: number }) {
   return (
     <g transform={`rotate(${rotate} ${CX} ${CY + 10})`}>
-      <rect x={160} y={146} width={320} height={226} rx={22} fill={`url(#${p}-panel)`} className={styles.stroked} opacity={opacity} />
+      <rect x={160} y={146} width={320} height={226} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} opacity={opacity} />
     </g>
   );
 }
@@ -220,10 +220,10 @@ function Agent({ p, state }: { p: string; state: StepState | null }) {
         <AgentCard p={p} rotate={-7} opacity={0.45} />
         <AgentCard p={p} rotate={5} opacity={0.75} />
         <g filter={`url(#${p}-shadow)`}>
-          <rect x={160} y={140} width={320} height={232} rx={22} fill={`url(#${p}-panel)`} className={styles.stroked} />
+          <rect x={160} y={140} width={320} height={232} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} />
         </g>
         <g className={styles.pop} style={delay(0.2)}>
-          <rect x={186} y={166} width={48} height={48} rx={14} fill={`url(#${p}-forest)`} />
+          <rect x={186} y={166} width={48} height={48} rx={0} fill={`url(#${p}-forest)`} />
           <g transform="translate(210 190)">
             <circle r={6} fill="none" className={styles.onGreen} strokeWidth={2} />
             {Array.from({ length: 5 }, (_, index) => {
@@ -232,24 +232,24 @@ function Agent({ p, state }: { p: string; state: StepState | null }) {
             })}
           </g>
         </g>
-        <rect x={248} y={172} width={118} height={13} rx={6.5} className={styles.ink} opacity={0.88} />
-        <rect x={248} y={194} width={72} height={9} rx={4.5} className={styles.bar} />
+        <rect x={248} y={172} width={118} height={13} rx={0} className={styles.ink} opacity={0.88} />
+        <rect x={248} y={194} width={72} height={9} rx={0} className={styles.bar} />
         <g transform="translate(380 168)">
-          <rect width={80} height={26} rx={13} className={made ? styles.moss : styles.slot} />
+          <rect width={80} height={26} rx={0} className={made ? styles.moss : styles.slot} />
           <circle cx={15} cy={13} r={4.5} className={made ? `${styles.leaf} ${styles.breathe}` : styles.faint} />
-          <rect x={27} y={9} width={40} height={8} rx={4} className={styles.barStrong} />
+          <rect x={27} y={9} width={40} height={8} rx={0} className={styles.barStrong} />
         </g>
         <path d="M186 232H454" className={styles.line} />
         {[252, 276, 300].map((y, index) => (
           <g key={y} className={styles.pop} style={delay(0.4 + index * 0.1)}>
-            <rect x={186} y={y} width={34} height={9} rx={4.5} className={styles.faint} opacity={0.5} />
-            <rect x={232} y={y} width={[196, 150, 172][index]} height={9} rx={4.5} className={styles.bar} />
+            <rect x={186} y={y} width={34} height={9} rx={0} className={styles.faint} opacity={0.5} />
+            <rect x={232} y={y} width={[196, 150, 172][index]} height={9} rx={0} className={styles.bar} />
           </g>
         ))}
         <g transform="translate(186 328)">
-          <rect width={128} height={28} rx={14} className={styles.bar} />
+          <rect width={128} height={28} rx={0} className={styles.bar} />
           <path d="M14 9h5l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H14a1.5 1.5 0 0 1-1.5-1.5V10.5A1.5 1.5 0 0 1 14 9z" fill="none" className={styles.iconStroke} strokeWidth={1.6} />
-          <rect x={44} y={10} width={64} height={8} rx={4} className={styles.barStrong} />
+          <rect x={44} y={10} width={64} height={8} rx={0} className={styles.barStrong} />
         </g>
         <g transform="translate(494 140)">
           {made ? null : (
@@ -278,24 +278,24 @@ function Start({ p, state }: { p: string; state: StepState | null }) {
         <path d="M416 234C436 214 428 176 446 166" className={`${styles.lineLeaf} ${styles.flow}`} />
         <path d="M416 278C436 298 428 332 446 340" className={`${styles.lineLeaf} ${styles.flow}`} />
         <g transform="translate(60 104)">
-          <rect width={236} height={304} rx={22} fill={`url(#${p}-panel)`} className={styles.stroked} filter={`url(#${p}-shadow)`} />
-          <rect x={20} y={22} width={72} height={11} rx={5.5} className={styles.ink} opacity={0.85} />
+          <rect width={236} height={304} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} filter={`url(#${p}-shadow)`} />
+          <rect x={20} y={22} width={72} height={11} rx={0} className={styles.ink} opacity={0.85} />
           <circle cx={208} cy={28} r={4.5} className={styles.leaf} />
           <path d="M16 52H220" className={styles.line} />
           <g className={styles.pop} style={delay(0.25)}>
-            <rect x={66} y={68} width={150} height={38} rx={15} className={styles.moss} />
-            <rect x={82} y={82} width={96} height={9} rx={4.5} className={styles.barStrong} />
+            <rect x={66} y={68} width={150} height={38} rx={0} className={styles.moss} />
+            <rect x={82} y={82} width={96} height={9} rx={0} className={styles.barStrong} />
           </g>
           <g className={styles.pop} style={delay(0.4)}>
-            <rect x={20} y={120} width={176} height={52} rx={15} className={styles.bar} />
-            <rect x={36} y={134} width={128} height={8} rx={4} className={styles.barStrong} />
-            <rect x={36} y={150} width={86} height={8} rx={4} className={styles.barStrong} />
+            <rect x={20} y={120} width={176} height={52} rx={0} className={styles.bar} />
+            <rect x={36} y={134} width={128} height={8} rx={0} className={styles.barStrong} />
+            <rect x={36} y={150} width={86} height={8} rx={0} className={styles.barStrong} />
           </g>
           <g className={styles.pop} style={delay(0.55)}>
-            <rect x={20} y={186} width={124} height={32} rx={15} className={styles.bar} />
+            <rect x={20} y={186} width={124} height={32} rx={0} className={styles.bar} />
           </g>
-          <rect x={16} y={250} width={204} height={38} rx={19} fill="none" className={styles.stroked} />
-          <rect x={34} y={265} width={92} height={8} rx={4} className={styles.bar} />
+          <rect x={16} y={250} width={204} height={38} rx={0} fill="none" className={styles.stroked} />
+          <rect x={34} y={265} width={92} height={8} rx={0} className={styles.bar} />
           <circle cx={198} cy={269} r={14} fill={`url(#${p}-forest)`} />
           <path d="M192 269h12M199 263l6 6-6 6" className={styles.onGreen} strokeWidth={2.2} />
         </g>
@@ -310,10 +310,10 @@ function Start({ p, state }: { p: string; state: StepState | null }) {
         {[166, 340].map((y, index) => (
           <g key={y} transform={`translate(446 ${y - 38})`}>
             <g className={styles.pop} style={delay(0.5 + index * 0.15)}>
-              <rect width={146} height={76} rx={18} fill={`url(#${p}-panel)`} className={styles.stroked} filter={`url(#${p}-shadow)`} />
+              <rect width={146} height={76} rx={0} fill={`url(#${p}-panel)`} className={styles.stroked} filter={`url(#${p}-shadow)`} />
               <circle cx={24} cy={26} r={6} className={running && index === 0 ? `${styles.leaf} ${styles.breathe}` : styles.faint} />
-              <rect x={40} y={21} width={72} height={10} rx={5} className={styles.ink} opacity={0.8} />
-              <rect x={24} y={46} width={98} height={8} rx={4} className={styles.bar} />
+              <rect x={40} y={21} width={72} height={10} rx={0} className={styles.ink} opacity={0.8} />
+              <rect x={24} y={46} width={98} height={8} rx={0} className={styles.bar} />
             </g>
           </g>
         ))}

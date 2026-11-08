@@ -123,21 +123,15 @@
   fill: var(--primary-text);
 }
 
-/* Gradient stops */
-.stopHi {
-  stop-color: var(--primary-hover);
-}
-
+/* Flat fills: both stops of each pair share one color, so nothing is shaded. */
+.stopHi,
 .stopLo {
-  stop-color: color-mix(in srgb, var(--primary) 58%, var(--bg));
+  stop-color: var(--primary);
 }
 
-.stopPanelHi {
-  stop-color: color-mix(in srgb, var(--primary) 30%, var(--elevated));
-}
-
+.stopPanelHi,
 .stopPanelLo {
-  stop-color: color-mix(in srgb, var(--primary) 8%, var(--surface));
+  stop-color: var(--elevated);
 }
 
 .stopHalo {
