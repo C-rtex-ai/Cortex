@@ -231,6 +231,14 @@ const PLAIN: Record<string, PlainError> = {
     title: "The check for this task took too long.",
     next: "Retry it, or approve it if you trust the result.",
   },
+  "verification.not_configured": {
+    title: "The agent finished, but this project has no check that could confirm the result.",
+    next: "Read the result and the project's changes, then approve, retry or cancel it.",
+  },
+  "verification.not_run": {
+    title: "The check for this task could not run.",
+    next: "Open Show details to see why, then retry or approve it.",
+  },
   "orchestrator.attempt_lost": {
     title: "Cortex lost track of this attempt.",
     next: "Retry the task.",

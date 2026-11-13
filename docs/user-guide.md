@@ -150,6 +150,13 @@ Cancel: the Cancel button on a RUNNING objective (Orchestrator tab) cancels what
 
 Tasks screen: a table with Objective, Task, Status, Attempts (`count · last outcome · agent`), Detail (waiting reason, result excerpt or cause) and Cancel. Refresh re-reads it; it also updates on Core events. Objectives with several tasks and dependencies can be created only through MCP `create_objective`; they show up here.
 
+New task (also offered by "Your first task" in Getting started): the project, a title, a description, then **Agent** and, when it applies, **Model**.
+- Agent: "Automatic" (the default) lets the dispatcher pick an eligible agent of the project and record why; or pick one of the project's worker agents, and only that agent will take the task.
+- Model: shown only when every agent that could take the task runs on a runtime that switches models (Claude Code); the first option says what an unset model means ("Default model (sonnet)", or the Automatic Decisions when they are on). There is no effort setting: no runtime contract carries one.
+- Before you create it, the dialog says what would keep the task waiting (the chosen agent is stopped or paused, no agent of the project is running, the CLI is not signed in or does not answer) with the fix: Start or Resume the agent, or Open Runtimes. Creating stays allowed; Cortex never starts an agent by itself.
+- While it runs, a permission request of its turn shows under the row with Allow and Deny (the same decision as on the Approvals screen), and the agent's phase and plan steps show as "Now: Running tests · step 2/5" once the agent reports them; nothing is shown before that.
+- When it ends, the row keeps its evidence. A task that ran in the project's folder offers "Check the folder": the folder's branch and uncommitted changes as Git sees them now (the whole folder, not only this task). Cortex commits nothing; approve, retry or cancel, and review the changes with your own Git tools.
+
 There is no supervisor or timeout: if a CLI hangs without ending its turn, the task stays RUNNING until you cancel it.
 
 ### Collaboration between agents

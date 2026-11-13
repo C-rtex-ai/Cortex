@@ -82,6 +82,44 @@
   color: var(--text-secondary);
 }
 
+/* Who runs it and on which model: one row of compact choices, like the project above. */
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* What would keep the task waiting, each with its fix. */
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .footer {
   display: flex;
   align-items: center;

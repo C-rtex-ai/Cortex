@@ -190,6 +190,10 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 onClose={closeGuide}
                 onTour={() => setTourOpen(true)}
                 onOpenSettings={() => navigate("settings")}
+                onTaskAction={(kind) => {
+                  navigate("tasks");
+                  setCreatingTask(kind === "new-task");
+                }}
               />
             </>
           ) : screen === "agents" ? (

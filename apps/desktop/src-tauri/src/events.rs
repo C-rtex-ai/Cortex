@@ -19,6 +19,8 @@ pub const EVENT_NAME: &str = "cortex://event";
 /// (ADR 0010). The task events say when the Objectives are stale (ADR 0011).
 /// The hook events say when the latest runs of the Hooks screen are (ADR
 /// 0016). The work events carry an Agent's phase and progress (ADR 0018).
+/// The approval, settings, Objective flow and handoff events are the ones the
+/// Approvals, Settings and Tasks views re-read on (S13.1, S16, sessão 05).
 pub fn is_forwarded(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -39,8 +41,17 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "task.failed"
             | "task.cancelled"
             | "task.blocked"
+            | "task.reassigned"
+            | "task.integrated"
+            | "handoff.published"
+            | "objective.paused"
+            | "objective.resumed"
+            | "objective.cancelled"
             | "verification.started"
             | "verification.finished"
+            | "approval.requested"
+            | "approval.decided"
+            | "settings.changed"
             | "mcp.authorization_requested"
             | "mcp.authorization_decided"
             | "mcp.client_revoked"
@@ -113,8 +124,17 @@ mod tests {
             "task.failed",
             "task.cancelled",
             "task.blocked",
+            "task.reassigned",
+            "task.integrated",
+            "handoff.published",
+            "objective.paused",
+            "objective.resumed",
+            "objective.cancelled",
             "verification.started",
             "verification.finished",
+            "approval.requested",
+            "approval.decided",
+            "settings.changed",
             "mcp.authorization_requested",
             "mcp.authorization_decided",
             "mcp.client_revoked",

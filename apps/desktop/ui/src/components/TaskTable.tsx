@@ -3,6 +3,7 @@ import { Fragment, useState } from "react";
 import { toErrorDto } from "../api/errors";
 import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
 import { useAgents } from "../state/AgentsProvider";
+import { useSettings } from "../state/SettingsProvider";
 import { useTasks } from "../state/TasksProvider";
 import {
   agentName,
@@ -22,6 +23,7 @@ import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import { RoutingDecision, WaitingExclusions } from "./RoutingDecision";
 import { TaskEvidence } from "./TaskEvidence";
+import { changesFolder, FolderCheck, TaskApproval, taskProgress, waitingApprovals } from "./TaskFollowUp";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
 
@@ -50,7 +52,18 @@ function graphLine(links: TaskLinks): string {
 export function TaskTable() {
   const { objectives, error, cancelling, cancelTask, approveTask, retryTask, reassignTask } = useTasks();
   const { state } = useAgents();
+  const { approvals, decide: decideApproval } = useSettings();
   const [actionError, setActionError] = useState<ErrorDto | null>(null);
+
+  /** Allows or denies a request a task waits on; a refusal (it expired, it was decided) shows above the table. */
+  const answer = async (approvalId: string, allow: boolean) => {
+    setActionError(null);
+    try {
+      await decideApproval(approvalId, allow);
+    } catch (reason) {
+      setActionError(toErrorDto(reason));
+    }
+  };
   // The Task whose "move to another Agent" form is open, and the Agent chosen in it ("" is any eligible Agent).
   const [moving, setMoving] = useState<{ taskId: string; target: string } | null>(null);
 
@@ -112,6 +125,8 @@ export function TaskTable() {
         {rows.map(({ objective, task, graph }) => {
           const detail = taskDetail(task);
           const attempts = attemptsLabel(task, state.agents, state.loaded);
+          const progress = taskProgress(task, state.agents, state.work);
+          const waiting = waitingApprovals(task, approvals);
           return (
             <Fragment key={task.task_id}>
               <div role="row" className={`${styles.row} ${styles.data}`}>
@@ -235,10 +250,31 @@ export function TaskTable() {
                   </div>
                 </div>
               ) : null}
+              {progress ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6} className={styles.graph}>
+                    {progress}
+                  </div>
+                </div>
+              ) : null}
+              {waiting.map((approval) => (
+                <div key={approval.approval_id} role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <TaskApproval approval={approval} onDecide={answer} />
+                  </div>
+                </div>
+              ))}
               {hasEvidence(task) ? (
                 <div role="row" className={styles.detailRow}>
                   <div role="cell" aria-colspan={6}>
                     <TaskEvidence task={task} agents={state.agents} />
+                  </div>
+                </div>
+              ) : null}
+              {changesFolder(task) ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <FolderCheck projectId={objective.project_id} />
                   </div>
                 </div>
               ) : null}

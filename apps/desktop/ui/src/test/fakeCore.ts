@@ -974,6 +974,11 @@ export class FakeCore implements CortexClient {
   /** Like the Core: the Tasks come back `CREATED` and the Core announces each one. */
   async createObjective(request: CreateObjectiveRequest) {
     this.record("createObjective", request);
+    // Like the Core: a model no runtime can switch to is refused before anything is stored.
+    const offered = request.tasks.find((task) => task.model != null && !this.settings.models.includes(task.model));
+    if (offered) {
+      throw errorDto("validation.invalid_objective", `task "${offered.key}" model "${offered.model}" is not one a runtime can switch to`);
+    }
     const objective_id = `objective-new-${this.nextObjective++}`;
     const tasks = request.tasks.map((task) =>
       makeTask({
@@ -982,6 +987,7 @@ export class FakeCore implements CortexClient {
         description: task.description,
         status: "CREATED",
         assigned_agent_id: task.assigned_agent_id ?? null,
+        model: task.model ?? null,
       }),
     );
     const objective: ObjectiveDto = {

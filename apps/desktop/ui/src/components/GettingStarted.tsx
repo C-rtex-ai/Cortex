@@ -8,6 +8,7 @@ import {
   QUESTIONS,
   answerView,
   describeAnswer,
+  firstTaskStep,
   guideSteps,
   partStatus,
   progress,
@@ -21,6 +22,7 @@ import { useAgents } from "../state/AgentsProvider";
 import { useOnboarding } from "../state/OnboardingProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
+import { useTasks } from "../state/TasksProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./GettingStarted.module.css";
@@ -432,12 +434,16 @@ export function GettingStarted({
   onClose,
   onTour,
   onOpenSettings,
+  onTaskAction,
 }: {
   onClose: () => void;
   onTour: () => void;
   onOpenSettings?: () => void;
+  /** Opens the New task dialog or the Tasks screen, for the first task. */
+  onTaskAction?: (kind: "new-task" | "open-tasks") => void;
 }) {
   const { onboarding, loaded, error, pending, update, reload, dismissError } = useOnboarding();
+  const firstTask = firstTaskStep(useTasks().objectives);
   const account = useOptionalAccount()?.account ?? null;
   // `undefined`: follow the first open part. A part the person opened or closed themselves stays as they left it.
   const [pinned, setPinned] = useState<OnboardingPart | null | undefined>(undefined);
@@ -526,6 +532,18 @@ export function GettingStarted({
             />
           ))}
         </ol>
+        <section className={styles.actions} aria-labelledby="first-task">
+          <p className={styles.hint}>
+            <strong id="first-task">Your first task</strong>
+            {` · ${firstTask.state === "done" ? "Done" : firstTask.state === "checking" ? "Checking" : "To do"}. `}
+            {firstTask.text}
+          </p>
+          {firstTask.action && onTaskAction ? (
+            <Button size="sm" onClick={() => onTaskAction(firstTask.action!.kind)}>
+              {firstTask.action.label}
+            </Button>
+          ) : null}
+        </section>
         {account ? (
           <div className={styles.actions}>
             <p className={styles.hint}>

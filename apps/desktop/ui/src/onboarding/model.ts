@@ -1,5 +1,6 @@
 import type {
   AgentDto,
+  ObjectiveDto,
   OnboardingDto,
   OnboardingPart,
   OnboardingPartState,
@@ -261,6 +262,44 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
         ? "Press Start on the card. The CLI's own terminal opens there and you type to it directly."
         : "Press Start on the card. The Console in the right panel takes instructions; tasks are made on the Tasks screen.",
     action: null,
+  };
+}
+
+/** The step after the setup: a first task, from creating it to the review that completes it. */
+export interface FirstTaskStep {
+  state: StepState;
+  text: string;
+  action: { kind: "new-task" | "open-tasks"; label: string } | null;
+}
+
+/**
+ * Where the first task stands, from the Objectives the Core holds (`null` before the first read). Done only once a
+ * task is `COMPLETED`, which takes evidence (a passed check or a person's approval), never because it was created.
+ */
+export function firstTaskStep(objectives: ObjectiveDto[] | null): FirstTaskStep {
+  if (objectives === null) return { state: "checking", text: "Checking the tasks of this workspace…", action: null };
+  const tasks = objectives.flatMap((objective) => objective.tasks);
+  if (tasks.some((task) => task.status === "COMPLETED")) {
+    return { state: "done", text: "A task completed, confirmed by a check or by your approval.", action: null };
+  }
+  if (tasks.some((task) => task.status === "BLOCKED")) {
+    return {
+      state: "todo",
+      text: "A task finished its turn and waits for your review: read what it did, then approve, retry or cancel it.",
+      action: { kind: "open-tasks", label: "Review it" },
+    };
+  }
+  if (tasks.some((task) => task.status === "CREATED" || task.status === "READY" || task.status === "RUNNING")) {
+    return {
+      state: "todo",
+      text: "Your task is under way. Its progress and any permission it asks for show on the Tasks screen.",
+      action: { kind: "open-tasks", label: "Open Tasks" },
+    };
+  }
+  return {
+    state: "todo",
+    text: "Describe a task, let Cortex pick a ready agent or choose one, then review what it did. Cortex never commits.",
+    action: { kind: "new-task", label: "New task" },
   };
 }
 

@@ -550,6 +550,8 @@ export interface CreateTaskRequest {
   assigned_agent_id?: string | null;
   requirements?: string[];
   max_retries?: number | null;
+  /** One of `SettingsDto.models`; left out, the Automatic Decisions or the Default Model choose. */
+  model?: string | null;
 }
 
 export interface CreateObjectiveRequest {

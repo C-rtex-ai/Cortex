@@ -26,6 +26,8 @@ interface ProjectsApi {
   /** Forgets the chosen project; its folder is not touched. Never rejects: see `problem`. */
   remove(): Promise<void>;
   dismissProblem(): void;
+  /** One look at any project, for a view that is not the Projects screen; the chosen project is left as it is. */
+  inspect(projectId: string): Promise<ProjectInsightsDto>;
 }
 
 const ProjectsContext = createContext<ProjectsApi | null>(null);
@@ -158,8 +160,9 @@ export function ProjectsProvider({ client, children }: { client: CortexClient; c
       setInstruction,
       remove,
       dismissProblem: () => setProblem(null),
+      inspect: (id: string) => client.inspectProject(id),
     }),
-    [projectId, snapshot, problem, connecting, select, refresh, connect, setInstruction, remove],
+    [client, projectId, snapshot, problem, connecting, select, refresh, connect, setInstruction, remove],
   );
 
   return <ProjectsContext.Provider value={api}>{children}</ProjectsContext.Provider>;
