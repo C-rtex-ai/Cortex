@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked, Renderer } from "marked";
-import { pages as configured } from "./docs.config.mjs";
+import { pages as configured, site } from "./docs.config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -20,6 +20,10 @@ const warn = (message) => {
 };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// Pages are served without ".html" (the host redirects "x.html" to "x"), so links point at the final URL.
+const pageHref = (p) => (p.out === "index.html" ? "./" : p.out.replace(/\.html$/, ""));
+const pageUrl = (p) => `${site}/docs/${p.out === "index.html" ? "" : p.out.replace(/\.html$/, "")}`;
 
 function workspaceVersion() {
   let inside = false;
@@ -113,7 +117,7 @@ function renderMarkdown(page, ctx) {
     const dest = ctx.bySource.get(resolved);
     // A link whose text is just the file name ("installation.md") reads as the page's title on the site.
     const text = /^[\w./-]+\.md$/i.test(squash(plain(inline))) ? esc(dest?.label ?? "") : "";
-    if (dest) return `<a href="${esc(dest.out + hash)}"${attr}>${text || inner}</a>`;
+    if (dest) return `<a href="${esc(pageHref(dest) + hash)}"${attr}>${text || inner}</a>`;
     if (ctx.missing.has(resolved)) warn(`${page.source}: link to ${resolved} left as plain repo path (page not generated)`);
     return `<span class="repo-path" title="${FILE_TITLE}">${inner}</span>`;
   }
@@ -153,7 +157,15 @@ function renderMarkdown(page, ctx) {
     },
   });
 
-  const html = marked.parser(tokens);
+  // Images that are repository files (the README's screenshots) are copied next to the pages and linked from there.
+  const html = marked.parser(tokens).replace(/(<img\b[^>]*?\ssrc=")([^"]+)(")/g, (whole, open, src, close) => {
+    if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(src)) return whole;
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(page.source), src));
+    const file = path.join(repo, resolved);
+    if (!existsSync(file)) return whole;
+    ctx.images.set(path.basename(file), file);
+    return `${open}img/${path.basename(file)}${close}`;
+  });
 
   // Search sections: one per h1/h2/h3, holding the plain text that follows it.
   const firstHeading = tokens.find((t) => t.type === "heading");
@@ -213,7 +225,7 @@ function navHtml(pages, current) {
   return groups
     .map((g) => {
       const items = g.items
-        .map((p) => `<li><a href="${p.out}"${p === current ? ' aria-current="page"' : ""}>${esc(p.label)}</a></li>`)
+        .map((p) => `<li><a href="${pageHref(p)}"${p === current ? ' aria-current="page"' : ""}>${esc(p.label)}</a></li>`)
         .join("");
       return `        <div class="nav-group"><p class="nav-title">${esc(g.name)}</p><ul>${items}</ul></div>`;
     })
@@ -225,7 +237,7 @@ function pageHtml(page, pages, version) {
   const toc = page.headings.filter((h) => h.depth === 2 || h.depth === 3);
   const description = page.description.length > 160 ? `${page.description.slice(0, 157).replace(/\s+\S*$/, "").replace(/[\s.,;:]+$/, "")}...` : page.description;
   const pager = (p, cls, label) =>
-    p ? `<a class="${cls}" href="${p.out}" rel="${cls}"><small>${label}</small><span>${esc(p.label)}</span></a>` : "";
+    p ? `<a class="${cls}" href="${pageHref(p)}" rel="${cls}"><small>${label}</small><span>${esc(p.label)}</span></a>` : "";
   const tocHtml = toc.length
     ? `
         <nav class="toc" aria-labelledby="cx-toc-title">
@@ -243,6 +255,14 @@ function pageHtml(page, pages, version) {
     <meta name="theme-color" content="#0D0F0E" />
     <title>${esc(page.label)} | Cortex docs</title>
     <meta name="description" content="${esc(description)}" />
+    <link rel="canonical" href="${pageUrl(page)}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Cortex docs" />
+    <meta property="og:title" content="${esc(`${page.label} | Cortex docs`)}" />
+    <meta property="og:description" content="${esc(description)}" />
+    <meta property="og:url" content="${pageUrl(page)}" />
+    <meta property="og:image" content="${site}/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <script>document.documentElement.classList.add("js");</script>
     <script type="module" src="/src/main.js"></script>
@@ -252,7 +272,7 @@ function pageHtml(page, pages, version) {
     <header class="topbar">
       <div class="topbar-row">
         <button class="menu-btn" type="button" aria-expanded="false" aria-controls="cx-sidebar">Menu</button>
-        <a class="brand" href="index.html" aria-label="Cortex documentation, overview">
+        <a class="brand" href="./" aria-label="Cortex documentation, overview">
           <span class="mark" aria-hidden="true"></span>
           <span class="wordmark">CORTEX</span>
         </a>
@@ -299,7 +319,7 @@ ${page.html}
 function main() {
   const version = workspaceVersion();
   const { present, missing } = loadPages();
-  const ctx = { bySource: new Map(present.map((p) => [p.source, p])), missing };
+  const ctx = { bySource: new Map(present.map((p) => [p.source, p])), missing, images: new Map() };
   // Labels first: a page's links may name pages rendered after it.
   for (const p of present) p.label ??= /^# (.+)$/m.exec(p.markdown)?.[1].trim() ?? path.basename(p.source, ".md");
   for (const p of present) Object.assign(p, renderMarkdown(p, ctx));
@@ -312,6 +332,8 @@ function main() {
   for (const p of present) writeFileSync(path.join(outDir, p.out), pageHtml(p, present, version));
   writeFileSync(path.join(outDir, "public", "search-index.json"), JSON.stringify(index));
   copyFileSync(iconSource, path.join(outDir, "public", "favicon.ico"));
+  mkdirSync(path.join(outDir, "public", "img"), { recursive: true });
+  for (const [name, file] of ctx.images) copyFileSync(file, path.join(outDir, "public", "img", name));
   console.log(`generated ${present.length} pages and ${index.length} search entries (Cortex ${version})`);
 }
 
