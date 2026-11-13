@@ -1,0 +1,17 @@
+# Cortex
+
+> Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as processes it owns, shows each agent's real state and runs tasks across them. Windows only, in early development.
+
+## Product
+
+- [Cortex home](https://cortex-ai.pntr.dev/): what Cortex does, the runtimes it supports, and what works today, what has known limits and what is planned.
+
+## Documentation
+
+- [Overview](https://cortex-ai.pntr.dev/docs/): what Cortex is and what it does.
+- [Installation](https://cortex-ai.pntr.dev/docs/installation): prerequisites, the Windows installer and the source build.
+- [User guide](https://cortex-ai.pntr.dev/docs/user-guide): a walkthrough of the app window as it stands today.
+- [Command reference](https://cortex-ai.pntr.dev/docs/reference): build and test commands, the MCP tools and the actions the window offers.
+- [Releases](https://cortex-ai.pntr.dev/docs/releases): every installer build, with its checksum.
+- [Development and architecture](https://cortex-ai.pntr.dev/docs/development): how Cortex is built and how its parts fit together.
+- [Release and packaging](https://cortex-ai.pntr.dev/docs/release): how a release is versioned, built and checked.

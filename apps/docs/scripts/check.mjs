@@ -62,6 +62,8 @@ function resolveLocal(from, url, tag) {
   let target = from;
   if (decoded !== "") {
     target = decoded.startsWith("/") ? path.join(dist, decoded) : path.resolve(path.dirname(from), decoded);
+    // The host serves "x" for "x.html", and the pages link that way.
+    if (!existsSync(target) && existsSync(`${target}.html`)) target += ".html";
     if (existsSync(target) && statSync(target).isDirectory()) target = path.join(target, "index.html");
     if (!target.startsWith(dist) || !existsSync(target) || !statSync(target).isFile()) {
       fail(where, `${tag} does not resolve to a file in dist: ${url}`);
@@ -83,6 +85,7 @@ function resolveLocal(from, url, tag) {
 for (const page of pages) {
   const html = readFileSync(page, "utf8");
   for (const [, tag, attrs] of html.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*)>/gi)) {
+    if (/\srel=["']canonical["']/i.test(attrs)) continue; // an absolute URL by design, not a load
     for (const [, , value] of attrs.matchAll(/\s(?:href|src)=(["'])(.*?)\1/gi)) {
       if (value === "" || value === "#") continue;
       resolveLocal(page, value.replace(/&amp;/g, "&"), tag.toLowerCase());
