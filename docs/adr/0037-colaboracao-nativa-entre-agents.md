@@ -91,3 +91,9 @@ O instalador leva `cortex.exe` ao lado de `cortex-desktop.exe` como sidecar do T
 - A regra de aprovação do comando vale só para as ferramentas `Bash` e `PowerShell` (`SHELL_TOOLS`), que acham `cortex` pelo `PATH` e não na pasta atual. Um shell que procurasse primeiro na pasta atual (o `cmd.exe`) deixaria um `cortex.exe` do workspace tomar o lugar do comando já aprovado; por isso a regra não se estende a ferramentas desse tipo.
 - Testado no Windows; nenhum outro sistema foi exercitado.
 - Um agent com o papel Orchestrator ([ADR 0035](0035-papel-orquestrador-e-pausa-de-agent.md)) não participa: não tem shell, só as ferramentas do Cortex. Fica fora da lista de participantes, não recebe a skill nem o comando e `delegate_task` lhe é negado.
+
+## Atualização (2026-11-08): sempre ligada
+
+A colaboração deixou de ter interruptor por projeto. Ela fica ligada para todo projeto que usa o Cortex, e a skill é conferida e reinstalada quando falta ou foi alterada em três momentos: ao iniciar o Cortex, ao trocar de workspace (que reinicia o Core com `start_with`) e ao criar um projeto. Uma configuração que não pode terminar (MCP desligado, comando `cortex` ausente ou gravação da skill falhando) deixa o projeto desligado, com o motivo na visão de colaboração, e registra `collaboration.setup_failed` no log; a partida e a criação do projeto não falham por isso. Pedir para desligar é recusado com `collaboration.always_on`.
+
+O que continua valendo: a seção 2 descreve o que a verificação grava (`collaboration.json` e a skill), e os limites conhecidos acima. Onde a seção 2 fala em "um interruptor" ou "a pessoa liga", leia "a verificação liga".

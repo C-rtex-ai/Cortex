@@ -2,53 +2,53 @@
 
 - POLL · constant · L33-L33 — const POLL: Duration = Duration::from_millis(100);
 - DRAIN_GRACE · constant · L36-L36 — const DRAIN_GRACE: Duration = Duration::from_secs(2);
-- MAX_STREAM_BYTES · constant · L38-L38 — const MAX_STREAM_BYTES: usize = 64 * 1024;
-- MAX_LINE_CHARS · constant · L40-L40 — const MAX_LINE_CHARS: usize = 400;
-- MAX_LINE_BYTES · constant · L43-L43 — const MAX_LINE_BYTES: usize = 8 * 1024;
-- StartThread · type · L46-L46 — type StartThread = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
-- os_thread · function · L49-L54 — fn os_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()>
-- SystemCommands · struct · L56-L61 — pub struct SystemCommands
-- new · function · L65-L70 — pub fn new(locator: Arc<dyn ExecutableLocator>) -> Self
-- find · function · L72-L78 — fn find(&self, name: &str) -> Option<PathBuf>
-- run · function · L82-L177 — fn run(
-- install_command · function · L179-L299 — fn install_command(
-- current_path · function · L304-L307 — fn current_path(dirs: Vec<PathBuf>) -> Option<(String, String)>
-- strings · function · L309-L311 — fn strings(args: &[&str]) -> Vec<String>
-- is_launchable · function · L315-L317 — fn is_launchable(path: &Path) -> bool
-- is_plain_https_url · function · L321-L328 — fn is_plain_https_url(url: &str) -> bool
-- windows_powershell · function · L330-L342 — fn windows_powershell() -> Option<PathBuf>
-- clip · function · L344-L349 — fn clip(line: &str) -> String
-- Stream · enum · L352-L355 — enum Stream
-- read_lines · function · L361-L390 — fn read_lines(
-- LineSplitter · struct · L395-L400 — struct LineSplitter
-- push · function · L403-L422 — fn push(&mut self, bytes: &[u8]) -> Vec<String>
-- finish · function · L424-L426 — fn finish(self) -> Option<String>
-- Tail · struct · L431-L431 — struct Tail(String);
-- push · function · L434-L444 — fn push(&mut self, line: &str)
-- text · function · L446-L448 — fn text(self) -> String
-- Tree · struct · L452-L456 — struct Tree
-- launch · function · L460-L477 — fn launch(command: &mut Command) -> io::Result<Self>
-- launch · function · L480-L484 — fn launch(command: &mut Command) -> io::Result<Self>
-- end · function · L487-L493 — fn end(&mut self)
-- launch_failed · function · L496-L511 — fn launch_failed(
-- reader_failed · function · L513-L529 — fn reader_failed(
-- tool_missing · function · L531-L539 — fn tool_missing(message: &str, remediation: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L542-L906 — mod tests
-- cid · function · L546-L548 — fn cid() -> CorrelationId
-- commands · function · L550-L552 — fn commands(locator: FixedLocator) -> SystemCommands
-- urls_that_could_escape_the_powershell_string_are_refused · function · L555-L563 — fn urls_that_could_escape_the_powershell_string_are_refused()
-- the_winget_install_is_for_the_user_and_unattended · function · L566-L599 — fn the_winget_install_is_for_the_user_and_unattended()
-- a_missing_tool_is_a_structured_error_with_a_remediation · function · L602-L616 — fn a_missing_tool_is_a_structured_error_with_a_remediation()
-- npm_runs_through_node_and_its_own_cli_never_a_shim · function · L619-L657 — fn npm_runs_through_node_and_its_own_cli_never_a_shim()
-- the_vendor_installer_runs_in_powershell_without_profile_or_policy_changes · function · L661-L692 — fn the_vendor_installer_runs_in_powershell_without_profile_or_policy_changes()
-- cmd · function · L695-L706 — fn cmd(script: &str, timeout: Duration) -> CommandSpec
-- a_command_whose_output_cannot_be_read_is_ended_and_reported · function · L710-L734 — fn a_command_whose_output_cannot_be_read_is_ended_and_reported()
-- refused · function · L711-L713 — fn refused(_name: &str, _work: Box<dyn FnOnce() + Send>) -> io::Result<()>
-- a_command_reports_its_exit_code_its_streams_and_each_line · function · L738-L757 — fn a_command_reports_its_exit_code_its_streams_and_each_line()
-- a_timeout_ends_the_whole_tree_and_has_no_exit_code · function · L761-L779 — fn a_timeout_ends_the_whole_tree_and_has_no_exit_code()
-- a_cancel_ends_the_command · function · L783-L803 — fn a_cancel_ends_the_command()
-- the_installers_launchers_run_in_the_job · function · L810-L846 — fn the_installers_launchers_run_in_the_job()
-- an_app_execution_alias_counts_as_launchable · function · L850-L863 — fn an_app_execution_alias_counts_as_launchable()
-- a_missing_executable_is_a_launch_error · function · L866-L876 — fn a_missing_executable_is_a_launch_error()
-- lines_end_at_cr_or_lf_as_they_arrive_and_stay_bounded · function · L879-L890 — fn lines_end_at_cr_or_lf_as_they_arrive_and_stay_bounded()
-- only_the_end_of_a_long_stream_is_kept · function · L893-L905 — fn only_the_end_of_a_long_stream_is_kept()
+- MAX_STREAM_BYTES · constant · L39-L39 — const MAX_STREAM_BYTES: usize = 512 * 1024;
+- MAX_LINE_CHARS · constant · L41-L41 — const MAX_LINE_CHARS: usize = 400;
+- MAX_LINE_BYTES · constant · L44-L44 — const MAX_LINE_BYTES: usize = 512 * 1024;
+- StartThread · type · L47-L47 — type StartThread = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+- os_thread · function · L50-L55 — fn os_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()>
+- SystemCommands · struct · L57-L62 — pub struct SystemCommands
+- new · function · L66-L71 — pub fn new(locator: Arc<dyn ExecutableLocator>) -> Self
+- find · function · L73-L79 — fn find(&self, name: &str) -> Option<PathBuf>
+- run · function · L83-L178 — fn run(
+- install_command · function · L180-L300 — fn install_command(
+- current_path · function · L305-L308 — fn current_path(dirs: Vec<PathBuf>) -> Option<(String, String)>
+- strings · function · L310-L312 — fn strings(args: &[&str]) -> Vec<String>
+- is_launchable · function · L316-L318 — fn is_launchable(path: &Path) -> bool
+- is_plain_https_url · function · L322-L329 — fn is_plain_https_url(url: &str) -> bool
+- windows_powershell · function · L331-L343 — fn windows_powershell() -> Option<PathBuf>
+- clip · function · L345-L350 — fn clip(line: &str) -> String
+- Stream · enum · L353-L356 — enum Stream
+- read_lines · function · L362-L391 — fn read_lines(
+- LineSplitter · struct · L396-L401 — struct LineSplitter
+- push · function · L404-L423 — fn push(&mut self, bytes: &[u8]) -> Vec<String>
+- finish · function · L425-L427 — fn finish(self) -> Option<String>
+- Tail · struct · L432-L432 — struct Tail(String);
+- push · function · L435-L445 — fn push(&mut self, line: &str)
+- text · function · L447-L449 — fn text(self) -> String
+- Tree · struct · L453-L457 — struct Tree
+- launch · function · L461-L478 — fn launch(command: &mut Command) -> io::Result<Self>
+- launch · function · L481-L485 — fn launch(command: &mut Command) -> io::Result<Self>
+- end · function · L488-L494 — fn end(&mut self)
+- launch_failed · function · L497-L512 — fn launch_failed(
+- reader_failed · function · L514-L530 — fn reader_failed(
+- tool_missing · function · L532-L540 — fn tool_missing(message: &str, remediation: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L543-L907 — mod tests
+- cid · function · L547-L549 — fn cid() -> CorrelationId
+- commands · function · L551-L553 — fn commands(locator: FixedLocator) -> SystemCommands
+- urls_that_could_escape_the_powershell_string_are_refused · function · L556-L564 — fn urls_that_could_escape_the_powershell_string_are_refused()
+- the_winget_install_is_for_the_user_and_unattended · function · L567-L600 — fn the_winget_install_is_for_the_user_and_unattended()
+- a_missing_tool_is_a_structured_error_with_a_remediation · function · L603-L617 — fn a_missing_tool_is_a_structured_error_with_a_remediation()
+- npm_runs_through_node_and_its_own_cli_never_a_shim · function · L620-L658 — fn npm_runs_through_node_and_its_own_cli_never_a_shim()
+- the_vendor_installer_runs_in_powershell_without_profile_or_policy_changes · function · L662-L693 — fn the_vendor_installer_runs_in_powershell_without_profile_or_policy_changes()
+- cmd · function · L696-L707 — fn cmd(script: &str, timeout: Duration) -> CommandSpec
+- a_command_whose_output_cannot_be_read_is_ended_and_reported · function · L711-L735 — fn a_command_whose_output_cannot_be_read_is_ended_and_reported()
+- refused · function · L712-L714 — fn refused(_name: &str, _work: Box<dyn FnOnce() + Send>) -> io::Result<()>
+- a_command_reports_its_exit_code_its_streams_and_each_line · function · L739-L758 — fn a_command_reports_its_exit_code_its_streams_and_each_line()
+- a_timeout_ends_the_whole_tree_and_has_no_exit_code · function · L762-L780 — fn a_timeout_ends_the_whole_tree_and_has_no_exit_code()
+- a_cancel_ends_the_command · function · L784-L804 — fn a_cancel_ends_the_command()
+- the_installers_launchers_run_in_the_job · function · L811-L847 — fn the_installers_launchers_run_in_the_job()
+- an_app_execution_alias_counts_as_launchable · function · L851-L864 — fn an_app_execution_alias_counts_as_launchable()
+- a_missing_executable_is_a_launch_error · function · L867-L877 — fn a_missing_executable_is_a_launch_error()
+- lines_end_at_cr_or_lf_as_they_arrive_and_stay_bounded · function · L880-L891 — fn lines_end_at_cr_or_lf_as_they_arrive_and_stay_bounded()
+- only_the_end_of_a_long_stream_is_kept · function · L894-L906 — fn only_the_end_of_a_long_stream_is_kept()

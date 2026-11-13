@@ -847,7 +847,8 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 | Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks, Behaviours | Opens that screen (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define). The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
 | Context, Resources, Events, Tools | Disabled (not yet functional), tooltip "Not available yet" |
 | Footer | Shows WORKSPACE, the Core phase, the version and the data directory (hover for the full path) |
-| Account menu | Opens a menu whose items are disabled; Escape closes it |
+| Account menu | Opens a menu: Account settings (opens Settings -> My Account), Sign out (asks to confirm); Switch account is disabled. Escape closes it |
+| Settings -> My Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. "GitHub repositories: Not connected" is a separate permission, asked only when you connect a repository; signing in with GitHub gives no repository access. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
 
 ### Header (every screen)
 
@@ -986,6 +987,28 @@ Lists the skills Cortex finds: the folders under `skills` in the data directory 
 | Not valid | Folders that are not skills, with the reason |
 | Conflicts | Skills with the same name: `override` (the most specific scope is delivered) or `ambiguous` (same scope, different folders: none is delivered until one is disabled), with the agents affected |
 | Effective set, Agent | For the chosen agent, every skill that applies to it and whether it is delivered or why not. Changes apply when an agent starts: a running agent keeps the skills it started with |
+
+### Projects screen
+
+Connected folders, one at a time, read-only except for your decisions. Desktop only: no MCP tool reads or changes any of it.
+
+| Action | Effect |
+| --- | --- |
+| Connect folder… | Folder dialog, then `create_project`. Refused: a relative path, a path that is not Unicode, a missing folder (`project.invalid_root`), a folder Cortex cannot list (`project.unreadable_root`) |
+| Look again | `inspect_project`: reads the folder again inside the limits (3 levels, 400 folders, 2 000 entries per folder, 24 instruction files of at most 32 KiB and 256 KiB in all, 48 manifests of at most 256 KiB). Repository, stack, instruction files, what was not looked at |
+| Include (instruction file) | `set_project_instruction` with the fingerprint shown. Refused when the file changed since (`instruction.changed_since_listed`), when it cannot be reviewed (`instruction.unavailable`) or is gone (`instruction.not_found`) |
+| Exclude | `set_project_instruction` without a fingerprint. Holds even if the file changes |
+| Remove project | `remove_project`. `project.in_use` while an agent belongs to it. Never touches the folder |
+
+| Instruction state | Meaning |
+| --- | --- |
+| `pending` | Found, not decided: not given to any agent |
+| `included` | Given to the project's agents on runtimes that take skills (at most 8 files, inside the skill limits), by reference to a copy Cortex keeps of the approved text. Excluding any other file does not stop a CLI from reading its own `CLAUDE.md` or `AGENTS.md` |
+| `changed` | Included before, content differs now: not given until included again |
+| `excluded` | Never given |
+| `unavailable` | A link, over 32 KiB, over the 256 KiB total, not UTF-8, an unreadable file, an unsafe path, a value shaped like a secret (`looks_secret`, masked in the preview) or deceptive hidden characters (`hidden_characters`, written out as `<U+XXXX>`): only what can be seen in full can be included |
+
+Decisions are kept per project in `project_context.json` (path, included, SHA-256, time; no file text). The approved text is kept as `project-context/<project id>/<sha256>.md` in the data directory and removed with the project.
 
 ### Keyboard summary
 

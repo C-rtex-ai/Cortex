@@ -11,12 +11,22 @@ import {
 
 import { toErrorDto } from "../api/errors";
 import { ORCHESTRATOR_ROLE_CAPABILITY, type ErrorDto, type InteractionMode } from "../api/types";
-import { DEFAULT_RUNTIME_ID, runtimeHasTerminal, runtimeLabel, runtimeModelHint } from "../runtimes";
+import {
+  DEFAULT_RUNTIME_ID,
+  modelLabel,
+  resolveModelName,
+  runtimeHasTerminal,
+  runtimeLabel,
+  runtimeModelHint,
+} from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import { OrchestratorRoleField } from "./OrchestratorRoleField";
 import styles from "./AddAgentDialog.module.css";
+
+/** The Model list's entry for a name typed by hand; it cannot be a model name itself. */
+const OTHER_MODEL = "__other__";
 
 const NEW_PROJECT_VALUE = "";
 /** The longest name the Core takes (`display_name`). */
@@ -121,6 +131,9 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
   const [preferred, setInteraction] = useState<InteractionMode>("terminal");
   const [orchestratorChosen, setOrchestratorChosen] = useState(false);
   const [model, setModel] = useState("");
+  // "Other…" in the Model list: the name typed is resolved by resolveModelName when the Agent is created.
+  const [otherModel, setOtherModel] = useState(false);
+  const [typedModel, setTypedModel] = useState("");
   // The runtime the Core lists for the choice; the default when it is not listed (the Core then refuses it).
   const runtimes = state.runtimes;
   const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
@@ -142,6 +155,7 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
   });
   const modelsReady = modelList.runtimeId === chosenRuntimeId;
   const names = modelsReady ? modelList.names : [];
+  const chosenModel = otherModel ? resolveModelName(typedModel, names, chosenRuntimeId) : model;
   const modelHint = !modelsReady
     ? "Loading the models of this runtime…"
     : modelList.error
@@ -209,7 +223,7 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
         display_name: name.trim(),
         project_id: targetId,
         runtime_id: chosenRuntimeId,
-        config: model.trim() === "" ? {} : { model: model.trim() },
+        config: chosenModel === "" ? {} : { model: chosenModel },
         interaction,
         // Only when set: a worker's request is what it always was.
         ...(orchestrator ? { role: "orchestrator" as const } : {}),
@@ -225,6 +239,8 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
     setRuntimeId(id);
     // A model is the runtime's own: the one chosen for another runtime does not carry over.
     setModel("");
+    setOtherModel(false);
+    setTypedModel("");
   };
 
   return (
@@ -359,7 +375,7 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
           </button>
           {advanced ? null : (
             <span className={styles.advancedSummary}>
-              {interaction === "terminal" ? "Terminal" : "Structured"} · {model === "" ? "default model" : model}
+              {interaction === "terminal" ? "Terminal" : "Structured"} · {chosenModel === "" ? "default model" : chosenModel}
             </span>
           )}
         </div>
@@ -387,19 +403,42 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
                 <select
                   {...control}
                   className={styles.input}
-                  value={model}
+                  value={otherModel ? OTHER_MODEL : model}
                   disabled={!modelsReady}
-                  onChange={(event) => setModel(event.target.value)}
+                  onChange={(event) => {
+                    setOtherModel(event.target.value === OTHER_MODEL);
+                    if (event.target.value !== OTHER_MODEL) setModel(event.target.value);
+                  }}
                 >
                   <option value="">Default</option>
                   {names.map((name) => (
                     <option key={name} value={name}>
-                      {name}
+                      {modelLabel(chosenRuntimeId, name)}
                     </option>
                   ))}
+                  <option value={OTHER_MODEL}>Other…</option>
                 </select>
               )}
             </Field>
+            {otherModel ? (
+              <Field
+                label="Model name"
+                hint={chosenModel === "" ? "Type it as you know it, e.g. fable 5.1: it is corrected." : `Used as ${chosenModel}`}
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    className={`${styles.input} ${styles.mono}`}
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="fable 5.1"
+                    value={typedModel}
+                    onChange={(event) => setTypedModel(event.target.value)}
+                  />
+                )}
+              </Field>
+            ) : null}
           </div>
         ) : null}
 

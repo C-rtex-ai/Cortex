@@ -216,6 +216,19 @@ Below the table:
 
 Claude Code, Codex and OpenCode take skills. An agent receives an index of its delivered skills (name, version, description and file path) and reads a skill's file when the task matches its description. Cortex does not copy the content, and a skill grants no permission. An agent takes at most 32 skills, within a 12,000-character index. A change applies when an agent starts: a running agent keeps the skills it started with. Design record: [ADR 0014](adr/0014-skills-globais.md) (Portuguese).
 
+### Projects
+
+Lists the folders connected as projects and tells you what Cortex found in one of them. **Connect folder…** opens the folder dialog, then names the project after the folder; a folder Cortex cannot list is refused. Pick a project to see:
+
+- **Repository**: the branch (or detached `HEAD`), the short commit id (or "no commits yet") and what differs: staged, modified, untracked and conflicted files. It also says when the folder is inside a repository, a linked worktree, not in a Git repository, when Git is not installed, or when Git could not read the repository. Cortex runs only read-only Git commands and writes nothing. When a task cannot get a worktree of its own here (it needs a repository with a commit), the screen says why.
+- **Stack**: languages, frameworks and tools named by manifests and configuration files (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod` and similar), each with the files that say so and a confidence (high, medium, low). Without a manifest Cortex claims nothing.
+- **Instruction files**: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the project folder and up to three levels below it. This is text from the repository, so Cortex treats it as untrusted: Cortex hands an agent nothing from these files until you **Include** one (this approves the content you were shown); **Exclude** stops Cortex from handing it over. Excluding does not stop an agent CLI from reading `CLAUDE.md` or `AGENTS.md` from the project folder on its own, and Cortex cannot turn that off. A file changed after you included it is marked changed and is not given to agents until you include it again. You can only include what you can see in full: the preview writes hidden, control and direction characters out as `<U+XXXX>` and masks anything shaped like a secret, and a file with a masked value or with characters that can change what a line means (controls, direction controls, tag characters) cannot be included until you fix it. A link, a file over 32 KiB, a file that is not text, or a path with unusual characters (control, hidden, `* ? [ ] { }`, quotes) cannot be reviewed and is never given.
+- **Not looked at**: links, folders with a repository of their own and anything past the limits (three levels, 400 folders, 24 instruction files).
+
+**Look again** reads the folder again; nothing is indexed in the background. **Remove project** forgets the project and what Cortex kept for it, never touching the folder on disk; it is refused while the project has agents.
+
+An included file reaches an agent when its session starts (a running agent keeps what it started with), through the same index as skills: up to 8 instruction files, inside the skill limits, only for runtimes that take skills (the screen lists which). The agent is given the path of a copy Cortex keeps of exactly the text you approved (not the project's file, which may change later) and a line that says it is guidance only; an instruction can never grant a permission or change an approval, a redaction or a Cortex rule. Design record: [ADR 0039](adr/0039-inteligencia-de-projeto.md) (Portuguese).
+
 ## 8. Configuration
 
 There is no settings screen. The only configuration is `config.json` in the data directory. Edit it while Cortex is closed; it is read once at startup. If the file does not exist, Cortex writes one with the defaults on startup. Unknown keys, out-of-range values or invalid JSON stop the Core with `config.invalid`, naming the field.
@@ -261,7 +274,7 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
 - Sidebar items: Context, Resources, Events, Tools (disabled). Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks and Behaviours open a screen; the Hooks and Behaviours screens are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
-- Account menu (sidebar footer): name and role are dashes; Account settings, Switch account and Sign out are disabled. Cortex has no accounts.
+- Account menu (sidebar footer): Switch account is disabled. Signing in is optional: Settings -> My Account lets you sign in with Google or GitHub, link or unlink a method, and sign out. Nothing in Cortex needs an account, so projects and agents work the same when you are signed out. Signing in with GitHub proves who you are and gives no access to repositories; that is a separate permission, asked only when you connect a repository. Sign-in works once Google and GitHub are enabled on the server; until then it says the provider is unavailable.
 - Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 
 ## 10. Not implemented

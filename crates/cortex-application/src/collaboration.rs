@@ -1,4 +1,5 @@
-//! Collaboration (WIT-22, ADR 0037): a person turns it on per project; the
+//! Collaboration (WIT-22, ADR 0037): always on for every project, set up when
+//! Cortex starts, when the workspace changes and when a project is created. The
 //! Agents of that project started afterwards get the collaboration skill and
 //! the `cortex` command on their `PATH`, which talks to the Cortex endpoint
 //! with the credential of their own session. They can then see their peers,
@@ -452,8 +453,7 @@ impl CortexApi {
         self.get_delegation_as(&CallContext::DESKTOP, None)
     }
 
-    /// `set_collaboration_as` for the desktop window: the one place a person
-    /// turns collaboration on or off (no MCP tool does).
+    /// `set_collaboration_as` for the desktop window (no MCP tool does it).
     pub fn set_collaboration(
         &self,
         project_id: &ProjectId,
@@ -476,11 +476,12 @@ impl CortexApi {
         })
     }
 
-    /// Turns the collaboration of `project_id` on or off. Turning it on checks
-    /// that the MCP server runs (the `cortex` command talks to it), that the
-    /// command is next to the app, and puts the skill on disk, byte for byte
-    /// as Cortex ships it. Agents already running keep what they started
-    /// with: those that need a restart to join say so. Only a person decides.
+    /// Sets up the collaboration of `project_id`, as Cortex does for every
+    /// project when it starts. Collaboration is always on, so turning it off is
+    /// refused. Turning it on checks that the MCP server runs (the `cortex`
+    /// command talks to it), then does what the start does for the project (see
+    /// [`Self::keep_collaboration_on`]). Agents already running keep what they
+    /// started with: those that need a restart to join say so.
     pub fn set_collaboration_as(
         &self,
         context: &CallContext,
@@ -491,45 +492,122 @@ impl CortexApi {
             if self.projects.get(project_id, correlation_id)?.is_none() {
                 return Err(project_not_found(project_id, correlation_id));
             }
-            let mut repaired = false;
-            if enabled {
-                self.collaboration_ready(correlation_id)?;
-                repaired = self
-                    .collaboration_assets
-                    .install_skill(correlation_id)?
-                    .repaired;
-            }
-            let changed = self.change_collaboration(correlation_id, |log| {
-                let changed = log.set_enabled(project_id, enabled);
-                (changed, changed)
-            })?;
-            if changed {
-                self.log.log(
-                    LogRecord::new(
-                        LogLevel::Info,
-                        MODULE,
-                        if enabled {
-                            "collaboration.enabled"
-                        } else {
-                            "collaboration.disabled"
-                        },
-                        correlation_id,
-                    )
-                    .field("project_id", project_id.as_str()),
-                );
-                self.publish(
-                    event_types::COLLABORATION_CHANGED,
-                    SOURCE,
+            if !enabled {
+                return Err(CortexError::new(
+                    "collaboration.always_on",
+                    ErrorCategory::User,
+                    "Collaboration is always on for every project, so it cannot be turned off",
                     correlation_id,
-                    json!({
-                        "project_id": project_id.as_str(),
-                        "enabled": enabled,
-                        "skill_repaired": repaired,
-                    }),
-                );
+                )
+                .with_remediation(
+                    "Collaboration is set up when Cortex starts; there is nothing to turn off.",
+                ));
             }
+            self.collaboration_ready(correlation_id)?;
+            self.keep_collaboration_on(std::slice::from_ref(project_id), correlation_id)?;
             self.collaboration_view(project_id, correlation_id)
         })
+    }
+
+    /// Sets up collaboration for every project. Cortex does it when it starts,
+    /// and a switch of workspace starts the Core again, so each workspace is
+    /// checked. Best effort: a failure is logged, and the projects it could not
+    /// set up stay off until the next check, so a start never waits for it.
+    pub fn keep_collaboration_on_all(&self, correlation_id: &CorrelationId) {
+        match self.projects.list(correlation_id) {
+            Ok(projects) => {
+                let ids: Vec<ProjectId> = projects
+                    .iter()
+                    .map(|project| project.project_id().clone())
+                    .collect();
+                self.keep_collaboration_or_log(&ids, correlation_id);
+            }
+            Err(error) => self.log_setup_failure(&error, correlation_id),
+        }
+    }
+
+    /// [`Self::keep_collaboration_on`] with a failure logged instead of
+    /// returned: a new project exists even when its collaboration cannot be set
+    /// up yet.
+    pub(crate) fn keep_collaboration_or_log(
+        &self,
+        projects: &[ProjectId],
+        correlation_id: &CorrelationId,
+    ) {
+        if let Err(error) = self.keep_collaboration_on(projects, correlation_id) {
+            self.log_setup_failure(&error, correlation_id);
+        }
+    }
+
+    fn log_setup_failure(&self, error: &CortexError, correlation_id: &CorrelationId) {
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Warn,
+                MODULE,
+                "collaboration.setup_failed",
+                correlation_id,
+            )
+            .field("code", error.code()),
+        );
+    }
+
+    /// Sets up collaboration for `projects`. It fails unless it could work: the
+    /// MCP server runs and the `cortex` command is next to the app. Then the
+    /// skill is compared with the text Cortex ships and written again when it is
+    /// missing or changed, and each project that was off is turned on, with an
+    /// event for it. A project that fails here stays off, and says why.
+    pub(crate) fn keep_collaboration_on(
+        &self,
+        projects: &[ProjectId],
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if projects.is_empty() {
+            return Ok(());
+        }
+        self.collaboration_ready(correlation_id)?;
+        let installed = self.collaboration_assets.install_skill(correlation_id)?;
+        if installed.repaired {
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "collaboration.skill_repaired",
+                    correlation_id,
+                )
+                .field("digest", installed.digest.as_str()),
+            );
+        }
+        let turned_on = self.change_collaboration(correlation_id, |log| {
+            let turned_on: Vec<ProjectId> = projects
+                .iter()
+                .filter(|project| log.set_enabled(project, true))
+                .cloned()
+                .collect();
+            let changed = !turned_on.is_empty();
+            (turned_on, changed)
+        })?;
+        for project_id in turned_on {
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Info,
+                    MODULE,
+                    "collaboration.enabled",
+                    correlation_id,
+                )
+                .field("project_id", project_id.as_str()),
+            );
+            self.publish(
+                event_types::COLLABORATION_CHANGED,
+                SOURCE,
+                correlation_id,
+                json!({
+                    "project_id": project_id.as_str(),
+                    "enabled": true,
+                    "skill_repaired": installed.repaired,
+                }),
+            );
+        }
+        Ok(())
     }
 
     /// The Agents the caller can reach: an Agent asks for its own project's;
@@ -1008,7 +1086,9 @@ impl CortexApi {
                 "collaboration.disabled",
                 format!("Collaboration is off for the project of Agent {requester_id}"),
             )
-            .with_remediation("A person turns it on for the project in the Cortex window."));
+            .with_remediation(
+                "Restart Cortex: collaboration is set up for every project when it starts.",
+            ));
         }
         let title = request.title.trim();
         if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {

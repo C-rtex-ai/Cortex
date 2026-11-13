@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use cortex_application::{CortexApi, CortexError, Subscription};
+use cortex_application::{
+    AccountView, CortexApi, CortexError, IdentityService, Provider, Subscription,
+};
 use cortex_bootstrap::{
     AppPreferences, LaunchAtSignIn, OnboardingChange, OnboardingStore, OnboardingView,
     PreferencesStore, RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch,
@@ -11,8 +13,8 @@ use cortex_bootstrap::{
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
-    CoreStatusDto, ErrorDto, McpStatusDto, PreferencesDto, WorkspaceDto, WorkspaceSwitchDto,
-    WorkspacesDto,
+    AccountDto, CoreStatusDto, ErrorDto, McpStatusDto, PreferencesDto, WorkspaceDto,
+    WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::events;
 
@@ -47,6 +49,8 @@ struct Shared {
     beta_access: Option<cortex_bootstrap::BetaAccessStore>,
     /// The entry Windows starts at sign-in; tests give one of their own.
     startup: LaunchAtSignIn,
+    /// The person's account (WIT-32): outside the Core, so it survives workspace switches.
+    identity: Arc<IdentityService>,
 }
 
 impl CoreState {
@@ -90,6 +94,7 @@ impl CoreState {
                     .unwrap_or_else(OnboardingStore::volatile),
                 unsaved: Mutex::new(AppPreferences::default()),
                 startup,
+                identity: Arc::new(cortex_bootstrap::identity_beside(history.as_ref())),
                 history,
             }),
         }
@@ -156,6 +161,63 @@ impl CoreState {
         })
         .await
         .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// Runs one account call on a blocking thread: signing in waits for the browser for up to five minutes.
+    async fn account<F>(&self, call: F) -> Result<AccountDto, ErrorDto>
+    where
+        F: FnOnce(&IdentityService) -> Result<AccountView, CortexError> + Send + 'static,
+    {
+        let identity = Arc::clone(&self.shared.identity);
+        tauri::async_runtime::spawn_blocking(move || {
+            call(&identity)
+                .map(|view| AccountDto::from(&view))
+                .map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// The account, renewing its session when due.
+    pub async fn account_status(&self) -> Result<AccountDto, ErrorDto> {
+        self.account(IdentityService::status).await
+    }
+
+    /// The signed-in person's picture as a `data:` URI, or `None`; fetched on a blocking thread.
+    pub async fn account_avatar(&self) -> Result<Option<String>, ErrorDto> {
+        let identity = Arc::clone(&self.shared.identity);
+        tauri::async_runtime::spawn_blocking(move || {
+            identity.avatar().map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// Signs in with `provider` in the browser; returns once the person finishes, cancels or the time runs out.
+    pub async fn sign_in(&self, provider: Provider) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.sign_in(provider))
+            .await
+    }
+
+    /// Cancels the sign-in or link in progress; `false` when there was none.
+    pub fn cancel_sign_in(&self) -> bool {
+        self.shared.identity.cancel()
+    }
+
+    /// Adds `provider` as another sign-in method of the account, in the browser.
+    pub async fn link_identity(&self, provider: Provider) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.link(provider)).await
+    }
+
+    /// Removes the sign-in method `identity_id`; the last one stays.
+    pub async fn unlink_identity(&self, identity_id: String) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.unlink(&identity_id))
+            .await
+    }
+
+    /// Signs out; the projects and Agents are not touched.
+    pub async fn sign_out(&self) -> Result<AccountDto, ErrorDto> {
+        self.account(IdentityService::sign_out).await
     }
 
     /// The workspaces a switch can go back to (ADR 0017).

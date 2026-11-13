@@ -16,6 +16,8 @@ export interface WorkspaceApi {
    * target, with nothing changed.
    */
   switchWorkspace(path: string): Promise<void>;
+  /** The folder the user picks in the native dialog, `null` when they cancel. */
+  pickWorkspaceFolder(): Promise<string | null>;
   /** The last switch that did not reach its target, until dismissed. */
   failure: WorkspaceSwitchFailure | null;
   dismissFailure(): void;
@@ -54,10 +56,11 @@ export function WorkspaceProvider({
   );
   const dismissFailure = useCallback(() => setFailure(null), []);
   const listWorkspaces = useCallback(() => client.listWorkspaces(), [client]);
+  const pickWorkspaceFolder = useCallback(() => client.pickWorkspaceFolder(), [client]);
 
   const api = useMemo(
-    () => ({ listWorkspaces, switchWorkspace, failure, dismissFailure }),
-    [listWorkspaces, switchWorkspace, failure, dismissFailure],
+    () => ({ listWorkspaces, switchWorkspace, pickWorkspaceFolder, failure, dismissFailure }),
+    [listWorkspaces, switchWorkspace, pickWorkspaceFolder, failure, dismissFailure],
   );
   return <WorkspaceContext.Provider value={api}>{children}</WorkspaceContext.Provider>;
 }

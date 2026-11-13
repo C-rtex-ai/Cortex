@@ -587,6 +587,13 @@ impl CortexApi {
         if let Some(joining) = &joining {
             skills.insert(0, joining.skill.clone());
         }
+        // The instruction files of the project that the user reviewed and
+        // included (session 04): after the skills, inside the same limits.
+        if agent.role() != AgentRole::Orchestrator {
+            let instructions =
+                self.session_instructions(&project, runtime.as_ref(), &skills, correlation_id);
+            skills.extend(instructions);
+        }
         // Admission and `STARTING` are one step: the session, which takes the
         // process slot, opens under the Agent's lock, so a duplicate start
         // never reaches it and a refused one changes nothing.

@@ -1,5 +1,7 @@
 # apps/desktop/ui/src/api/tauriClient.ts
 
-- appVersion · function · L13-L15 — function appVersion(): Promise<string>
-- inDesktopApp · function · L18-L20 — function inDesktopApp(): boolean
-- call · function · L22-L39 — async function call<T>(command: string, args?: Record<string, unknown>): Promise<T>
+- appVersion · function · L14-L16 — function appVersion(): Promise<string>
+- inDesktopApp · function · L19-L21 — function inDesktopApp(): boolean
+- call · function · L23-L40 — async function call<T>(command: string, args?: Record<string, unknown>): Promise<T>
+- pickWorkspaceFolder · function · L42-L48 — async function pickWorkspaceFolder(): Promise<string | null>
+- pickProjectFolder · function · L50-L56 — async function pickProjectFolder(): Promise<string | null>

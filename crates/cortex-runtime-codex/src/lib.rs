@@ -92,10 +92,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE, ProcessStrategy,
-    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
-    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
-    capability_missing, turn_in_progress,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
+    ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
+    RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
+    TurnOutcome, capability_missing, turn_in_progress,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -286,8 +286,11 @@ impl AgentRuntime for CodexRuntime {
                 "A model name Codex accepts for your account; leave it out for Codex's default"
                     .to_owned(),
             ),
-            // Codex's CLI has no command that lists its models, so only the default is offered.
-            options: ModelOptions::None,
+            // `codex debug models` prints the account's catalog; Codex's own picker lists the models marked "list".
+            options: ModelOptions::Listed(ModelListing {
+                args: &["debug", "models"],
+                read: read_models,
+            }),
         }
     }
 
@@ -487,6 +490,20 @@ fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
 /// its last line is `Not logged in` (other failures also exit 1). The line
 /// that names the method may hold a masked key: only the exit code and that
 /// one fixed line are read.
+/// The models Codex's picker lists (`visibility` "list") out of its catalog; a catalog that does not parse lists none.
+fn read_models(outcome: &CommandOutcome) -> Vec<String> {
+    let Ok(catalog) = serde_json::from_str::<Value>(&outcome.stdout) else {
+        return Vec::new();
+    };
+    catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["visibility"] == "list")
+        .filter_map(|model| model["slug"].as_str().map(str::to_owned))
+        .collect()
+}
+
 fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
     match outcome.exit_code {
         Some(0) => SignIn::SignedIn,

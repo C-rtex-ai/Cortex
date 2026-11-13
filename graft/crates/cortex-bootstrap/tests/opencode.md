@@ -13,7 +13,8 @@
 - started_pid · function · L117-L125 — fn started_pid(events: &Mutex<Vec<Event>>) -> u32
 - wait_until · function · L127-L133 — fn wait_until(what: &str, mut done: impl FnMut() -> bool)
 - wait_for_turns · function · L137-L147 — fn wait_for_turns(events: &Mutex<Vec<Event>>, turns: usize)
-- stdout_lines · function · L149-L158 — fn stdout_lines(core: &RunningCore, agent: &cortex_application::Agent) -> Vec<String>
-- pid_is_running · function · L161-L171 — fn pid_is_running(pid: u32) -> bool
-- real_opencode_answers_two_turns_on_one_session_and_stops_without_leftovers · function · L177-L223 — fn real_opencode_answers_two_turns_on_one_session_and_stops_without_leftovers()
-- real_opencode_is_denied_a_file_edit_and_the_turn_still_completes · function · L230-L262 — fn real_opencode_is_denied_a_file_edit_and_the_turn_still_completes()
+- failure_of · function · L150-L157 — fn failure_of(events: &Mutex<Vec<Event>>) -> String
+- stdout_lines · function · L159-L168 — fn stdout_lines(core: &RunningCore, agent: &cortex_application::Agent) -> Vec<String>
+- pid_is_running · function · L171-L181 — fn pid_is_running(pid: u32) -> bool
+- real_opencode_answers_two_turns_on_one_session_and_stops_without_leftovers · function · L187-L233 — fn real_opencode_answers_two_turns_on_one_session_and_stops_without_leftovers()
+- real_opencode_is_denied_a_file_edit_and_the_turn_still_completes · function · L240-L272 — fn real_opencode_is_denied_a_file_edit_and_the_turn_still_completes()

@@ -2,6 +2,18 @@
 
 Cortex is a Windows desktop application that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Version 0.2.0, distributed as an unsigned per-user Windows installer (`Cortex_0.2.0_x64-setup.exe`) or built from source.
 
+## Screenshots
+
+<p align="center">
+  <img src="apps/landing/public/shots/fig-agents@2x.webp" alt="Cortex showing coding agents and their live terminal output" width="720">
+</p>
+<p align="center"><em>Managed agents and their live terminal sessions.</em></p>
+
+<p align="center">
+  <img src="apps/landing/public/shots/fig-terminal@2x.webp" alt="Cortex terminal view" width="720">
+</p>
+<p align="center"><em>Work with a coding agent from the Cortex desktop window.</em></p>
+
 ## What problem it solves
 
 Each coding-agent CLI is a separate terminal session with its own process, state and lifecycle. Cortex puts them under one control surface: you register projects and agents, start, stop and restart the CLI processes, read their output (or use the CLI's own terminal inside the window), hand work to agents as tasks, and let external tools drive the same operations through a local MCP server.
@@ -52,7 +64,7 @@ Details, lifecycle and the layering rules (checked by `crates/cortex-bootstrap/t
 
 ## Install
 
-Run `Cortex_0.2.0_x64-setup.exe` (per-user, no administrator rights; build it with `npm run installer`, see [docs/release.md](docs/release.md)), or run from source with `Start.bat` (below). Prerequisites, the installer, configuration, data locations, troubleshooting and uninstall are in [docs/installation.md](docs/installation.md).
+Run `Cortex_0.2.0_x64-setup.exe` (per-user, no administrator rights; build it with `npm run installer`, see [docs/release.md](docs/release.md)), or build and launch from source with the commands in [Development setup and commands](#development-setup-and-commands). Prerequisites, the installer, configuration, data locations, troubleshooting and uninstall are in [docs/installation.md](docs/installation.md).
 
 ## Development setup and commands
 
@@ -66,7 +78,6 @@ cargo build -p cortex-desktop
 
 | Command | Directory | What it does |
 | --- | --- | --- |
-| `Start.bat` / `Start.bat release` | repo root | Installs UI dependencies if `node_modules` is missing, builds the UI, builds `cortex-desktop` (debug or release) and starts it |
 | `npm run build` | `apps/desktop/ui` | `tsc --noEmit` then `vite build` into `ui/dist`; must exist before compiling `cortex-desktop` |
 | `cargo build -p cortex-desktop [--release]` | repo root | Builds `target\<profile>\cortex-desktop.exe` (no installer) |
 | `npm run installer` | `apps/desktop/ui` | Rebuilds the UI, builds the release host and packages `target\release\bundle\nsis\Cortex_<version>_x64-setup.exe` |
@@ -75,10 +86,10 @@ cargo build -p cortex-desktop
 
 ## Launching
 
-Run `Start.bat` (debug build, keeps a console window) or `Start.bat release` (no console window), or start `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly after a build. The executable takes no arguments. The MCP server is hosted by the desktop app and runs only while the app is open.
+Build the UI and desktop host using the commands above, then start `target\debug\cortex-desktop.exe` or `target\release\cortex-desktop.exe`. The executable takes no arguments. The MCP server is hosted by the desktop app and runs only while the app is open.
 
 > [!NOTE]
-> There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented; scripts and other tools can drive Cortex through its MCP server instead.
+> There is no `cortex` command-line tool. It is not implemented; scripts and other tools can drive Cortex through its MCP server instead.
 
 ## Tests and build
 
@@ -101,10 +112,10 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 - [docs/release.md](docs/release.md): versioning, building the installer, signing and validation
 - [docs/releases.md](docs/releases.md): the releases built so far (0.1.0, 0.2.0), with size and SHA-256
 - [docs/adr/](docs/adr/): design record, ADR 0001 to 0013 (Portuguese)
-- [Planning/Plan.md](Planning/Plan.md) and [Planning/TODO.md](Planning/TODO.md): architecture and roadmap
+- [Planning/](Planning/): sprint plans and implementation notes
 
 ## Project status
 
-Current status, work packages and decisions are in [Planning/TODO.md](Planning/TODO.md) and [Planning/Plan.md](Planning/Plan.md).
+Current work and implementation notes are in [Planning/](Planning/) and the design records in [docs/adr/](docs/adr/).
 
 Whatever is not built yet is a plan, not a feature. The workspace declares `UNLICENSED` and publishes nothing.

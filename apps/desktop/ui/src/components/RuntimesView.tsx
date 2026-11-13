@@ -404,8 +404,8 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
         <CollaborationSection
           whenNoProject={
             <p className={styles.firstRunNote}>
-              The collaboration skill lets the agents of a project message each other and hand work over. It is turned
-              on per project: once you have one, turn it on here or in Settings › Skills.
+              The collaboration skill lets the agents of a project message each other and hand work over. It is on
+              for every project: once you have one, it is set up, and you can see it here or in Settings › Skills.
             </p>
           }
         />

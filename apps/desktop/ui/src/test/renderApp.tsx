@@ -24,7 +24,7 @@ export async function renderApp(core: FakeCore, options: RenderOptions = {}) {
 }
 
 /** Opens a section of Settings the way a person does: the gear, then the Configuration sidebar. */
-export async function openConfig(user: ReturnType<typeof userEvent.setup>, name: "General" | "MCP" | "Skills" | "Hooks" | "Behaviours") {
+export async function openConfig(user: ReturnType<typeof userEvent.setup>, name: "General" | "MCP" | "Skills" | "Hooks" | "Behaviours" | "Projects") {
   await user.click(screen.getByRole("button", { name: /^Settings/ }));
   const nav = within(screen.getByRole("navigation", { name: "Configuration" }));
   await user.click(nav.getByRole("button", { name: new RegExp(`^${name}`) }));

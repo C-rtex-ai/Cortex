@@ -7,22 +7,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_application::CoreSettings;
+use cortex_application::Provider;
 use cortex_application::{
     Agent, AgentId, AgentRole, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
-    CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
-    PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
-    SkillId, TaskId, UpdateAgentRequest,
+    CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InstructionChoice, InteractionMode,
+    ObjectiveId, PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId,
+    SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
 use cortex_bootstrap::{AppPreferences, OnboardingChange, OnboardingView};
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
+use crate::dto::{AccountDto, ErrorCategoryDto};
 use crate::dto::{
     AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, CollaborationDto, ConnectedClientDto,
-    ConversationDto, CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto, ProposalDto, RuntimeDto,
-    RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto,
-    WorkspaceSwitchDto, WorkspacesDto,
+    ConversationDto, CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto,
+    OutputSliceDto, PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto,
+    ProjectInsightsDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto,
+    TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::state::CoreState;
 
@@ -163,6 +165,60 @@ pub async fn create_project(
                 .map(|project| ProjectDto::from(&project))
         })
         .await
+}
+
+/// Looks at a project's folder, read-only and inside the limits the answer
+/// carries (session 04, ADR 0039): the repository Git reports, the stack its
+/// manifests name and its instruction files with the user's decisions. Every
+/// call reads the folder again; nothing is indexed in the background.
+/// `project.not_found` for an unknown project; a folder that cannot be read is
+/// an answer (`access`), not an error.
+#[tauri::command]
+pub async fn inspect_project(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<ProjectInsightsDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.inspect_project(&project_id)
+                .map(|insights| ProjectInsightsDto::from(&insights))
+        })
+        .await
+}
+
+/// With `fingerprint` (the one the listing showed) includes the instruction
+/// file, approving that content, which also settles a `changed` file; without
+/// it excludes the file. The file is never touched.
+/// `instruction.changed_since_listed` when the file changed after the listing,
+/// `instruction.unavailable` for one that cannot be reviewed,
+/// `instruction.not_found` for one the folder does not hold.
+#[tauri::command]
+pub async fn set_project_instruction(
+    state: State<'_, CoreState>,
+    project_id: String,
+    path: String,
+    fingerprint: Option<String>,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    let choice = fingerprint.map_or(InstructionChoice::Exclude, |fingerprint| {
+        InstructionChoice::Include { fingerprint }
+    });
+    state
+        .call(move |api| api.set_project_instruction(&project_id, &path, choice))
+        .await
+}
+
+/// Forgets a project and what Cortex kept for it; its folder is never touched.
+/// `project.in_use` while an Agent belongs to it, `project.not_found` for an
+/// unknown project.
+#[tauri::command]
+pub async fn remove_project(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state.call(move |api| api.remove_project(&project_id)).await
 }
 
 /// The registered runtimes; their health is never checked on this call.
@@ -1032,6 +1088,70 @@ fn ask_once(asked: &AtomicBool, decide: impl FnOnce() -> bool) -> bool {
     !asked.swap(true, Ordering::SeqCst) && decide()
 }
 
+/// The person's account (WIT-32): signed in or not, renewing the session when due. Signing in is optional.
+#[tauri::command]
+pub async fn account_status(state: State<'_, CoreState>) -> Result<AccountDto, ErrorDto> {
+    state.account_status().await
+}
+
+/// The signed-in person's picture as a `data:` URI, or null when signed out, when there is none or when it cannot be
+/// fetched. The window never gets the picture's address.
+#[tauri::command]
+pub async fn account_avatar(state: State<'_, CoreState>) -> Result<Option<String>, ErrorDto> {
+    state.account_avatar().await
+}
+
+/// Signs in with `provider` (`google` or `github`) in the browser; returns once the person finishes there.
+#[tauri::command]
+pub async fn sign_in(
+    state: State<'_, CoreState>,
+    provider: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.sign_in(known_provider(&provider)?).await
+}
+
+/// Cancels the sign-in or link waiting for the browser; `false` when none was.
+#[tauri::command]
+pub async fn cancel_sign_in(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    Ok(state.cancel_sign_in())
+}
+
+/// Adds `provider` as another way to sign in to the same account.
+#[tauri::command]
+pub async fn link_identity(
+    state: State<'_, CoreState>,
+    provider: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.link_identity(known_provider(&provider)?).await
+}
+
+/// Removes a sign-in method; `identityId` in the window.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn unlink_identity(
+    state: State<'_, CoreState>,
+    identity_id: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.unlink_identity(identity_id).await
+}
+
+/// Signs out of the account; projects and Agents are not touched.
+#[tauri::command]
+pub async fn sign_out(state: State<'_, CoreState>) -> Result<AccountDto, ErrorDto> {
+    state.sign_out().await
+}
+
+/// The sign-in provider the window named, or a user error for any other name.
+fn known_provider(name: &str) -> Result<Provider, ErrorDto> {
+    Provider::parse(name).ok_or_else(|| ErrorDto {
+        code: "auth.unknown_provider",
+        category: ErrorCategoryDto::User,
+        message: "Cortex signs in only with Google or GitHub.".to_owned(),
+        remediation: Some("Choose Google or GitHub.".to_owned()),
+        causes: Vec::new(),
+        correlation_id: String::new(),
+    })
+}
+
 /// The desktop's per-user preferences (S13.1).
 #[tauri::command]
 pub async fn get_preferences(state: State<'_, CoreState>) -> Result<PreferencesDto, ErrorDto> {
@@ -1105,6 +1225,38 @@ pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDt
         .ok_or_else(|| not_opened("no workspace runs".to_owned()))?;
     std::process::Command::new("explorer.exe")
         .arg(&folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| not_opened(error.to_string()))
+}
+
+/// The links the Apps screen may open: the Cortex-Edit release assets and the signed installer links of the beta bucket.
+const DOWNLOAD_PREFIXES: &[&str] = &[
+    "https://github.com/C-rtex-ai/Cortex-Edit/releases/",
+    "https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/sign/beta-installers/",
+];
+
+fn is_download_link(url: &str) -> bool {
+    DOWNLOAD_PREFIXES.iter().any(|prefix| url.starts_with(prefix))
+}
+
+/// Opens an app installer link in the default browser, which downloads it. Only the links of DOWNLOAD_PREFIXES open.
+#[tauri::command]
+pub async fn open_download_url(url: String) -> Result<(), ErrorDto> {
+    let not_opened = |reason: String| {
+        ErrorDto::system(
+            "downloads.not_opened",
+            format!("The download could not be opened: {reason}"),
+            "Open the link in a browser yourself.",
+        )
+    };
+    if !is_download_link(&url) {
+        return Err(not_opened("the link is not an app download".to_owned()));
+    }
+    // rundll32 takes the link as one argument, so the `&` of a signed link is not read by a shell.
+    std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(&url)
         .spawn()
         .map(drop)
         .map_err(|error| not_opened(error.to_string()))
@@ -3254,6 +3406,115 @@ mod tests {
         assert_eq!(no_agent.code, "agent.not_found");
     }
 
+    #[test]
+    fn a_project_is_inspected_reviewed_and_removed_through_the_commands() {
+        let harness = Harness::start();
+        let dir = harness.project_dir();
+        std::fs::write(dir.join("AGENTS.md"), "# Rules\n- run the tests\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        )
+        .unwrap();
+        let project = new_project(&harness);
+        let id = || project.project_id.clone();
+
+        let first = block_on(inspect_project(harness.state(), id())).unwrap();
+
+        let shown = serde_json::to_value(&first).unwrap();
+        assert_eq!(shown["project"]["project_id"], project.project_id);
+        assert_eq!(shown["access"], "readable");
+        assert_eq!(shown["access_reason"], Value::Null);
+        assert_eq!(shown["stack"][0]["name"], "Rust");
+        assert_eq!(shown["stack"][0]["kind"], "language");
+        assert_eq!(shown["stack"][0]["evidence"], json!(["Cargo.toml"]));
+        let file = &shown["instructions"][0];
+        assert_eq!(file["path"], "AGENTS.md");
+        assert_eq!(file["state"], "pending");
+        assert_eq!(file["folder"], "");
+        assert_eq!(file["preview"], "# Rules\n- run the tests\n");
+        assert_eq!(file["problem"], Value::Null);
+        assert_eq!(shown["instructions"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["limits"]["instruction_kib"], 32);
+        assert_eq!(shown["agents"], 0);
+        assert!(!shown.to_string().contains("ghp_abc"), "{shown}");
+        let fingerprint = first.instructions[0].fingerprint.clone();
+
+        block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            Some(fingerprint.clone()),
+        ))
+        .unwrap();
+        let included = block_on(inspect_project(harness.state(), id())).unwrap();
+        assert_eq!(included.instructions[0].state, "included");
+        let stale = block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            Some("stale".to_owned()),
+        ))
+        .unwrap_err();
+        assert_eq!(stale.code, "instruction.changed_since_listed");
+        block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            None,
+        ))
+        .unwrap();
+        let excluded = block_on(inspect_project(harness.state(), id())).unwrap();
+        assert_eq!(excluded.instructions[0].state, "excluded");
+        let missing = block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "docs/AGENTS.md".to_owned(),
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(missing.code, "instruction.not_found");
+
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let in_use = block_on(remove_project(harness.state(), id())).unwrap_err();
+        assert_eq!(in_use.code, "project.in_use");
+        assert_eq!(
+            block_on(inspect_project(harness.state(), id()))
+                .unwrap()
+                .agents,
+            1
+        );
+        block_on(remove_agent(harness.state(), agent.agent_id.clone())).unwrap();
+        block_on(remove_project(harness.state(), id())).unwrap();
+
+        assert!(block_on(list_projects(harness.state())).unwrap().is_empty());
+        assert!(
+            dir.join("AGENTS.md").is_file(),
+            "the folder is never touched"
+        );
+        let gone = block_on(inspect_project(harness.state(), id())).unwrap_err();
+        assert_eq!(gone.code, "project.not_found");
+    }
+
+    #[test]
+    fn a_folder_that_vanished_is_an_answer_and_the_repository_has_a_state() {
+        let harness = Harness::start();
+        let dir = harness.project_dir();
+        let project = new_project(&harness);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let insights =
+            block_on(inspect_project(harness.state(), project.project_id.clone())).unwrap();
+
+        let shown = serde_json::to_value(&insights).unwrap();
+        assert_eq!(shown["access"], "missing");
+        assert_eq!(shown["repository"]["state"], "none");
+        assert_eq!(shown["repository"]["changes"], Value::Null);
+        assert_eq!(shown["instructions"], json!([]));
+        assert_eq!(shown["stack"], json!([]));
+    }
+
     /// A Core that did not start (here: the data directory is taken by
     /// another instance) still lets the window open and say why.
     #[test]
@@ -3340,6 +3601,14 @@ mod tests {
             block_on(reveal_local_token(state())).map(drop),
             block_on(list_skills(state(), None)).map(drop),
             block_on(set_skill_enabled(state(), "global/s".to_owned(), None)),
+            block_on(inspect_project(state(), "p".to_owned())).map(drop),
+            block_on(set_project_instruction(
+                state(),
+                "p".to_owned(),
+                "AGENTS.md".to_owned(),
+                None,
+            )),
+            block_on(remove_project(state(), "p".to_owned())),
         ];
         for rejection in rejections {
             let error = rejection.unwrap_err();
@@ -3511,7 +3780,7 @@ mod tests {
                 "automatic_decisions": false,
                 "default_model": "sonnet",
                 // Claude Code is the runtime that switches models.
-                "models": ["sonnet", "opus", "haiku"],
+                "models": ["sonnet", "opus", "haiku", "fable"],
                 "router": {
                     "name": null,
                     "state": "not_configured",
@@ -3598,6 +3867,21 @@ mod tests {
             "connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co\""
         ));
         assert!(!config.contains("connect-src *"));
+    }
+
+    /// The profile picture reaches the page as a `data:` URI fetched by Rust, so no avatar host is allowed.
+    #[test]
+    fn the_content_policy_allows_data_images_and_no_avatar_host() {
+        let config = include_str!("../tauri.conf.json");
+        let img_src = config
+            .split("img-src")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .unwrap();
+        assert!(img_src.split_whitespace().any(|source| source == "data:"));
+        for host in ["googleusercontent", "githubusercontent"] {
+            assert!(!config.contains(host), "{host}");
+        }
     }
 
     #[test]
@@ -3755,5 +4039,45 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((narrow.card_width, narrow.card_height), (280, 300));
+    }
+
+    /// Without a saved session the account is signed out, found without reaching the account service, and a
+    /// provider other than Google or GitHub is refused before any browser opens.
+    #[test]
+    fn the_account_is_signed_out_without_a_session_and_an_unknown_provider_is_refused() {
+        let harness = Harness::start();
+
+        let account = block_on(account_status(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&account).unwrap(),
+            json!({
+                "state": "signed_out",
+                "remembered": false,
+                "expired": false,
+                "profile": null,
+                "githubRepositories": "not_connected",
+            })
+        );
+
+        let error = block_on(sign_in(harness.state(), "gitlab".to_owned())).unwrap_err();
+        assert_eq!(error.code, "auth.unknown_provider");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+        let error = block_on(link_identity(harness.state(), "Google ".to_owned())).unwrap_err();
+        assert_eq!(error.code, "auth.unknown_provider");
+        assert!(!block_on(cancel_sign_in(harness.state())).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod download_link_tests {
+    use super::is_download_link;
+
+    #[test]
+    fn only_the_app_download_links_open() {
+        assert!(is_download_link("https://github.com/C-rtex-ai/Cortex-Edit/releases/download/Installers/Cortex-Edit.Setup.0.1.0.exe"));
+        assert!(is_download_link("https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/sign/beta-installers/mycortex_0.1.0_x64-setup.exe?token=t&download=x.exe"));
+        assert!(!is_download_link("https://github.com/C-rtex-ai/Cortex-Core"));
+        assert!(!is_download_link("https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/public/beta-installers/x.exe"));
+        assert!(!is_download_link("file:///C:/Windows/System32/calc.exe"));
     }
 }

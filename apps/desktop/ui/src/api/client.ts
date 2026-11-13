@@ -1,4 +1,5 @@
 import type {
+  AccountDto,
   AgentDto,
   ApprovalDto,
   BehavioursDto,
@@ -21,7 +22,9 @@ import type {
   PreferencesDto,
   PreferencesUpdate,
   ProcessDto,
+  ProviderId,
   ProjectDto,
+  ProjectInsightsDto,
   RuntimeDto,
   RuntimeSetupDto,
   SettingsDto,
@@ -59,8 +62,29 @@ export interface CortexClient {
    * `workspace.invalid_path`, `workspace.already_open`, `workspace.not_a_workspace`, `instance.already_running`.
    */
   switchWorkspace(path: string): Promise<WorkspaceSwitchDto>;
+  /** The native folder dialog of the desktop app: the folder the user chose, `null` when they cancelled. */
+  pickWorkspaceFolder(): Promise<string | null>;
+  /** The native folder dialog for a project's folder: the folder the user chose, `null` when they cancelled. */
+  pickProjectFolder(): Promise<string | null>;
   listProjects(): Promise<ProjectDto[]>;
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  /**
+   * One read-only look at the project's folder, inside the limits the answer carries (session 04): the repository Git
+   * reports, the stack its manifests name, and its instruction files with the user's decisions. Every call reads the
+   * folder again. Rejects with `project.not_found`; a folder that cannot be read is an answer (`access`).
+   */
+  inspectProject(projectId: string): Promise<ProjectInsightsDto>;
+  /**
+   * Includes an instruction file, approving the content whose `fingerprint` the listing showed (it also settles a
+   * `changed` one), or excludes it; the file itself is never touched. Rejects with `instruction.changed_since_listed`
+   * when the file changed after that listing, `instruction.unavailable` or `instruction.not_found`.
+   */
+  setProjectInstruction(projectId: string, path: string, include: boolean, fingerprint: string): Promise<void>;
+  /**
+   * Forgets the project and what Cortex kept for it; its folder is never touched. Rejects with `project.in_use`
+   * while an Agent belongs to it, `project.not_found` for an unknown project.
+   */
+  removeProject(projectId: string): Promise<void>;
   listRuntimes(): Promise<RuntimeDto[]>;
   listAgents(): Promise<AgentDto[]>;
   getAgent(agentId: string): Promise<AgentDto>;
@@ -210,6 +234,41 @@ export interface CortexClient {
   storeBetaAccessToken(token: string): Promise<void>;
   /** Opens the logs folder of the workspace in Explorer. */
   openLogsFolder(): Promise<void>;
+  /** Opens an app installer link in the browser; the Core refuses any link that is not an app download. */
+  openDownloadUrl(url: string): Promise<void>;
+  /**
+   * The Cortex account (Session 02): signed in or not, with what, never a token. A saved sign-in that ran out is
+   * refreshed or cleared (`expired`). Signing in is optional: nothing local depends on it.
+   */
+  accountStatus(): Promise<AccountDto>;
+  /**
+   * The signed-in account's photo as a `data:` URI (PNG, JPEG, GIF or WebP), or null when signed out, when the account
+   * has none, or when it could not be fetched. Never a remote URL.
+   */
+  accountAvatar(): Promise<string | null>;
+  /**
+   * Signs in with `provider` in the browser and resolves once it is done. Rejects with `auth.cancelled` (the person or
+   * `cancelSignIn` stopped it), `auth.timed_out`, `auth.in_progress` (another attempt runs), `auth.provider_unavailable`,
+   * `auth.unreachable`, `auth.service_failed`, `auth.callback_failed`, `auth.browser_failed`, `auth.unknown_provider`
+   * or `auth.vault_unavailable`. A failed attempt keeps the previous sign-in.
+   */
+  signIn(provider: ProviderId): Promise<AccountDto>;
+  /** Stops the sign-in or linking in progress, which then rejects with `auth.cancelled`; harmless without one. */
+  cancelSignIn(): Promise<void>;
+  /**
+   * Links another sign-in method to the account, in the browser. Rejects with `auth.not_signed_in`,
+   * `auth.already_linked`, `auth.identity_in_use` (it belongs to another Cortex account), `auth.account_mismatch`,
+   * `auth.linking_unavailable`, `auth.email_not_confirmed`, `auth.session_expired`, and the failures of `signIn`.
+   */
+  linkIdentity(provider: ProviderId): Promise<AccountDto>;
+  /**
+   * Removes a sign-in method. Rejects with `auth.last_method` for the only one, `auth.identity_not_found`,
+   * `auth.not_signed_in`, `auth.session_expired`, `auth.linking_unavailable`, `auth.unreachable` or
+   * `auth.service_failed`.
+   */
+  unlinkIdentity(identityId: string): Promise<AccountDto>;
+  /** Signs out on this computer; the local sign-in is always cleared, and projects and agents are not touched. */
+  signOut(): Promise<AccountDto>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

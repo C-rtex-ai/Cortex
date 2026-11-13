@@ -20,6 +20,23 @@ function sidebarShows(path: string): boolean {
 }
 
 describe("Workspace switch", () => {
+  it("fills the folder with the one picked in the native dialog, and keeps it when the dialog is cancelled", async () => {
+    const core = new FakeCore();
+    core.pickedFolder = NEW_WORKSPACE;
+    const { user } = await renderApp(core);
+
+    const dialog = await openSwitch(user);
+    await user.click(dialog.getByRole("button", { name: "Browse…" }));
+    expect(core.callsTo("pickWorkspaceFolder")).toEqual([[]]);
+    expect(dialog.getByRole("textbox", { name: "Folder" })).toHaveValue(NEW_WORKSPACE);
+    // Picking only fills the field: the switch still waits for its button.
+    expect(core.callsTo("switchWorkspace")).toEqual([]);
+
+    core.pickedFolder = null;
+    await user.click(dialog.getByRole("button", { name: "Browse…" }));
+    expect(dialog.getByRole("textbox", { name: "Folder" })).toHaveValue(NEW_WORKSPACE);
+  });
+
   it("moves the Core to another folder, and each workspace's agents come back with it", async () => {
     const reviewer = makeAgent({ display_name: "Reviewer", state: "READY" });
     const core = new FakeCore({ agents: [reviewer] });

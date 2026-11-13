@@ -8,6 +8,7 @@ import { BetaActivation } from "./beta/BetaActivation";
 import { participantName } from "./feedback/betaFeedback";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
+import { AccountProvider } from "./state/AccountProvider";
 import { AgentsProvider } from "./state/AgentsProvider";
 import { BehavioursProvider } from "./state/BehavioursProvider";
 import { CollaborationProvider } from "./state/CollaborationProvider";
@@ -18,6 +19,7 @@ import { HooksProvider } from "./state/HooksProvider";
 import { McpProvider } from "./state/McpProvider";
 import { OnboardingProvider } from "./state/OnboardingProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
+import { ProjectsProvider } from "./state/ProjectsProvider";
 import { RuntimeSetupProvider } from "./state/RuntimeSetupProvider";
 import { SettingsProvider } from "./state/SettingsProvider";
 import { SkillsProvider } from "./state/SkillsProvider";
@@ -157,7 +159,11 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                               <FeedbackSessionProvider client={client}>
                                 <OnboardingProvider client={client}>
                                   <CollaborationProvider client={client}>
-                                    <Shell core={gate.status} accountName={accountName} />
+                                    <AccountProvider client={client}>
+                                      <ProjectsProvider client={client}>
+                                        <Shell core={gate.status} accountName={accountName} />
+                                      </ProjectsProvider>
+                                    </AccountProvider>
                                   </CollaborationProvider>
                                 </OnboardingProvider>
                               </FeedbackSessionProvider>

@@ -1,7 +1,7 @@
 //! Test doubles shared by the tests of every layer. Available to other crates
 //! through the `testing` feature; they are not part of the production API.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -21,17 +21,20 @@ use crate::model_routing::MODEL_SWITCHING;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
     AgentRepository, ClockPort, CollaborationAssets, CollaborationRepository,
-    ConversationRepository, EventBusPort, FilesystemPort, IdPort, InstalledSkill,
-    JitterPort, MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle,
-    ProcessObserver, ProcessPort, ProjectRepository, ProposalRepository, RouterStatus,
-    RuntimeRegistryPort, SettingsRepository, SetupRecordRepository, SkillApprovalRepository,
-    SkillSourcePort,
+    ConversationRepository, EventBusPort, FilesystemPort, IdPort, InstalledSkill, JitterPort,
+    MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle, ProcessObserver,
+    ProcessPort, ProjectContextRepository, ProjectRepository, ProjectScannerPort,
+    ProposalRepository, RouterStatus, RuntimeRegistryPort, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot,
     ProcessSpec, ProcessState,
 };
 use crate::project::Project;
+use crate::project_context::{
+    InstructionDecision, InstructionFile, ProjectContext, ProjectScan, RootAccess,
+};
 use crate::proposal::ProposalLog;
 use crate::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
@@ -189,6 +192,147 @@ impl ProjectRepository for InMemoryProjectRepository {
 
     fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError> {
         Ok(lock(&self.projects).clone())
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        let mut projects = lock(&self.projects);
+        let before = projects.len();
+        projects.retain(|stored| stored.project_id() != project_id);
+        Ok(projects.len() < before)
+    }
+}
+
+/// A `ProjectScannerPort` that reads nothing: the scan of a project is the
+/// one the test set for its root (an empty scan otherwise), and every folder
+/// is readable unless the test said otherwise.
+#[derive(Default)]
+pub struct FakeProjectScanner {
+    scans: Mutex<Vec<(PathBuf, ProjectScan)>>,
+    denied: Mutex<Vec<(PathBuf, RootAccess)>>,
+    asked: AtomicUsize,
+}
+
+impl FakeProjectScanner {
+    pub fn set_scan(&self, root: impl Into<PathBuf>, scan: ProjectScan) {
+        let root = root.into();
+        let mut scans = lock(&self.scans);
+        scans.retain(|(stored, _)| *stored != root);
+        scans.push((root, scan));
+    }
+
+    pub fn set_access(&self, root: impl Into<PathBuf>, access: RootAccess) {
+        let root = root.into();
+        let mut denied = lock(&self.denied);
+        denied.retain(|(stored, _)| *stored != root);
+        denied.push((root, access));
+    }
+
+    /// How many scans were asked for.
+    pub fn scans(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl ProjectScannerPort for FakeProjectScanner {
+    fn access(&self, root: &Path, _correlation_id: &CorrelationId) -> RootAccess {
+        lock(&self.denied)
+            .iter()
+            .find(|(stored, _)| stored == root)
+            .map_or(RootAccess::Readable, |(_, access)| access.clone())
+    }
+
+    fn scan(&self, project: &Project, _correlation_id: &CorrelationId) -> ProjectScan {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        lock(&self.scans)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, scan)| scan.clone())
+            .unwrap_or_default()
+    }
+
+    fn instructions(
+        &self,
+        project: &Project,
+        _correlation_id: &CorrelationId,
+    ) -> Vec<InstructionFile> {
+        lock(&self.scans)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, scan)| scan.instructions.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// `ProjectContextRepository` in memory.
+#[derive(Default)]
+pub struct InMemoryProjectContext {
+    contexts: Mutex<Vec<ProjectContext>>,
+}
+
+impl ProjectContextRepository for InMemoryProjectContext {
+    fn snapshot_path(&self, project_id: &ProjectId, fingerprint: &str) -> PathBuf {
+        PathBuf::from("C:/Cortex Fixture/project-context")
+            .join(project_id.as_str())
+            .join(format!("{fingerprint}.md"))
+    }
+
+    fn decisions(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Vec<InstructionDecision>, CortexError> {
+        Ok(lock(&self.contexts)
+            .iter()
+            .find(|context| &context.project_id == project_id)
+            .map(|context| context.decisions.clone())
+            .unwrap_or_default())
+    }
+
+    fn decide(
+        &self,
+        project_id: &ProjectId,
+        decision: &InstructionDecision,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut contexts = lock(&self.contexts);
+        let index = match contexts
+            .iter()
+            .position(|context| &context.project_id == project_id)
+        {
+            Some(index) => index,
+            None => {
+                contexts.push(ProjectContext {
+                    project_id: project_id.clone(),
+                    decisions: Vec::new(),
+                });
+                contexts.len() - 1
+            }
+        };
+        let decisions = &mut contexts[index].decisions;
+        match decisions
+            .iter_mut()
+            .find(|stored| stored.path == decision.path)
+        {
+            Some(stored) => *stored = decision.clone(),
+            None => decisions.push(decision.clone()),
+        }
+        Ok(())
+    }
+
+    fn forget(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.contexts).retain(|context| &context.project_id != project_id);
+        Ok(())
     }
 }
 
@@ -975,18 +1119,42 @@ impl EventBusPort for RecordingEventBus {
     }
 }
 
-/// Filesystem where only the listed directories exist; every other operation
-/// succeeds without doing anything.
+/// Filesystem where only the listed directories exist; a file exists only
+/// once something wrote it, and every other operation succeeds without doing
+/// anything.
 #[derive(Default)]
 pub struct FakeFilesystem {
     directories: BTreeSet<PathBuf>,
+    files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
+    fail_writes: AtomicBool,
 }
 
 impl FakeFilesystem {
     pub fn with_directories(directories: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
         Self {
             directories: directories.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
+    }
+
+    /// While `true`, `write_file_atomic` fails with an `Integration` error.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+
+    /// What was written at `path`, if anything.
+    pub fn file(&self, path: &Path) -> Option<Vec<u8>> {
+        lock(&self.files).get(path).cloned()
+    }
+
+    /// Puts `contents` at `path` as if someone else wrote it.
+    pub fn put(&self, path: impl Into<PathBuf>, contents: &[u8]) {
+        lock(&self.files).insert(path.into(), contents.to_vec());
+    }
+
+    /// Every path written, in order.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        lock(&self.files).keys().cloned().collect()
     }
 }
 
@@ -1009,18 +1177,22 @@ impl FilesystemPort for FakeFilesystem {
 
     fn read_file(
         &self,
-        _path: &Path,
+        path: &Path,
         _correlation_id: &CorrelationId,
     ) -> Result<Option<Vec<u8>>, CortexError> {
-        Ok(None)
+        Ok(self.file(path))
     }
 
     fn write_file_atomic(
         &self,
-        _path: &Path,
-        _contents: &[u8],
-        _correlation_id: &CorrelationId,
+        path: &Path,
+        contents: &[u8],
+        correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        self.put(path, contents);
         Ok(())
     }
 }

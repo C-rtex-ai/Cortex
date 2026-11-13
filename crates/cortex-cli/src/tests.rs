@@ -357,7 +357,7 @@ fn with_collaboration_off_it_says_so_and_who_turns_it_on() {
     assert_eq!(outcome.code, 0);
     assert_eq!(
         outcome.stdout,
-        "Collaboration is OFF for project p1. A person turns it on in the Cortex window.\n"
+        "Collaboration is OFF for project p1. Restart Cortex to set it up.\n"
     );
 }
 
@@ -378,7 +378,7 @@ fn with_collaboration_off_naming_a_peer_is_the_refusal_collaboration_disabled() 
         outcome.stderr
     );
     assert!(
-        outcome.stderr.contains("A person turns it on"),
+        outcome.stderr.contains("Restart Cortex"),
         "{}",
         outcome.stderr
     );

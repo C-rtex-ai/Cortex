@@ -310,13 +310,8 @@ fn a_refusal_of_the_core_is_printed_with_its_code_and_a_dead_session_cannot_call
     let a = harness.session("Planner");
     let b = harness.session("Reviewer");
 
-    // Collaboration is off: the project's peers are not told apart from none,
-    // and a delegation is refused by the Core.
-    let (code, error) = a.refused(&["delegate", "--to", b.id(), "--title", "t", "--text", "x"]);
-    assert_eq!(code, 1, "{error}");
-    assert!(error.contains("cortex: collaboration.disabled:"), "{error}");
-    assert!(error.contains("what to do:"), "{error}");
-    assert!(a.says(&["status"]).contains("Collaboration is OFF"));
+    // Collaboration is always on for the project.
+    assert!(a.says(&["status"]).contains("Collaboration is ON"));
 
     // A usage error never reaches the Core.
     let (code, error) = a.refused(&["send", "--to", b.id()]);
@@ -333,37 +328,63 @@ fn a_refusal_of_the_core_is_printed_with_its_code_and_a_dead_session_cannot_call
 }
 
 #[test]
-fn turning_a_project_off_is_obeyed_at_once_and_the_switch_survives_a_restart() {
+fn turning_a_project_off_is_refused_and_it_stays_on_after_a_restart() {
     let harness = Harness::start();
-    harness.turn_on();
     let a = harness.session("Planner");
     let b = harness.session("Reviewer");
-    harness
+    let refused = harness
         .core
         .api()
         .set_collaboration(harness.project.project_id(), false)
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(refused.code(), "collaboration.always_on");
 
-    let (code, error) = a.refused(&["delegate", "--to", b.id(), "--title", "t", "--text", "x"]);
-    assert_eq!(
-        (code, error.contains("collaboration.disabled")),
-        (1, true),
-        "{error}"
-    );
+    // Still on: the delegation goes through.
+    a.says(&["delegate", "--to", b.id(), "--title", "t", "--text", "x"]);
 
-    harness.turn_on();
     let harness = harness.restart();
     let view = harness
         .core
         .api()
         .get_collaboration(harness.project.project_id())
         .unwrap();
-    assert!(view.enabled, "the switch was kept in collaboration.json");
+    assert!(
+        view.enabled,
+        "set up again at the start, which it always is"
+    );
     let c = harness.session("After the restart");
     assert!(c.says(&["status"]).contains("Collaboration is ON"));
     assert!(
         harness.runtime.skills().last().unwrap()[0].name == "cortex-collaboration",
         "a session started after the restart joins"
+    );
+}
+
+#[test]
+fn a_start_sets_the_skill_up_again_when_its_file_was_changed() {
+    let harness = Harness::start();
+    let skill = harness
+        .data_dir
+        .join("collaboration")
+        .join("cortex-collaboration")
+        .join("SKILL.md");
+    assert!(skill.is_file(), "set up at the start");
+    fs::write(&skill, b"edited by hand").unwrap();
+
+    let harness = harness.restart();
+
+    assert_eq!(
+        fs::read(&skill).unwrap(),
+        cortex_domain::collaboration::SKILL_TEXT.as_bytes(),
+        "written again, byte for byte"
+    );
+    assert!(
+        harness
+            .core
+            .api()
+            .get_collaboration(harness.project.project_id())
+            .unwrap()
+            .enabled
     );
 }
 

@@ -641,6 +641,149 @@ export interface SkillsDto {
   effective: AgentSkillsDto | null;
 }
 
+/** Whether Cortex may list the project's folder. */
+export type ProjectAccess = "readable" | "missing" | "not_a_folder" | "denied";
+
+/** `none`: the folder is in no Git repository. `git_missing`: Git was not found. `unreadable`: Git could not read it. */
+export type RepositoryState = "none" | "git_missing" | "unreadable" | "found";
+
+/** What differs from `HEAD`, as Git counts it. `partial`: Git's answer was cut, the counts are lower bounds. */
+export interface WorkingTreeDto {
+  staged: number;
+  modified: number;
+  untracked: number;
+  conflicted: number;
+  partial: boolean;
+  clean: boolean;
+}
+
+export interface RepositoryDto {
+  state: RepositoryState;
+  /** One line; set exactly while `state` is `unreadable`. */
+  reason: string | null;
+  /** Set while `state` is `found` and `HEAD` is on a branch. */
+  branch: string | null;
+  detached: boolean;
+  /** The short id of `HEAD`; `null` before the first commit. */
+  head: string | null;
+  /** The top of the working tree; set exactly while the folder is inside the repository and not its top. */
+  top_level: string | null;
+  subfolder: boolean;
+  linked_worktree: boolean;
+  /** Set exactly while `state` is `found`. */
+  changes: WorkingTreeDto | null;
+}
+
+export type StackKind = "language" | "framework" | "tool";
+export type StackConfidence = "high" | "medium" | "low";
+
+/** A language, framework or tool that a manifest or a configuration file names. Nothing is inferred without one. */
+export interface StackFindingDto {
+  name: string;
+  kind: StackKind;
+  confidence: StackConfidence;
+  /** The files that say so, relative to the project root. */
+  evidence: string[];
+  /** Evidence beyond the ones listed. */
+  more_evidence: number;
+}
+
+/**
+ * `pending`: found, not decided, not handed to any Agent by Cortex. `included`: handed to the project's Agents.
+ * `changed`: included before, but the file changed since, so it is not handed over until it is included again.
+ * `excluded`. `unavailable`: it cannot be reviewed in full or used (see `problem`); neither decision is accepted.
+ */
+export type InstructionState = "pending" | "included" | "changed" | "excluded" | "unavailable";
+
+/**
+ * Why a file is `unavailable`. `looks_secret` and `hidden_characters` keep their `preview` (never `null`): the person
+ * may only include what they can see in full, and a masked secret or a character that changes meaning invisibly hides
+ * part of it, so the file cannot be included until it is fixed.
+ */
+export type InstructionProblem =
+  | "link"
+  | "unsafe_path"
+  | "too_large"
+  | "over_budget"
+  | "not_text"
+  | "unreadable"
+  | "looks_secret"
+  | "hidden_characters";
+
+/** An instruction file of the project. Its text is the project's own: untrusted, shown to be reviewed, never obeyed. */
+export interface InstructionDto {
+  /** Relative to the project root, with `/`: the file's identity. */
+  path: string;
+  format: "agents_md" | "agents_override_md" | "claude_md" | "claude_folder_md" | "claude_local_md";
+  format_label: string;
+  /** The folder the file governs, relative to the root; empty for the whole project. */
+  folder: string;
+  bytes: number;
+  /** What including approves: it goes back with `setProjectInstruction`, and the Core refuses it once the file changed. */
+  fingerprint: string;
+  /**
+   * The text with secret-shaped values masked; hidden, control and direction characters stay in it as literal text such
+   * as `<U+202E>`. `null` only when the file could not be read.
+   */
+  preview: string | null;
+  secret_like: boolean;
+  hidden_characters: boolean;
+  state: InstructionState;
+  problem: InstructionProblem | null;
+  problem_text: string | null;
+}
+
+/** Somewhere the bounded look did not go. */
+export interface SkippedDto {
+  /** Relative to the project root; empty for the root. */
+  path: string;
+  reason:
+    | "link"
+    | "nested_repository"
+    | "unreadable_folder"
+    | "entry_limit"
+    | "folder_limit"
+    | "instruction_limit"
+    | "manifest_limit";
+  text: string;
+}
+
+/** A runtime and whether its Agents are given the included instruction files (only runtimes that take skills are). */
+export interface RuntimeContextDto {
+  runtime_id: string;
+  name: string;
+  takes_instructions: boolean;
+}
+
+/** The limits of the look, so the screen can say them. */
+export interface ProjectLimitsDto {
+  scan_depth: number;
+  scan_folders: number;
+  instruction_files: number;
+  instruction_kib: number;
+  delivered_instructions: number;
+}
+
+/** What `inspectProject` answers: one read-only look at the project's folder. */
+export interface ProjectInsightsDto {
+  project: ProjectDto;
+  access: ProjectAccess;
+  /** One line; set exactly while `access` is `denied`. */
+  access_reason: string | null;
+  repository: RepositoryDto;
+  stack: StackFindingDto[];
+  instructions: InstructionDto[];
+  skipped: SkippedDto[];
+  /** Why a Task cannot get a worktree of its own here; `null` when it can. */
+  isolation_blocker: string | null;
+  runtimes: RuntimeContextDto[];
+  /** Agents of the project: it cannot be removed while any exists (`project.in_use`). */
+  agents: number;
+  /** RFC 3339 */
+  scanned_at: string;
+  limits: ProjectLimitsDto;
+}
+
 /**
  * What the check of a CLI found. `ready`: installed, answering and signed in. `sign_in_required`: installed, not signed
  * in. `limited`: OpenCode with no provider signed in, only its free models work. `installed`: installed and answering,
@@ -1003,4 +1146,32 @@ export interface CollaborationDto {
   delegations: DelegationDto[];
   /** Newest first. */
   messages: CollaborationMessageDto[];
+}
+
+/** A provider a person can sign in with (Session 02, WIT-32). */
+export type ProviderId = "google" | "github";
+
+/** A sign-in method linked to the Cortex account. */
+export interface LinkedIdentityDto {
+  id: string;
+  provider: ProviderId;
+  email: string | null;
+}
+
+/**
+ * The Cortex account as the window sees it: who is signed in and with what, never a token. `remembered` is false when
+ * this computer cannot keep the sign-in safely (it lasts until Cortex closes); `expired` says a saved sign-in ran out
+ * and was cleared. Signing in never connects GitHub repositories: that is a separate permission, so
+ * `githubRepositories` is always `not_connected` here.
+ */
+export interface AccountDto {
+  state: "signed_out" | "signed_in";
+  remembered: boolean;
+  expired: boolean;
+  profile: {
+    displayName: string | null;
+    email: string | null;
+    identities: LinkedIdentityDto[];
+  } | null;
+  githubRepositories: "not_connected";
 }

@@ -11,6 +11,7 @@ import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useOnboarding } from "../state/OnboardingProvider";
 import { useProcesses } from "../state/ProcessesProvider";
+import { useProjects } from "../state/ProjectsProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSettings } from "../state/SettingsProvider";
 import { useSkills } from "../state/SkillsProvider";
@@ -29,6 +30,8 @@ import { HooksView } from "./HooksView";
 import { McpView } from "./McpView";
 import { Notices } from "./Notices";
 import { ProcessTable } from "./ProcessTable";
+import { ProjectsView } from "./ProjectsView";
+import { APPS, AppsView } from "./AppsView";
 import { RuntimesView } from "./RuntimesView";
 import { SearchBar } from "./SearchBar";
 import { SettingsNav } from "./SettingsNav";
@@ -55,6 +58,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const skills = useSkills();
   const hooks = useHooks();
   const behaviours = useBehaviours();
+  const projects = useProjects();
   const runtimeSetup = useRuntimeSetup();
   const onboarding = useOnboarding();
   const { approvals } = useSettings();
@@ -185,6 +189,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <GettingStarted
                 onClose={closeGuide}
                 onTour={() => setTourOpen(true)}
+                onOpenSettings={() => navigate("settings")}
               />
             </>
           ) : screen === "agents" ? (
@@ -310,6 +315,13 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <RuntimesView firstRun={firstRun} onFirstRunDone={endFirstRun} />
             </>
+          ) : screen === "apps" ? (
+            <>
+              <Header title="Apps" count={count(APPS.length, "app", "apps")} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+                {null}
+              </Header>
+              <AppsView />
+            </>
           ) : screen === "skills" ? (
             <>
               <Header
@@ -355,6 +367,28 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 </Button>
               </Header>
               <BehavioursView dataDir={core.data_dir_display} />
+            </>
+          ) : screen === "projects" ? (
+            <>
+              <Header
+                title="Projects"
+                count={count(state.loaded ? state.projects.length : null, "project", "projects")}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={() => void projects.refresh()} disabled={projects.projectId === null}>
+                  Look again
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => void projects.connect()}
+                  disabled={!state.loaded || projects.connecting}
+                  title={state.loaded ? undefined : "Waiting for the projects from the Core"}
+                >
+                  Connect folder…
+                </Button>
+              </Header>
+              <ProjectsView />
             </>
           ) : (
             <>

@@ -42,7 +42,7 @@ describe("Sidebar", () => {
     expect(screen.getByText("CORTEX")).toBeInTheDocument();
   });
 
-  it.each(["MCP", "Skills", "Hooks", "Behaviours", "Context", "Resources", "Events", "Tools"])(
+  it.each(["MCP", "Skills", "Hooks", "Behaviours", "Projects", "Context", "Resources", "Events", "Tools"])(
     "does not list %s: it is in Settings, or it was never available",
     (name) => {
       renderSidebar();
@@ -108,7 +108,7 @@ describe("Sidebar", () => {
       expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
       cleanup();
       renderSidebar("agents", vi.fn(), 0);
-      expect(screen.getByRole("button", { name: "Settings" })).toHaveTextContent("");
+      expect(screen.getByRole("button", { name: "Settings" })).not.toHaveTextContent(/\d/);
     });
 
     it("counts the pending requests on the Settings gear, with a name that says what it counts", () => {
@@ -126,6 +126,34 @@ describe("Sidebar", () => {
       renderSidebar("processes", vi.fn(), 3);
       expect(screen.getByRole("button", { name: "Settings 3 pending authorization requests" })).toBeInTheDocument();
     });
+  });
+
+  it("keeps Settings and Send feedback above the divider, with WORKSPACE and the account below it", () => {
+    render(
+      <Sidebar
+        core={READY}
+        screen="agents"
+        onNavigate={vi.fn()}
+        onSendFeedback={vi.fn()}
+        onSwitchWorkspace={vi.fn()}
+        accountName="Tester"
+      />,
+    );
+    const settings = screen.getByRole("button", { name: "Settings" });
+    const feedback = screen.getByRole("button", { name: "Send feedback" });
+    const workspace = screen.getByText("WORKSPACE");
+    const account = screen.getByText("Tester");
+    const following = Node.DOCUMENT_POSITION_FOLLOWING;
+
+    // Above the divider: the actions, in their own block, before the block that holds the workspace and the account.
+    expect(settings.compareDocumentPosition(feedback) & following).toBeTruthy();
+    expect(feedback.compareDocumentPosition(workspace) & following).toBeTruthy();
+    expect(workspace.compareDocumentPosition(account) & following).toBeTruthy();
+    const actions = settings.parentElement!;
+    expect(actions).toBe(feedback.parentElement);
+    expect(actions.contains(workspace)).toBe(false);
+    expect(workspace.closest("div[class*='footerBase']")).not.toBeNull();
+    expect(account.closest("div[class*='footerBase']")).not.toBeNull();
   });
 
   it("shows the real Core phase and version on the WORKSPACE row", () => {
@@ -186,22 +214,31 @@ describe("Sidebar", () => {
       expect(items()).toEqual([]);
     });
 
-    it("opens on click with three disabled items and closes on a second click", async () => {
+    it("opens on click with Sign in and Manage account while no one is signed in, and closes on a second click", async () => {
       renderSidebar();
       await userEvent.click(trigger());
 
       expect(trigger()).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByRole("group", { name: "Account" })).toBeInTheDocument();
-      expect(items().map((item) => item.textContent)).toEqual(["Account settings", "Switch account", "Sign out"]);
-      for (const item of items()) {
-        expect(item).toHaveAttribute("aria-disabled", "true");
-        expect(item).toHaveAttribute("title", "Not available yet");
-      }
-      // An item does nothing, not even close the menu.
-      await userEvent.click(items()[2]);
-      expect(items()).toHaveLength(3);
+      expect(items().map((item) => item.textContent)).toEqual(["Sign in", "Manage account"]);
+      // Without the account (the sidebar alone) Sign in cannot run: it stays in place, inert, and nothing is "not available".
+      expect(items()[0]).toHaveAttribute("aria-disabled", "true");
+      expect(items()[1]).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByTitle("Not available yet")).toBeNull();
+      // An inert item does nothing, not even close the menu.
+      await userEvent.click(items()[0]);
+      expect(items()).toHaveLength(2);
 
       await userEvent.click(trigger());
+      expect(items()).toEqual([]);
+    });
+
+    it("opens Settings from Manage account and closes", async () => {
+      const onNavigate = renderSidebar();
+      await userEvent.click(trigger());
+
+      await userEvent.click(items()[1]);
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("settings");
       expect(items()).toEqual([]);
     });
 
@@ -211,13 +248,13 @@ describe("Sidebar", () => {
 
       await userEvent.click(screen.getByRole("group", { name: "Account" }));
 
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
     });
 
     it("closes on a click outside of it", async () => {
       renderSidebar();
       await userEvent.click(trigger());
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
 
       await userEvent.click(document.body);
       expect(items()).toEqual([]);
@@ -238,7 +275,7 @@ describe("Sidebar", () => {
       renderSidebar();
       trigger().focus();
       await userEvent.keyboard("{Enter}");
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
       await userEvent.tab();
       expect(items()[0]).toHaveFocus();
     });
@@ -246,7 +283,7 @@ describe("Sidebar", () => {
     it("closes when the focus leaves it", async () => {
       renderSidebar();
       await userEvent.click(trigger());
-      items()[2].focus();
+      items()[1].focus();
 
       await userEvent.tab();
       expect(items()).toEqual([]);

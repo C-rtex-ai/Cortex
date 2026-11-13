@@ -1,5 +1,7 @@
 //! Git worktrees of the isolated Tasks (sprint session 11, ADR 0027): the
-//! only module that runs Git. A Task that requires isolation gets one
+//! only module that runs Git. (`project_scan` reads a project's repository,
+//! read-only, through the same runner, `Git`, with the same options.) A Task
+//! that requires isolation gets one
 //! worktree of its project's repository, `<data dir>/worktrees/<task_id>`,
 //! on the branch `cortex/<task_id>`, created from the repository's `HEAD`
 //! and locked with the reason `cortex task <task_id> from <commit>`: the lock
@@ -44,13 +46,13 @@ const QUICK: Duration = Duration::from_secs(30);
 /// A checkout, staging every change, a merge: the repository's size decides.
 const SLOW: Duration = Duration::from_secs(600);
 /// What `core.hooksPath` names: a folder never created, so no hook runs.
-const NO_HOOKS: &str = ".no-hooks";
+pub(crate) const NO_HOOKS: &str = ".no-hooks";
 /// How many conflicting paths a refusal names.
 const MAX_NAMED_CONFLICTS: usize = 5;
 #[cfg(windows)]
-const GIT: &str = "git.exe";
+pub(crate) const GIT: &str = "git.exe";
 #[cfg(not(windows))]
-const GIT: &str = "git";
+pub(crate) const GIT: &str = "git";
 
 pub struct GitWorkspaces {
     /// `<data dir>/worktrees`, absolute.
@@ -468,21 +470,50 @@ impl GitWorkspaces {
 }
 
 /// Git, with the options every Cortex call of it gets.
-struct Git<'a> {
+pub(crate) struct Git<'a> {
     executable: PathBuf,
     commands: &'a dyn CommandPort,
     /// `core.hooksPath=<a folder that does not exist>`.
     hooks: String,
 }
 
+impl<'a> Git<'a> {
+    /// Git at `executable`, run by `commands`, with the hooks of every
+    /// repository off: `no_hooks` is a folder that is never created.
+    pub(crate) fn new(executable: PathBuf, commands: &'a dyn CommandPort, no_hooks: &Path) -> Self {
+        Self {
+            executable,
+            commands,
+            hooks: format!("core.hooksPath={}", no_hooks.display()),
+        }
+    }
+}
+
 impl Git<'_> {
     /// `git -C <dir> <args>`; a launch failure or a timeout is an error, any
     /// exit code is an outcome.
-    fn run(
+    pub(crate) fn run(
         &self,
         dir: &Path,
         args: &[&str],
         timeout: Duration,
+        correlation_id: &CorrelationId,
+    ) -> Result<CommandOutcome, CortexError> {
+        self.run_lines(dir, &[], args, timeout, &mut |_| {}, correlation_id)
+    }
+
+    /// [`run`](Self::run), with each non-empty output line, of either stream,
+    /// handed to `on_line` as it arrives (a caller that counts lines sees all
+    /// of them, not only the bounded end `CommandOutcome` keeps), and `config`
+    /// (`key=value` entries) added to the options of every call, after them,
+    /// so they win.
+    pub(crate) fn run_lines(
+        &self,
+        dir: &Path,
+        config: &[String],
+        args: &[&str],
+        timeout: Duration,
+        on_line: &mut dyn FnMut(&str),
         correlation_id: &CorrelationId,
     ) -> Result<CommandOutcome, CortexError> {
         let mut all: Vec<String> = vec!["-C".to_owned(), text(dir, correlation_id)?.to_owned()];
@@ -495,6 +526,9 @@ impl Git<'_> {
             "maintenance.auto=false",
         ] {
             all.extend(["-c".to_owned(), option.to_owned()]);
+        }
+        for option in config {
+            all.extend(["-c".to_owned(), option.clone()]);
         }
         all.extend(args.iter().map(|arg| (*arg).to_owned()));
         let spec = CommandSpec {
@@ -511,7 +545,7 @@ impl Git<'_> {
         };
         let outcome = self
             .commands
-            .run(&spec, &mut |_| {}, &AtomicBool::new(false), correlation_id)
+            .run(&spec, on_line, &AtomicBool::new(false), correlation_id)
             .map_err(|error| {
                 failed("Git could not be launched".to_owned(), correlation_id).with_cause(error)
             })?;

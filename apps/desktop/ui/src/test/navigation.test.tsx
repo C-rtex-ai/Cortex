@@ -6,7 +6,7 @@ import { FakeCore, errorDto, makeAgent, makePending, makeSetupItem } from "./fak
 import { openConfig, renderApp, inConsole } from "./renderApp";
 
 const MAIN = ["Agents", "Tasks", "Approvals", "Processes", "Runtimes"];
-const CONFIG = ["General", "MCP", "Skills", "Hooks", "Behaviours"];
+const CONFIG = ["General", "MCP", "Skills", "Hooks", "Behaviours", "Projects"];
 
 /** The destinations of a sidebar: its buttons that open a screen. */
 function destinations(nav: HTMLElement, names: string[]): string[] {
@@ -23,13 +23,13 @@ describe("Navigation", () => {
     const primary = screen.getByRole("navigation", { name: "Primary" });
     expect(destinations(primary, MAIN)).toEqual(MAIN);
     // Nothing else is a destination there: no group header, no placeholder, nothing from Settings.
-    for (const gone of ["CORE", "SYSTEM", "EXTENSIONS", "GLOBALS", "Context", "Resources", "Events", "Tools", "MCP", "Skills", "Hooks", "Behaviours"]) {
+    for (const gone of ["CORE", "SYSTEM", "EXTENSIONS", "GLOBALS", "Context", "Resources", "Events", "Tools", "MCP", "Skills", "Hooks", "Behaviours", "Projects"]) {
       expect(within(primary).queryByText(gone)).toBeNull();
     }
     expect(screen.queryByRole("navigation", { name: "Configuration" })).toBeNull();
   });
 
-  it("opens the Configuration sidebar from the gear, with exactly the five configuration sections", async () => {
+  it("opens the Configuration sidebar from the gear, with exactly the six configuration sections", async () => {
     const { user } = await renderApp(new FakeCore());
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -41,15 +41,16 @@ describe("Navigation", () => {
     expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("keeps the whole application within ten sections across both sidebars", async () => {
+  // Session 04 added Projects to the Configuration sidebar: the cap of ten sections became eleven.
+  it("keeps the whole application within eleven sections across both sidebars", async () => {
     const { user } = await renderApp(new FakeCore());
     const main = destinations(screen.getByRole("navigation", { name: "Primary" }), MAIN);
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const config = destinations(screen.getByRole("navigation", { name: "Configuration" }), CONFIG);
 
     expect(main).toHaveLength(5);
-    expect(config.length).toBeLessThanOrEqual(5);
-    expect(main.length + config.length).toBeLessThanOrEqual(10);
+    expect(config.length).toBeLessThanOrEqual(6);
+    expect(main.length + config.length).toBeLessThanOrEqual(11);
   });
 
   it.each([
@@ -58,6 +59,7 @@ describe("Navigation", () => {
     ["Skills", "Skills"],
     ["Hooks", "Hooks"],
     ["Behaviours", "Behaviours"],
+    ["Projects", "Projects"],
   ] as const)("reaches %s through Settings, with the Configuration sidebar beside it", async (section, heading) => {
     const { user } = await renderApp(new FakeCore());
 

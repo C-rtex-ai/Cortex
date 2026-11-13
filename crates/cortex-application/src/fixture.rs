@@ -31,10 +31,10 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeProcessPort,
-    FakeRouter, FakeRuntime,
-    FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
-    InMemoryAgentRepository, InMemoryCollaborationRepository, InMemoryConversationRepository,
-    InMemoryMessageRepository, InMemoryOAuthStore, InMemoryObjectiveRepository,
+    FakeProjectScanner, FakeRouter, FakeRuntime, FakeRuntimeRegistry, FakeSkillSource,
+    FakeVerificationCommands, FakeWorkspaces, FixedJitter, InMemoryAgentRepository,
+    InMemoryCollaborationRepository, InMemoryConversationRepository, InMemoryMessageRepository,
+    InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectContext,
     InMemoryProjectRepository, InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord,
     InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
 };
@@ -447,6 +447,12 @@ pub(crate) struct Fixture {
     pub(crate) collaboration: Arc<InMemoryCollaborationRepository>,
     /// The skill and the `cortex` command of collaboration, without a disk.
     pub(crate) collaboration_assets: Arc<FakeCollaborationAssets>,
+    /// What the scan of each project's folder finds, and what the user
+    /// decided about its instruction files (session 04).
+    pub(crate) project_scanner: Arc<FakeProjectScanner>,
+    /// The files the Core wrote (the copies of approved instruction files).
+    pub(crate) filesystem: Arc<FakeFilesystem>,
+    pub(crate) project_context: Arc<InMemoryProjectContext>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -790,13 +796,16 @@ impl Fixture {
         let transcripts = Arc::new(MemoryTranscripts::default());
         let collaboration = Arc::new(InMemoryCollaborationRepository::default());
         let collaboration_assets = Arc::new(FakeCollaborationAssets::default());
+        let filesystem = Arc::new(FakeFilesystem::with_directories(
+            std::iter::once(root.clone()).chain(directories.iter().cloned()),
+        ));
+        let project_scanner = Arc::new(FakeProjectScanner::default());
+        let project_context = Arc::new(InMemoryProjectContext::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
             clock: clock.clone(),
-            filesystem: Arc::new(FakeFilesystem::with_directories(
-                std::iter::once(root.clone()).chain(directories.iter().cloned()),
-            )),
+            filesystem: filesystem.clone(),
             projects: projects.clone(),
             agents: agents.clone(),
             sessions: sessions.clone(),
@@ -847,6 +856,8 @@ impl Fixture {
             transcripts: transcripts.clone(),
             collaboration: collaboration.clone(),
             collaboration_assets: collaboration_assets.clone(),
+            project_scanner: project_scanner.clone(),
+            project_context: project_context.clone(),
         });
         Self {
             api,
@@ -877,6 +888,9 @@ impl Fixture {
             transcripts,
             collaboration,
             collaboration_assets,
+            project_scanner,
+            project_context,
+            filesystem,
         }
     }
 }

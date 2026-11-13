@@ -22,3 +22,16 @@
 
 # The cortex command staged as a sidecar by `npm run installer`
 apps/desktop/src-tauri/binaries/
+
+# sensive credentials and secrets
+/apps/desktop/src-tauri/binaries/installer/secret.json
+client_secret_681992938753-f5rk06dj5v977leh0lv2qvfkutl46s76.apps.googleusercontent.com.json
+
+# Local MyCortex checkout and generated/private files.
+/mycortex/node_modules/
+/mycortex/dist/
+/mycortex/src-tauri/target/
+/mycortex/src-tauri/gen/schemas/
+/mycortex/.env
+/mycortex/.env.*
+!/mycortex/.env.example

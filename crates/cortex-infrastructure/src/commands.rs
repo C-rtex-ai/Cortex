@@ -35,12 +35,13 @@ const POLL: Duration = Duration::from_millis(100);
 /// a leftover process holding the pipes is then ended with the tree.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// The end of each stream that is kept.
-const MAX_STREAM_BYTES: usize = 64 * 1024;
+/// Sized for `codex debug models`, which prints its whole catalog (~260 KB) as one line.
+const MAX_STREAM_BYTES: usize = 512 * 1024;
 /// Characters of a line handed to the caller.
 const MAX_LINE_CHARS: usize = 400;
 /// Bytes kept of one line while it is read; the rest of a longer one is
 /// dropped, so output without line ends cannot grow without bound.
-const MAX_LINE_BYTES: usize = 8 * 1024;
+const MAX_LINE_BYTES: usize = 512 * 1024;
 
 /// Starts a detached thread named `name` that runs `work`.
 type StartThread = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;

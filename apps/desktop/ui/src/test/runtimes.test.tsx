@@ -263,19 +263,15 @@ describe("first run", () => {
     expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
   });
 
-  it("offers the collaboration skill for the project, off until the person agrees", async () => {
+  it("shows the collaboration skill for the project as always on, with nothing to agree to", async () => {
     const core = seed(fresh(), true);
-    const { user } = renderFresh(core);
+    renderFresh(core);
     await screen.findByRole("heading", { name: "Set up agent CLIs" });
 
-    const toggle = await screen.findByRole("switch", { name: "Collaboration skill" });
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
-    await user.click(toggle);
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn on" }));
-
-    expect(core.callsTo("setCollaboration")).toEqual([["project-1", true]]);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
-    // Turning the skill on is not finishing the setup of the CLIs.
+    expect(await screen.findByText("Always on")).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Collaboration skill" })).toBeNull();
+    expect(core.callsTo("setCollaboration")).toEqual([]);
+    // The skill needs no click, and it is not finishing the setup of the CLIs either.
     expect(core.callsTo("finishRuntimeSetup")).toEqual([]);
   });
 
@@ -285,7 +281,7 @@ describe("first run", () => {
     renderFresh(core);
     await screen.findByRole("heading", { name: "Set up agent CLIs" });
 
-    expect(await screen.findByText(/turn it on here or in Settings › Skills/)).toBeInTheDocument();
+    expect(await screen.findByText(/you can see it here or in Settings › Skills/)).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Collaboration skill" })).toBeNull();
   });
 

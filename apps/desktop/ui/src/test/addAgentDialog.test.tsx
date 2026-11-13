@@ -71,14 +71,17 @@ describe("Add agent dialog", () => {
     expect(within(dialog).queryByRole("combobox", { name: "Model" })).toBeNull();
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(1);
     await openAdvanced(user, dialog);
-    // Claude Code's aliases are the model choices, and Default leaves the choice to the CLI.
+    // Claude Code's aliases are the model choices, each shown with the model it runs now; Default leaves the choice to
+    // the CLI, and Other… takes a name typed by hand.
     const model = within(dialog).getByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
     expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Default",
-      "sonnet",
-      "opus",
-      "haiku",
+      "sonnet → Sonnet 5.5",
+      "opus → Opus 5.5",
+      "haiku → Haiku 5.5",
+      "fable → Fable 5.2",
+      "Other…",
     ]);
     expect(model).toHaveValue("");
     expect(within(dialog).getByText("Model name or alias passed to Claude Code, e.g. sonnet")).toBeInTheDocument();
@@ -146,12 +149,14 @@ describe("Add agent dialog", () => {
     ]);
     await user.selectOptions(runtime, "codex");
     await openAdvanced(user, dialog);
-    // Codex's CLI cannot list its models: only the default is offered, and the dialog says so.
+    // Codex lists no models here (the fake's list is empty): only the default and a typed name are offered, and the
+    // dialog says so.
     await waitFor(() =>
       expect(within(dialog).getByText("This runtime offers no model list here: its default is used.")).toBeInTheDocument(),
     );
     expect(within(within(dialog).getByRole("combobox", { name: "Model" })).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Default",
+      "Other…",
     ]);
     // Codex declares an interactive terminal, so the Terminal mode is offered for it.
     expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeEnabled();
@@ -433,8 +438,25 @@ describe("Add agent dialog", () => {
       await within(dialog).findByText("Could not list the models of Claude Code: its command failed"),
     ).toBeInTheDocument();
     const model = within(dialog).getByRole("combobox", { name: "Model" });
-    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default"]);
+    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default", "Other…"]);
     expect(model).toHaveValue("");
+  });
+
+  it("takes a model typed under Other, and creates the Agent with the name it is corrected to", async () => {
+    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+
+    await chooseModel(user, dialog, "Other…");
+    await user.type(within(dialog).getByRole("textbox", { name: "Model name" }), "fale 5 1");
+    expect(within(dialog).getByText("Used as claude-fable-5-1")).toBeInTheDocument();
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "writer");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(core.callsTo("createAgent")).toEqual([
+      [{ display_name: "writer", project_id: "p1", runtime_id: "claude-code", config: { model: "claude-fable-5-1" }, interaction: "terminal" }],
+    ]);
   });
 
   it("keeps Tab inside the dialog", async () => {

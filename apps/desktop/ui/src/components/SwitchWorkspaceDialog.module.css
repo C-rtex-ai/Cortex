@@ -6,6 +6,16 @@
   list-style: none;
 }
 
+.folder {
+  display: flex;
+  gap: 8px;
+}
+
+.folder input {
+  flex: 1;
+  min-width: 0;
+}
+
 .workspace {
   width: 100%;
   height: 28px;

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+use cortex_application::{AccountState, AccountView};
 use cortex_application::{
     Agent, AgentFailure, AgentSkills, AgentWork, ApprovedProposal, AttemptOutcome, Cause,
     ConnectedClient, CortexError, EffectiveSkill, ErrorCategory, Estimate, Event, Execution,
@@ -24,6 +25,11 @@ use cortex_application::{
 use cortex_application::{
     ApprovalView, CollaborationView, Conversation, DecidedBy, DelegationView, LocalTokenStatus,
     Message, MessageSender, Participant, SettingsView, TerminalPrompt,
+};
+use cortex_application::{
+    InstructionView, MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
+    MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, ProjectInsights, Repository, RootAccess, Skipped,
+    StackFinding,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -258,6 +264,261 @@ impl From<&Project> for ProjectDto {
             created_at: project.created_at().to_rfc3339(),
         }
     }
+}
+
+/// What the Projects screen shows about one project (session 04, ADR 0039):
+/// the folder's access, the repository, the stack with its evidence, the
+/// instruction files with the user's decisions, and what the bounded look did
+/// not cover.
+#[derive(Debug, Serialize)]
+pub struct ProjectInsightsDto {
+    pub project: ProjectDto,
+    /// `readable`, `missing`, `not_a_folder` or `denied`.
+    pub access: &'static str,
+    /// One line, set exactly while `access` is `denied`.
+    pub access_reason: Option<String>,
+    pub repository: RepositoryDto,
+    pub stack: Vec<StackFindingDto>,
+    pub instructions: Vec<InstructionDto>,
+    pub skipped: Vec<SkippedDto>,
+    /// Why a Task cannot get a worktree of its own here; `null` when it can.
+    pub isolation_blocker: Option<&'static str>,
+    pub runtimes: Vec<RuntimeContextDto>,
+    /// Agents of the project: it cannot be removed while any exists.
+    pub agents: u32,
+    pub scanned_at: String,
+    pub limits: ProjectLimitsDto,
+}
+
+/// The limits of the look, so the screen says them without knowing them.
+#[derive(Debug, Serialize)]
+pub struct ProjectLimitsDto {
+    pub scan_depth: usize,
+    pub scan_folders: usize,
+    pub instruction_files: usize,
+    pub instruction_kib: u64,
+    pub delivered_instructions: usize,
+}
+
+impl From<&ProjectInsights> for ProjectInsightsDto {
+    fn from(insights: &ProjectInsights) -> Self {
+        let (access, access_reason) = match &insights.access {
+            RootAccess::Readable => ("readable", None),
+            RootAccess::Missing => ("missing", None),
+            RootAccess::NotAFolder => ("not_a_folder", None),
+            RootAccess::Denied(reason) => ("denied", Some(reason.clone())),
+        };
+        Self {
+            project: ProjectDto::from(&insights.project),
+            access,
+            access_reason,
+            repository: RepositoryDto::from(&insights.repository),
+            stack: insights.stack.iter().map(StackFindingDto::from).collect(),
+            instructions: insights
+                .instructions
+                .iter()
+                .map(InstructionDto::from)
+                .collect(),
+            skipped: insights.skipped.iter().map(SkippedDto::from).collect(),
+            isolation_blocker: insights.isolation_blocker,
+            runtimes: insights
+                .runtimes
+                .iter()
+                .map(|runtime| RuntimeContextDto {
+                    runtime_id: runtime.runtime_id.clone(),
+                    name: runtime.name.clone(),
+                    takes_instructions: runtime.takes_instructions,
+                })
+                .collect(),
+            agents: insights.agents,
+            scanned_at: insights.scanned_at.to_rfc3339(),
+            limits: ProjectLimitsDto {
+                scan_depth: MAX_SCAN_DEPTH,
+                scan_folders: MAX_SCAN_FOLDERS,
+                instruction_files: MAX_INSTRUCTION_FILES,
+                instruction_kib: MAX_INSTRUCTION_BYTES / 1024,
+                delivered_instructions: MAX_DELIVERED_INSTRUCTIONS,
+            },
+        }
+    }
+}
+
+/// What Git says about the folder, read-only.
+#[derive(Debug, Serialize)]
+pub struct RepositoryDto {
+    /// `none` (not in a repository), `git_missing`, `unreadable` or `found`.
+    pub state: &'static str,
+    /// One line, set exactly while `state` is `unreadable`.
+    pub reason: Option<String>,
+    /// Set while `state` is `found` and `HEAD` is on a branch.
+    pub branch: Option<String>,
+    pub detached: bool,
+    /// The short id of `HEAD`; `null` before the first commit.
+    pub head: Option<String>,
+    /// The top of the working tree, set exactly while the folder is inside
+    /// the repository and not its top.
+    pub top_level: Option<String>,
+    pub subfolder: bool,
+    pub linked_worktree: bool,
+    /// Set exactly while `state` is `found`.
+    pub changes: Option<WorkingTreeDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkingTreeDto {
+    pub staged: u32,
+    pub modified: u32,
+    pub untracked: u32,
+    pub conflicted: u32,
+    /// Git's answer was cut: the counts are lower bounds.
+    pub partial: bool,
+    pub clean: bool,
+}
+
+impl From<&Repository> for RepositoryDto {
+    fn from(repository: &Repository) -> Self {
+        let empty = |state: &'static str, reason: Option<String>| Self {
+            state,
+            reason,
+            branch: None,
+            detached: false,
+            head: None,
+            top_level: None,
+            subfolder: false,
+            linked_worktree: false,
+            changes: None,
+        };
+        match repository {
+            Repository::None => empty("none", None),
+            Repository::GitMissing => empty("git_missing", None),
+            Repository::Unreadable { reason } => empty("unreadable", Some(reason.clone())),
+            Repository::Found(state) => Self {
+                state: "found",
+                reason: None,
+                branch: state.branch.clone(),
+                detached: state.detached,
+                head: state.head.clone(),
+                top_level: state
+                    .subfolder
+                    .then(|| state.top_level.to_string_lossy().into_owned()),
+                subfolder: state.subfolder,
+                linked_worktree: state.linked_worktree,
+                changes: Some(WorkingTreeDto {
+                    staged: state.changes.staged,
+                    modified: state.changes.modified,
+                    untracked: state.changes.untracked,
+                    conflicted: state.changes.conflicted,
+                    partial: state.changes.partial,
+                    clean: state.changes.is_clean(),
+                }),
+            },
+        }
+    }
+}
+
+/// A language, framework or tool a manifest or configuration file names.
+#[derive(Debug, Serialize)]
+pub struct StackFindingDto {
+    pub name: String,
+    /// `language`, `framework` or `tool`.
+    pub kind: &'static str,
+    /// `high`, `medium` or `low`.
+    pub confidence: &'static str,
+    /// The files that say so, relative to the project root.
+    pub evidence: Vec<String>,
+    pub more_evidence: u32,
+}
+
+impl From<&StackFinding> for StackFindingDto {
+    fn from(finding: &StackFinding) -> Self {
+        Self {
+            name: finding.name.clone(),
+            kind: finding.kind.as_str(),
+            confidence: finding.confidence.as_str(),
+            evidence: finding.evidence.clone(),
+            more_evidence: finding.more_evidence,
+        }
+    }
+}
+
+/// An instruction file of the project and where it stands. Its text is the
+/// project's own, so untrusted: `preview` has secret-shaped values masked and
+/// hidden characters removed, and nothing in it is read for directives.
+#[derive(Debug, Serialize)]
+pub struct InstructionDto {
+    /// Relative to the project root, with `/`: the file's identity.
+    pub path: String,
+    pub format: &'static str,
+    pub format_label: &'static str,
+    /// The folder the file governs; empty for the whole project.
+    pub folder: String,
+    pub bytes: u64,
+    /// What including approves: `set_project_instruction` gets it back, and
+    /// the Core refuses it once the file no longer matches.
+    pub fingerprint: String,
+    /// The text as the user reviews it: hidden and control characters written
+    /// out as `<U+XXXX>`, secret-shaped values masked. `null` when the file
+    /// could not be read (see `problem`).
+    pub preview: Option<String>,
+    /// The text holds something shaped like a secret, masked in `preview`.
+    pub secret_like: bool,
+    /// The text had hidden, control or direction-changing characters, shown
+    /// in `preview` as `<U+XXXX>`.
+    pub hidden_characters: bool,
+    /// `pending`, `included`, `changed`, `excluded` or `unavailable`.
+    pub state: &'static str,
+    /// `link`, `unsafe_path`, `too_large`, `over_budget`, `not_text`,
+    /// `unreadable`, `looks_secret` or `hidden_characters` (the last two keep
+    /// their `preview`: the user may only include what can be seen in full).
+    pub problem: Option<&'static str>,
+    pub problem_text: Option<String>,
+}
+
+impl From<&InstructionView> for InstructionDto {
+    fn from(view: &InstructionView) -> Self {
+        let file = &view.file;
+        Self {
+            path: file.path.clone(),
+            format: file.format.as_str(),
+            format_label: file.format.label(),
+            folder: file.folder().to_owned(),
+            bytes: file.bytes,
+            fingerprint: file.fingerprint.clone(),
+            preview: file.preview.clone(),
+            secret_like: file.secret_like,
+            hidden_characters: file.hidden_characters,
+            state: view.state.as_str(),
+            problem: file.problem.map(|problem| problem.as_str()),
+            problem_text: file.problem.map(|problem| problem.describe()),
+        }
+    }
+}
+
+/// Somewhere the bounded look did not go.
+#[derive(Debug, Serialize)]
+pub struct SkippedDto {
+    /// Relative to the project root; empty for the root.
+    pub path: String,
+    pub reason: &'static str,
+    pub text: String,
+}
+
+impl From<&Skipped> for SkippedDto {
+    fn from(skipped: &Skipped) -> Self {
+        Self {
+            path: skipped.path.clone(),
+            reason: skipped.reason.as_str(),
+            text: skipped.reason.describe(),
+        }
+    }
+}
+
+/// A runtime and whether its Agents are given the included instruction files.
+#[derive(Debug, Serialize)]
+pub struct RuntimeContextDto {
+    pub runtime_id: String,
+    pub name: String,
+    pub takes_instructions: bool,
 }
 
 /// A registered runtime (ADR 0009): what the UI shows for it and what it
@@ -1931,6 +2192,64 @@ pub struct PreferencesDto {
     pub logs_dir: Option<String>,
 }
 
+/// The person's account (WIT-32). It never carries a token, and signing in never connects GitHub repositories.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDto {
+    /// `signed_out` or `signed_in`.
+    pub state: &'static str,
+    /// Whether the session is kept for the next run.
+    pub remembered: bool,
+    /// The session just ended because the account service would not renew it.
+    pub expired: bool,
+    pub profile: Option<AccountProfileDto>,
+    /// Always `not_connected` here: repository access is a separate permission.
+    pub github_repositories: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfileDto {
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub identities: Vec<AccountIdentityDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountIdentityDto {
+    pub id: String,
+    /// `google` or `github`.
+    pub provider: &'static str,
+    pub email: Option<String>,
+}
+
+impl From<&AccountView> for AccountDto {
+    fn from(view: &AccountView) -> Self {
+        Self {
+            state: match view.state {
+                AccountState::SignedOut => "signed_out",
+                AccountState::SignedIn => "signed_in",
+            },
+            remembered: view.remembered,
+            expired: view.expired,
+            profile: view.profile.as_ref().map(|profile| AccountProfileDto {
+                display_name: profile.display_name.clone(),
+                email: profile.email.clone(),
+                identities: profile
+                    .identities
+                    .iter()
+                    .map(|identity| AccountIdentityDto {
+                        id: identity.identity_id.clone(),
+                        provider: identity.provider.as_str(),
+                        email: identity.email.clone(),
+                    })
+                    .collect(),
+            }),
+            github_repositories: "not_connected",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -2160,6 +2479,78 @@ mod tests {
                 "correlation_id": real.correlation_id().to_string(),
             })
         );
+    }
+
+    /// The account the window receives has exactly the fields of the contract, and nothing of the session.
+    #[test]
+    fn an_account_serializes_with_the_contract_fields_and_no_token() {
+        use cortex_application::{LinkedIdentity, Profile, Provider};
+
+        let signed_out = AccountView {
+            state: AccountState::SignedOut,
+            profile: None,
+            remembered: false,
+            expired: true,
+            github_repositories_connected: false,
+        };
+        assert_eq!(
+            serde_json::to_value(AccountDto::from(&signed_out)).unwrap(),
+            json!({
+                "state": "signed_out",
+                "remembered": false,
+                "expired": true,
+                "profile": null,
+                "githubRepositories": "not_connected",
+            })
+        );
+
+        let signed_in = AccountView {
+            state: AccountState::SignedIn,
+            profile: Some(Profile {
+                user_id: "user-1".to_owned(),
+                display_name: Some("Ada".to_owned()),
+                email: None,
+                identities: vec![
+                    LinkedIdentity {
+                        identity_id: "identity-g".to_owned(),
+                        provider: Provider::Google,
+                        email: None,
+                    },
+                    LinkedIdentity {
+                        identity_id: "identity-h".to_owned(),
+                        provider: Provider::GitHub,
+                        email: None,
+                    },
+                ],
+                avatar_url: Some("https://lh3.googleusercontent.com/a/photo".to_owned()),
+            }),
+            remembered: true,
+            expired: false,
+            github_repositories_connected: false,
+        };
+        let value = serde_json::to_value(AccountDto::from(&signed_in)).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "state": "signed_in",
+                "remembered": true,
+                "expired": false,
+                "profile": {
+                    "displayName": "Ada",
+                    "email": null,
+                    "identities": [
+                        {"id": "identity-g", "provider": "google", "email": null},
+                        {"id": "identity-h", "provider": "github", "email": null},
+                    ],
+                },
+                "githubRepositories": "not_connected",
+            })
+        );
+        // The user id and the picture's address stay on the Rust side: the window has no use for them.
+        let text = value.to_string();
+        for absent in ["user-1", "token", "userId", "googleusercontent", "avatar"] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
     }
 }
 

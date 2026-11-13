@@ -2,6 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import type { CortexClient, DesktopWindow } from "./client";
 import { toErrorDto } from "./errors";
@@ -38,13 +39,35 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   }
 }
 
+async function pickWorkspaceFolder(): Promise<string | null> {
+  try {
+    return await open({ directory: true, multiple: false, title: "Choose the workspace folder" });
+  } catch (reason) {
+    throw toErrorDto(reason);
+  }
+}
+
+async function pickProjectFolder(): Promise<string | null> {
+  try {
+    return await open({ directory: true, multiple: false, title: "Choose the project folder" });
+  } catch (reason) {
+    throw toErrorDto(reason);
+  }
+}
+
 export const tauriClient: CortexClient = {
   coreStatus: () => call("core_status"),
   resetConfiguration: () => call("reset_configuration"),
   listWorkspaces: () => call("list_workspaces"),
   switchWorkspace: (path) => call("switch_workspace", { path }),
+  pickWorkspaceFolder,
+  pickProjectFolder,
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
+  inspectProject: (projectId) => call("inspect_project", { projectId }),
+  setProjectInstruction: (projectId, path, include, fingerprint) =>
+    call("set_project_instruction", { projectId, path, fingerprint: include ? fingerprint : null }),
+  removeProject: (projectId) => call("remove_project", { projectId }),
   listRuntimes: () => call("list_runtimes"),
   listAgents: () => call("list_agents"),
   getAgent: (agentId) => call("get_agent", { agentId }),
@@ -114,6 +137,14 @@ export const tauriClient: CortexClient = {
   betaAccessToken: () => call("beta_access_token"),
   storeBetaAccessToken: (token) => call("store_beta_access_token", { token }),
   openLogsFolder: () => call("open_logs_folder"),
+  openDownloadUrl: (url) => call("open_download_url", { url }),
+  accountStatus: () => call("account_status"),
+  accountAvatar: () => call("account_avatar"),
+  signIn: (provider) => call("sign_in", { provider }),
+  cancelSignIn: () => call("cancel_sign_in"),
+  linkIdentity: (provider) => call("link_identity", { provider }),
+  unlinkIdentity: (identityId) => call("unlink_identity", { identityId }),
+  signOut: () => call("sign_out"),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };
 

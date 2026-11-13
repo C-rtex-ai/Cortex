@@ -3,7 +3,9 @@
 //! configuration). It depends only on the Domain.
 
 pub mod artifacts;
+pub mod avatar;
 pub mod beta_access;
+pub mod browser;
 pub mod clock;
 pub mod collaboration;
 pub mod commands;
@@ -12,10 +14,12 @@ pub mod dirs;
 pub mod dpapi;
 pub mod event_bus;
 pub mod filesystem;
+pub mod identity_store;
 pub mod ids;
 pub mod instance_lock;
 pub mod jitter;
 pub mod locator;
+pub mod loopback;
 pub mod logger;
 pub mod oauth_store;
 pub mod onboarding;
@@ -24,6 +28,7 @@ pub mod planner;
 pub mod policies;
 pub mod preferences;
 pub mod processes;
+pub mod project_scan;
 mod pty;
 pub mod repositories;
 pub mod router;
@@ -32,6 +37,7 @@ pub mod secrets;
 pub mod skills;
 pub mod startup;
 pub mod storage;
+pub mod supabase_auth;
 pub mod transcripts;
 pub mod verification;
 pub mod windows_cmd;

@@ -7,6 +7,8 @@ import { progress } from "../onboarding/model";
 import { useOnboarding } from "../state/OnboardingProvider";
 import { THEMES, storedTheme } from "../theme";
 import { preferencesUpdate, useSettings } from "../state/SettingsProvider";
+import { MY_ACCOUNT_ID } from "./AccountMenu";
+import { AccountSection } from "./AccountSection";
 import { Button } from "./Button";
 import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
@@ -27,10 +29,11 @@ function sameSize(a: CardSize, b: CardSize): boolean {
   return a.width === b.width && a.height === b.height;
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, anchor, children }: { title: string; anchor?: string; children: ReactNode }) {
   const id = useId();
   return (
-    <section className={styles.section} aria-labelledby={id}>
+    // An anchored section can take the focus, for the links that open Settings at it.
+    <section id={anchor} tabIndex={anchor ? -1 : undefined} className={styles.section} aria-labelledby={id}>
       <h2 id={id} className={styles.title}>
         {title}
       </h2>
@@ -41,8 +44,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 /**
  * The Settings screen (S13.1, ADR 0030). The Core's settings (Automatic Decisions, the Default Model) and the user's
- * preferences (notices, startup, default workspace) apply as soon as they are saved. What Cortex does not have yet is
- * said plainly: no accounts.
+ * preferences (notices, startup, default workspace) apply as soon as they are saved. My Account signs in to the
+ * optional Cortex account (Session 02).
  */
 export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpenGuide?: () => void }) {
   const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder } = useSettings();
@@ -120,9 +123,8 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         {saved ? "Saved." : ""}
       </p>
 
-      <Section title="My Account">
-        <p className={styles.text}>Not connected.</p>
-        <p className={styles.hint}>Cortex has no accounts yet: nothing here signs you in or syncs anything.</p>
+      <Section title="My Account" anchor={MY_ACCOUNT_ID}>
+        <AccountSection />
       </Section>
 
       {onOpenGuide ? (

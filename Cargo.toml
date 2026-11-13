@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["mycortex/src-tauri"]
 members = [
     "crates/cortex-domain",
     "crates/cortex-application",
@@ -50,4 +51,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tempfile = "3"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"

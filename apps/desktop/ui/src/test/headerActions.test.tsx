@@ -27,6 +27,17 @@ describe("The dominant action of a screen", () => {
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
   });
 
+  it("is Connect folder… on the Projects screen, and Look again is not the dominant one", async () => {
+    const { user } = await renderApp(new FakeCore());
+    await openConfig(user, "Projects");
+    await screen.findByRole("heading", { name: "Projects" });
+
+    const header = within(screen.getByRole("banner"));
+    expect(isPrimary(header.getByRole("button", { name: "Connect folder…" }))).toBe(true);
+    expect(isPrimary(header.getByRole("button", { name: "Look again" }))).toBe(false);
+    expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
+  });
+
   it.each([["Processes", "Refresh"]] as const)("is not the refresh button of %s", async (screenName, refresh) => {
     const { user } = await renderApp(new FakeCore());
     await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: screenName }));

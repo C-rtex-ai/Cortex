@@ -6,27 +6,23 @@
 - text · function · L26-L28 — pub(crate) fn text(&self, name: &str) -> Option<String>
 - ParamsError · enum · L33-L38 — pub(crate) enum ParamsError
 - parse_params · function · L42-L57 — pub(crate) fn parse_params(text: &str) -> Result<Params, ParamsError>
-- percent_decode · function · L61-L84 — pub(crate) fn percent_decode(text: &str, plus_is_space: bool) -> Option<String>
-- hex_value · function · L86-L93 — fn hex_value(digit: u8) -> Option<u8>
-- percent_encode · function · L96-L109 — pub(crate) fn percent_encode(text: &str) -> String
-- HEX · constant · L97-L97 — const HEX: &[u8; 16] = b"0123456789ABCDEF";
-- client_redirect_url · function · L114-L132 — pub(crate) fn client_redirect_url(redirect: &ClientRedirect) -> String
-- basic_credentials · function · L138-L155 — pub(crate) fn basic_credentials(header: Option<&str>) -> Result<Option<(String, String)>, ()>
-- base64_decode · function · L158-L185 — fn base64_decode(text: &str) -> Option<Vec<u8>>
-- tests · module · L188-L446 — mod tests
-- params · function · L193-L195 — fn params(text: &str) -> Params
-- a_form_is_split_and_decoded · function · L198-L209 — fn a_form_is_split_and_decoded()
-- empty_values_and_pairs_are_read_as_they_are · function · L212-L226 — fn empty_values_and_pairs_are_read_as_they_are()
-- a_repeated_name_or_a_bad_escape_is_refused · function · L229-L251 — fn a_repeated_name_or_a_bad_escape_is_refused()
-- multibyte_text_survives_decoding · function · L254-L257 — fn multibyte_text_survives_decoding()
-- encoding_keeps_only_the_unreserved_characters · function · L260-L266 — fn encoding_keeps_only_the_unreserved_characters()
-- what_is_encoded_decodes_to_the_same_text · function · L269-L289 — fn what_is_encoded_decodes_to_the_same_text()
-- redirect · function · L291-L297 — fn redirect(uri: &str, state: Option<&str>, outcome: RedirectOutcome) -> ClientRedirect
-- granted · function · L299-L303 — fn granted(code: &str) -> RedirectOutcome
-- the_redirect_carries_the_code_and_the_state_encoded · function · L306-L317 — fn the_redirect_carries_the_code_and_the_state_encoded()
-- the_redirect_adds_to_a_query_the_client_registered_and_to_nothing_else · function · L320-L337 — fn the_redirect_adds_to_a_query_the_client_registered_and_to_nothing_else()
-- a_failure_redirects_with_the_error_and_the_state · function · L340-L364 — fn a_failure_redirects_with_the_error_and_the_state()
-- a_value_cannot_break_out_of_the_redirect · function · L367-L377 — fn a_value_cannot_break_out_of_the_redirect()
-- basic_credentials_are_decoded_from_base64_and_then_from_the_form_encoding · function · L380-L401 — fn basic_credentials_are_decoded_from_base64_and_then_from_the_form_encoding()
-- a_header_that_is_not_basic_is_not_credentials_and_a_broken_one_is_refused · function · L404-L420 — fn a_header_that_is_not_basic_is_not_credentials_and_a_broken_one_is_refused()
-- base64_decoding_matches_rfc_4648 · function · L423-L445 — fn base64_decoding_matches_rfc_4648()
+- client_redirect_url · function · L64-L82 — pub(crate) fn client_redirect_url(redirect: &ClientRedirect) -> String
+- basic_credentials · function · L88-L105 — pub(crate) fn basic_credentials(header: Option<&str>) -> Result<Option<(String, String)>, ()>
+- base64_decode · function · L108-L135 — fn base64_decode(text: &str) -> Option<Vec<u8>>
+- tests · module · L138-L396 — mod tests
+- params · function · L143-L145 — fn params(text: &str) -> Params
+- a_form_is_split_and_decoded · function · L148-L159 — fn a_form_is_split_and_decoded()
+- empty_values_and_pairs_are_read_as_they_are · function · L162-L176 — fn empty_values_and_pairs_are_read_as_they_are()
+- a_repeated_name_or_a_bad_escape_is_refused · function · L179-L201 — fn a_repeated_name_or_a_bad_escape_is_refused()
+- multibyte_text_survives_decoding · function · L204-L207 — fn multibyte_text_survives_decoding()
+- encoding_keeps_only_the_unreserved_characters · function · L210-L216 — fn encoding_keeps_only_the_unreserved_characters()
+- what_is_encoded_decodes_to_the_same_text · function · L219-L239 — fn what_is_encoded_decodes_to_the_same_text()
+- redirect · function · L241-L247 — fn redirect(uri: &str, state: Option<&str>, outcome: RedirectOutcome) -> ClientRedirect
+- granted · function · L249-L253 — fn granted(code: &str) -> RedirectOutcome
+- the_redirect_carries_the_code_and_the_state_encoded · function · L256-L267 — fn the_redirect_carries_the_code_and_the_state_encoded()
+- the_redirect_adds_to_a_query_the_client_registered_and_to_nothing_else · function · L270-L287 — fn the_redirect_adds_to_a_query_the_client_registered_and_to_nothing_else()
+- a_failure_redirects_with_the_error_and_the_state · function · L290-L314 — fn a_failure_redirects_with_the_error_and_the_state()
+- a_value_cannot_break_out_of_the_redirect · function · L317-L327 — fn a_value_cannot_break_out_of_the_redirect()
+- basic_credentials_are_decoded_from_base64_and_then_from_the_form_encoding · function · L330-L351 — fn basic_credentials_are_decoded_from_base64_and_then_from_the_form_encoding()
+- a_header_that_is_not_basic_is_not_credentials_and_a_broken_one_is_refused · function · L354-L370 — fn a_header_that_is_not_basic_is_not_credentials_and_a_broken_one_is_refused()
+- base64_decoding_matches_rfc_4648 · function · L373-L395 — fn base64_decoding_matches_rfc_4648()

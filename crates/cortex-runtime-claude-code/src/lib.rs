@@ -254,7 +254,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             selectable: true,
             hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
             // `--model` takes these aliases (the CLI help: "an alias for the latest model").
-            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku"]),
+            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku", "fable"]),
         }
     }
 

@@ -451,6 +451,29 @@ describe("installer access", () => {
     assert.deepEqual(leaks({ ...res.body, url: null }), []);
   });
 
+  it("app_download signs the named app's installer only for an eligible token", async () => {
+    const t = setup({ beta_access: eligible });
+    const res = await read(await t.handle(post("app_download", { ...token, app: "mycortex" })));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.expires_in, 120);
+    assert.equal(res.body.file_name, "mycortex_0.1.0_x64-setup.exe");
+    assert.deepEqual(Object.keys(res.body).sort(), ["expires_in", "file_name", "ok", "url"]);
+    assert.deepEqual(t.signed, ["beta-installers/mycortex_0.1.0_x64-setup.exe/120"]);
+  });
+
+  it("app_download refuses an unknown app, an inherited name, or a forged token", async () => {
+    const t = setup({ beta_access: eligible });
+    for (const app of ["unknown", "constructor", "__proto__"]) {
+      const res = await read(await t.handle(post("app_download", { ...token, app })));
+      assert.equal(res.status, 400, app);
+    }
+    assert.equal(t.signed.length, 0);
+    const forged = setup({ beta_access: { ok: false, error: "unauthorized" } });
+    const res = await read(await forged.handle(post("app_download", { token: "forged", app: "mycortex" })));
+    assert.equal(res.status, 401);
+    assert.equal(forged.signed.length, 0);
+  });
+
   it("an unverified, expired or forged token gets nothing", async () => {
     const t = setup({ beta_access: { ok: false, error: "unauthorized" } });
     const res = await read(await t.handle(post("download", { token: "forged" })));

@@ -11,7 +11,7 @@ function renderNav(screen: Screen = "settings", onNavigate = vi.fn(), pendingAut
 }
 
 describe("Configuration sidebar", () => {
-  it("is named Configuration and lists General, MCP, Skills, Hooks and Behaviours, in order", () => {
+  it("is named Configuration and lists General, MCP, Skills, Hooks, Behaviours and Projects, in order", () => {
     renderNav();
     const nav = within(screen.getByRole("navigation", { name: "Configuration" }));
     expect(nav.getByRole("heading", { name: "Configuration" })).toBeInTheDocument();
@@ -21,12 +21,14 @@ describe("Configuration sidebar", () => {
       "Skills",
       "Hooks",
       "Behaviours",
+      "Projects",
     ]);
   });
 
-  it("keeps the whole navigation within ten sections: five here, five in the main sidebar", () => {
-    expect(CONFIG_SECTIONS).toHaveLength(5);
-    expect(CONFIG_SECTIONS.length + 5).toBeLessThanOrEqual(10);
+  // Session 04 added Projects here: the cap of ten sections became eleven; the main sidebar still has exactly five.
+  it("keeps the whole navigation within eleven sections: six here, five in the main sidebar", () => {
+    expect(CONFIG_SECTIONS).toHaveLength(6);
+    expect(CONFIG_SECTIONS.length + 5).toBeLessThanOrEqual(11);
   });
 
   it.each([
@@ -35,6 +37,7 @@ describe("Configuration sidebar", () => {
     ["Skills", "skills"],
     ["Hooks", "hooks"],
     ["Behaviours", "behaviours"],
+    ["Projects", "projects"],
   ] as const)("opens %s and marks it as the current section when it is open", async (name, target) => {
     const onNavigate = renderNav();
     await userEvent.click(screen.getByRole("button", { name }));
@@ -63,7 +66,7 @@ describe("Configuration sidebar", () => {
   });
 
   it("knows which screens belong to Settings", () => {
-    for (const target of ["settings", "mcp", "skills", "hooks", "behaviours"] as const) {
+    for (const target of ["settings", "mcp", "skills", "hooks", "behaviours", "projects"] as const) {
       expect(isConfigScreen(target)).toBe(true);
     }
     for (const target of ["agents", "tasks", "approvals", "processes", "runtimes"] as const) {

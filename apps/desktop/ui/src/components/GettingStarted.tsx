@@ -16,6 +16,7 @@ import {
   type QuestionSpec,
   type AnswerView,
 } from "../onboarding/model";
+import { useOptionalAccount } from "../state/AccountProvider";
 import { useAgents } from "../state/AgentsProvider";
 import { useOnboarding } from "../state/OnboardingProvider";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
@@ -424,10 +425,20 @@ function PartSection({
  * The getting-started guide: a quick interview, the first steps and the notices, three parts that are independent
  * and each skippable. It shows what the Core kept (loading, unreadable, first visit, resume, finished) and sends
  * every step to the Core; the rules are the Core's and the words and the derived steps are in `onboarding/model.ts`.
- * Leaving it, by Close or through the sidebar, changes nothing: only a skip or a finish does.
+ * Leaving it, by Close or through the sidebar, changes nothing: only a skip or a finish does. The Cortex account is
+ * mentioned as optional, with the way to Settings (`onOpenSettings`); it is not a part of the guide.
  */
-export function GettingStarted({ onClose, onTour }: { onClose: () => void; onTour: () => void }) {
+export function GettingStarted({
+  onClose,
+  onTour,
+  onOpenSettings,
+}: {
+  onClose: () => void;
+  onTour: () => void;
+  onOpenSettings?: () => void;
+}) {
   const { onboarding, loaded, error, pending, update, reload, dismissError } = useOnboarding();
+  const account = useOptionalAccount()?.account ?? null;
   // `undefined`: follow the first open part. A part the person opened or closed themselves stays as they left it.
   const [pinned, setPinned] = useState<OnboardingPart | null | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -515,6 +526,19 @@ export function GettingStarted({ onClose, onTour }: { onClose: () => void; onTou
             />
           ))}
         </ol>
+        {account ? (
+          <div className={styles.actions}>
+            <p className={styles.hint}>
+              {account.state === "signed_in" ? "Signed in to your Cortex account." : "Not signed in."} Optional:
+              projects and agents work without an account.
+            </p>
+            {onOpenSettings ? (
+              <Button size="sm" onClick={onOpenSettings}>
+                Account settings
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <div className={styles.footer}>
           {onboarding.finished ? null : (
             <Button disabled={pending} onClick={() => void update({ kind: "skip_all" }).then(settled)}>

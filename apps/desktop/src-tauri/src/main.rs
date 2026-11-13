@@ -97,6 +97,7 @@ fn main() -> ExitCode {
     // `setup` hook).
     let window = panic::catch_unwind(AssertUnwindSafe(|| {
         tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
             .manage(window_state)
             .invoke_handler(tauri::generate_handler![
                 commands::core_status,
@@ -154,6 +155,9 @@ fn main() -> ExitCode {
                 commands::reveal_local_token,
                 commands::list_skills,
                 commands::set_skill_enabled,
+                commands::inspect_project,
+                commands::set_project_instruction,
+                commands::remove_project,
                 commands::get_collaboration,
                 commands::set_collaboration,
                 commands::list_hooks,
@@ -172,6 +176,14 @@ fn main() -> ExitCode {
                 commands::get_onboarding,
                 commands::update_onboarding,
                 commands::open_logs_folder,
+                commands::open_download_url,
+                commands::account_status,
+                commands::account_avatar,
+                commands::sign_in,
+                commands::cancel_sign_in,
+                commands::link_identity,
+                commands::unlink_identity,
+                commands::sign_out,
             ])
             .setup(move |app| {
                 // Tauri runs this hook on the event loop's first event, right

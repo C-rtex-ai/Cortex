@@ -103,6 +103,18 @@ describe("tauriClient", () => {
       { request: { name: "p", root_path: "C:\\p" } },
       () => tauriClient.createProject({ name: "p", root_path: "C:\\p" }),
     ],
+    ["inspect_project", { projectId: "p1" }, () => tauriClient.inspectProject("p1")],
+    [
+      "set_project_instruction",
+      { projectId: "p1", path: "AGENTS.md", fingerprint: "fp1" },
+      () => tauriClient.setProjectInstruction("p1", "AGENTS.md", true, "fp1"),
+    ],
+    [
+      "set_project_instruction",
+      { projectId: "p1", path: "AGENTS.md", fingerprint: null },
+      () => tauriClient.setProjectInstruction("p1", "AGENTS.md", false, "fp1"),
+    ],
+    ["remove_project", { projectId: "p1" }, () => tauriClient.removeProject("p1")],
     [
       "create_agent",
       {

@@ -10,11 +10,9 @@ import type {
   ErrorDto,
   ParticipantDto,
 } from "../api/types";
-import { plainError } from "../plainError";
 import { useAgents } from "../state/AgentsProvider";
 import { useCollaboration } from "../state/CollaborationProvider";
 import { Button } from "./Button";
-import { ConfirmDialog } from "./ConfirmDialog";
 import styles from "./CollaborationSection.module.css";
 import { ErrorNotice } from "./ErrorNotice";
 
@@ -139,32 +137,15 @@ function Message({ message, names }: { message: CollaborationMessageDto; names: 
  */
 export function CollaborationSection({ whenNoProject = null }: { whenNoProject?: ReactNode } = {}) {
   const { restartAgent } = useAgents();
-  const { projects, projectId, choose, collaboration, error, changing, setEnabled } = useCollaboration();
+  const { projects, projectId, choose, collaboration, error } = useCollaboration();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [open, setOpen] = useState(true);
-  const [confirming, setConfirming] = useState(false);
 
   if (projectId === null) return <>{whenNoProject}</>;
   const names = new Map((collaboration?.participants ?? []).map((agent) => [agent.agent_id, agent.display_name]));
-  const blocked = collaboration !== null && !collaboration.enabled && collaboration.problem !== null;
   // A variable, not a literal in the JSX: the notice may or may not take a `category`, depending on the ErrorNotice.
   const problemNotice = collaboration?.problem ? { ...collaboration.problem, category: "user" as const } : null;
 
-  const change = async (enabled: boolean) => {
-    setFailure(null);
-    try {
-      await setEnabled(enabled);
-    } catch (reason) {
-      setFailure(toErrorDto(reason));
-    }
-  };
-  // Turning on writes the skill and changes what new sessions get: it asks first. Turning off only stops that.
-  const toggle = () => {
-    if (!collaboration) return;
-    if (collaboration.enabled) void change(false);
-    else setConfirming(true);
-  };
-  const projectName = projects.find((project) => project.project_id === projectId)?.name ?? projectId;
   const restart = async (agentId: string) => {
     setFailure(null);
     try {
@@ -185,23 +166,13 @@ export function CollaborationSection({ whenNoProject = null }: { whenNoProject?:
     <section className={styles.section} aria-label="Collaboration skill">
       <div className={styles.head}>
         <h2 className={styles.title}>Collaboration skill</h2>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={collaboration?.enabled ?? false}
-          aria-label="Collaboration skill"
+        <span
           className={styles.switch}
-          disabled={!collaboration || changing || blocked}
-          title={
-            blocked && collaboration?.problem
-              ? plainError({ ...collaboration.problem, category: "user" }).title
-              : "Lets the agents of this project message each other and hand work over"
-          }
-          onClick={toggle}
+          title="Lets the agents of this project message each other and hand work over. It is on for every project, set up when Cortex starts."
         >
           <span className={styles.knob} aria-hidden="true" />
-          <span className={styles.switchText}>{collaboration?.enabled ? "Turn off" : "Turn on"}</span>
-        </button>
+          <span className={styles.switchText}>{collaboration?.enabled ? "Always on" : "Not set up"}</span>
+        </span>
       </div>
       <div className={styles.sub}>
         {projects.length > 1 ? (
@@ -276,25 +247,6 @@ export function CollaborationSection({ whenNoProject = null }: { whenNoProject?:
             </div>
           ) : null}
         </>
-      ) : null}
-      {confirming && collaboration ? (
-        <ConfirmDialog
-          title={`Turn on collaboration for ${projectName}?`}
-          confirmLabel="Turn on"
-          busyLabel="Turning on…"
-          onConfirm={() => change(true)}
-          onClose={() => setConfirming(false)}
-        >
-          <p>
-            Cortex writes the skill {collaboration.skill_name} {collaboration.skill_version} into its own data folder, then
-            gives it and the <code>cortex</code> command to the agents of this project it starts from now on. With them,
-            the agents can message each other and hand Tasks over; a delegated Task shows in Tasks like any other.
-          </p>
-          <p>
-            Nothing outside Cortex&apos;s data folder changes, and no administrator rights are needed. Agents already
-            running join after a restart. You can turn it off here at any time.
-          </p>
-        </ConfirmDialog>
       ) : null}
     </section>
   );

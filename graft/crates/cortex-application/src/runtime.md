@@ -22,21 +22,21 @@
 - agent_terminal_prompt · function · L368-L370 — pub fn agent_terminal_prompt(&self, agent_id: &AgentId) -> Option<TerminalPrompt>
 - session_environment · function · L375-L392 — fn session_environment(&self, agent_id: &AgentId, session_id: &SessionId) -> Vec<EnvVar>
 - stop_running_agents · function · L409-L537 — pub fn stop_running_agents(&self, correlation_id: &CorrelationId)
-- start_session · function · L539-L727 — fn start_session(
-- close_session · function · L731-L741 — pub(crate) fn close_session(
-- end_session · function · L748-L776 — fn end_session(
-- finish_stop · function · L780-L807 — fn finish_stop(
-- log_runtime_problem · function · L809-L811 — fn log_runtime_problem(&self, event: &'static str, agent_id: &AgentId, error: &CortexError)
-- SessionEvents · struct · L819-L836 — struct SessionEvents
-- on_event · function · L839-L905 — fn on_event(&self, event: RuntimeEvent)
-- feed · function · L910-L919 — fn feed(&self, entry: FeedEntry)
-- on_exit · function · L926-L995 — fn on_exit(&self, exit: Option<ProcessExit>)
-- end_from_terminal · function · L1003-L1038 — fn end_from_terminal(&self)
-- REASON · constant · L1004-L1004 — const REASON: &str = "session ended from the terminal";
-- orchestrator_needs_mcp · function · L1044-L1052 — fn orchestrator_needs_mcp(correlation_id: &CorrelationId) -> CortexError
-- log_problem · function · L1056-L1063 — fn log_problem(log: &dyn LogPort, event: &'static str, agent_id: &AgentId, error: &CortexError)
-- restart_refused · function · L1065-L1078 — fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
-- exited_while_starting · function · L1080-L1092 — fn exited_while_starting(
-- stopped_while_starting · function · L1094-L1102 — fn stopped_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
-- root_gone · function · L1104-L1115 — fn root_gone(root_path: &Path, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L1118-L1118 — mod tests;
+- start_session · function · L539-L734 — fn start_session(
+- close_session · function · L738-L748 — pub(crate) fn close_session(
+- end_session · function · L755-L783 — fn end_session(
+- finish_stop · function · L787-L814 — fn finish_stop(
+- log_runtime_problem · function · L816-L818 — fn log_runtime_problem(&self, event: &'static str, agent_id: &AgentId, error: &CortexError)
+- SessionEvents · struct · L826-L843 — struct SessionEvents
+- on_event · function · L846-L912 — fn on_event(&self, event: RuntimeEvent)
+- feed · function · L917-L926 — fn feed(&self, entry: FeedEntry)
+- on_exit · function · L933-L1002 — fn on_exit(&self, exit: Option<ProcessExit>)
+- end_from_terminal · function · L1010-L1045 — fn end_from_terminal(&self)
+- REASON · constant · L1011-L1011 — const REASON: &str = "session ended from the terminal";
+- orchestrator_needs_mcp · function · L1051-L1059 — fn orchestrator_needs_mcp(correlation_id: &CorrelationId) -> CortexError
+- log_problem · function · L1063-L1070 — fn log_problem(log: &dyn LogPort, event: &'static str, agent_id: &AgentId, error: &CortexError)
+- restart_refused · function · L1072-L1085 — fn restart_refused(agent: &Agent, correlation_id: &CorrelationId) -> CortexError
+- exited_while_starting · function · L1087-L1099 — fn exited_while_starting(
+- stopped_while_starting · function · L1101-L1109 — fn stopped_while_starting(agent_id: &AgentId, correlation_id: &CorrelationId) -> CortexError
+- root_gone · function · L1111-L1122 — fn root_gone(root_path: &Path, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L1125-L1125 — mod tests;

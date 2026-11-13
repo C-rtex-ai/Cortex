@@ -34,8 +34,9 @@ describe("Settings screen", () => {
     ]) {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
-    expect(section("My Account").getByText("Not connected.")).toBeInTheDocument();
-    expect(section("My Account").queryByRole("button")).toBeNull();
+    expect(await section("My Account").findByText("Not signed in.")).toBeInTheDocument();
+    expect(section("My Account").getByRole("button", { name: "Sign in with Google" })).toBeInTheDocument();
+    expect(section("My Account").getByRole("button", { name: "Sign in with GitHub" })).toBeInTheDocument();
     expect(section("Appearance").getByText("Cortex Dark")).toBeInTheDocument();
     expect(section("Appearance").getByRole("button", { name: "Change theme" })).toBeInTheDocument();
   });
@@ -90,6 +91,7 @@ describe("Settings screen", () => {
       "sonnet",
       "opus",
       "haiku",
+      "fable",
     ]);
     expect(model.getByText(/a Task that names a model always runs on it/)).toBeInTheDocument();
     await user.selectOptions(select, "opus");

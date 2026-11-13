@@ -17,10 +17,10 @@ use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, CollaborationAssets, CollaborationRepository, ConversationRepository,
-    EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
-    LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
-    ProcessPort, ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort,
+    ClockPort, CollaborationAssets, CollaborationRepository, ConversationRepository, EventBusPort,
+    FilesystemPort, IdPort, JitterPort, LogLevel, LogPort, LogRecord, MessageRepository,
+    ModelRouterPort, ObjectiveRepository, PlannerPort, ProcessPort, ProjectContextRepository,
+    ProjectRepository, ProjectScannerPort, ProposalRepository, RuntimeRegistryPort, SecretPort,
     SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
     TranscriptStore, VerificationCommandPort,
 };
@@ -61,12 +61,14 @@ mod feed;
 mod fixture;
 mod flow;
 mod hooks;
+mod identity;
 mod idle;
 mod messages;
 mod model_routing;
 mod oauth;
 mod orchestration;
 mod project;
+mod project_context;
 mod proposals;
 mod recovery;
 mod runtime;
@@ -117,9 +119,16 @@ pub use cortex_domain::message::{
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
+pub use cortex_domain::percent::{percent_decode, percent_encode};
 pub use cortex_domain::ports::RouterStatus;
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::project_context::{
+    Confidence, InstructionFile, InstructionFormat, InstructionProblem, InstructionState,
+    MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
+    MAX_INSTRUCTION_TOTAL_BYTES, MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, Repository, RepositoryState,
+    RootAccess, SkipReason, Skipped, StackFinding, StackKind, WorkingTree,
+};
 pub use cortex_domain::proposal::{
     Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
     ProposedTask, Resolution, Source as ProposalSource, TaskInput,
@@ -151,7 +160,9 @@ pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, 
 pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
 pub use credentials::{LocalTokenStatus, MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
+pub use cortex_domain::identity::{LinkedIdentity, Profile, Provider};
 pub use hooks::{HookOutcome, HookRun, HooksView};
+pub use identity::{AccountState, AccountView, IdentityDeps, IdentityService};
 pub use messages::{PostMessageRequest, ReadMessagesRequest};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
@@ -162,6 +173,7 @@ pub use orchestration::{
     CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, OrchestrationConfig, TaskView,
     Waiting,
 };
+pub use project_context::{InstructionChoice, InstructionView, ProjectInsights, RuntimeContext};
 pub use proposals::{ApprovedProposal, ProposalFilter};
 pub use recovery::RecoveryReport;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
@@ -258,6 +270,10 @@ pub struct ApiDependencies {
     pub collaboration: Arc<dyn CollaborationRepository>,
     /// The skill of collaboration on disk and the `cortex` command.
     pub collaboration_assets: Arc<dyn CollaborationAssets>,
+    /// Looks at a project's folder, read-only (session 04, ADR 0039).
+    pub project_scanner: Arc<dyn ProjectScannerPort>,
+    /// The user's decisions about the instruction files of each project.
+    pub project_context: Arc<dyn ProjectContextRepository>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -349,6 +365,8 @@ pub struct CortexApi {
     collaboration: Arc<dyn CollaborationRepository>,
     collaboration_writer: Mutex<()>,
     collaboration_assets: Arc<dyn CollaborationAssets>,
+    project_scanner: Arc<dyn ProjectScannerPort>,
+    project_context: Arc<dyn ProjectContextRepository>,
     /// Keeps the collaboration engine woken by what it reacts to.
     _collaboration_wake: Subscription,
     /// Delivers the outcomes of delegations and wakes idle Agents while the
@@ -537,6 +555,8 @@ impl CortexApi {
             collaboration: deps.collaboration,
             collaboration_writer: Mutex::new(()),
             collaboration_assets: deps.collaboration_assets,
+            project_scanner: deps.project_scanner,
+            project_context: deps.project_context,
             _collaboration_wake: collaboration_wake,
             collaborators,
         }

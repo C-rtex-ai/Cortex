@@ -19,6 +19,7 @@ use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
+use crate::project_context::{InstructionDecision, InstructionFile, ProjectScan, RootAccess};
 use crate::proposal::ProposalLog;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
@@ -313,6 +314,67 @@ pub trait ProjectRepository: Send + Sync {
     ) -> Result<Option<Project>, CortexError>;
 
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>;
+
+    /// Forgets the Project; `false` when it was not stored. The folder on
+    /// disk is never touched.
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError>;
+}
+
+/// Looks at a Project's folder, read-only and inside the limits of
+/// `project_context` (session 04, ADR 0039): the repository Git reports, the
+/// stack its manifests name and the instruction files it holds. It follows no
+/// link, enters no excluded folder and runs no script of the project.
+pub trait ProjectScannerPort: Send + Sync {
+    /// Whether the folder can be listed, for the person who picks it.
+    fn access(&self, root: &Path, correlation_id: &CorrelationId) -> RootAccess;
+
+    /// Never fails: what cannot be read is said in the scan.
+    fn scan(&self, project: &Project, correlation_id: &CorrelationId) -> ProjectScan;
+
+    /// The instruction files only, as `scan` finds them: what a session start
+    /// checks against the user's decisions. It reads no manifest and runs no
+    /// Git.
+    fn instructions(
+        &self,
+        project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Vec<InstructionFile>;
+}
+
+/// Durable store of what Cortex keeps per Project besides the Project: the
+/// decisions about its instruction files. One Project never sees another's.
+pub trait ProjectContextRepository: Send + Sync {
+    /// Where the copy of the text a user approved for `project_id` is kept
+    /// (one file per `fingerprint`), in a folder of Cortex's own: what an
+    /// Agent is handed to read, so the approval binds the bytes it reads.
+    /// Never a path of the project.
+    fn snapshot_path(&self, project_id: &ProjectId, fingerprint: &str) -> PathBuf;
+
+    /// The decisions of `project_id`; none when nothing was decided.
+    fn decisions(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<InstructionDecision>, CortexError>;
+
+    /// Stores `decision`, replacing the one for the same path.
+    fn decide(
+        &self,
+        project_id: &ProjectId,
+        decision: &InstructionDecision,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+
+    /// Forgets everything kept for `project_id`.
+    fn forget(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
 }
 
 /// Persistence of Objectives with their Tasks (TODO 8.9), one aggregate per

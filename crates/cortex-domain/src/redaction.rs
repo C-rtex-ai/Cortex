@@ -16,7 +16,7 @@ pub const MIN_EXACT_SECRET_CHARS: usize = 8;
 
 /// Prefixes of well-known tokens and the least number of token characters
 /// that must follow them.
-const TOKEN_PREFIXES: [(&str, usize); 12] = [
+const TOKEN_PREFIXES: [(&str, usize); 15] = [
     ("sk-ant-", 20),
     ("sk-", 20),
     ("ghp_", 20),
@@ -29,6 +29,9 @@ const TOKEN_PREFIXES: [(&str, usize); 12] = [
     ("xoxa-", 10),
     ("xoxp-", 10),
     ("xoxr-", 10),
+    ("sb_secret_", 20),
+    ("ya29.", 20),
+    ("GOCSPX-", 20),
 ];
 
 /// Parts of a name whose value is redacted in `name=value` or `name: value`.
@@ -365,6 +368,23 @@ mod tests {
             assert_eq!(redact(text), text, "{text}");
             assert!(!looks_secret(text), "{text}");
         }
+    }
+
+    #[test]
+    fn account_service_and_google_tokens_are_redacted() {
+        for token in [
+            "sb_secret_AbCdEfGhIjKlMnOpQrStUvWx",
+            "ya29.a0AbCdEfGhIjKlMnOpQrStUvWx",
+            "GOCSPX-AbCdEfGhIjKlMnOpQrStUvWx",
+        ] {
+            assert_eq!(
+                redact(&format!("before {token} after")),
+                "before [REDACTED] after",
+                "{token}"
+            );
+            assert!(looks_secret(token), "{token}");
+        }
+        assert_eq!(redact("ya29.short"), "ya29.short");
     }
 
     #[test]

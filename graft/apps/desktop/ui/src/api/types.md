@@ -67,44 +67,61 @@
 - EffectiveSkillDto · interface · L619-L627 — interface EffectiveSkillDto
 - AgentSkillsDto · interface · L630-L634 — interface AgentSkillsDto
 - SkillsDto · interface · L637-L642 — interface SkillsDto
-- RuntimeSetupStatus · type · L649-L656 — type RuntimeSetupStatus = | "checking" | "not_installed" | "installed" | "sign_in_required" | "limited" | "ready" | "unavailable";
-- RuntimeInstallDto · interface · L659-L665 — interface RuntimeInstallDto
-- RuntimeInstallTaskState · type · L667-L675 — type RuntimeInstallTaskState = | "queued" | "checking" | "installing" | "verifying" | "installed" | "already_installed" | "failed" | "cancelled";
-- RuntimeInstallTaskDto · interface · L678-L686 — interface RuntimeInstallTaskDto
-- RuntimeSetupItemDto · interface · L688-L708 — interface RuntimeSetupItemDto
-- RuntimeSetupDto · interface · L711-L717 — interface RuntimeSetupDto
-- PolicyScopeDto · interface · L720-L723 — interface PolicyScopeDto
-- SettingDto · interface · L726-L729 — interface SettingDto
-- InvalidEntryDto · interface · L732-L736 — interface InvalidEntryDto
-- HookActionDto · interface · L739-L745 — interface HookActionDto
-- HookDto · interface · L748-L757 — interface HookDto
-- HookRunDto · interface · L760-L772 — interface HookRunDto
-- HooksDto · interface · L775-L779 — interface HooksDto
-- BehaviourDto · interface · L782-L787 — interface BehaviourDto
-- IgnoredPermissionsDto · interface · L790-L795 — interface IgnoredPermissionsDto
-- BehaviourConflictDto · interface · L798-L802 — interface BehaviourConflictDto
-- EffectiveSettingDto · interface · L805-L810 — interface EffectiveSettingDto
-- AgentBehavioursDto · interface · L813-L817 — interface AgentBehavioursDto
-- BehavioursDto · interface · L820-L826 — interface BehavioursDto
-- ModelSource · type · L829-L829 — type ModelSource = "task" | "router" | "default" | "fallback";
-- ModelDecisionDto · interface · L832-L845 — interface ModelDecisionDto
-- RouterState · type · L847-L847 — type RouterState = "not_configured" | "starting" | "ready" | "unavailable";
-- SettingsDto · interface · L850-L858 — interface SettingsDto
-- ApprovalRisk · type · L860-L860 — type ApprovalRisk = "low" | "uncertain" | "high";
-- ApprovalState · type · L861-L861 — type ApprovalState = "pending" | "allowed" | "denied";
-- ApprovalDecidedBy · type · L862-L862 — type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
-- ApprovalDto · interface · L865-L883 — interface ApprovalDto
-- PreferencesDto · interface · L886-L902 — interface PreferencesDto
-- PreferencesUpdate · type · L904-L904 — type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
-- OnboardingQuestion · type · L907-L907 — type OnboardingQuestion = "tools" | "project_kind" | "work_style";
-- OnboardingPart · type · L909-L909 — type OnboardingPart = "interview" | "guide" | "notifications";
-- OnboardingPartState · type · L911-L911 — type OnboardingPartState = "open" | "done" | "skipped";
-- OnboardingAnswer · type · L916-L916 — type OnboardingAnswer = { state: "skipped" } | { state: "answered"; values: string[] };
-- OnboardingDto · interface · L919-L928 — interface OnboardingDto
-- OnboardingChange · type · L931-L938 — type OnboardingChange = | { kind: "answer"; question: OnboardingQuestion; values: string[] } | { kind: "skip_question"; question: OnboardingQuestion } | { kind: "finish_part"; part: OnboardingPart } | { kind: "skip_part"; part: OnboardingPart } | { kind: "reopen_part"; part: OnboardingPart } | { kind: "skip_all" } | { kind: "reset" };
-- CollaborationStanding · type · L943-L943 — type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported" | "terminal";
-- ParticipantDto · interface · L946-L956 — interface ParticipantDto
-- DelegationState · type · L958-L958 — type DelegationState = "waiting" | "running" | "completed" | "awaiting_approval" | "failed" | "cancelled";
-- DelegationDto · interface · L961-L976 — interface DelegationDto
-- CollaborationMessageDto · interface · L979-L989 — interface CollaborationMessageDto
-- CollaborationDto · interface · L995-L1006 — interface CollaborationDto
+- ProjectAccess · type · L645-L645 — type ProjectAccess = "readable" | "missing" | "not_a_folder" | "denied";
+- RepositoryState · type · L648-L648 — type RepositoryState = "none" | "git_missing" | "unreadable" | "found";
+- WorkingTreeDto · interface · L651-L658 — interface WorkingTreeDto
+- RepositoryDto · interface · L660-L675 — interface RepositoryDto
+- StackKind · type · L677-L677 — type StackKind = "language" | "framework" | "tool";
+- StackConfidence · type · L678-L678 — type StackConfidence = "high" | "medium" | "low";
+- StackFindingDto · interface · L681-L689 — interface StackFindingDto
+- InstructionState · type · L696-L696 — type InstructionState = "pending" | "included" | "changed" | "excluded" | "unavailable";
+- InstructionProblem · type · L703-L711 — type InstructionProblem = | "link" | "unsafe_path" | "too_large" | "over_budget" | "not_text" | "unreadable" | "looks_secret" | "hidden_characters";
+- InstructionDto · interface · L714-L734 — interface InstructionDto
+- SkippedDto · interface · L737-L749 — interface SkippedDto
+- RuntimeContextDto · interface · L752-L756 — interface RuntimeContextDto
+- ProjectLimitsDto · interface · L759-L765 — interface ProjectLimitsDto
+- ProjectInsightsDto · interface · L768-L785 — interface ProjectInsightsDto
+- RuntimeSetupStatus · type · L792-L799 — type RuntimeSetupStatus = | "checking" | "not_installed" | "installed" | "sign_in_required" | "limited" | "ready" | "unavailable";
+- RuntimeInstallDto · interface · L802-L808 — interface RuntimeInstallDto
+- RuntimeInstallTaskState · type · L810-L818 — type RuntimeInstallTaskState = | "queued" | "checking" | "installing" | "verifying" | "installed" | "already_installed" | "failed" | "cancelled";
+- RuntimeInstallTaskDto · interface · L821-L829 — interface RuntimeInstallTaskDto
+- RuntimeSetupItemDto · interface · L831-L851 — interface RuntimeSetupItemDto
+- RuntimeSetupDto · interface · L854-L860 — interface RuntimeSetupDto
+- PolicyScopeDto · interface · L863-L866 — interface PolicyScopeDto
+- SettingDto · interface · L869-L872 — interface SettingDto
+- InvalidEntryDto · interface · L875-L879 — interface InvalidEntryDto
+- HookActionDto · interface · L882-L888 — interface HookActionDto
+- HookDto · interface · L891-L900 — interface HookDto
+- HookRunDto · interface · L903-L915 — interface HookRunDto
+- HooksDto · interface · L918-L922 — interface HooksDto
+- BehaviourDto · interface · L925-L930 — interface BehaviourDto
+- IgnoredPermissionsDto · interface · L933-L938 — interface IgnoredPermissionsDto
+- BehaviourConflictDto · interface · L941-L945 — interface BehaviourConflictDto
+- EffectiveSettingDto · interface · L948-L953 — interface EffectiveSettingDto
+- AgentBehavioursDto · interface · L956-L960 — interface AgentBehavioursDto
+- BehavioursDto · interface · L963-L969 — interface BehavioursDto
+- ModelSource · type · L972-L972 — type ModelSource = "task" | "router" | "default" | "fallback";
+- ModelDecisionDto · interface · L975-L988 — interface ModelDecisionDto
+- RouterState · type · L990-L990 — type RouterState = "not_configured" | "starting" | "ready" | "unavailable";
+- SettingsDto · interface · L993-L1001 — interface SettingsDto
+- ApprovalRisk · type · L1003-L1003 — type ApprovalRisk = "low" | "uncertain" | "high";
+- ApprovalState · type · L1004-L1004 — type ApprovalState = "pending" | "allowed" | "denied";
+- ApprovalDecidedBy · type · L1005-L1005 — type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+- ApprovalDto · interface · L1008-L1026 — interface ApprovalDto
+- PreferencesDto · interface · L1029-L1045 — interface PreferencesDto
+- PreferencesUpdate · type · L1047-L1047 — type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
+- OnboardingQuestion · type · L1050-L1050 — type OnboardingQuestion = "tools" | "project_kind" | "work_style";
+- OnboardingPart · type · L1052-L1052 — type OnboardingPart = "interview" | "guide" | "notifications";
+- OnboardingPartState · type · L1054-L1054 — type OnboardingPartState = "open" | "done" | "skipped";
+- OnboardingAnswer · type · L1059-L1059 — type OnboardingAnswer = { state: "skipped" } | { state: "answered"; values: string[] };
+- OnboardingDto · interface · L1062-L1071 — interface OnboardingDto
+- OnboardingChange · type · L1074-L1081 — type OnboardingChange = | { kind: "answer"; question: OnboardingQuestion; values: string[] } | { kind: "skip_question"; question: OnboardingQuestion } | { kind: "finish_part"; part: OnboardingPart } | { kind: "skip_part"; part: OnboardingPart } | { kind: "reopen_part"; part: OnboardingPart } | { kind: "skip_all" } | { kind: "reset" };
+- CollaborationStanding · type · L1086-L1086 — type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported" | "terminal";
+- ParticipantDto · interface · L1089-L1099 — interface ParticipantDto
+- DelegationState · type · L1101-L1101 — type DelegationState = "waiting" | "running" | "completed" | "awaiting_approval" | "failed" | "cancelled";
+- DelegationDto · interface · L1104-L1119 — interface DelegationDto
+- CollaborationMessageDto · interface · L1122-L1132 — interface CollaborationMessageDto
+- CollaborationDto · interface · L1138-L1149 — interface CollaborationDto
+- ProviderId · type · L1152-L1152 — type ProviderId = "google" | "github";
+- LinkedIdentityDto · interface · L1155-L1159 — interface LinkedIdentityDto
+- AccountDto · interface · L1167-L1177 — interface AccountDto

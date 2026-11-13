@@ -56,32 +56,32 @@
 - held · function · L383-L385 — pub(crate) fn held(&self) -> usize
 - prepare · function · L389-L405 — fn prepare(
 - secret_values · function · L407-L409 — fn secret_values(&self) -> Vec<Secret>
-- Fixture · struct · L412-L450 — pub(crate) struct Fixture
-- Routing · struct · L454-L457 — pub(crate) struct Routing
-- default · function · L460-L465 — fn default() -> Self
-- new · function · L470-L472 — pub(crate) fn new() -> Self
-- with_limit · function · L475-L477 — pub(crate) fn with_limit(limit: usize) -> Self
-- with_directories · function · L480-L482 — pub(crate) fn with_directories(directories: &[PathBuf]) -> Self
-- with_mcp · function · L486-L488 — pub(crate) fn with_mcp() -> Self
-- with_public_mcp · function · L491-L493 — pub(crate) fn with_public_mcp() -> Self
-- restarted · function · L497-L499 — pub(crate) fn restarted(oauth: Arc<InMemoryOAuthStore>) -> Self
-- ready · function · L501-L503 — fn ready(directories: &[PathBuf], limit: usize) -> Self
-- ready_with · function · L505-L512 — fn ready_with(
-- orchestrating · function · L516-L527 — pub(crate) fn orchestrating(mcp: bool) -> Self
-- with_runtimes · function · L530-L541 — pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self
-- with_mcp_runtimes · function · L545-L547 — pub(crate) fn with_mcp_runtimes(runtimes: FakeRuntimeRegistry) -> Self
-- with_mcp_limits · function · L550-L561 — pub(crate) fn with_mcp_limits(runtimes: FakeRuntimeRegistry, limits: ParallelLimits) -> Self
-- with_mcp_routing · function · L564-L575 — pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
-- with_routing · function · L578-L589 — pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
-- with_parallel_limits · function · L592-L603 — pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self
-- with_policies · function · L607-L621 — pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self
-- ready_over · function · L623-L639 — fn ready_over(fixture: Self) -> Self
-- project · function · L644-L659 — pub(crate) fn project(&self) -> Project
-- agent_on · function · L662-L674 — pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent
-- orchestrator · function · L678-L690 — pub(crate) fn orchestrator(&self) -> Agent
-- caller_of · function · L695-L714 — pub(crate) fn caller_of(&self, agent: &Agent) -> crate::CallContext
-- starting · function · L717-L719 — pub(crate) fn starting() -> Self
-- build · function · L721-L737 — fn build(
-- build_over · function · L740-L881 — fn build_over(
-- Policies · struct · L886-L889 — struct Policies
-- standard_runtimes · function · L891-L896 — fn standard_runtimes() -> FakeRuntimeRegistry
+- Fixture · struct · L412-L456 — pub(crate) struct Fixture
+- Routing · struct · L460-L463 — pub(crate) struct Routing
+- default · function · L466-L471 — fn default() -> Self
+- new · function · L476-L478 — pub(crate) fn new() -> Self
+- with_limit · function · L481-L483 — pub(crate) fn with_limit(limit: usize) -> Self
+- with_directories · function · L486-L488 — pub(crate) fn with_directories(directories: &[PathBuf]) -> Self
+- with_mcp · function · L492-L494 — pub(crate) fn with_mcp() -> Self
+- with_public_mcp · function · L497-L499 — pub(crate) fn with_public_mcp() -> Self
+- restarted · function · L503-L505 — pub(crate) fn restarted(oauth: Arc<InMemoryOAuthStore>) -> Self
+- ready · function · L507-L509 — fn ready(directories: &[PathBuf], limit: usize) -> Self
+- ready_with · function · L511-L518 — fn ready_with(
+- orchestrating · function · L522-L533 — pub(crate) fn orchestrating(mcp: bool) -> Self
+- with_runtimes · function · L536-L547 — pub(crate) fn with_runtimes(runtimes: FakeRuntimeRegistry) -> Self
+- with_mcp_runtimes · function · L551-L553 — pub(crate) fn with_mcp_runtimes(runtimes: FakeRuntimeRegistry) -> Self
+- with_mcp_limits · function · L556-L567 — pub(crate) fn with_mcp_limits(runtimes: FakeRuntimeRegistry, limits: ParallelLimits) -> Self
+- with_mcp_routing · function · L570-L581 — pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
+- with_routing · function · L584-L595 — pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self
+- with_parallel_limits · function · L598-L609 — pub(crate) fn with_parallel_limits(limits: ParallelLimits) -> Self
+- with_policies · function · L613-L627 — pub(crate) fn with_policies(hooks: &Value, behaviors: &Value, limit: usize) -> Self
+- ready_over · function · L629-L645 — fn ready_over(fixture: Self) -> Self
+- project · function · L650-L665 — pub(crate) fn project(&self) -> Project
+- agent_on · function · L668-L680 — pub(crate) fn agent_on(&self, runtime_id: &str) -> Agent
+- orchestrator · function · L684-L696 — pub(crate) fn orchestrator(&self) -> Agent
+- caller_of · function · L701-L720 — pub(crate) fn caller_of(&self, agent: &Agent) -> crate::CallContext
+- starting · function · L723-L725 — pub(crate) fn starting() -> Self
+- build · function · L727-L743 — fn build(
+- build_over · function · L746-L895 — fn build_over(
+- Policies · struct · L900-L903 — struct Policies
+- standard_runtimes · function · L905-L910 — fn standard_runtimes() -> FakeRuntimeRegistry

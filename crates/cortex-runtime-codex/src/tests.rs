@@ -428,11 +428,11 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_a_terminal() {
     assert_eq!(identity.cli_version, None);
     assert!(fixture.runtime.models().selectable);
     assert!(fixture.runtime.models().hint.is_some());
-    // Codex's CLI cannot list its models, so the dialog offers only the default.
-    assert!(matches!(
-        fixture.runtime.models().options,
-        cortex_domain::runtime::ModelOptions::None
-    ));
+    // The list is the models Codex's picker lists, read from its catalog.
+    let ModelOptions::Listed(listing) = fixture.runtime.models().options else {
+        panic!("Codex lists its models");
+    };
+    assert_eq!(listing.args, ["debug", "models"]);
 }
 
 impl Fixture {
@@ -2079,4 +2079,20 @@ fn stop_waits_for_the_end_of_a_turn_whose_process_just_exited() {
             result: Some("hi".to_owned())
         }))
     );
+}
+
+#[test]
+fn the_model_list_keeps_the_models_codexs_picker_lists() {
+    let outcome = CommandOutcome {
+        exit_code: Some(0),
+        stdout: r#"{"models":[{"slug":"gpt-reserve","visibility":"hide"},{"slug":"gpt-5.6-terra","visibility":"list"},{"slug":"gpt-6-luna","visibility":"list"}]}"#.to_owned(),
+        ..CommandOutcome::default()
+    };
+
+    assert_eq!(read_models(&outcome), ["gpt-5.6-terra", "gpt-6-luna"]);
+    let broken = CommandOutcome {
+        stdout: "{\"models\":[".to_owned(),
+        ..outcome
+    };
+    assert!(read_models(&broken).is_empty());
 }

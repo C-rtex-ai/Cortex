@@ -10,11 +10,12 @@ const ICONS: Record<string, string> = {
   Processes:
     "M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3zM5 7l2 1.5L5 10M8.5 10.5h2.5",
   Runtimes: "M8 2.5l5.5 3l-5.5 3l-5.5-3zM2.5 8.5l5.5 3l5.5-3M2.5 11l5.5 3l5.5-3",
+  Apps: "M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z",
 };
 
 /**
  * The five places of the core loop (docs/ux-audit.md, section 4), in the order a new developer meets them. Everything
- * else (MCP, Skills, Hooks, Behaviours, the settings) is in the Configuration sidebar of Settings.
+ * else (MCP, Skills, Hooks, Behaviours, Projects, the settings) is in the Configuration sidebar of Settings.
  */
 const ITEMS: { name: string; screen: Screen }[] = [
   { name: "Agents", screen: "agents" },
@@ -22,6 +23,7 @@ const ITEMS: { name: string; screen: Screen }[] = [
   { name: "Approvals", screen: "approvals" },
   { name: "Processes", screen: "processes" },
   { name: "Runtimes", screen: "runtimes" },
+  { name: "Apps", screen: "apps" },
 ];
 
 export type Screen =
@@ -30,10 +32,12 @@ export type Screen =
   | "approvals"
   | "processes"
   | "runtimes"
+  | "apps"
   | "mcp"
   | "skills"
   | "hooks"
   | "behaviours"
+  | "projects"
   | "settings";
 
 /** The Configuration sidebar of Settings, which the gear opens. `settings` is its General page. */
@@ -43,6 +47,7 @@ export const CONFIG_SECTIONS: { screen: Screen; label: string }[] = [
   { screen: "skills", label: "Skills" },
   { screen: "hooks", label: "Hooks" },
   { screen: "behaviours", label: "Behaviours" },
+  { screen: "projects", label: "Projects" },
 ];
 
 export function isConfigScreen(screen: Screen): boolean {
@@ -61,7 +66,7 @@ interface SidebarProps {
   onSwitchWorkspace?: () => void;
   /** Opens the feedback form. Without it the footer offers no feedback button. */
   onSendFeedback?: () => void;
-  /** The beta participant's name for the account row; a dash while it is not known. */
+  /** The beta participant's name for the account row while no one is signed in; a dash while it is not known. */
   accountName?: string | null;
 }
 
@@ -127,45 +132,18 @@ export function Sidebar({
         })}
       </div>
       <div className={styles.footer}>
-        <button
-          type="button"
-          className={styles.settings}
-          aria-label={
-            pendingAuthorizations > 0
-              ? `Settings ${pendingAuthorizations} pending authorization ${pendingAuthorizations === 1 ? "request" : "requests"}`
-              : "Settings"
-          }
-          title="Settings"
-          aria-current={isConfigScreen(screen) ? "page" : undefined}
-          onClick={() => onNavigate("settings")}
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
-          </svg>
-          {/* The MCP screen is in Settings now: a request waiting for approval stays visible here. */}
-          {pendingAuthorizations > 0 ? (
-            <span className={styles.badge} aria-hidden="true">
-              {pendingAuthorizations}
-            </span>
-          ) : null}
-        </button>
-        {onSendFeedback ? (
+        <div className={styles.footerActions}>
           <button
             type="button"
             className={styles.settings}
-            aria-label="Send feedback"
-            title="Send feedback"
-            onClick={onSendFeedback}
+            aria-label={
+              pendingAuthorizations > 0
+                ? `Settings ${pendingAuthorizations} pending authorization ${pendingAuthorizations === 1 ? "request" : "requests"}`
+                : "Settings"
+            }
+            title="Settings"
+            aria-current={isConfigScreen(screen) ? "page" : undefined}
+            onClick={() => onNavigate("settings")}
           >
             <svg
               width="18"
@@ -178,52 +156,85 @@ export function Sidebar({
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+              <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
             </svg>
+            <span>Settings</span>
+            {/* The MCP screen is in Settings now: a request waiting for approval stays visible here. */}
+            {pendingAuthorizations > 0 ? (
+              <span className={styles.badge} aria-hidden="true">
+                {pendingAuthorizations}
+              </span>
+            ) : null}
           </button>
-        ) : null}
-        <div className={styles.workspace}>
-          <div className={styles.workspaceHead}>
-            <span className={styles.footerLabel}>WORKSPACE</span>
-            <span className={styles.status} role="group" aria-label="Core status">
-              <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
-              <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
-              <span className={styles.version}>v{core.version}</span>
-            </span>
-          </div>
-          {onSwitchWorkspace ? (
-            // The whole row opens the switch, so the path keeps the width of the sidebar.
+          {onSendFeedback ? (
             <button
               type="button"
-              className={styles.workspaceSwitch}
-              aria-label={`Switch workspace: ${core.data_dir_display ?? "—"}`}
-              onClick={onSwitchWorkspace}
+              className={styles.settings}
+              aria-label="Send feedback"
+              title="Send feedback"
+              onClick={onSendFeedback}
             >
-              <span className={styles.path} title={core.data_dir ?? undefined}>
-                {core.data_dir_display ?? "—"}
-              </span>
               <svg
-                className={styles.selector}
-                width="12"
-                height="12"
+                width="18"
+                height="18"
                 viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.5"
+                strokeWidth="1.3"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
               >
-                <path d="M5 6l3-3l3 3M5 10l3 3l3-3" />
+                <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
               </svg>
+              <span>Feedback</span>
             </button>
-          ) : (
-            <span className={styles.path} title={core.data_dir ?? undefined}>
-              {core.data_dir_display ?? "—"}
-            </span>
-          )}
+          ) : null}
         </div>
-        <AccountMenu name={accountName ?? null} />
+        <div className={styles.footerBase}>
+          <div className={styles.workspace}>
+            <div className={styles.workspaceHead}>
+              <span className={styles.footerLabel}>WORKSPACE</span>
+              <span className={styles.status} role="group" aria-label="Core status">
+                <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
+                <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
+                <span className={styles.version}>v{core.version}</span>
+              </span>
+            </div>
+            {onSwitchWorkspace ? (
+              // The whole row opens the switch, so the path keeps the width of the sidebar.
+              <button
+                type="button"
+                className={styles.workspaceSwitch}
+                aria-label={`Switch workspace: ${core.data_dir_display ?? "—"}`}
+                onClick={onSwitchWorkspace}
+              >
+                <span className={styles.path} title={core.data_dir ?? undefined}>
+                  {core.data_dir_display ?? "—"}
+                </span>
+                <svg
+                  className={styles.selector}
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 6l3-3l3 3M5 10l3 3l3-3" />
+                </svg>
+              </button>
+            ) : (
+              <span className={styles.path} title={core.data_dir ?? undefined}>
+                {core.data_dir_display ?? "—"}
+              </span>
+            )}
+          </div>
+          <AccountMenu name={accountName ?? null} onOpenSettings={() => onNavigate("settings")} />
+        </div>
       </div>
     </nav>
   );

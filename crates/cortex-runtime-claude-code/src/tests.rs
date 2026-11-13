@@ -1047,7 +1047,7 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
     let ModelOptions::Fixed(names) = models.options else {
         panic!("Claude Code declares its model aliases");
     };
-    assert_eq!(names, &["sonnet", "opus", "haiku"]);
+    assert_eq!(names, &["sonnet", "opus", "haiku", "fable"]);
 }
 
 #[test]

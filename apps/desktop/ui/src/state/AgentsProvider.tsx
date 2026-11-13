@@ -50,6 +50,8 @@ interface AgentsApi {
   sendInstruction(agentId: string, input: string, typed?: boolean): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  /** Forgets the project in the Core, then drops it from the list. Rejects with an `ErrorDto`, e.g. `project.in_use`. */
+  removeProject(projectId: string): Promise<void>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
   /** Rejects with an `ErrorDto`, e.g. `agent.state_conflict` while the Agent has a live session. */
   updateAgent(agentId: string, request: UpdateAgentRequest): Promise<AgentDto>;
@@ -246,6 +248,14 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           const project = await client.createProject(request);
           dispatch({ type: "projectAdded", project });
           return project;
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
+      },
+      removeProject: async (projectId) => {
+        try {
+          await client.removeProject(projectId);
+          dispatch({ type: "projectRemoved", projectId });
         } catch (reason) {
           throw toErrorDto(reason);
         }

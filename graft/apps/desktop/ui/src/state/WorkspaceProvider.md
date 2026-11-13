@@ -1,6 +1,6 @@
 # apps/desktop/ui/src/state/WorkspaceProvider.tsx
 
 - WorkspaceSwitchFailure · interface · L7-L10 — interface WorkspaceSwitchFailure
-- WorkspaceApi · interface · L12-L22 — interface WorkspaceApi
-- useWorkspace · function · L26-L30 — function useWorkspace(): WorkspaceApi
-- WorkspaceProvider · function · L36-L63 — function WorkspaceProvider({ client, onSwitched, children, }: { client: CortexClient; onSwitched: () => void; children: ReactNode; })
+- WorkspaceApi · interface · L12-L24 — interface WorkspaceApi
+- useWorkspace · function · L28-L32 — function useWorkspace(): WorkspaceApi
+- WorkspaceProvider · function · L38-L66 — function WorkspaceProvider({ client, onSwitched, children, }: { client: CortexClient; onSwitched: () => void; children: ReactNode; })

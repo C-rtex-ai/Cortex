@@ -558,7 +558,8 @@ fn resolve(endpoint: &Endpoint, wanted: &str) -> Result<(String, String), Failur
             code: "collaboration.disabled".to_owned(),
             message: "Collaboration is off for your project".to_owned(),
             remediation: Some(
-                "A person turns it on for the project in the Cortex window.".to_owned(),
+                "Restart Cortex: collaboration is set up for every project when it starts."
+                    .to_owned(),
             ),
         });
     }
@@ -625,7 +626,7 @@ fn status(found: &Value) -> Result<String, Failure> {
     let project = found["project_id"].as_str().unwrap_or("?");
     if found["collaboration"] != true {
         return Ok(format!(
-            "Collaboration is OFF for project {project}. A person turns it on in the Cortex window.\n"
+            "Collaboration is OFF for project {project}. Restart Cortex to set it up.\n"
         ));
     }
     let peers = found["peers"].as_array().cloned().unwrap_or_default();

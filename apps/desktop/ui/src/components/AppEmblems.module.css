@@ -1,0 +1,144 @@
+/* MyCortex: a level meter that breathes, with the mascot standing on a floor line in front of it. */
+.voice {
+  position: absolute;
+  inset: 0;
+}
+
+.levels {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.level {
+  --rest: color-mix(in srgb, var(--text) 18%, var(--elevated));
+  --amp: calc(0.3 + var(--live, 0) * 0.25);
+  width: 4px;
+  height: calc(var(--h) * 1%);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--primary-hover) calc(var(--live, 0) * 60%), var(--rest));
+  transition: background-color 220ms ease-out;
+  animation: level calc(2.4s - var(--live, 0) * 1.2s) ease-in-out calc(var(--i) * -150ms) infinite alternate;
+}
+
+@keyframes level {
+  from {
+    transform: scaleY(calc(1 - var(--amp)));
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+/* The mascot's backdrop: the meter comes out from behind it, and it holds the dark mascot against the cover. */
+.disc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 78%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--primary-hover) calc(var(--live, 0) * 50%), color-mix(in srgb, var(--text) 24%, var(--elevated)));
+  background: var(--surface);
+  transition: border-color 220ms ease-out;
+}
+
+.mascot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 58%;
+  width: auto;
+  translate: -50% -50%;
+  animation: bob 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes bob {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-5px);
+  }
+}
+
+/* Cortex-Edit: ruler, four tracks, clips with a selected one, and a playhead that scrubs along the timeline. */
+.timeline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ruler {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text) 30%, var(--elevated));
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.timecode {
+  fill: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+}
+
+.clip {
+  rx: var(--radius-sm);
+  fill: color-mix(in srgb, var(--text) 8%, var(--elevated));
+  stroke: color-mix(in srgb, var(--text) 22%, var(--elevated));
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.selected {
+  fill: color-mix(in srgb, var(--primary) calc(55% + var(--live, 0) * 25%), var(--elevated));
+  stroke: var(--primary-hover);
+  transition: fill 220ms ease-out;
+}
+
+.handle {
+  fill: var(--primary-hover);
+}
+
+.wave {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text) 38%, var(--elevated));
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.playhead {
+  stroke: var(--text);
+  stroke-width: 1;
+  animation: scrub 7s ease-in-out infinite alternate;
+}
+
+.playhead path {
+  vector-effect: non-scaling-stroke;
+}
+
+.head {
+  fill: var(--text);
+}
+
+@keyframes scrub {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(110px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .level,
+  .mascot,
+  .playhead {
+    animation: none;
+  }
+}

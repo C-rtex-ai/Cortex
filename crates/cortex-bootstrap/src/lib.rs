@@ -10,8 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
+use cortex_application::{IdentityDeps, IdentityService};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::identity::SessionStore;
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
@@ -25,18 +27,22 @@ use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
 use cortex_infrastructure::artifacts::FsOutputSealer;
+use cortex_infrastructure::browser::SystemBrowser;
 use cortex_infrastructure::clock::SystemClock;
 use cortex_infrastructure::collaboration::CollaborationFiles;
 use cortex_infrastructure::commands::SystemCommands;
+use cortex_infrastructure::config::LoggingConfig;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
 use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
+use cortex_infrastructure::identity_store::{FileSessionStore, MemorySessionStore};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::jitter::SystemJitter;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
+use cortex_infrastructure::loopback::LoopbackListener;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
 pub use cortex_infrastructure::onboarding::{
     Change as OnboardingChange, OnboardingStore, OnboardingView,
@@ -46,8 +52,9 @@ use cortex_infrastructure::policies;
 pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
 pub use cortex_infrastructure::beta_access::BetaAccessStore;
 use cortex_infrastructure::processes::{self, LocalProcesses};
+use cortex_infrastructure::project_scan::FsProjectScanner;
 use cortex_infrastructure::repositories::{
-    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
+    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository, FileProjectContext,
     FileProjectRepository, FileProposalRepository, FileSettings, FileSetupRecord,
     FileSkillApprovals, ObjectivesMigration,
 };
@@ -57,6 +64,8 @@ use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, Rando
 use cortex_infrastructure::skills::FileSkillSource;
 pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::avatar::HttpAvatars;
+use cortex_infrastructure::supabase_auth::SupabaseAuth;
 use cortex_infrastructure::transcripts::FileTranscripts;
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
@@ -381,7 +390,15 @@ pub fn start_with(
     let projects = Arc::new(FileProjectRepository::new(storage.clone()));
     let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
     // The worktrees of isolated Tasks (ADR 0027), under the data directory.
-    let worktrees = GitWorkspaces::new(dirs.worktrees_dir(), Arc::clone(&commands), locator);
+    let worktrees = GitWorkspaces::new(
+        dirs.worktrees_dir(),
+        Arc::clone(&commands),
+        Arc::clone(&locator),
+    );
+    // The read-only look at a project's folder (session 04, ADR 0039): its
+    // Git runs through the same runner, hooks off.
+    let project_scanner =
+        FsProjectScanner::new(Arc::clone(&commands), locator, &dirs.worktrees_dir());
     // KEV-4B when `router` is configured (S13.1, ADR 0030); it starts loading
     // only once Automatic Decisions is on.
     let router: Arc<dyn ModelRouterPort> = match &loaded.config.router {
@@ -429,6 +446,11 @@ pub fn start_with(
             storage.clone(),
         )),
         collaboration_assets: Arc::new(collaboration_files),
+        project_scanner: Arc::new(project_scanner),
+        project_context: Arc::new(FileProjectContext::new(
+            storage.clone(),
+            dirs.data_dir().join("project-context"),
+        )),
         transcripts: Arc::new(FileTranscripts::new(
             dirs.data_dir().join("transcripts"),
             log.clone(),
@@ -465,6 +487,9 @@ pub fn start_with(
     // Before recovery reads the Objectives: those written before conversations get one.
     api.adopt_unassigned_objectives(&correlation_id)?;
     api.recover(&correlation_id)?;
+    // Collaboration is always on: its skill is verified and set up for every
+    // project, here at each start, which a switch of workspace also does.
+    api.keep_collaboration_on_all(&correlation_id);
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.
     api.refresh_runtime_health();
@@ -536,6 +561,69 @@ pub fn onboarding_beside(history: &WorkspaceHistory) -> OnboardingStore {
 /// The beta access token of this install, kept beside `history` (the activation code of the beta page).
 pub fn beta_access_beside(history: &WorkspaceHistory) -> BetaAccessStore {
     BetaAccessStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// The account service of Cortex (Supabase Auth). Public by design: it only names the project.
+pub const AUTH_URL: &str = "https://eooxtbkemotkrgvalman.supabase.co";
+
+/// The publishable key of the account service. Public by design: it identifies the project and grants
+/// nothing, since the database revokes every privilege of the `anon` and `authenticated` roles.
+pub const AUTH_PUBLISHABLE_KEY: &str = "sb_publishable_rM9HzK_TLOaefEIP7OXwqw_AlVaejGY";
+
+/// The person's account (WIT-32), outside the Core so it survives workspace switches. The session is kept
+/// sealed beside `history`; without a history it lasts until the app closes. Its log goes to `logs/identity`
+/// beside `history`, or under the data directory's `logs` when `CORTEX_DATA_DIR` pins it.
+pub fn identity_beside(history: Option<&WorkspaceHistory>) -> IdentityService {
+    let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    let store: Arc<dyn SessionStore> = match history {
+        Some(history) => Arc::new(FileSessionStore::new(
+            history.dir().to_path_buf(),
+            filesystem.clone(),
+        )),
+        None => Arc::new(MemorySessionStore),
+    };
+    // Its own `identity` folder: the Core's FileLogger may already write `logs/cortex.log` here, and
+    // a log file must have a single writer (each handle keeps its own offset and rotation count).
+    let logs_dir = match history {
+        Some(history) => Some(history.dir().join("logs")),
+        None => CortexDirs::discover(None, &correlation_id)
+            .ok()
+            .map(|dirs| dirs.logs_dir()),
+    }
+    .map(|dir| dir.join("identity"));
+    // An account that cannot log still works: the log is never a reason to refuse it.
+    let log: Arc<dyn LogPort> = logs_dir
+        .filter(|dir| filesystem.create_dir_all(dir, &correlation_id).is_ok())
+        .and_then(|dir| {
+            FileLogger::open(
+                &dir,
+                &LoggingConfig::default(),
+                clock.clone(),
+                &correlation_id,
+            )
+            .ok()
+        })
+        .map_or_else(|| Arc::new(NoLog) as Arc<dyn LogPort>, |log| Arc::new(log));
+    IdentityService::new(IdentityDeps {
+        provider: Arc::new(SupabaseAuth::new(AUTH_URL, AUTH_PUBLISHABLE_KEY)),
+        store,
+        browser: Arc::new(SystemBrowser),
+        loopback: Arc::new(LoopbackListener),
+        avatars: Arc::new(HttpAvatars::default()),
+        secrets: Arc::new(RandomSecrets),
+        clock,
+        ids: Arc::new(UuidV7Ids),
+        log,
+    })
+}
+
+/// The log of an account whose log file could not be opened.
+struct NoLog;
+
+impl LogPort for NoLog {
+    fn log(&self, _record: LogRecord) {}
 }
 
 /// Whether `path` may be the workspace the app opens at start (S13.1).
@@ -967,4 +1055,19 @@ fn command_dir() -> Option<PathBuf> {
     } else {
         dir.to_path_buf()
     })
+}
+
+#[cfg(test)]
+mod identity_log_tests {
+    use super::*;
+
+    #[test]
+    fn identity_logs_in_its_own_folder_not_the_core_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = WorkspaceHistory::new(dir.path().to_path_buf(), Arc::new(LocalFilesystem));
+        let _identity = identity_beside(Some(&history));
+        let logs = dir.path().join("logs");
+        assert!(logs.join("identity").join("cortex.log").is_file());
+        assert!(!logs.join("cortex.log").exists(), "the Core's log must keep a single writer");
+    }
 }

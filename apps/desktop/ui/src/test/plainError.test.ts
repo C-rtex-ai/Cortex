@@ -120,6 +120,18 @@ describe("plainError", () => {
     }
   });
 
+  it("explains what a project and its instruction files refuse, and sends the person to Look again", () => {
+    const technical = { message: "`x` DRAINING", remediation: "`y` DRAINING" };
+    expect(plainError({ code: "project.in_use", ...technical })).toMatchObject({
+      title: "This project still has agents.",
+      next: "Remove its agents first, then remove the project.",
+    });
+    expect(plainError({ code: "project.unreadable_root", ...technical }).title).toBe("Cortex cannot read that folder.");
+    for (const code of ["instruction.changed_since_listed", "instruction.unavailable", "instruction.not_found"]) {
+      expect(plainError({ code, ...technical }).next, code).toMatch(/Look again/);
+    }
+  });
+
   it("covers the failures a new developer meets first", () => {
     for (const code of [
       "runtime.not_installed",

@@ -75,7 +75,7 @@
 - authorization_problem · function · L1394-L1432 — fn authorization_problem(
 - is_code_challenge · function · L1437-L1442 — fn is_code_challenge(value: &str) -> bool
 - is_code_verifier · function · L1445-L1450 — fn is_code_verifier(value: &str) -> bool
-- code_challenge_s256 · function · L1453-L1455 — fn code_challenge_s256(verifier: &str) -> String
+- code_challenge_s256 · function · L1453-L1455 — pub(crate) fn code_challenge_s256(verifier: &str) -> String
 - pkce_matches · function · L1457-L1459 — fn pkce_matches(challenge: &str, verifier: &str) -> bool
 - base64url · function · L1463-L1480 — fn base64url(bytes: &[u8]) -> String
 - ALPHABET · constant · L1464-L1464 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
