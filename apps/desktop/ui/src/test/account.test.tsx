@@ -6,6 +6,7 @@ import { App } from "../App";
 import type { AccountDto } from "../api/types";
 import { AccountSection } from "../components/AccountSection";
 import { AccountProvider } from "../state/AccountProvider";
+import { GitHubProvider } from "../state/GitHubProvider";
 import { FakeCore, errorDto, signedInAccount, signedOutAccount } from "./fakeCore";
 import { renderApp } from "./renderApp";
 
@@ -288,7 +289,9 @@ describe("My Account", () => {
     const user = userEvent.setup();
     const first = render(
       <AccountProvider client={core}>
-        <AccountSection />
+        <GitHubProvider client={core}>
+          <AccountSection />
+        </GitHubProvider>
       </AccountProvider>,
     );
     await user.click(await screen.findByRole("button", { name: "Sign in with Google" }));
@@ -297,7 +300,9 @@ describe("My Account", () => {
 
     render(
       <AccountProvider client={core}>
-        <AccountSection />
+        <GitHubProvider client={core}>
+          <AccountSection />
+        </GitHubProvider>
       </AccountProvider>,
     );
 
@@ -324,14 +329,25 @@ describe("My Account", () => {
     expect(account.getByRole("button", { name: "Sign in with Google" })).toBeEnabled();
   });
 
-  it("always shows GitHub repositories as not connected, even when GitHub is a sign-in method", async () => {
+  it("keeps the GitHub repositories connection apart from the GitHub sign-in method", async () => {
     const core = new FakeCore();
     core.account = signedInAccount(["github"]);
     const { account } = await openAccount(core);
 
-    const label = account.getByText("GitHub repositories");
-    expect(label.nextElementSibling).toHaveTextContent("Not connected");
-    expect(account.getByText("A separate permission, asked only when you connect a repository.")).toBeInTheDocument();
+    expect(account.getByRole("heading", { name: "GitHub repositories" })).toBeInTheDocument();
+    expect(account.getByText("Signing in with GitHub does not give Cortex access to repositories.")).toBeInTheDocument();
+    expect(account.getByText("Not connected.")).toBeInTheDocument();
+    expect(account.getByRole("button", { name: "Connect GitHub repositories" })).toBeEnabled();
+    expect(account.getByRole("button", { name: "Unlink GitHub" })).toBeDisabled();
+    expect(core.callsTo("githubBeginConnect")).toEqual([]);
+  });
+
+  it("no longer carries githubRepositories in the account", async () => {
+    const core = new FakeCore();
+    core.account = signedInAccount(["google"]);
+    await openAccount(core);
+
+    expect(keysOf(await core.accountStatus())).not.toContain("githubRepositories");
   });
 
   it("never carries a token: no key of the account names one", async () => {

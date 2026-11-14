@@ -53,11 +53,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REASON_CHARS: usize = 200;
 
 pub struct FsProjectScanner {
-    commands: Arc<dyn CommandPort>,
-    locator: Arc<dyn ExecutableLocator>,
+    pub(crate) commands: Arc<dyn CommandPort>,
+    pub(crate) locator: Arc<dyn ExecutableLocator>,
     /// A folder that is never created: `core.hooksPath` names it, so no hook
     /// of a repository runs.
-    no_hooks: PathBuf,
+    pub(crate) no_hooks: PathBuf,
 }
 
 impl FsProjectScanner {
@@ -600,7 +600,7 @@ const MAX_FILTER_DRIVERS: usize = 64;
 /// Empty when it defines none. `Err` (one line) when that cannot be done: the
 /// names could not be listed, there are more than [`MAX_FILTER_DRIVERS`] of
 /// them, or one has a name `-c` cannot carry.
-fn neutralized_filters(
+pub(crate) fn neutralized_filters(
     git: &Git<'_>,
     root: &Path,
     correlation_id: &CorrelationId,

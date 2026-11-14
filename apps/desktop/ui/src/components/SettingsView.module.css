@@ -148,3 +148,18 @@
 .pair .field {
   width: 160px;
 }
+
+/* A part of a section that has its own heading, such as the GitHub connection under the account. */
+.subsection {
+  margin-top: 20px;
+}
+
+/* The code the person types at GitHub: large, spaced, selectable. */
+.code {
+  margin: 8px 0;
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  user-select: all;
+}

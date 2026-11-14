@@ -1163,8 +1163,7 @@ export interface LinkedIdentityDto {
 /**
  * The Cortex account as the window sees it: who is signed in and with what, never a token. `remembered` is false when
  * this computer cannot keep the sign-in safely (it lasts until Cortex closes); `expired` says a saved sign-in ran out
- * and was cleared. Signing in never connects GitHub repositories: that is a separate permission, so
- * `githubRepositories` is always `not_connected` here.
+ * and was cleared. Signing in never connects GitHub repositories: that is a separate connection (`GitHubDto`).
  */
 export interface AccountDto {
   state: "signed_out" | "signed_in";
@@ -1175,5 +1174,144 @@ export interface AccountDto {
     email: string | null;
     identities: LinkedIdentityDto[];
   } | null;
-  githubRepositories: "not_connected";
+}
+
+/** The GitHub connection (Session 06, ADR 0041): a different authorization from the account. Never a token. */
+export interface GitHubDto {
+  state: "not_connected" | "connected" | "expired";
+  login: string | null;
+  /** Whether the authorization is kept for the next run. */
+  remembered: boolean;
+  /** The GitHub App permissions a connection uses; what the consent shows. */
+  permissions: GitHubPermissionDto[];
+  /** A connection never writes to GitHub. */
+  writes: boolean;
+  /** Where the person revokes the authorization at GitHub. */
+  revoke_url: string;
+}
+
+export interface GitHubPermissionDto {
+  name: string;
+  level: string;
+}
+
+/** What the person does at GitHub to finish a connection; shown only while waiting. */
+export interface ConnectPromptDto {
+  user_code: string;
+  verification_uri: string;
+  /** Unix milliseconds. */
+  expires_at: number;
+}
+
+/** A page of GitHub the Core opens by name. */
+export type GitHubPage = "install" | "revoke";
+
+export interface RemoteRepositoryDto {
+  id: number;
+  /** `owner/name`. */
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  html_url: string;
+}
+
+export interface RepositoryListDto {
+  repositories: RemoteRepositoryDto[];
+  /** Installations of the App the person can use; 0 means it is not installed anywhere yet. */
+  installations: number;
+  /** There were more repositories than Cortex lists. */
+  truncated: boolean;
+}
+
+export interface RemoteBranchDto {
+  name: string;
+  /** The full id of the branch's tip on GitHub. */
+  head: string;
+}
+
+export interface BranchListDto {
+  branches: RemoteBranchDto[];
+  truncated: boolean;
+}
+
+/** The repository and branch a project follows on GitHub. */
+export interface GitHubLinkDto {
+  repository_id: number;
+  full_name: string;
+  branch: string;
+}
+
+export type RemoteCheckState = "not_linked" | "not_connected" | "same" | "differs" | "no_local_commit" | "failed";
+
+/** What GitHub says about the linked branch, apart from what Git says locally. */
+export interface RemoteCheckDto {
+  state: RemoteCheckState;
+  /** The full id of the branch's tip on GitHub, set while the check worked. */
+  head: string | null;
+  /** Why the check failed, set exactly while `state` is `failed`. */
+  error: ErrorDto | null;
+}
+
+/** A project's link and both sources of truth: Git for the working tree, GitHub for the remote branch. */
+export interface ProjectGitHubDto {
+  link: GitHubLinkDto | null;
+  local_branch: string | null;
+  /** The short id of the local `HEAD`. */
+  local_head: string | null;
+  local_error: ErrorDto | null;
+  remote: RemoteCheckDto;
+}
+
+export type ChangeKind =
+  | "added"
+  | "modified"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "type_changed"
+  | "untracked"
+  | "conflicted";
+
+export interface ChangedFileDto {
+  /** Relative to the top of the repository; what a diff is asked with. */
+  path: string;
+  /** `path` with every control or hidden character shown as `?`. */
+  display_path: string;
+  original_path: string | null;
+  kind: ChangeKind;
+  staged: boolean;
+  unstaged: boolean;
+}
+
+/** The working tree as Git reports it now. */
+export interface RepositoryChangesDto {
+  branch: string | null;
+  detached: boolean;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  head: string | null;
+  files: ChangedFileDto[];
+  /** More files changed than the list holds, or Git's answer was cut. */
+  truncated: boolean;
+  clean: boolean;
+}
+
+export interface CommitDto {
+  id: string;
+  short_id: string;
+  author: string;
+  /** ISO 8601. */
+  date: string;
+  subject: string;
+}
+
+/** The diff of one file, cleaned and bounded: for the person's screen only. */
+export interface FileDiffDto {
+  path: string;
+  lines: string[];
+  truncated: boolean;
+  binary: boolean;
+  /** Something shaped like a secret was replaced by `[REDACTED]`. */
+  secrets_masked: boolean;
 }

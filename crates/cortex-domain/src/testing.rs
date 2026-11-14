@@ -2932,6 +2932,485 @@ impl ModelRouterPort for FakeRouter {
     }
 }
 
+// ------------------------------------------------- GitHub (session 06) --
+
+/// `GitHubLinkRepository` in memory.
+#[derive(Default)]
+pub struct InMemoryGitHubLinks {
+    links: Mutex<BTreeMap<String, crate::github::GitHubLink>>,
+}
+
+impl crate::github::GitHubLinkRepository for InMemoryGitHubLinks {
+    fn get(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Option<crate::github::GitHubLink>, CortexError> {
+        Ok(lock(&self.links).get(project_id.as_str()).cloned())
+    }
+
+    fn set(
+        &self,
+        project_id: &ProjectId,
+        link: &crate::github::GitHubLink,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.links).insert(project_id.as_str().to_owned(), link.clone());
+        Ok(())
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.links).remove(project_id.as_str());
+        Ok(())
+    }
+}
+
+/// `GitHubTokenStore` in memory. `refuse_saves` makes it behave as a system that cannot seal anything.
+#[derive(Default)]
+pub struct InMemoryGitHubTokens {
+    kept: Mutex<Option<crate::github::GitHubAuthorization>>,
+    refuse: AtomicBool,
+}
+
+impl InMemoryGitHubTokens {
+    pub fn refuse_saves(&self) {
+        self.refuse.store(true, Ordering::SeqCst);
+    }
+
+    /// What is kept now (a test reads it to see a rotation or a clear).
+    pub fn kept(&self) -> Option<crate::github::GitHubAuthorization> {
+        lock(&self.kept).clone()
+    }
+
+    /// Puts an authorization there as a previous run would have left it.
+    pub fn put(&self, authorization: crate::github::GitHubAuthorization) {
+        *lock(&self.kept) = Some(authorization);
+    }
+}
+
+impl crate::github::GitHubTokenStore for InMemoryGitHubTokens {
+    fn load(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Option<crate::github::GitHubAuthorization>, CortexError> {
+        Ok(self.kept())
+    }
+
+    fn save(
+        &self,
+        authorization: &crate::github::GitHubAuthorization,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(crate::github::error(
+                crate::github::VAULT_UNAVAILABLE,
+                correlation_id,
+            ));
+        }
+        *lock(&self.kept) = Some(authorization.clone());
+        Ok(())
+    }
+
+    fn clear(&self, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        *lock(&self.kept) = None;
+        Ok(())
+    }
+}
+
+/// What a `FakeGitHub` was asked, to see which token reached it and how often.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubCall {
+    pub operation: &'static str,
+    /// The access (or refresh) token the call carried.
+    pub token: String,
+}
+
+/// A scripted GitHub: queues of answers for the device flow and the refresh, lists for the REST calls, and error
+/// codes to fail the next calls with.
+pub struct FakeGitHub {
+    state: Mutex<FakeGitHubState>,
+}
+
+struct FakeGitHubState {
+    device_error: Option<&'static str>,
+    polls: std::collections::VecDeque<Result<crate::github::PollOutcome, &'static str>>,
+    refreshes: std::collections::VecDeque<Result<crate::github::GitHubGrant, &'static str>>,
+    login: Result<String, &'static str>,
+    installations: Vec<crate::github::Installation>,
+    repositories: BTreeMap<u64, Vec<crate::github::RemoteRepository>>,
+    branches: BTreeMap<String, Vec<crate::github::RemoteBranch>>,
+    /// Fails the next REST calls, one code each.
+    failures: std::collections::VecDeque<&'static str>,
+    page_size: usize,
+    calls: Vec<GitHubCall>,
+    /// Runs when the login is asked (a test uses it to act "while the login is read").
+    on_login: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for FakeGitHub {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(FakeGitHubState {
+                device_error: None,
+                polls: std::collections::VecDeque::new(),
+                refreshes: std::collections::VecDeque::new(),
+                login: Ok("octocat".to_owned()),
+                installations: Vec::new(),
+                repositories: BTreeMap::new(),
+                branches: BTreeMap::new(),
+                failures: std::collections::VecDeque::new(),
+                page_size: crate::github::PAGE_SIZE,
+                calls: Vec::new(),
+                on_login: None,
+            }),
+        }
+    }
+}
+
+impl FakeGitHub {
+    pub fn grant(access: &str, refresh: Option<&str>) -> crate::github::GitHubGrant {
+        crate::github::GitHubGrant {
+            access_token: crate::secret::Secret::new(access),
+            refresh_token: refresh.map(crate::secret::Secret::new),
+            expires_in_secs: refresh.map(|_| 28_800),
+            refresh_expires_in_secs: refresh.map(|_| 15_897_600),
+        }
+    }
+
+    pub fn fail_device_code(&self, code: &'static str) {
+        lock(&self.state).device_error = Some(code);
+    }
+
+    pub fn push_poll(&self, answer: Result<crate::github::PollOutcome, &'static str>) {
+        lock(&self.state).polls.push_back(answer);
+    }
+
+    pub fn push_refresh(&self, answer: Result<crate::github::GitHubGrant, &'static str>) {
+        lock(&self.state).refreshes.push_back(answer);
+    }
+
+    pub fn set_login(&self, login: Result<&str, &'static str>) {
+        lock(&self.state).login = login.map(str::to_owned);
+    }
+
+    /// An installation of the App with `permissions` holding `repositories`.
+    pub fn add_installation(
+        &self,
+        id: u64,
+        permissions: &[(&str, &str)],
+        repositories: Vec<crate::github::RemoteRepository>,
+    ) {
+        let mut state = lock(&self.state);
+        state.installations.push(crate::github::Installation {
+            id,
+            permissions: permissions
+                .iter()
+                .map(|(name, level)| ((*name).to_owned(), (*level).to_owned()))
+                .collect(),
+        });
+        state.repositories.insert(id, repositories);
+    }
+
+    pub fn set_branches(&self, full_name: &str, branches: Vec<crate::github::RemoteBranch>) {
+        lock(&self.state)
+            .branches
+            .insert(full_name.to_owned(), branches);
+    }
+
+    /// The next REST call (not the device flow, not the refresh) fails with `code`.
+    pub fn fail_next(&self, code: &'static str) {
+        lock(&self.state).failures.push_back(code);
+    }
+
+    pub fn on_login(&self, action: impl Fn() + Send + Sync + 'static) {
+        lock(&self.state).on_login = Some(Arc::new(action));
+    }
+
+    pub fn set_page_size(&self, size: usize) {
+        lock(&self.state).page_size = size;
+    }
+
+    pub fn calls(&self) -> Vec<GitHubCall> {
+        lock(&self.state).calls.clone()
+    }
+
+    pub fn calls_of(&self, operation: &str) -> usize {
+        lock(&self.state)
+            .calls
+            .iter()
+            .filter(|call| call.operation == operation)
+            .count()
+    }
+
+    fn rest(
+        &self,
+        operation: &'static str,
+        token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation,
+            token: token.expose().to_owned(),
+        });
+        match state.failures.pop_front() {
+            Some(code) => Err(crate::github::error(code, correlation_id)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn fake_page<T: Clone>(items: &[T], page: usize, size: usize) -> crate::github::Page<T> {
+    let from = page.max(1).saturating_sub(1) * size;
+    crate::github::Page {
+        items: items.iter().skip(from).take(size).cloned().collect(),
+        has_next: items.len() > from + size,
+    }
+}
+
+impl crate::github::GitHubPort for FakeGitHub {
+    fn device_code(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::DeviceCode, CortexError> {
+        if let Some(code) = lock(&self.state).device_error {
+            return Err(crate::github::error(code, correlation_id));
+        }
+        Ok(crate::github::DeviceCode {
+            device_code: crate::secret::Secret::new("fake-device-code-0123456789"),
+            user_code: "WDJB-MJHT".to_owned(),
+            verification_uri: "https://github.com/login/device".to_owned(),
+            interval: Duration::from_secs(5),
+            expires_in: Duration::from_secs(900),
+        })
+    }
+
+    fn poll(
+        &self,
+        device_code: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::PollOutcome, CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation: "poll",
+            token: device_code.expose().to_owned(),
+        });
+        match state.polls.pop_front() {
+            Some(Ok(outcome)) => Ok(outcome),
+            Some(Err(code)) => Err(crate::github::error(code, correlation_id)),
+            None => Ok(crate::github::PollOutcome::Pending),
+        }
+    }
+
+    fn refresh(
+        &self,
+        refresh_token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::GitHubGrant, CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation: "refresh",
+            token: refresh_token.expose().to_owned(),
+        });
+        match state.refreshes.pop_front() {
+            Some(Ok(grant)) => Ok(grant),
+            Some(Err(code)) => Err(crate::github::error(code, correlation_id)),
+            None => Err(crate::github::error(
+                crate::github::AUTHORIZATION_EXPIRED,
+                correlation_id,
+            )),
+        }
+    }
+
+    fn login(
+        &self,
+        access_token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.rest("login", access_token, correlation_id)?;
+        let action = lock(&self.state).on_login.clone();
+        if let Some(action) = action {
+            action();
+        }
+        lock(&self.state)
+            .login
+            .clone()
+            .map_err(|code| crate::github::error(code, correlation_id))
+    }
+
+    fn installations(
+        &self,
+        access_token: &crate::secret::Secret,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::Installation>, CortexError> {
+        self.rest("installations", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        Ok(fake_page(&state.installations, page, state.page_size))
+    }
+
+    fn installation_repositories(
+        &self,
+        access_token: &crate::secret::Secret,
+        installation_id: u64,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::RemoteRepository>, CortexError> {
+        self.rest("installation_repositories", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        let repositories = state
+            .repositories
+            .get(&installation_id)
+            .cloned()
+            .unwrap_or_default();
+        Ok(fake_page(&repositories, page, state.page_size))
+    }
+
+    fn branches(
+        &self,
+        access_token: &crate::secret::Secret,
+        full_name: &str,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::RemoteBranch>, CortexError> {
+        self.rest("branches", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        match state.branches.get(full_name) {
+            Some(branches) => Ok(fake_page(branches, page, state.page_size)),
+            None => Err(crate::github::error(
+                crate::github::REPOSITORY_NOT_ACCESSIBLE,
+                correlation_id,
+            )),
+        }
+    }
+
+    fn branch(
+        &self,
+        access_token: &crate::secret::Secret,
+        full_name: &str,
+        branch: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::RemoteBranch, CortexError> {
+        self.rest("branch", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        match state.branches.get(full_name) {
+            None => Err(crate::github::error(
+                crate::github::REPOSITORY_NOT_ACCESSIBLE,
+                correlation_id,
+            )),
+            Some(branches) => branches
+                .iter()
+                .find(|candidate| candidate.name == branch)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::github::error(crate::github::BRANCH_NOT_FOUND, correlation_id)
+                }),
+        }
+    }
+}
+
+/// What a `FakeLocalRepository` answers for one folder.
+#[derive(Default, Clone)]
+pub struct FakeRepo {
+    pub changes: crate::local_repository::RepositoryChanges,
+    pub history: Vec<crate::local_repository::CommitSummary>,
+    pub diffs: BTreeMap<String, crate::local_repository::FileDiff>,
+    pub remotes: Vec<crate::local_repository::LocalGitHubRemote>,
+    /// Every call fails with this `repository.*` code.
+    pub error: Option<&'static str>,
+}
+
+/// `LocalRepositoryPort` that answers what a test set for a folder, and `repository.not_a_repository` otherwise.
+#[derive(Default)]
+pub struct FakeLocalRepository {
+    repos: Mutex<Vec<(PathBuf, FakeRepo)>>,
+}
+
+impl FakeLocalRepository {
+    pub fn set(&self, root: impl Into<PathBuf>, repo: FakeRepo) {
+        let root = root.into();
+        let mut repos = lock(&self.repos);
+        repos.retain(|(stored, _)| *stored != root);
+        repos.push((root, repo));
+    }
+
+    fn of(&self, root: &Path, correlation_id: &CorrelationId) -> Result<FakeRepo, CortexError> {
+        let repo = lock(&self.repos)
+            .iter()
+            .find(|(stored, _)| stored == root)
+            .map(|(_, repo)| repo.clone());
+        match repo {
+            None => Err(crate::local_repository::error(
+                crate::local_repository::NOT_A_REPOSITORY,
+                correlation_id,
+            )),
+            Some(FakeRepo {
+                error: Some(code), ..
+            }) => Err(crate::local_repository::error(code, correlation_id)),
+            Some(repo) => Ok(repo),
+        }
+    }
+}
+
+impl crate::local_repository::LocalRepositoryPort for FakeLocalRepository {
+    fn changes(
+        &self,
+        root: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::local_repository::RepositoryChanges, CortexError> {
+        Ok(self.of(root, correlation_id)?.changes)
+    }
+
+    fn history(
+        &self,
+        root: &Path,
+        limit: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<crate::local_repository::CommitSummary>, CortexError> {
+        let mut history = self.of(root, correlation_id)?.history;
+        history.truncate(limit);
+        Ok(history)
+    }
+
+    fn diff(
+        &self,
+        root: &Path,
+        path: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::local_repository::FileDiff, CortexError> {
+        let repo = self.of(root, correlation_id)?;
+        if repo.changes.file(path).is_none() {
+            return Err(crate::local_repository::error(
+                crate::local_repository::PATH_NOT_CHANGED,
+                correlation_id,
+            ));
+        }
+        Ok(repo
+            .diffs
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| crate::local_repository::FileDiff {
+                path: path.to_owned(),
+                lines: Vec::new(),
+                truncated: false,
+                binary: false,
+                secrets_masked: false,
+            }))
+    }
+
+    fn github_remotes(
+        &self,
+        root: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<crate::local_repository::LocalGitHubRemote>, CortexError> {
+        Ok(self.of(root, correlation_id)?.remotes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

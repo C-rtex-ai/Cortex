@@ -455,7 +455,7 @@ fn a_sign_in_keeps_the_session_and_the_browser_gets_the_challenge_but_never_the_
     let account = h.service.sign_in(Provider::GitHub).unwrap();
 
     assert_eq!(account.state, AccountState::SignedIn);
-    assert!(account.remembered && !account.expired && !account.github_repositories_connected);
+    assert!(account.remembered && !account.expired);
     assert_eq!(account.profile.as_ref().unwrap().user_id, USER);
     let opened = h.browser.opened();
     assert_eq!(opened.len(), 1);
@@ -1124,4 +1124,50 @@ fn a_session_the_service_rejects_when_the_profile_is_read_again_signs_out() {
     assert_eq!(account.state, AccountState::SignedOut);
     assert!(account.expired);
     assert!(h.store.kept().is_none());
+}
+
+/// Signing out and disconnecting GitHub are different authorizations: each leaves the other as it was.
+#[test]
+fn signing_out_leaves_the_github_connection_and_disconnecting_it_leaves_the_account() {
+    use cortex_domain::github::GitHubAuthorization;
+    use cortex_domain::testing::{FakeGitHub, InMemoryGitHubTokens};
+
+    use crate::github::{GitHubDeps, GitHubService, GitHubState};
+
+    let h = harness();
+    h.signed_in(HOUR, vec![identity("g-1", Provider::Google)]);
+    let tokens = Arc::new(InMemoryGitHubTokens::default());
+    tokens.put(GitHubAuthorization {
+        login: "octocat".to_owned(),
+        access_token: Secret::new("ghu_ACCESS0123456789abcdefABCDEF"),
+        refresh_token: None,
+        access_expires_at: None,
+        refresh_expires_at: None,
+    });
+    let github = GitHubService::new(GitHubDeps {
+        api: Arc::new(FakeGitHub::default()),
+        store: tokens.clone(),
+        browser: Arc::new(FakeBrowser::default()),
+        clock: Arc::new(FakeClock::new(NOW)),
+        ids: Arc::new(SequentialIds::new("gh")),
+        log: Arc::new(RecordingLog::default()),
+        pause: Arc::new(|_| {}),
+        app_slug: String::new(),
+    });
+    assert_eq!(h.service.status().unwrap().state, AccountState::SignedIn);
+    assert_eq!(github.status().unwrap().state, GitHubState::Connected);
+
+    h.service.sign_out().unwrap();
+    assert_eq!(h.service.status().unwrap().state, AccountState::SignedOut);
+    assert_eq!(github.status().unwrap().state, GitHubState::Connected);
+    assert!(tokens.kept().is_some());
+
+    // The other way round, with a fresh account (the first one is signed out now).
+    let h = harness();
+    h.signed_in(HOUR, vec![identity("g-1", Provider::Google)]);
+    assert_eq!(h.service.status().unwrap().state, AccountState::SignedIn);
+    github.disconnect().unwrap();
+    assert_eq!(github.status().unwrap().state, GitHubState::NotConnected);
+    assert_eq!(h.service.status().unwrap().state, AccountState::SignedIn);
+    assert!(h.store.kept().is_some());
 }

@@ -145,6 +145,21 @@ export const tauriClient: CortexClient = {
   linkIdentity: (provider) => call("link_identity", { provider }),
   unlinkIdentity: (identityId) => call("unlink_identity", { identityId }),
   signOut: () => call("sign_out"),
+  githubStatus: () => call("github_status"),
+  githubBeginConnect: () => call("github_begin_connect"),
+  githubFinishConnect: () => call("github_finish_connect"),
+  githubCancel: () => call("github_cancel"),
+  githubDisconnect: () => call("github_disconnect"),
+  githubOpenPage: (page) => call("github_open_page", { page }),
+  githubRepositories: () => call("github_repositories"),
+  githubBranches: (fullName) => call("github_branches", { fullName }),
+  projectGithub: (projectId) => call("project_github", { projectId }),
+  setProjectGithubLink: (projectId, repositoryId, fullName, branch) =>
+    call("set_project_github_link", { projectId, repositoryId, fullName, branch }),
+  clearProjectGithubLink: (projectId) => call("clear_project_github_link", { projectId }),
+  repositoryChanges: (projectId) => call("repository_changes", { projectId }),
+  repositoryHistory: (projectId) => call("repository_history", { projectId }),
+  repositoryDiff: (projectId, path) => call("repository_diff", { projectId, path }),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };
 

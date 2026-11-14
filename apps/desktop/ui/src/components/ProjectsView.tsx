@@ -16,6 +16,7 @@ import { useProjects } from "../state/ProjectsProvider";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ErrorNotice, type NoticeError } from "./ErrorNotice";
+import { RepositoryPanel } from "./RepositoryPanel";
 import styles from "./ProjectsView.module.css";
 
 /** Why the folder cannot be looked at, in the words of the notice; the Core's codes for the same condition at connect time. */
@@ -157,6 +158,7 @@ function Repository({ insights }: { insights: ProjectInsightsDto }) {
         </h2>
       </div>
       {facts}
+      {repository.state === "found" ? <RepositoryPanel key={insights.project.project_id} projectId={insights.project.project_id} /> : null}
       <p className={styles.note}>
         {`Tasks that need their own worktree: ${
           insights.isolation_blocker === null ? "available" : `unavailable — ${insights.isolation_blocker}`

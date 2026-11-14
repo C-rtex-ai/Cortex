@@ -30,13 +30,14 @@ use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
-    FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeProcessPort,
-    FakeProjectScanner, FakeRouter, FakeRuntime, FakeRuntimeRegistry, FakeSkillSource,
-    FakeVerificationCommands, FakeWorkspaces, FixedJitter, InMemoryAgentRepository,
-    InMemoryCollaborationRepository, InMemoryConversationRepository, InMemoryMessageRepository,
-    InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectContext,
-    InMemoryProjectRepository, InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord,
-    InMemorySkillApprovals, RecordingEventBus, ScriptedSealer, SequentialIds,
+    FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeLocalRepository,
+    FakeProcessPort, FakeProjectScanner, FakeRouter, FakeRuntime, FakeRuntimeRegistry,
+    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    InMemoryAgentRepository, InMemoryCollaborationRepository, InMemoryConversationRepository,
+    InMemoryGitHubLinks, InMemoryMessageRepository, InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectContext, InMemoryProjectRepository,
+    InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals,
+    RecordingEventBus, ScriptedSealer, SequentialIds,
 };
 use cortex_domain::verification::VerificationSpec;
 
@@ -453,6 +454,9 @@ pub(crate) struct Fixture {
     /// The files the Core wrote (the copies of approved instruction files).
     pub(crate) filesystem: Arc<FakeFilesystem>,
     pub(crate) project_context: Arc<InMemoryProjectContext>,
+    /// The project folders' Git repositories and the GitHub links (session 06).
+    pub(crate) local_repository: Arc<FakeLocalRepository>,
+    pub(crate) github_links: Arc<InMemoryGitHubLinks>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -801,6 +805,8 @@ impl Fixture {
         ));
         let project_scanner = Arc::new(FakeProjectScanner::default());
         let project_context = Arc::new(InMemoryProjectContext::default());
+        let local_repository = Arc::new(FakeLocalRepository::default());
+        let github_links = Arc::new(InMemoryGitHubLinks::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -858,6 +864,8 @@ impl Fixture {
             collaboration_assets: collaboration_assets.clone(),
             project_scanner: project_scanner.clone(),
             project_context: project_context.clone(),
+            local_repository: local_repository.clone(),
+            github_links: github_links.clone(),
         });
         Self {
             api,
@@ -890,6 +898,8 @@ impl Fixture {
             collaboration_assets,
             project_scanner,
             project_context,
+            local_repository,
+            github_links,
             filesystem,
         }
     }

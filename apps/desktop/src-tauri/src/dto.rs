@@ -27,9 +27,13 @@ use cortex_application::{
     Message, MessageSender, Participant, SettingsView, TerminalPrompt,
 };
 use cortex_application::{
+    BranchList, ChangeKind, CommitSummary, ConnectPrompt, FileDiff, GitHubLink, GitHubState,
+    GitHubView, HeadComparison, ProjectGitHub, RemoteCheck, RepositoryChanges, RepositoryList,
+};
+use cortex_application::{
     InstructionView, MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
     MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, ProjectInsights, Repository, RootAccess, Skipped,
-    StackFinding,
+    StackFinding, display_path,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -2203,8 +2207,6 @@ pub struct AccountDto {
     /// The session just ended because the account service would not renew it.
     pub expired: bool,
     pub profile: Option<AccountProfileDto>,
-    /// Always `not_connected` here: repository access is a separate permission.
-    pub github_repositories: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -2245,7 +2247,319 @@ impl From<&AccountView> for AccountDto {
                     })
                     .collect(),
             }),
-            github_repositories: "not_connected",
+        }
+    }
+}
+
+// ------------------------------------------------------------ github --
+
+/// The GitHub connection (session 06, ADR 0041). A different authorization from the account: it carries no token,
+/// only whether Cortex is connected, as whom, and the permission a connection uses.
+#[derive(Debug, Serialize)]
+pub struct GitHubDto {
+    /// `not_connected`, `connected` or `expired`.
+    pub state: &'static str,
+    pub login: Option<String>,
+    /// Whether the authorization is kept for the next run.
+    pub remembered: bool,
+    /// The GitHub App permissions a connection uses: what the consent shows.
+    pub permissions: Vec<GitHubPermissionDto>,
+    /// A connection never writes to GitHub.
+    pub writes: bool,
+    /// Where the person revokes the authorization at GitHub.
+    pub revoke_url: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GitHubPermissionDto {
+    pub name: &'static str,
+    pub level: &'static str,
+}
+
+impl From<&GitHubView> for GitHubDto {
+    fn from(view: &GitHubView) -> Self {
+        Self {
+            state: match view.state {
+                GitHubState::NotConnected => "not_connected",
+                GitHubState::Connected => "connected",
+                GitHubState::Expired => "expired",
+            },
+            login: view.login.clone(),
+            remembered: view.remembered,
+            permissions: view
+                .permissions
+                .iter()
+                .map(|(name, level)| GitHubPermissionDto { name, level })
+                .collect(),
+            writes: view.writes,
+            revoke_url: view.revoke_url,
+        }
+    }
+}
+
+/// What the person does at GitHub to finish a connection.
+#[derive(Debug, Serialize)]
+pub struct ConnectPromptDto {
+    pub user_code: String,
+    pub verification_uri: String,
+    /// Unix milliseconds.
+    pub expires_at: i64,
+}
+
+impl From<&ConnectPrompt> for ConnectPromptDto {
+    fn from(prompt: &ConnectPrompt) -> Self {
+        Self {
+            user_code: prompt.user_code.clone(),
+            verification_uri: prompt.verification_uri.clone(),
+            expires_at: prompt.expires_at.as_unix_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RemoteRepositoryDto {
+    pub id: u64,
+    /// `owner/name`.
+    pub full_name: String,
+    pub private: bool,
+    pub default_branch: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepositoryListDto {
+    pub repositories: Vec<RemoteRepositoryDto>,
+    /// Installations of the App the person can use; 0 means it is not installed anywhere yet.
+    pub installations: usize,
+    /// There were more repositories than Cortex lists.
+    pub truncated: bool,
+}
+
+impl From<&RepositoryList> for RepositoryListDto {
+    fn from(list: &RepositoryList) -> Self {
+        Self {
+            repositories: list
+                .repositories
+                .iter()
+                .map(|repository| RemoteRepositoryDto {
+                    id: repository.id,
+                    full_name: repository.full_name.clone(),
+                    private: repository.private,
+                    default_branch: repository.default_branch.clone(),
+                    html_url: repository.html_url.clone(),
+                })
+                .collect(),
+            installations: list.installations,
+            truncated: list.truncated,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RemoteBranchDto {
+    pub name: String,
+    /// The full id of the branch's tip on GitHub.
+    pub head: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BranchListDto {
+    pub branches: Vec<RemoteBranchDto>,
+    pub truncated: bool,
+}
+
+impl From<&BranchList> for BranchListDto {
+    fn from(list: &BranchList) -> Self {
+        Self {
+            branches: list
+                .branches
+                .iter()
+                .map(|branch| RemoteBranchDto {
+                    name: branch.name.clone(),
+                    head: branch.head.clone(),
+                })
+                .collect(),
+            truncated: list.truncated,
+        }
+    }
+}
+
+/// The repository and branch a project follows on GitHub.
+#[derive(Debug, Serialize)]
+pub struct GitHubLinkDto {
+    pub repository_id: u64,
+    pub full_name: String,
+    pub branch: String,
+}
+
+impl From<&GitHubLink> for GitHubLinkDto {
+    fn from(link: &GitHubLink) -> Self {
+        Self {
+            repository_id: link.repository_id,
+            full_name: link.full_name.clone(),
+            branch: link.branch.clone(),
+        }
+    }
+}
+
+/// What GitHub says about the linked branch, apart from what Git says locally.
+#[derive(Debug, Serialize)]
+pub struct RemoteCheckDto {
+    /// `not_linked`, `not_connected`, `same`, `differs`, `no_local_commit` or `failed`.
+    pub state: &'static str,
+    /// The full id of the branch's tip on GitHub, set while the check worked.
+    pub head: Option<String>,
+    /// Why the check failed, set exactly while `state` is `failed`.
+    pub error: Option<ErrorDto>,
+}
+
+/// A project's link and both sources of truth: Git for the working tree, GitHub for the remote branch. Each source
+/// reports its own failure, so the local state is always shown.
+#[derive(Debug, Serialize)]
+pub struct ProjectGitHubDto {
+    pub link: Option<GitHubLinkDto>,
+    pub local_branch: Option<String>,
+    /// The short id of the local `HEAD`.
+    pub local_head: Option<String>,
+    pub local_error: Option<ErrorDto>,
+    pub remote: RemoteCheckDto,
+}
+
+impl From<&ProjectGitHub> for ProjectGitHubDto {
+    fn from(status: &ProjectGitHub) -> Self {
+        let remote = match &status.remote {
+            RemoteCheck::NotLinked => ("not_linked", None, None),
+            RemoteCheck::NotConnected => ("not_connected", None, None),
+            RemoteCheck::Checked { head, comparison } => (
+                match comparison {
+                    HeadComparison::Same => "same",
+                    HeadComparison::Differs => "differs",
+                    HeadComparison::NoLocalCommit => "no_local_commit",
+                },
+                Some(head.clone()),
+                None,
+            ),
+            RemoteCheck::Failed(error) => ("failed", None, Some(ErrorDto::from(error))),
+        };
+        Self {
+            link: status.link.as_ref().map(GitHubLinkDto::from),
+            local_branch: status.local_branch.clone(),
+            local_head: status.local_head.clone(),
+            local_error: status.local_error.as_ref().map(ErrorDto::from),
+            remote: RemoteCheckDto {
+                state: remote.0,
+                head: remote.1,
+                error: remote.2,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChangedFileDto {
+    /// Relative to the top of the repository; what a diff is asked with.
+    pub path: String,
+    /// `path` with every control or hidden character shown as `?`.
+    pub display_path: String,
+    pub original_path: Option<String>,
+    /// `added`, `modified`, `deleted`, `renamed`, `copied`, `type_changed`, `untracked` or `conflicted`.
+    pub kind: &'static str,
+    pub staged: bool,
+    pub unstaged: bool,
+}
+
+/// The working tree as Git reports it now.
+#[derive(Debug, Serialize)]
+pub struct RepositoryChangesDto {
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub upstream: Option<String>,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub head: Option<String>,
+    pub files: Vec<ChangedFileDto>,
+    /// More files changed than the list holds, or Git's answer was cut.
+    pub truncated: bool,
+    pub clean: bool,
+}
+
+impl From<&RepositoryChanges> for RepositoryChangesDto {
+    fn from(changes: &RepositoryChanges) -> Self {
+        Self {
+            branch: changes.branch.clone(),
+            detached: changes.detached,
+            upstream: changes.upstream.clone(),
+            ahead: changes.ahead,
+            behind: changes.behind,
+            head: changes.head.clone(),
+            files: changes
+                .files
+                .iter()
+                .map(|file| ChangedFileDto {
+                    path: file.path.clone(),
+                    display_path: display_path(&file.path),
+                    original_path: file.original_path.clone(),
+                    kind: match file.kind {
+                        ChangeKind::Added => "added",
+                        ChangeKind::Modified => "modified",
+                        ChangeKind::Deleted => "deleted",
+                        ChangeKind::Renamed => "renamed",
+                        ChangeKind::Copied => "copied",
+                        ChangeKind::TypeChanged => "type_changed",
+                        ChangeKind::Untracked => "untracked",
+                        ChangeKind::Conflicted => "conflicted",
+                    },
+                    staged: file.staged,
+                    unstaged: file.unstaged,
+                })
+                .collect(),
+            truncated: changes.truncated,
+            clean: changes.is_clean(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommitDto {
+    pub id: String,
+    pub short_id: String,
+    pub author: String,
+    /// ISO 8601.
+    pub date: String,
+    pub subject: String,
+}
+
+impl From<&CommitSummary> for CommitDto {
+    fn from(commit: &CommitSummary) -> Self {
+        Self {
+            id: commit.id.clone(),
+            short_id: commit.short_id.clone(),
+            author: commit.author.clone(),
+            date: commit.date.clone(),
+            subject: commit.subject.clone(),
+        }
+    }
+}
+
+/// The diff of one file, cleaned and bounded: for the person's screen only.
+#[derive(Debug, Serialize)]
+pub struct FileDiffDto {
+    pub path: String,
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub binary: bool,
+    /// Something shaped like a secret was replaced by `[REDACTED]`.
+    pub secrets_masked: bool,
+}
+
+impl From<&FileDiff> for FileDiffDto {
+    fn from(diff: &FileDiff) -> Self {
+        Self {
+            path: diff.path.clone(),
+            lines: diff.lines.clone(),
+            truncated: diff.truncated,
+            binary: diff.binary,
+            secrets_masked: diff.secrets_masked,
         }
     }
 }
@@ -2491,7 +2805,6 @@ mod tests {
             profile: None,
             remembered: false,
             expired: true,
-            github_repositories_connected: false,
         };
         assert_eq!(
             serde_json::to_value(AccountDto::from(&signed_out)).unwrap(),
@@ -2500,7 +2813,6 @@ mod tests {
                 "remembered": false,
                 "expired": true,
                 "profile": null,
-                "githubRepositories": "not_connected",
             })
         );
 
@@ -2526,7 +2838,6 @@ mod tests {
             }),
             remembered: true,
             expired: false,
-            github_repositories_connected: false,
         };
         let value = serde_json::to_value(AccountDto::from(&signed_in)).unwrap();
         assert_eq!(
@@ -2543,7 +2854,6 @@ mod tests {
                         {"id": "identity-h", "provider": "github", "email": null},
                     ],
                 },
-                "githubRepositories": "not_connected",
             })
         );
         // The user id and the picture's address stay on the Rust side: the window has no use for them.
@@ -2551,6 +2861,102 @@ mod tests {
         for absent in ["user-1", "token", "userId", "googleusercontent", "avatar"] {
             assert!(!text.contains(absent), "{absent} in {text}");
         }
+    }
+
+    /// The GitHub connection reaches the window as names and states only (session 06, ADR 0041): no token, no
+    /// device code, and a failed remote check keeps the local state beside it.
+    #[test]
+    fn the_github_dtos_serialize_with_the_contract_fields_and_no_secret() {
+        use cortex_application::{
+            ChangeKind, ChangedFile, GitHubLink, GitHubState, GitHubView, HeadComparison,
+            ProjectGitHub, RemoteCheck, RepositoryChanges,
+        };
+
+        let view = GitHubView {
+            state: GitHubState::Expired,
+            login: None,
+            remembered: false,
+            permissions: vec![("metadata", "read")],
+            writes: false,
+            revoke_url: "https://github.com/settings/apps/authorizations",
+        };
+        assert_eq!(
+            serde_json::to_value(GitHubDto::from(&view)).unwrap(),
+            json!({
+                "state": "expired",
+                "login": null,
+                "remembered": false,
+                "permissions": [{"name": "metadata", "level": "read"}],
+                "writes": false,
+                "revoke_url": "https://github.com/settings/apps/authorizations",
+            })
+        );
+
+        let harness = Harness::start();
+        let real = harness
+            .api()
+            .get_agent(&AgentId::from_string("missing"))
+            .unwrap_err();
+        let status = ProjectGitHub {
+            link: Some(GitHubLink {
+                repository_id: 7,
+                full_name: "acme/widgets".to_owned(),
+                branch: "main".to_owned(),
+            }),
+            local_branch: Some("feature/x".to_owned()),
+            local_head: Some("abc1234".to_owned()),
+            local_error: None,
+            remote: RemoteCheck::Failed(CortexError::new(
+                "github.rate_limited",
+                ErrorCategory::Integration,
+                "GitHub is limiting requests for now",
+                real.correlation_id(),
+            )),
+        };
+        let value = serde_json::to_value(ProjectGitHubDto::from(&status)).unwrap();
+        assert_eq!(value["remote"]["state"], "failed");
+        assert_eq!(value["remote"]["error"]["code"], "github.rate_limited");
+        assert_eq!(value["local_branch"], "feature/x");
+        assert_eq!(value["link"]["full_name"], "acme/widgets");
+        let same = ProjectGitHub {
+            remote: RemoteCheck::Checked {
+                head: "abc1234def".to_owned(),
+                comparison: HeadComparison::Same,
+            },
+            ..status
+        };
+        let same = serde_json::to_value(ProjectGitHubDto::from(&same)).unwrap();
+        assert_eq!(
+            same["remote"],
+            json!({"state": "same", "head": "abc1234def", "error": null})
+        );
+
+        let changes = RepositoryChanges {
+            branch: Some("main".to_owned()),
+            head: Some("abc1234".to_owned()),
+            files: vec![ChangedFile {
+                path: "src/new name.rs".to_owned(),
+                original_path: Some("src/old\u{202e}name.rs".to_owned()),
+                kind: ChangeKind::Renamed,
+                staged: true,
+                unstaged: false,
+            }],
+            ..RepositoryChanges::default()
+        };
+        let value = serde_json::to_value(RepositoryChangesDto::from(&changes)).unwrap();
+        assert_eq!(
+            value["files"][0],
+            json!({
+                "path": "src/new name.rs",
+                "display_path": "src/new name.rs",
+                "original_path": "src/old\u{202e}name.rs",
+                "kind": "renamed",
+                "staged": true,
+                "unstaged": false,
+            })
+        );
+        assert_eq!(value["clean"], false);
+        assert_eq!(value["truncated"], false);
     }
 }
 

@@ -9,10 +9,12 @@ use std::time::Duration;
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::event::event_types;
+use cortex_domain::github::GitHubLinkRepository;
 use cortex_domain::handoff::OutputSealer;
 use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::local_repository::LocalRepositoryPort;
 use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
@@ -60,6 +62,7 @@ mod feed;
 #[cfg(test)]
 mod fixture;
 mod flow;
+mod github;
 mod hooks;
 mod identity;
 mod idle;
@@ -71,6 +74,7 @@ mod project;
 mod project_context;
 mod proposals;
 mod recovery;
+mod repository_view;
 mod runtime;
 mod runtimes;
 mod settings;
@@ -103,6 +107,9 @@ pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
+pub use cortex_domain::github::{
+    GitHubLink, HeadComparison, REVOKE_URL, RemoteBranch, RemoteRepository,
+};
 pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
@@ -110,6 +117,9 @@ pub use cortex_domain::ids::{
     SessionId, TaskId,
 };
 pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::local_repository::{
+    ChangeKind, ChangedFile, CommitSummary, FileDiff, RepositoryChanges,
+};
 pub use cortex_domain::message::{
     Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
     MAX_BODY_BYTES as MAX_MESSAGE_BODY_BYTES, MAX_DEDUPE_KEY_CHARS,
@@ -127,7 +137,7 @@ pub use cortex_domain::project_context::{
     Confidence, InstructionFile, InstructionFormat, InstructionProblem, InstructionState,
     MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
     MAX_INSTRUCTION_TOTAL_BYTES, MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, Repository, RepositoryState,
-    RootAccess, SkipReason, Skipped, StackFinding, StackKind, WorkingTree,
+    RootAccess, SkipReason, Skipped, StackFinding, StackKind, WorkingTree, display_path,
 };
 pub use cortex_domain::proposal::{
     Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
@@ -160,6 +170,10 @@ pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, 
 pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
 pub use credentials::{LocalTokenStatus, MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
+pub use github::{
+    BranchList, ConnectPrompt, GitHubDeps, GitHubPage, GitHubService, GitHubState, GitHubView,
+    ProjectGitHub, RemoteCheck, RepositoryList,
+};
 pub use cortex_domain::identity::{LinkedIdentity, Profile, Provider};
 pub use hooks::{HookOutcome, HookRun, HooksView};
 pub use identity::{AccountState, AccountView, IdentityDeps, IdentityService};
@@ -176,6 +190,7 @@ pub use orchestration::{
 pub use project_context::{InstructionChoice, InstructionView, ProjectInsights, RuntimeContext};
 pub use proposals::{ApprovedProposal, ProposalFilter};
 pub use recovery::RecoveryReport;
+pub use repository_view::INVALID_LINK;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
 pub use settings::SettingsView;
 pub use setup::{
@@ -274,6 +289,10 @@ pub struct ApiDependencies {
     pub project_scanner: Arc<dyn ProjectScannerPort>,
     /// The user's decisions about the instruction files of each project.
     pub project_context: Arc<dyn ProjectContextRepository>,
+    /// The project folder's own Git repository, read-only (session 06, ADR 0041).
+    pub local_repository: Arc<dyn LocalRepositoryPort>,
+    /// The GitHub repository and branch each project follows.
+    pub github_links: Arc<dyn GitHubLinkRepository>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -367,6 +386,8 @@ pub struct CortexApi {
     collaboration_assets: Arc<dyn CollaborationAssets>,
     project_scanner: Arc<dyn ProjectScannerPort>,
     project_context: Arc<dyn ProjectContextRepository>,
+    local_repository: Arc<dyn LocalRepositoryPort>,
+    github_links: Arc<dyn GitHubLinkRepository>,
     /// Keeps the collaboration engine woken by what it reacts to.
     _collaboration_wake: Subscription,
     /// Delivers the outcomes of delegations and wakes idle Agents while the
@@ -557,6 +578,8 @@ impl CortexApi {
             collaboration_assets: deps.collaboration_assets,
             project_scanner: deps.project_scanner,
             project_context: deps.project_context,
+            local_repository: deps.local_repository,
+            github_links: deps.github_links,
             _collaboration_wake: collaboration_wake,
             collaborators,
         }

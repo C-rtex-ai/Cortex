@@ -5,6 +5,16 @@ import type {
   AgentBehavioursDto,
   AgentRole,
   ApprovalDto,
+  BranchListDto,
+  CommitDto,
+  ConnectPromptDto,
+  FileDiffDto,
+  GitHubDto,
+  GitHubLinkDto,
+  GitHubPage,
+  ProjectGitHubDto,
+  RepositoryChangesDto,
+  RepositoryListDto,
   PreferencesDto,
   PreferencesUpdate,
   SettingsDto,
@@ -461,7 +471,7 @@ interface FakeTerminalSession {
 
 /** The account as `accountStatus` answers before anyone signs in. */
 export function signedOutAccount(overrides: Partial<AccountDto> = {}): AccountDto {
-  return { state: "signed_out", remembered: true, expired: false, profile: null, githubRepositories: "not_connected", ...overrides };
+  return { state: "signed_out", remembered: true, expired: false, profile: null, ...overrides };
 }
 
 /** An account signed in with one method per provider given, in that order. */
@@ -475,7 +485,51 @@ export function signedInAccount(providers: ProviderId[] = ["google"], overrides:
       email: "ada@example.test",
       identities: providers.map((provider) => ({ id: `identity-${provider}`, provider, email: "ada@example.test" })),
     },
-    githubRepositories: "not_connected",
+    ...overrides,
+  };
+}
+
+/** The GitHub connection as `githubStatus` answers before anyone connects. */
+export function notConnectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto {
+  return {
+    state: "not_connected",
+    login: null,
+    remembered: true,
+    permissions: [{ name: "metadata", level: "read" }],
+    writes: false,
+    revoke_url: "https://github.com/settings/apps/authorizations",
+    ...overrides,
+  };
+}
+
+export function connectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto {
+  return notConnectedGitHub({ state: "connected", login: "ada-gh", ...overrides });
+}
+
+/** A clean working tree on `main`, as `repositoryChanges` answers by default. */
+export function makeChanges(overrides: Partial<RepositoryChangesDto> = {}): RepositoryChangesDto {
+  return {
+    branch: "main",
+    detached: false,
+    upstream: null,
+    ahead: null,
+    behind: null,
+    head: "a1b2c3d",
+    files: [],
+    truncated: false,
+    clean: true,
+    ...overrides,
+  };
+}
+
+/** The look at a project with no link: Git's side only. */
+export function makeProjectGitHub(overrides: Partial<ProjectGitHubDto> = {}): ProjectGitHubDto {
+  return {
+    link: null,
+    local_branch: "main",
+    local_head: "a1b2c3d",
+    local_error: null,
+    remote: { state: "not_linked", head: null, error: null },
     ...overrides,
   };
 }
@@ -1833,6 +1887,155 @@ export class FakeCore implements CortexClient {
     const failure = this.accountFailures.get("signOut");
     if (failure) throw failure;
     return structuredClone(this.account);
+  }
+
+  /** What `githubStatus` answers; not connected by default. Connecting and disconnecting move it. */
+  github: GitHubDto = notConnectedGitHub();
+  /** The error a GitHub or repository call gives instead of succeeding, by method name (`githubRepositories`, `repositoryDiff`...). */
+  githubFailures = new Map<string, ErrorDto>();
+  /** While true, `githubFinishConnect` waits like the person at GitHub, until `finishGithub` or `githubCancel`. */
+  holdGithub = false;
+  private githubWait: { resolve: () => void; reject: (reason: ErrorDto) => void } | null = null;
+  /** What `githubRepositories` lists. */
+  githubRepos: RepositoryListDto = { repositories: [], installations: 1, truncated: false };
+  /** What `githubBranches` lists, by `owner/name`; a repository without one has its default branch and `develop`. */
+  githubBranchLists = new Map<string, BranchListDto>();
+  /** What `projectGithub` answers, by project id; `setProjectGithubLink` and `clearProjectGithubLink` move it. */
+  projectGithubs = new Map<string, ProjectGitHubDto>();
+  /** What `repositoryChanges` answers, by project id; a project without one has a clean tree on `main`. */
+  changes = new Map<string, RepositoryChangesDto>();
+  /** What `repositoryHistory` answers, by project id. */
+  history = new Map<string, CommitDto[]>();
+  /** What `repositoryDiff` answers, by `projectId:path`; a path without one has one line changed. */
+  diffs = new Map<string, FileDiffDto>();
+
+  private githubFails(method: string) {
+    const failure = this.githubFailures.get(method);
+    if (failure) throw failure;
+  }
+
+  async githubStatus() {
+    this.record("githubStatus");
+    this.githubFails("githubStatus");
+    return structuredClone(this.github);
+  }
+
+  async githubBeginConnect(): Promise<ConnectPromptDto> {
+    this.record("githubBeginConnect");
+    this.githubFails("githubBeginConnect");
+    return { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires_at: Date.UTC(2026, 9, 4, 12, 15) };
+  }
+
+  async githubFinishConnect() {
+    this.record("githubFinishConnect");
+    if (this.holdGithub) {
+      await new Promise<void>((resolve, reject) => {
+        this.githubWait = { resolve, reject };
+      });
+    }
+    this.githubFails("githubFinishConnect");
+    this.github = connectedGitHub();
+    return structuredClone(this.github);
+  }
+
+  /** Whether a connection waits for the person at GitHub. */
+  get githubOpen(): boolean {
+    return this.githubWait !== null;
+  }
+
+  /** Ends the waiting connection as if the person finished at GitHub. */
+  finishGithub() {
+    const wait = this.githubWait;
+    this.githubWait = null;
+    wait?.resolve();
+  }
+
+  async githubCancel() {
+    this.record("githubCancel");
+    const wait = this.githubWait;
+    this.githubWait = null;
+    wait?.reject(errorDto("github.cancelled", "The GitHub connection was cancelled"));
+    return wait !== null;
+  }
+
+  async githubDisconnect() {
+    this.record("githubDisconnect");
+    this.githubFails("githubDisconnect");
+    this.github = notConnectedGitHub({ remembered: this.github.remembered });
+    return structuredClone(this.github);
+  }
+
+  async githubOpenPage(page: GitHubPage) {
+    this.record("githubOpenPage", page);
+    this.githubFails("githubOpenPage");
+  }
+
+  async githubRepositories() {
+    this.record("githubRepositories");
+    this.githubFails("githubRepositories");
+    return structuredClone(this.githubRepos);
+  }
+
+  async githubBranches(fullName: string) {
+    this.record("githubBranches", fullName);
+    this.githubFails("githubBranches");
+    const listed = this.githubBranchLists.get(fullName);
+    if (listed) return structuredClone(listed);
+    const fallback = this.githubRepos.repositories.find((repository) => repository.full_name === fullName)?.default_branch ?? "main";
+    return { branches: [fallback, "develop"].map((name) => ({ name, head: `${name}-tip-0123456789abcdef` })), truncated: false };
+  }
+
+  async projectGithub(projectId: string) {
+    this.record("projectGithub", projectId);
+    this.githubFails("projectGithub");
+    const set = this.projectGithubs.get(projectId);
+    if (set) return structuredClone(set);
+    return makeProjectGitHub({
+      remote: { state: this.github.state === "connected" ? "not_linked" : "not_connected", head: null, error: null },
+    });
+  }
+
+  async setProjectGithubLink(projectId: string, repositoryId: number, fullName: string, branch: string): Promise<GitHubLinkDto> {
+    this.record("setProjectGithubLink", projectId, repositoryId, fullName, branch);
+    this.githubFails("setProjectGithubLink");
+    const link = { repository_id: repositoryId, full_name: fullName, branch };
+    this.projectGithubs.set(
+      projectId,
+      makeProjectGitHub({ link, remote: { state: "same", head: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", error: null } }),
+    );
+    return link;
+  }
+
+  async clearProjectGithubLink(projectId: string) {
+    this.record("clearProjectGithubLink", projectId);
+    this.githubFails("clearProjectGithubLink");
+    this.projectGithubs.delete(projectId);
+  }
+
+  async repositoryChanges(projectId: string) {
+    this.record("repositoryChanges", projectId);
+    this.githubFails("repositoryChanges");
+    return structuredClone(this.changes.get(projectId) ?? makeChanges());
+  }
+
+  async repositoryHistory(projectId: string) {
+    this.record("repositoryHistory", projectId);
+    this.githubFails("repositoryHistory");
+    return structuredClone(this.history.get(projectId) ?? []);
+  }
+
+  async repositoryDiff(projectId: string, path: string): Promise<FileDiffDto> {
+    this.record("repositoryDiff", projectId, path);
+    this.githubFails("repositoryDiff");
+    return structuredClone(
+      this.diffs.get(`${projectId}:${path}`) ?? {
+        path,
+        lines: ["@@ -1 +1 @@", "-old line", "+new line"],
+        truncated: false,
+        binary: false,
+        secrets_masked: false,
+      },
+    );
   }
 
   async openLogsFolder() {

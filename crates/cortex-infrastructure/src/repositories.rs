@@ -7,6 +7,7 @@ use cortex_domain::agent::Agent;
 use cortex_domain::collaboration::CollaborationLog;
 use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::github::{GitHubLink, GitHubLinkRepository};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
@@ -38,6 +39,7 @@ const SETUP_RECORD: &str = "setup";
 const MESSAGES_RECORD: &str = "messages";
 const PROPOSALS_RECORD: &str = "proposals";
 const COLLABORATION_RECORD: &str = "collaboration";
+const GITHUB_LINKS_RECORD: &str = "github_links";
 const SCHEMA_VERSION: u32 = 1;
 /// `objectives.json` since sprint S06: the Executions of the Tasks are the
 /// Objective's `executions`, beside its `tasks`. Every other record stays 1.
@@ -634,6 +636,82 @@ impl ProjectContextRepository for FileProjectContext {
             )
             .with_cause(error)),
         }
+    }
+}
+
+/// The repository and branch each Project follows on GitHub, one entry per Project, stored as the `github_links`
+/// record (ADR 0041). It holds names only, never a token.
+pub struct FileGitHubLinks {
+    links: Collection<StoredGitHubLink>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredGitHubLink {
+    project_id: String,
+    repository_id: u64,
+    full_name: String,
+    branch: String,
+}
+
+impl FileGitHubLinks {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            links: Collection::new(storage, GITHUB_LINKS_RECORD, |link| {
+                link.project_id.as_str()
+            }),
+        }
+    }
+}
+
+impl GitHubLinkRepository for FileGitHubLinks {
+    fn get(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<GitHubLink>, CortexError> {
+        Ok(self
+            .links
+            .load(correlation_id)?
+            .into_iter()
+            .find(|link| link.project_id == project_id.as_str())
+            .map(|link| GitHubLink {
+                repository_id: link.repository_id,
+                full_name: link.full_name,
+                branch: link.branch,
+            }))
+    }
+
+    fn set(
+        &self,
+        project_id: &ProjectId,
+        link: &GitHubLink,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let stored = StoredGitHubLink {
+            project_id: project_id.as_str().to_owned(),
+            repository_id: link.repository_id,
+            full_name: link.full_name.clone(),
+            branch: link.branch.clone(),
+        };
+        self.links.modify(correlation_id, |links| {
+            match links.iter_mut().find(|l| l.project_id == stored.project_id) {
+                Some(existing) => *existing = stored,
+                None => links.push(stored),
+            }
+            Ok(())
+        })
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.links.modify(correlation_id, |links| {
+            links.retain(|link| link.project_id != project_id.as_str());
+            Ok(())
+        })
     }
 }
 
@@ -2818,5 +2896,82 @@ line two"
             repository.load(&cid()).unwrap_err().code(),
             UNSUPPORTED_SCHEMA_VERSION
         );
+    }
+}
+
+#[cfg(test)]
+mod github_link_tests {
+    use cortex_domain::testing::SequentialIds;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::filesystem::LocalFilesystem;
+
+    fn cid() -> CorrelationId {
+        CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    fn links(dir: &TempDir) -> FileGitHubLinks {
+        FileGitHubLinks::new(Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        )))
+    }
+
+    fn link(full_name: &str, branch: &str) -> GitHubLink {
+        GitHubLink {
+            repository_id: 42,
+            full_name: full_name.to_owned(),
+            branch: branch.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_link_is_kept_per_project_replaced_and_removed_without_touching_the_others() {
+        let dir = TempDir::new().unwrap();
+        let (one, two) = (ProjectId::from_string("p1"), ProjectId::from_string("p2"));
+        let repository = links(&dir);
+        assert_eq!(repository.get(&one, &cid()).unwrap(), None);
+
+        repository
+            .set(&one, &link("acme/widgets", "main"), &cid())
+            .unwrap();
+        repository
+            .set(&two, &link("acme/other", "dev"), &cid())
+            .unwrap();
+        repository
+            .set(&one, &link("acme/widgets", "release"), &cid())
+            .unwrap();
+        // Another instance reads what was written.
+        assert_eq!(
+            links(&dir).get(&one, &cid()).unwrap(),
+            Some(link("acme/widgets", "release"))
+        );
+        assert_eq!(
+            links(&dir).get(&two, &cid()).unwrap(),
+            Some(link("acme/other", "dev"))
+        );
+
+        repository.remove(&one, &cid()).unwrap();
+        repository.remove(&one, &cid()).unwrap();
+        assert_eq!(repository.get(&one, &cid()).unwrap(), None);
+        assert_eq!(
+            repository.get(&two, &cid()).unwrap(),
+            Some(link("acme/other", "dev"))
+        );
+    }
+
+    #[test]
+    fn the_record_holds_names_and_no_token() {
+        let dir = TempDir::new().unwrap();
+        links(&dir)
+            .set(
+                &ProjectId::from_string("p1"),
+                &link("acme/widgets", "main"),
+                &cid(),
+            )
+            .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("github_links.json")).unwrap();
+        assert!(text.contains("acme/widgets") && !text.to_lowercase().contains("token"));
     }
 }

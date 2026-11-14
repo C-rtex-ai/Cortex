@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use cortex_application::{
-    AccountView, CortexApi, CortexError, IdentityService, Provider, Subscription,
+    AccountView, CortexApi, CortexError, GitHubPage, GitHubService, IdentityService, ProjectId,
+    Provider, Subscription,
 };
 use cortex_bootstrap::{
     AppPreferences, LaunchAtSignIn, OnboardingChange, OnboardingStore, OnboardingView,
@@ -13,8 +14,9 @@ use cortex_bootstrap::{
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
-    AccountDto, CoreStatusDto, ErrorDto, McpStatusDto, PreferencesDto, WorkspaceDto,
-    WorkspaceSwitchDto, WorkspacesDto,
+    AccountDto, BranchListDto, ConnectPromptDto, CoreStatusDto, ErrorDto, GitHubDto, McpStatusDto,
+    PreferencesDto, ProjectGitHubDto, RepositoryListDto, WorkspaceDto, WorkspaceSwitchDto,
+    WorkspacesDto,
 };
 use crate::events;
 
@@ -51,6 +53,8 @@ struct Shared {
     startup: LaunchAtSignIn,
     /// The person's account (WIT-32): outside the Core, so it survives workspace switches.
     identity: Arc<IdentityService>,
+    /// The person's GitHub connection (session 06): a separate authorization from the account.
+    github: Arc<GitHubService>,
 }
 
 impl CoreState {
@@ -95,6 +99,7 @@ impl CoreState {
                 unsaved: Mutex::new(AppPreferences::default()),
                 startup,
                 identity: Arc::new(cortex_bootstrap::identity_beside(history.as_ref())),
+                github: Arc::new(cortex_bootstrap::github_beside(history.as_ref())),
                 history,
             }),
         }
@@ -218,6 +223,92 @@ impl CoreState {
     /// Signs out; the projects and Agents are not touched.
     pub async fn sign_out(&self) -> Result<AccountDto, ErrorDto> {
         self.account(IdentityService::sign_out).await
+    }
+
+    // ------------------------------------------------------------ github --
+    // The GitHub connection (session 06, ADR 0041) is outside the Core like the account, and a separate
+    // authorization from it. Every call runs on a blocking thread: connecting waits for the person for minutes and
+    // each remote call has its own time limit.
+
+    async fn github_call<T, F>(&self, call: F) -> Result<T, ErrorDto>
+    where
+        T: Send + 'static,
+        F: FnOnce(&GitHubService) -> Result<T, CortexError> + Send + 'static,
+    {
+        let github = Arc::clone(&self.shared.github);
+        tauri::async_runtime::spawn_blocking(move || {
+            call(&github).map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    pub async fn github_status(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.status().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    /// Asks GitHub for a code and opens its page; nothing is kept until the person finishes.
+    pub async fn github_begin_connect(&self) -> Result<ConnectPromptDto, ErrorDto> {
+        self.github_call(|github| {
+            github
+                .begin_connect()
+                .map(|prompt| ConnectPromptDto::from(&prompt))
+        })
+        .await
+    }
+
+    /// Waits for the person to enter the code at GitHub.
+    pub async fn github_finish_connect(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.finish_connect().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    /// Cancels the connection waiting for the person; `false` when there was none.
+    pub fn github_cancel(&self) -> bool {
+        self.shared.github.cancel()
+    }
+
+    /// Opens a named GitHub page in the browser.
+    pub async fn github_open_page(&self, page: GitHubPage) -> Result<(), ErrorDto> {
+        self.github_call(move |github| github.open_page(page)).await
+    }
+
+    pub async fn github_disconnect(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.disconnect().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    pub async fn github_repositories(&self) -> Result<RepositoryListDto, ErrorDto> {
+        self.github_call(|github| {
+            github
+                .repositories()
+                .map(|list| RepositoryListDto::from(&list))
+        })
+        .await
+    }
+
+    pub async fn github_branches(&self, full_name: String) -> Result<BranchListDto, ErrorDto> {
+        self.github_call(move |github| {
+            github
+                .branches(&full_name)
+                .map(|list| BranchListDto::from(&list))
+        })
+        .await
+    }
+
+    /// A project's link and what Git and GitHub each say about it.
+    pub async fn project_github(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<ProjectGitHubDto, ErrorDto> {
+        let core = self.current()?;
+        self.github_call(move |github| {
+            github
+                .project_status(core.api(), &project_id)
+                .map(|status| ProjectGitHubDto::from(&status))
+        })
+        .await
     }
 
     /// The workspaces a switch can go back to (ADR 0017).

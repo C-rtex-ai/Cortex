@@ -250,6 +250,19 @@ impl CortexApi {
                     .field("code", error.code()),
                 );
             }
+            // The GitHub link is a name kept for the project: it goes too, and the GitHub connection stays.
+            if let Err(error) = self.github_links.remove(project_id, correlation_id) {
+                self.log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        MODULE,
+                        "project.github_link_not_removed",
+                        correlation_id,
+                    )
+                    .field("project_id", project_id.as_str())
+                    .field("code", error.code()),
+                );
+            }
             self.log.log(
                 LogRecord::new(LogLevel::Info, MODULE, "project.removed", correlation_id)
                     .field("project_id", project_id.as_str()),
@@ -394,7 +407,7 @@ impl CortexApi {
             .write_file_atomic(path, bytes, correlation_id)
     }
 
-    fn project_of(
+    pub(crate) fn project_of(
         &self,
         project_id: &ProjectId,
         correlation_id: &CorrelationId,

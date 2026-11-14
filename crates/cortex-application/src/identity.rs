@@ -51,8 +51,6 @@ pub struct AccountView {
     pub remembered: bool,
     /// The session just ended because the account service would not renew it. Reported once.
     pub expired: bool,
-    /// Access to GitHub repositories is a separate authorization, never given by signing in.
-    pub github_repositories_connected: bool,
 }
 
 /// The session of this run, read from the store on first use.
@@ -690,7 +688,6 @@ fn view(held: &Held, expired: bool) -> AccountView {
         remembered: profile.is_some() && held.remembered,
         profile,
         expired,
-        github_repositories_connected: false,
     }
 }
 

@@ -184,6 +184,20 @@ fn main() -> ExitCode {
                 commands::link_identity,
                 commands::unlink_identity,
                 commands::sign_out,
+                commands::github_status,
+                commands::github_begin_connect,
+                commands::github_finish_connect,
+                commands::github_cancel,
+                commands::github_open_page,
+                commands::github_disconnect,
+                commands::github_repositories,
+                commands::github_branches,
+                commands::project_github,
+                commands::set_project_github_link,
+                commands::clear_project_github_link,
+                commands::repository_changes,
+                commands::repository_history,
+                commands::repository_diff,
             ])
             .setup(move |app| {
                 // Tauri runs this hook on the event loop's first event, right

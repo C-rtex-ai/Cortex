@@ -9,6 +9,7 @@ import { participantName } from "./feedback/betaFeedback";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
 import { AccountProvider } from "./state/AccountProvider";
+import { GitHubProvider } from "./state/GitHubProvider";
 import { AgentsProvider } from "./state/AgentsProvider";
 import { BehavioursProvider } from "./state/BehavioursProvider";
 import { CollaborationProvider } from "./state/CollaborationProvider";
@@ -160,9 +161,11 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                                 <OnboardingProvider client={client}>
                                   <CollaborationProvider client={client}>
                                     <AccountProvider client={client}>
-                                      <ProjectsProvider client={client}>
-                                        <Shell core={gate.status} accountName={accountName} />
-                                      </ProjectsProvider>
+                                      <GitHubProvider client={client}>
+                                        <ProjectsProvider client={client}>
+                                          <Shell core={gate.status} accountName={accountName} />
+                                        </ProjectsProvider>
+                                      </GitHubProvider>
                                     </AccountProvider>
                                   </CollaborationProvider>
                                 </OnboardingProvider>

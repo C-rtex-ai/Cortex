@@ -3,7 +3,10 @@ import type {
   AgentDto,
   ApprovalDto,
   BehavioursDto,
+  BranchListDto,
   CollaborationDto,
+  CommitDto,
+  ConnectPromptDto,
   ConnectedClientDto,
   ConversationDto,
   CoreStatusDto,
@@ -11,6 +14,10 @@ import type {
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
+  FileDiffDto,
+  GitHubDto,
+  GitHubLinkDto,
+  GitHubPage,
   HooksDto,
   LocalTokenDto,
   ObjectiveDto,
@@ -24,7 +31,10 @@ import type {
   ProcessDto,
   ProviderId,
   ProjectDto,
+  ProjectGitHubDto,
   ProjectInsightsDto,
+  RepositoryChangesDto,
+  RepositoryListDto,
   RuntimeDto,
   RuntimeSetupDto,
   SettingsDto,
@@ -269,6 +279,57 @@ export interface CortexClient {
   unlinkIdentity(identityId: string): Promise<AccountDto>;
   /** Signs out on this computer; the local sign-in is always cleared, and projects and agents are not touched. */
   signOut(): Promise<AccountDto>;
+  /**
+   * Whether Cortex is connected to GitHub repositories (Session 06, ADR 0041), as whom and with which permission. A
+   * different authorization from the account: asks GitHub nothing, and a token never reaches the window.
+   */
+  githubStatus(): Promise<GitHubDto>;
+  /**
+   * Asks GitHub for a code and opens its page in the browser. Nothing is kept until `githubFinishConnect` ends. Rejects
+   * with `github.not_configured` (a build without a GitHub App), `github.in_progress` or `github.unreachable`. Call it
+   * only after the person agreed to the consent.
+   */
+  githubBeginConnect(): Promise<ConnectPromptDto>;
+  /**
+   * Blocks until the person finishes at GitHub (up to about 15 minutes). Rejects with `github.cancelled`
+   * (`githubCancel` stopped it), `github.code_expired`, `github.unreachable` or `github.vault_unavailable`.
+   */
+  githubFinishConnect(): Promise<GitHubDto>;
+  /** Cancels the connection waiting for the person; false when none was. */
+  githubCancel(): Promise<boolean>;
+  /** Forgets the authorization here; checkouts, projects, links and the account are not touched. */
+  githubDisconnect(): Promise<GitHubDto>;
+  /** Opens a page of GitHub by name: `install` (which repositories the App sees) or `revoke`. */
+  githubOpenPage(page: GitHubPage): Promise<void>;
+  /**
+   * The repositories the GitHub App can reach, bounded. Rejects with `github.not_connected`,
+   * `github.authorization_expired`, `github.permission_missing`, `github.rate_limited` or `github.unreachable`.
+   */
+  githubRepositories(): Promise<RepositoryListDto>;
+  /** The branches of `fullName` (`owner/name`) on GitHub, bounded; the failures of `githubRepositories` and `github.repository_not_accessible`. */
+  githubBranches(fullName: string): Promise<BranchListDto>;
+  /** The link of a project and both sources of truth, each reporting its own failure inside the answer. */
+  projectGithub(projectId: string): Promise<ProjectGitHubDto>;
+  /**
+   * Makes the project follow `branch` of `fullName`. Rejects with `github.remote_mismatch` (no remote of the folder
+   * points to that repository), `github.invalid_link`, `github.branch_not_found` and the failures of `githubBranches`.
+   * Nothing is cloned, fetched or changed in the folder.
+   */
+  setProjectGithubLink(projectId: string, repositoryId: number, fullName: string, branch: string): Promise<GitHubLinkDto>;
+  /** Stops following a GitHub repository; the folder and the connection are untouched. */
+  clearProjectGithubLink(projectId: string): Promise<void>;
+  /**
+   * The working tree of the project's Git repository, from Git only. Rejects with `repository.not_a_repository`,
+   * `repository.git_missing` or `repository.unreadable`.
+   */
+  repositoryChanges(projectId: string): Promise<RepositoryChangesDto>;
+  /** The latest commits of the project's repository, newest first, bounded; the failures of `repositoryChanges`. */
+  repositoryHistory(projectId: string): Promise<CommitDto[]>;
+  /**
+   * The diff of one changed file against `HEAD`, for the window only: never stored or sent to an agent. Rejects with
+   * `repository.path_not_changed` for a path that is not among the changes.
+   */
+  repositoryDiff(projectId: string, path: string): Promise<FileDiffDto>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

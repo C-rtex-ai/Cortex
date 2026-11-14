@@ -1,0 +1,236 @@
+/* The repository facts of a project: what Git and GitHub say, each under its own heading. Inside the Repository section of Projects. */
+.panel {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.subtitle {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.head .subtitle {
+  margin: 0;
+}
+
+.line {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-disabled);
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.list {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A changed file or a repository to choose: the whole row is the button. */
+.change {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--surface);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.change:hover,
+.change[aria-expanded="true"] {
+  background: var(--selected);
+}
+
+.change:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: -2px;
+}
+
+.kind {
+  flex: none;
+  min-width: 76px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.changePath {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.marks {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+
+.commit {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--surface);
+  font-size: 12px;
+}
+
+.commit .mono {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.commitSubject {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.commit .muted {
+  flex: none;
+  font-size: 11px;
+}
+
+.diff {
+  margin: 8px 0;
+}
+
+.diffTitle {
+  margin: 0 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* The diff is the project's own text, shown as it is: long lines scroll sideways, long diffs scroll down. */
+.diffText {
+  max-height: 320px;
+  margin: 4px 0;
+  padding: 6px 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.diffLine {
+  display: block;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.diffLine[data-line="add"] {
+  color: var(--healthy);
+}
+
+.diffLine[data-line="del"] {
+  color: var(--failure);
+}
+
+.diffLine[data-line="hunk"] {
+  color: var(--text-disabled);
+}
+
+.warning {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+/* The repository and branch choice, set apart from the status it changes. */
+.picker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 420px;
+  margin: 8px 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.picker > * {
+  max-width: 100%;
+}
+
+.picker .list {
+  align-self: stretch;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.input,
+.select {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.input:focus,
+.select:focus {
+  border-color: var(--primary-hover);
+}

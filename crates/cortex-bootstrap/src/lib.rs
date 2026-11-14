@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
-use cortex_application::{IdentityDeps, IdentityService};
+use cortex_application::{GitHubDeps, GitHubService, IdentityDeps, IdentityService};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::github::GitHubTokenStore;
 use cortex_domain::identity::SessionStore;
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
@@ -36,6 +37,8 @@ use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig
 use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
+use cortex_infrastructure::github_api::GitHubHttp;
+use cortex_infrastructure::github_store::{FileGitHubTokenStore, MemoryGitHubTokenStore};
 use cortex_infrastructure::identity_store::{FileSessionStore, MemorySessionStore};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
@@ -397,8 +400,11 @@ pub fn start_with(
     );
     // The read-only look at a project's folder (session 04, ADR 0039): its
     // Git runs through the same runner, hooks off.
-    let project_scanner =
-        FsProjectScanner::new(Arc::clone(&commands), locator, &dirs.worktrees_dir());
+    let project_scanner = Arc::new(FsProjectScanner::new(
+        Arc::clone(&commands),
+        locator,
+        &dirs.worktrees_dir(),
+    ));
     // KEV-4B when `router` is configured (S13.1, ADR 0030); it starts loading
     // only once Automatic Decisions is on.
     let router: Arc<dyn ModelRouterPort> = match &loaded.config.router {
@@ -446,7 +452,10 @@ pub fn start_with(
             storage.clone(),
         )),
         collaboration_assets: Arc::new(collaboration_files),
-        project_scanner: Arc::new(project_scanner),
+        project_scanner: project_scanner.clone(),
+        // The same runner reads the working tree, the history and the remotes (session 06, ADR 0041).
+        local_repository: project_scanner,
+        github_links: Arc::new(repositories::FileGitHubLinks::new(storage.clone())),
         project_context: Arc::new(FileProjectContext::new(
             storage.clone(),
             dirs.data_dir().join("project-context"),
@@ -584,28 +593,7 @@ pub fn identity_beside(history: Option<&WorkspaceHistory>) -> IdentityService {
         )),
         None => Arc::new(MemorySessionStore),
     };
-    // Its own `identity` folder: the Core's FileLogger may already write `logs/cortex.log` here, and
-    // a log file must have a single writer (each handle keeps its own offset and rotation count).
-    let logs_dir = match history {
-        Some(history) => Some(history.dir().join("logs")),
-        None => CortexDirs::discover(None, &correlation_id)
-            .ok()
-            .map(|dirs| dirs.logs_dir()),
-    }
-    .map(|dir| dir.join("identity"));
-    // An account that cannot log still works: the log is never a reason to refuse it.
-    let log: Arc<dyn LogPort> = logs_dir
-        .filter(|dir| filesystem.create_dir_all(dir, &correlation_id).is_ok())
-        .and_then(|dir| {
-            FileLogger::open(
-                &dir,
-                &LoggingConfig::default(),
-                clock.clone(),
-                &correlation_id,
-            )
-            .ok()
-        })
-        .map_or_else(|| Arc::new(NoLog) as Arc<dyn LogPort>, |log| Arc::new(log));
+    let log = side_log(history, "identity", &clock, &filesystem, &correlation_id);
     IdentityService::new(IdentityDeps {
         provider: Arc::new(SupabaseAuth::new(AUTH_URL, AUTH_PUBLISHABLE_KEY)),
         store,
@@ -616,6 +604,71 @@ pub fn identity_beside(history: Option<&WorkspaceHistory>) -> IdentityService {
         clock,
         ids: Arc::new(UuidV7Ids),
         log,
+    })
+}
+
+/// The log of a service that lives outside the Core (the account, GitHub): its own `<folder>` under `logs` beside
+/// `history`, or under the data directory's `logs` when `CORTEX_DATA_DIR` pins it. The Core's FileLogger may already
+/// write `logs/cortex.log` there, and a log file must have a single writer (each handle keeps its own offset and
+/// rotation count). A service that cannot log still works: the log is never a reason to refuse it.
+fn side_log(
+    history: Option<&WorkspaceHistory>,
+    folder: &str,
+    clock: &Arc<dyn ClockPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+    correlation_id: &CorrelationId,
+) -> Arc<dyn LogPort> {
+    match history {
+        Some(history) => Some(history.dir().join("logs")),
+        None => CortexDirs::discover(None, correlation_id)
+            .ok()
+            .map(|dirs| dirs.logs_dir()),
+    }
+    .map(|dir| dir.join(folder))
+    .filter(|dir| filesystem.create_dir_all(dir, correlation_id).is_ok())
+    .and_then(|dir| {
+        FileLogger::open(
+            &dir,
+            &LoggingConfig::default(),
+            clock.clone(),
+            correlation_id,
+        )
+        .ok()
+    })
+    .map_or_else(|| Arc::new(NoLog) as Arc<dyn LogPort>, |log| Arc::new(log))
+}
+
+/// The public client id and slug of the Cortex GitHub App (session 06, ADR 0041). Public by design: the device flow
+/// and the refresh of its tokens need no client secret, which the desktop never holds. Empty until the App is
+/// registered: a build without them answers `github.not_configured` and asks nothing of GitHub.
+pub const GITHUB_APP_CLIENT_ID: &str = "";
+
+/// The slug of the same App (`github.com/apps/<slug>`), where the person chooses which repositories it may see.
+pub const GITHUB_APP_SLUG: &str = "";
+
+/// The person's GitHub connection (ADR 0041), outside the Core like the account but a separate authorization: its
+/// own sealed file `github_integration.json` beside `history` (kept in memory only without a history) and its own
+/// log under `logs/github`.
+pub fn github_beside(history: Option<&WorkspaceHistory>) -> GitHubService {
+    let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    let store: Arc<dyn GitHubTokenStore> = match history {
+        Some(history) => Arc::new(FileGitHubTokenStore::new(
+            history.dir().to_path_buf(),
+            filesystem.clone(),
+        )),
+        None => Arc::new(MemoryGitHubTokenStore),
+    };
+    GitHubService::new(GitHubDeps {
+        api: Arc::new(GitHubHttp::new(GITHUB_APP_CLIENT_ID)),
+        store,
+        browser: Arc::new(SystemBrowser),
+        log: side_log(history, "github", &clock, &filesystem, &correlation_id),
+        clock,
+        ids: Arc::new(UuidV7Ids),
+        pause: Arc::new(std::thread::sleep),
+        app_slug: GITHUB_APP_SLUG.to_owned(),
     })
 }
 

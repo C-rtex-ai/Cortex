@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_application::CoreSettings;
+use cortex_application::GitHubPage;
 use cortex_application::Provider;
 use cortex_application::{
     Agent, AgentId, AgentRole, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
@@ -25,6 +26,10 @@ use crate::dto::{
     OutputSliceDto, PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto,
     ProjectInsightsDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto,
     TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+};
+use crate::dto::{
+    BranchListDto, CommitDto, ConnectPromptDto, FileDiffDto, GitHubDto, GitHubLinkDto,
+    ProjectGitHubDto, RepositoryChangesDto, RepositoryListDto,
 };
 use crate::state::CoreState;
 
@@ -1150,6 +1155,174 @@ fn known_provider(name: &str) -> Result<Provider, ErrorDto> {
         causes: Vec::new(),
         correlation_id: String::new(),
     })
+}
+
+// ------------------------------------------------------------ github --
+// Session 06, ADR 0041. The GitHub connection is its own authorization, never given by signing in: nothing here
+// asks GitHub anything until the person starts a connection, and nothing writes to GitHub. No command returns a
+// token, a device code or a diff to anything but the window.
+
+/// Whether Cortex is connected to GitHub repositories, as whom and with which permission. Asks GitHub nothing.
+#[tauri::command]
+pub async fn github_status(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_status().await
+}
+
+/// Starts a connection: asks GitHub for a code and opens its page. Returns the code the person types there;
+/// nothing is kept until `github_finish_connect` ends. `github.not_configured` in a build without a GitHub App.
+#[tauri::command]
+pub async fn github_begin_connect(
+    state: State<'_, CoreState>,
+) -> Result<ConnectPromptDto, ErrorDto> {
+    state.github_begin_connect().await
+}
+
+/// Waits for the person to enter the code at GitHub (up to the code's life), then keeps the authorization sealed.
+#[tauri::command]
+pub async fn github_finish_connect(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_finish_connect().await
+}
+
+/// Cancels the connection waiting for the person; `false` when none was.
+#[tauri::command]
+pub async fn github_cancel(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    Ok(state.github_cancel())
+}
+
+/// Forgets the authorization here. Checkouts, projects, links and the account are not touched; the person revokes
+/// it at GitHub (`revokeUrl` of the answer).
+#[tauri::command]
+pub async fn github_disconnect(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_disconnect().await
+}
+
+/// Opens a page of GitHub by name (`install`: choose which repositories the App may see; `revoke`: revoke the
+/// authorization), never an address the window chose.
+#[tauri::command]
+pub async fn github_open_page(state: State<'_, CoreState>, page: String) -> Result<(), ErrorDto> {
+    let page = match page.as_str() {
+        "install" => GitHubPage::Install,
+        "revoke" => GitHubPage::Revoke,
+        _ => {
+            return Err(ErrorDto {
+                code: "github.unknown_page",
+                category: ErrorCategoryDto::User,
+                message: "Cortex opens only the GitHub pages it names.".to_owned(),
+                remediation: None,
+                causes: Vec::new(),
+                correlation_id: String::new(),
+            });
+        }
+    };
+    state.github_open_page(page).await
+}
+
+/// The repositories the GitHub App can reach for the person, from every installation it holds, bounded.
+#[tauri::command]
+pub async fn github_repositories(
+    state: State<'_, CoreState>,
+) -> Result<RepositoryListDto, ErrorDto> {
+    state.github_repositories().await
+}
+
+/// The branches of `fullName` (`owner/name`) on GitHub, bounded.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn github_branches(
+    state: State<'_, CoreState>,
+    full_name: String,
+) -> Result<BranchListDto, ErrorDto> {
+    state.github_branches(full_name).await
+}
+
+/// The repository and branch a project follows on GitHub, with what Git says locally and what GitHub says about
+/// the remote branch; each source reports its own failure. Without a link or a connection GitHub is not asked.
+#[tauri::command]
+pub async fn project_github(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<ProjectGitHubDto, ErrorDto> {
+    state
+        .project_github(ProjectId::from_string(project_id))
+        .await
+}
+
+/// Makes the project follow `branch` of `fullName`. Accepted only when a remote of the project's folder points to
+/// that repository (`github.remote_mismatch`); nothing is cloned, fetched or changed in the folder.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn set_project_github_link(
+    state: State<'_, CoreState>,
+    project_id: String,
+    repository_id: u64,
+    full_name: String,
+    branch: String,
+) -> Result<GitHubLinkDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.set_github_link(&project_id, repository_id, &full_name, &branch)
+                .map(|link| GitHubLinkDto::from(&link))
+        })
+        .await
+}
+
+/// Stops following a GitHub repository; the folder and the connection are untouched.
+#[tauri::command]
+pub async fn clear_project_github_link(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| api.clear_github_link(&project_id))
+        .await
+}
+
+/// The working tree of the project's own Git repository: what differs from `HEAD`, staged, unstaged and untracked.
+/// From Git only; read-only.
+#[tauri::command]
+pub async fn repository_changes(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<RepositoryChangesDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_changes(&project_id)
+                .map(|changes| RepositoryChangesDto::from(&changes))
+        })
+        .await
+}
+
+/// The latest commits of the project's repository, newest first, bounded.
+#[tauri::command]
+pub async fn repository_history(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<Vec<CommitDto>, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_history(&project_id)
+                .map(|commits| commits.iter().map(CommitDto::from).collect())
+        })
+        .await
+}
+
+/// The diff of one changed file against `HEAD`, bounded, with secret-shaped values masked. For the window only: it
+/// is not stored, logged or sent to an Agent. `repository.path_not_changed` for a path that is not in the changes.
+#[tauri::command]
+pub async fn repository_diff(
+    state: State<'_, CoreState>,
+    project_id: String,
+    path: String,
+) -> Result<FileDiffDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_diff(&project_id, &path)
+                .map(|diff| FileDiffDto::from(&diff))
+        })
+        .await
 }
 
 /// The desktop's per-user preferences (S13.1).
@@ -4055,7 +4228,6 @@ mod tests {
                 "remembered": false,
                 "expired": false,
                 "profile": null,
-                "githubRepositories": "not_connected",
             })
         );
 
@@ -4079,5 +4251,174 @@ mod download_link_tests {
         assert!(!is_download_link("https://github.com/C-rtex-ai/Cortex-Core"));
         assert!(!is_download_link("https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/public/beta-installers/x.exe"));
         assert!(!is_download_link("file:///C:/Windows/System32/calc.exe"));
+    }
+}
+
+#[cfg(test)]
+mod github_tests {
+    use std::process::Command;
+
+    use serde_json::{Value, json};
+    use tauri::async_runtime::block_on;
+
+    use super::*;
+    use crate::dto::ErrorCategoryDto;
+    use crate::test_support::Harness;
+
+    fn json_of<T: serde::Serialize>(value: &T) -> Value {
+        serde_json::to_value(value).unwrap()
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(args)
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    fn new_project(harness: &Harness) -> ProjectDto {
+        let request = NewProject {
+            name: "Demo".to_owned(),
+            root_path: harness.project_dir().to_string_lossy().into_owned(),
+        };
+        block_on(create_project(harness.state(), request)).unwrap()
+    }
+
+    /// GitHub is its own authorization, opt-in, with a fixed read-only consent; the account does not carry it.
+    #[test]
+    fn github_is_off_until_connected_and_a_build_without_an_app_says_so() {
+        let harness = Harness::start();
+
+        assert_eq!(
+            json_of(&block_on(github_status(harness.state())).unwrap()),
+            json!({
+                "state": "not_connected",
+                "login": null,
+                "remembered": false,
+                "permissions": [{"name": "metadata", "level": "read"}],
+                "writes": false,
+                "revoke_url": "https://github.com/settings/apps/authorizations",
+            })
+        );
+        let failure = block_on(github_begin_connect(harness.state())).unwrap_err();
+        assert_eq!(failure.code, "github.not_configured");
+        assert_eq!(failure.category, ErrorCategoryDto::Integration);
+        assert!(!block_on(github_cancel(harness.state())).unwrap());
+        // Nothing to list without a connection, and the account says nothing of GitHub repositories.
+        for failure in [
+            block_on(github_repositories(harness.state()))
+                .map(drop)
+                .unwrap_err(),
+            block_on(github_branches(harness.state(), "acme/widgets".to_owned()))
+                .map(drop)
+                .unwrap_err(),
+        ] {
+            assert_eq!(failure.code, "github.not_connected");
+            assert_eq!(failure.category, ErrorCategoryDto::User);
+        }
+        let account = json_of(&block_on(account_status(harness.state())).unwrap());
+        assert!(account.get("githubRepositories").is_none(), "{account}");
+        assert_eq!(account["state"], "signed_out");
+        // Disconnecting when nothing is connected is fine and changes nothing.
+        let view = json_of(&block_on(github_disconnect(harness.state())).unwrap());
+        assert_eq!(view["state"], "not_connected");
+    }
+
+    /// The project's repository is read from Git alone; a link needs a matching remote and is dropped on demand.
+    #[test]
+    fn the_repository_commands_read_git_and_a_link_needs_a_matching_remote() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let dir = harness.project_dir();
+        if !git(&dir, &["init", "-q"]) {
+            return;
+        }
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        assert!(git(&dir, &["add", "."]) && git(&dir, &["commit", "-q", "-m", "first"]));
+        let id = || project.project_id.clone();
+
+        let clean = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(clean["branch"], "main");
+        assert_eq!(clean["clean"], true);
+        assert_eq!(clean["files"], json!([]));
+
+        std::fs::write(dir.join("a.txt"), "one\nTWO\n").unwrap();
+        let dirty = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(dirty["clean"], false);
+        assert_eq!(dirty["files"][0]["path"], "a.txt");
+        assert_eq!(dirty["files"][0]["kind"], "modified");
+        let diff =
+            json_of(&block_on(repository_diff(harness.state(), id(), "a.txt".to_owned())).unwrap());
+        assert_eq!(
+            diff["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| *l == "+TWO")
+                .count(),
+            1
+        );
+        let refused = block_on(repository_diff(
+            harness.state(),
+            id(),
+            "elsewhere.txt".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(refused.code, "repository.path_not_changed");
+        let history = json_of(&block_on(repository_history(harness.state(), id())).unwrap());
+        assert_eq!(history[0]["subject"], "first");
+
+        // Not linked, not connected: the local state is there and GitHub is not asked.
+        let status = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(status["remote"]["state"], "not_linked");
+        assert_eq!(status["local_branch"], "main");
+
+        let wrong = block_on(set_project_github_link(
+            harness.state(),
+            id(),
+            7,
+            "acme/widgets".to_owned(),
+            "main".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(wrong.code, "github.remote_mismatch");
+        assert!(git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git"
+            ]
+        ));
+        let link = json_of(
+            &block_on(set_project_github_link(
+                harness.state(),
+                id(),
+                7,
+                "acme/widgets".to_owned(),
+                "main".to_owned(),
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            link,
+            json!({"repository_id": 7, "full_name": "acme/widgets", "branch": "main"})
+        );
+        let linked = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(linked["remote"]["state"], "not_connected");
+        assert_eq!(linked["link"]["branch"], "main");
+
+        block_on(clear_project_github_link(harness.state(), id())).unwrap();
+        let cleared = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(cleared["link"], Value::Null);
+        // The folder was never written: its only change is the edit this test made.
+        let after = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(after["files"].as_array().unwrap().len(), 1);
     }
 }
