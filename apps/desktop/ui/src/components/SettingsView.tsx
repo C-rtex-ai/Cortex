@@ -11,6 +11,7 @@ import { MY_ACCOUNT_ID } from "./AccountMenu";
 import { AccountSection } from "./AccountSection";
 import { Button } from "./Button";
 import { Details, Fact } from "./Details";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./SettingsView.module.css";
 import { ThemeDialog } from "./ThemeDialog";
@@ -48,12 +49,13 @@ function Section({ title, anchor, children }: { title: string; anchor?: string; 
  * optional Cortex account (Session 02).
  */
 export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpenGuide?: () => void }) {
-  const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder } = useSettings();
+  const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder, yolo, setYolo } = useSettings();
   const guide = useOnboarding();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
   const [pickingTheme, setPickingTheme] = useState(false);
+  const [confirmingYolo, setConfirmingYolo] = useState(false);
   const workspaceId = useId();
   const modelId = useId();
   const cardWidthId = useId();
@@ -202,6 +204,51 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         ) : (
           <p className={styles.hint}>Loading…</p>
         )}
+      </Section>
+
+      <Section title="YOLO mode">
+        <label className={styles.row}>
+          <input
+            type="checkbox"
+            checked={yolo}
+            disabled={busy}
+            onChange={(event) => {
+              // Turning it on asks first; turning it off is always safe.
+              if (event.target.checked) setConfirmingYolo(true);
+              else void run(() => setYolo(false));
+            }}
+          />
+          <span>Allow every command without asking</span>
+        </label>
+        <p className={`${styles.warning} ${styles.danger}`} role="note">
+          Dangerous. While it is on, agents run shell commands, change or delete files, reach the web and use any MCP
+          tool with no question and no way to stop them first.
+        </p>
+        <ul className={styles.points}>
+          <li>It also allows what already waits in Approvals, and decides high-risk requests like any other.</li>
+          <li>It turns itself off when Cortex restarts.</li>
+          <li>
+            An agent in terminal mode asks in its own terminal: it skips those questions from its next start. An
+            orchestrator keeps its restrictions.
+          </li>
+        </ul>
+        {confirmingYolo ? (
+          <ConfirmDialog
+            title="Turn on YOLO mode?"
+            confirmLabel="Turn on YOLO"
+            busyLabel="Turning on…"
+            destructive
+            onConfirm={() => run(() => setYolo(true))}
+            onClose={() => setConfirmingYolo(false)}
+          >
+            <p>
+              Every permission request of every agent will be allowed at once: shell commands, edits and deletions
+              inside and outside the project, web access and MCP tools. A wrong instruction can destroy files or leak
+              data, and nothing will ask you first.
+            </p>
+            <p>It stays on until you turn it off or restart Cortex.</p>
+          </ConfirmDialog>
+        ) : null}
       </Section>
 
       <Section title="Default Model">

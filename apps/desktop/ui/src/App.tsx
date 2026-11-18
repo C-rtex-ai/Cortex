@@ -22,8 +22,10 @@ import { OnboardingProvider } from "./state/OnboardingProvider";
 import { ProcessesProvider } from "./state/ProcessesProvider";
 import { ProjectsProvider } from "./state/ProjectsProvider";
 import { RuntimeSetupProvider } from "./state/RuntimeSetupProvider";
+import { UsageProvider } from "./state/UsageProvider";
 import { SettingsProvider } from "./state/SettingsProvider";
 import { SkillsProvider } from "./state/SkillsProvider";
+import { SnapshotsProvider } from "./state/SnapshotsProvider";
 import { TasksProvider } from "./state/TasksProvider";
 import { WorkspaceProvider } from "./state/WorkspaceProvider";
 
@@ -163,7 +165,11 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                                     <AccountProvider client={client}>
                                       <GitHubProvider client={client}>
                                         <ProjectsProvider client={client}>
-                                          <Shell core={gate.status} accountName={accountName} />
+                                          <UsageProvider client={client}>
+                                            <SnapshotsProvider client={client}>
+                                              <Shell core={gate.status} accountName={accountName} />
+                                            </SnapshotsProvider>
+                                          </UsageProvider>
                                         </ProjectsProvider>
                                       </GitHubProvider>
                                     </AccountProvider>

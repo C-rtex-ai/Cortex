@@ -17,6 +17,8 @@ const DECIDED_BY: Record<string, string> = {
   timeout: "nobody decided in time",
   turn_ended: "its turn ended first",
   withdrawn: "the agent stopped waiting",
+  role: "decided by its role",
+  yolo: "allowed by YOLO",
 };
 
 function Row({ approval, children }: { approval: ApprovalDto; children?: ReactNode }) {

@@ -48,6 +48,7 @@ use crate::setup::{
     RuntimeSetup,
 };
 use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
+use crate::snapshot::{RestoreReport, SnapshotInfo, SnapshotPort, SnapshotReason};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
@@ -2741,6 +2742,7 @@ impl CommandPort for FakeCommands {
             args: vec![method.source()],
             environment: Vec::new(),
             timeout,
+            stdin: Vec::new(),
         })
     }
 }
@@ -3408,6 +3410,92 @@ impl crate::local_repository::LocalRepositoryPort for FakeLocalRepository {
         correlation_id: &CorrelationId,
     ) -> Result<Vec<crate::local_repository::LocalGitHubRemote>, CortexError> {
         Ok(self.of(root, correlation_id)?.remotes)
+    }
+}
+
+/// Snapshots kept in memory: `take` records the Project and the reason (or
+/// refuses, while `fail` is set), `list` answers them newest first and
+/// `restore` records the id it was asked for.
+#[derive(Default)]
+pub struct FakeSnapshots {
+    kept: Mutex<Vec<SnapshotInfo>>,
+    restored: Mutex<Vec<String>>,
+    fail: AtomicBool,
+}
+
+impl FakeSnapshots {
+    /// From now on `take` fails with `snapshot.too_large`.
+    pub fn fail_take(&self, fail: bool) {
+        self.fail.store(fail, Ordering::SeqCst);
+    }
+
+    /// Every snapshot taken, oldest first, as `(project, reason)`.
+    pub fn taken(&self) -> Vec<(ProjectId, SnapshotReason)> {
+        lock(&self.kept)
+            .iter()
+            .map(|info| (info.project_id.clone(), info.reason))
+            .collect()
+    }
+
+    /// The ids `restore` was asked for, in order.
+    pub fn restored(&self) -> Vec<String> {
+        lock(&self.restored).clone()
+    }
+}
+
+impl SnapshotPort for FakeSnapshots {
+    fn take(
+        &self,
+        project: &Project,
+        reason: SnapshotReason,
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<SnapshotInfo, CortexError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "snapshot.too_large",
+                ErrorCategory::User,
+                "The folder is too large to snapshot",
+                correlation_id,
+            ));
+        }
+        let mut kept = lock(&self.kept);
+        let info = SnapshotInfo {
+            snapshot_id: format!("{}-{}", kept.len() + 1, reason.as_str()),
+            project_id: project.project_id().clone(),
+            taken_at: now,
+            reason,
+            files: 1,
+            bytes: 1,
+        };
+        kept.push(info.clone());
+        Ok(info)
+    }
+
+    fn list(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Vec<SnapshotInfo>, CortexError> {
+        Ok(lock(&self.kept)
+            .iter()
+            .rev()
+            .filter(|info| &info.project_id == project_id)
+            .cloned()
+            .collect())
+    }
+
+    fn restore(
+        &self,
+        snapshot: &SnapshotInfo,
+        _project: &Project,
+        _correlation_id: &CorrelationId,
+    ) -> Result<RestoreReport, CortexError> {
+        lock(&self.restored).push(snapshot.snapshot_id.clone());
+        Ok(RestoreReport {
+            restored: snapshot.files,
+            ..RestoreReport::default()
+        })
     }
 }
 

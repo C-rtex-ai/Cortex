@@ -43,7 +43,10 @@ import type {
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  UsageDto,
   WorkspaceSwitchDto,
+  RestoredProjectDto,
+  SnapshotDto,
   WorkspacesDto,
 } from "./types";
 
@@ -204,6 +207,13 @@ export interface CortexClient {
   /** Checks every CLI again in the background. */
   checkRuntimeSetup(): Promise<void>;
   /**
+   * What each CLI reports about its plan limits (ADR 0042), from the monitor's cache; never waits for a CLI. A CLI whose
+   * cache ran out is read in the background (`checking`/`refreshing` until it ends): read again to see it.
+   */
+  usageSnapshot(): Promise<UsageDto>;
+  /** Like `usageSnapshot`, but every CLI is read again now (the Refresh button). */
+  refreshUsage(): Promise<UsageDto>;
+  /**
    * Starts a background job that runs the official installer of each CLI. Rejects with `setup.busy` while a job runs,
    * `setup.unknown_runtime` or `setup.nothing_selected`.
    */
@@ -220,6 +230,17 @@ export interface CortexClient {
   listApprovals(): Promise<ApprovalDto[]>;
   /** `approval.not_found` or `approval.already_decided` when it no longer waits. */
   decideApproval(approvalId: string, allow: boolean): Promise<ApprovalDto>;
+  /** The latest snapshot of each project that has one (ADR 0043), newest first. */
+  listSnapshots(): Promise<SnapshotDto[]>;
+  /**
+   * Puts every project back as its latest snapshot had it. The state it had is snapshotted first, so another call
+   * undoes it. Rejects with `snapshot.none` and `snapshot.agents_running` (stop the agents first).
+   */
+  restoreSnapshots(): Promise<RestoredProjectDto[]>;
+  /** Whether YOLO is on (ADR 0043): never saved, so it is off after every start of Cortex. */
+  getYolo(): Promise<boolean>;
+  /** Turns YOLO on or off. While on, every permission request of a Worker is allowed at once, and what waits is allowed when it is turned on. Resolves with the new state. */
+  setYolo(enabled: boolean): Promise<boolean>;
   /** The desktop's per-user preferences, with the real state of launch at sign-in. */
   getPreferences(): Promise<PreferencesDto>;
   /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */

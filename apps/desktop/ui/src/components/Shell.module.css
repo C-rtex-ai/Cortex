@@ -6,6 +6,12 @@
   color: var(--text);
 }
 
+.shell.withBanner {
+  --yolo-bar-height: 24px;
+  box-sizing: border-box;
+  padding-top: var(--yolo-bar-height);
+}
+
 .main {
   flex: 1;
   min-width: 0;

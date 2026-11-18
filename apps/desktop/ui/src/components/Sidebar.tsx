@@ -64,6 +64,8 @@ interface SidebarProps {
   pendingApprovals?: number;
   /** Opens the workspace switch (ADR 0017); without it the WORKSPACE has no button. */
   onSwitchWorkspace?: () => void;
+  /** Opens the question that restores the projects to their latest snapshot (ADR 0043); without it there is no button. */
+  onRestoreSnapshot?: () => void;
   /** Opens the feedback form. Without it the footer offers no feedback button. */
   onSendFeedback?: () => void;
   /** The beta participant's name for the account row while no one is signed in; a dash while it is not known. */
@@ -77,6 +79,7 @@ export function Sidebar({
   pendingAuthorizations = 0,
   pendingApprovals = 0,
   onSwitchWorkspace,
+  onRestoreSnapshot,
   onSendFeedback,
   accountName,
 }: SidebarProps) {
@@ -133,6 +136,30 @@ export function Sidebar({
       </div>
       <div className={styles.footer}>
         <div className={styles.footerActions}>
+          {onRestoreSnapshot ? (
+            <button
+              type="button"
+              className={styles.settings}
+              aria-label="Restore snapshot"
+              title="Put the projects back as they were before their latest session"
+              onClick={onRestoreSnapshot}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2.5v3h3M8 5v3.2l2 1.3" />
+              </svg>
+              <span>Restore</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className={styles.settings}

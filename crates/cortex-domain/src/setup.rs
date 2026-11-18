@@ -183,8 +183,8 @@ pub struct RuntimeSetup {
 }
 
 /// A short-lived command: launched directly, never through a shell, with no
-/// input and no window; its whole process tree ends when `timeout` passes or
-/// it is cancelled.
+/// window and, unless `stdin` says otherwise, no input; its whole process tree
+/// ends when `timeout` passes or it is cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     pub executable: PathBuf,
@@ -192,6 +192,11 @@ pub struct CommandSpec {
     /// Added to the environment inherited from Cortex. Never secrets.
     pub environment: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Lines written to the command's input as it starts; the input then
+    /// stays open until the command ends, so a server that answers requests
+    /// does not see the end of its input before it has answered. Empty: no
+    /// input at all.
+    pub stdin: Vec<String>,
 }
 
 impl CommandSpec {
@@ -201,6 +206,7 @@ impl CommandSpec {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             environment: Vec::new(),
             timeout,
+            stdin: Vec::new(),
         }
     }
 }

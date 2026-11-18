@@ -480,36 +480,41 @@ fn a_stored_log_survives_a_round_trip_and_a_broken_one_is_detected() {
 fn only_a_request_a_response_or_a_notice_of_cortex_is_worth_waking_an_agent_for() {
     let mut log = MessageLog::default();
     let b = AgentId::from_string("b");
-    assert_eq!(log.newest_waking_for(&b, at(1)), None);
+    assert_eq!(log.newest_waking_for(&b, at(1), false), None);
 
     let status = sent(&mut log, draft("status", agent("a"), "b"), 0);
     assert_eq!(
-        log.newest_waking_for(&b, at(1)),
+        log.newest_waking_for(&b, at(1), false),
         None,
         "a status from an agent asks nothing"
+    );
+    assert_eq!(
+        log.newest_waking_for(&b, at(1), true),
+        Some(status.sequence()),
+        "an Orchestrator follows statuses, so one wakes it"
     );
 
     let mut request = draft("request", agent("a"), "b");
     request.kind = MessageKind::Request;
     let request = sent(&mut log, request, 0);
-    assert_eq!(log.newest_waking_for(&b, at(1)), Some(request.sequence()));
+    assert_eq!(log.newest_waking_for(&b, at(1), false), Some(request.sequence()));
 
     let mut notice = draft("notice", Sender::Core, "b");
     notice.kind = MessageKind::Status;
     let notice = sent(&mut log, notice, 0);
-    assert_eq!(log.newest_waking_for(&b, at(1)), Some(notice.sequence()));
+    assert_eq!(log.newest_waking_for(&b, at(1), false), Some(notice.sequence()));
     assert!(notice.sequence() > status.sequence());
 
     log.ack(notice.message_id(), &reader("b"), at(2), &cid())
         .unwrap();
-    assert_eq!(log.newest_waking_for(&b, at(3)), Some(request.sequence()));
+    assert_eq!(log.newest_waking_for(&b, at(3), false), Some(request.sequence()));
     assert_eq!(
-        log.newest_waking_for(&b, at(MINUTE * 61)),
+        log.newest_waking_for(&b, at(MINUTE * 61), false),
         None,
         "expired messages wake nobody"
     );
     assert_eq!(
-        log.newest_waking_for(&AgentId::from_string("c"), at(1)),
+        log.newest_waking_for(&AgentId::from_string("c"), at(1), false),
         None
     );
 }

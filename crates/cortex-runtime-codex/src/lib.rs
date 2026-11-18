@@ -95,7 +95,7 @@ use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
     ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
     RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
-    TurnOutcome, capability_missing, turn_in_progress,
+    TurnOutcome, capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -390,6 +390,10 @@ impl CodexRuntime {
         let mut args = vec![NO_DAEMON_FLAG.to_owned()];
         args.extend(model_arguments(&request.config, correlation_id)?);
         args.extend(skill_arguments(&request.skills));
+        // A terminal asks the person itself: YOLO starts it without the questions.
+        if yolo_requested(&request.environment) {
+            args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+        }
         let executable = self.resolve_executable(correlation_id)?;
         start_terminal_session(
             self.processes.as_ref(),

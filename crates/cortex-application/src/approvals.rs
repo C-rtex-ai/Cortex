@@ -7,9 +7,16 @@
 //! ends or its session does, and when the runtime withdraws it. Turning
 //! Automatic Decisions on or off decides nothing that already waits. No
 //! model's output answers a request: only this policy and the user.
+//!
+//! YOLO (ADR 0043) is the exception the user makes on purpose: while it is on,
+//! every request of a Worker is allowed at once, whatever its risk, and what
+//! already waits is allowed when it is turned on. It lives in memory only, so
+//! each start of Cortex is safe again. An Orchestrator is still decided by its
+//! role: it has no shell, and no switch gives it one.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -74,6 +81,8 @@ pub enum DecidedBy {
     /// Cortex tools and denied the rest, whatever the user or Automatic
     /// Decisions would say.
     Role,
+    /// YOLO was on (ADR 0043): the user allowed every request in advance.
+    Yolo,
 }
 
 impl DecidedBy {
@@ -85,6 +94,7 @@ impl DecidedBy {
             Self::TurnEnded => "turn_ended",
             Self::Withdrawn => "withdrawn",
             Self::Role => "role",
+            Self::Yolo => "yolo",
         }
     }
 }
@@ -118,6 +128,8 @@ pub(crate) struct Approvals {
     entries: Mutex<VecDeque<Entry>>,
     changed: Condvar,
     timeout: Mutex<Duration>,
+    /// YOLO: never saved, so a start of Cortex always begins without it.
+    yolo: AtomicBool,
     pub(crate) settings: Arc<SettingsBoard>,
     pub(crate) agents: Arc<AgentManager>,
     pub(crate) projects: Arc<dyn ProjectRepository>,
@@ -149,6 +161,7 @@ impl Approvals {
             entries: Mutex::default(),
             changed: Condvar::new(),
             timeout: Mutex::new(Duration::from_secs(APPROVAL_TIMEOUT_SECS)),
+            yolo: AtomicBool::new(false),
             settings: deps.settings,
             agents: deps.agents,
             projects: deps.projects,
@@ -194,8 +207,9 @@ impl Approvals {
         // The `cortex` command of collaboration and its skill need no click,
         // with Automatic Decisions on or off: the command asks Cortex, which
         // checks each call, and the skill is text Cortex wrote.
-        let allowed =
+        let by_rule =
             is_cortex_bridge(assessment.reason) || (automatic && assessment.risk == Risk::Low);
+        let allowed = by_rule || self.yolo();
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),
             agent_id: agent_id.clone(),
@@ -209,7 +223,11 @@ impl Approvals {
             } else {
                 ApprovalState::Pending
             },
-            decided_by: allowed.then_some(DecidedBy::Automatic),
+            decided_by: allowed.then_some(if by_rule {
+                DecidedBy::Automatic
+            } else {
+                DecidedBy::Yolo
+            }),
             requested_at: now,
             expires_at: Timestamp::from_unix_millis(
                 now.as_unix_millis()
@@ -282,6 +300,28 @@ impl Approvals {
         if !allowed {
             self.publish("approval.decided", &view, correlation_id);
         }
+    }
+
+    /// Whether YOLO is on.
+    pub(crate) fn yolo(&self) -> bool {
+        self.yolo.load(Ordering::SeqCst)
+    }
+
+    /// Turns YOLO on or off. Turning it on allows what already waits (a person
+    /// who bypasses the questions does not want one left open); turning it off
+    /// decides nothing. Returns how many waiting requests were allowed.
+    pub(crate) fn set_yolo(&self, on: bool, correlation_id: &CorrelationId) -> usize {
+        self.yolo.store(on, Ordering::SeqCst);
+        if !on {
+            return 0;
+        }
+        let released = self.settle(|_| true, ApprovalState::Allowed, DecidedBy::Yolo);
+        for (view, request_id) in &released {
+            self.answer(view, request_id, &PermissionAnswer::Allow, correlation_id);
+            self.record(view, correlation_id);
+            self.publish("approval.decided", view, correlation_id);
+        }
+        released.len()
     }
 
     /// The user's decision on a waiting request.
@@ -614,6 +654,37 @@ impl CortexApi {
     pub fn list_approvals(&self) -> Result<Vec<ApprovalView>, CortexError> {
         self.run_use_case("list_approvals", Access::Read, |_| {
             Ok(self.approvals.list())
+        })
+    }
+
+    /// Whether YOLO is on (ADR 0043).
+    pub fn yolo(&self) -> bool {
+        self.approvals.yolo()
+    }
+
+    /// Turns YOLO on or off, for the desktop only (no MCP tool does it): every
+    /// permission request of a Worker is allowed at once while it is on, and
+    /// what waits is allowed when it is turned on. It is never saved, so the
+    /// next start of Cortex is without it. Returns the new state.
+    pub fn set_yolo(&self, enabled: bool) -> Result<bool, CortexError> {
+        self.run_use_case("set_yolo", Access::Write, |correlation_id| {
+            let released = self.approvals.set_yolo(enabled, correlation_id);
+            self.log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    if enabled { "yolo.enabled" } else { "yolo.disabled" },
+                    correlation_id,
+                )
+                .field("released", released as u32),
+            );
+            self.publish(
+                "yolo.changed",
+                SOURCE,
+                correlation_id,
+                json!({ "enabled": enabled, "released": released }),
+            );
+            Ok(enabled)
         })
     }
 

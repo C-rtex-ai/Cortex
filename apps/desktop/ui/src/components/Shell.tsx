@@ -17,6 +17,8 @@ import { useSettings } from "../state/SettingsProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { useWorkspace } from "../state/WorkspaceProvider";
+import { RestoreSnapshotDialog } from "./RestoreSnapshotDialog";
+import { YoloBanner } from "./YoloBanner";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { ApprovalsView } from "./ApprovalsView";
@@ -61,7 +63,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const projects = useProjects();
   const runtimeSetup = useRuntimeSetup();
   const onboarding = useOnboarding();
-  const { approvals } = useSettings();
+  const { approvals, yolo } = useSettings();
   const pendingApprovals = approvals?.filter((approval) => approval.state === "pending").length ?? 0;
   const [screen, setScreen] = useState<Screen>("agents");
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
@@ -106,6 +108,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const workspace = useWorkspace();
   const [switchingWorkspace, setSwitchingWorkspace] = useState(() => workspace.failure !== null);
   const closeSwitchDialog = useCallback(() => setSwitchingWorkspace(false), []);
+  const [restoringSnapshot, setRestoringSnapshot] = useState(false);
+  const closeSnapshotDialog = useCallback(() => setRestoringSnapshot(false), []);
 
   // Each screen filters its own list, so a filter does not follow the user to the other one.
   const navigate = (next: Screen) => {
@@ -166,7 +170,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
 
   return (
     <ErrorFixesContext.Provider value={runFix}>
-      <div className={styles.shell}>
+      <div className={`${styles.shell} ${yolo ? styles.withBanner : ""}`}>
+        <YoloBanner />
         <Sidebar
           onSendFeedback={openFeedback}
           core={core}
@@ -175,6 +180,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           pendingAuthorizations={mcp.pending?.length ?? 0}
           pendingApprovals={pendingApprovals}
           onSwitchWorkspace={() => setSwitchingWorkspace(true)}
+          onRestoreSnapshot={() => setRestoringSnapshot(true)}
           accountName={accountName}
         />
         {isConfigScreen(screen) && !guideOpen ? (
@@ -443,6 +449,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           <AddAgentDialog onClose={closeDialog} initialRuntimeId={typeof adding === "string" ? adding : undefined} />
         ) : null}
         {switchingWorkspace ? <SwitchWorkspaceDialog onClose={closeSwitchDialog} /> : null}
+        {restoringSnapshot ? <RestoreSnapshotDialog onClose={closeSnapshotDialog} /> : null}
         <FeedbackStack />
         <Notices onReviewApprovals={() => navigate("approvals")} />
       </div>

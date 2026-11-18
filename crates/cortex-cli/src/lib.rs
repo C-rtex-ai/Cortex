@@ -597,7 +597,9 @@ fn resolve(endpoint: &Endpoint, wanted: &str) -> Result<(String, String), Failur
     }
 }
 
-/// Agent ids to names, as far as `list_peers` says; empty when it cannot.
+/// Agent ids to how a message names them, as far as `list_peers` says; empty
+/// when it cannot. The orchestrator is named as such: it is the one peer whose
+/// requests are work.
 fn names_of(endpoint: &Endpoint) -> Vec<(String, String)> {
     let Ok(found) = endpoint.call("list_peers", json!({})) else {
         return Vec::new();
@@ -608,10 +610,13 @@ fn names_of(endpoint: &Endpoint) -> Vec<(String, String)> {
         .flatten()
         .chain(found["me"].as_object().map(|_| &found["me"]))
         .filter_map(|peer| {
-            Some((
-                peer["agent_id"].as_str()?.to_owned(),
-                peer["name"].as_str()?.to_owned(),
-            ))
+            let (id, name) = (peer["agent_id"].as_str()?, peer["name"].as_str()?);
+            let role = if peer["standing"] == "orchestrator" {
+                ", the orchestrator"
+            } else {
+                ""
+            };
+            Some((id.to_owned(), format!("\"{name}\" (agent {id}{role})")))
         })
         .collect()
 }
@@ -680,10 +685,10 @@ fn sender(message: &Value, names: &[(String, String)]) -> String {
         Some("user") => "the user".to_owned(),
         _ => {
             let id = message["from"]["agent_id"].as_str().unwrap_or("?");
-            names.iter().find(|(known, _)| known == id).map_or_else(
-                || format!("agent {id}"),
-                |(_, name)| format!("\"{name}\" (agent {id})"),
-            )
+            names
+                .iter()
+                .find(|(known, _)| known == id)
+                .map_or_else(|| format!("agent {id}"), |(_, label)| label.clone())
         }
     }
 }

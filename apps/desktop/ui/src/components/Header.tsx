@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { Button } from "./Button";
 import styles from "./Header.module.css";
+import { UsageMonitor } from "./UsageMonitor";
 import { WindowControls } from "./WindowControls";
 
 interface HeaderProps {
@@ -24,6 +25,7 @@ export function Header({ title, count, panelOpen, onTogglePanel, children }: Hea
       <h1 className={styles.title}>{title}</h1>
       <span className={styles.count}>{count}</span>
       <div className={styles.actions}>
+        <UsageMonitor />
         <Button onClick={onTogglePanel}>{`${panelOpen ? "Hide" : "Show"} console`}</Button>
         {children}
       </div>

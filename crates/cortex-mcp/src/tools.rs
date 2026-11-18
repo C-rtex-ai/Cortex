@@ -569,7 +569,9 @@ pub(crate) fn catalog() -> Value {
         tool(
             "list_peers",
             "List the agents of your project you can reach and what you can do with each (WIT-22): \
-             `can_message` (it runs with the cortex command, so a message to it will be read) and \
+             `can_message` (it runs with the cortex command, so a message to it will be read; the \
+             orchestrator, `standing` \"orchestrator\", has no command and reads with \
+             read_messages) and \
              `can_delegate` (it runs and its runtime runs tasks). `collaboration` says whether a \
              person turned collaboration on for the project; `me` is you. An agent sees its own \
              project only; the user names one with project_id.",

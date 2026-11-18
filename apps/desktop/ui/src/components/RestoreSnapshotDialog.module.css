@@ -1,0 +1,19 @@
+.list {
+  margin: 8px 0;
+  padding-left: 18px;
+  line-height: 1.6;
+}
+
+.list strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.meta {
+  color: var(--text-disabled);
+  font-size: 12px;
+}
+
+.failed {
+  color: var(--failure);
+}

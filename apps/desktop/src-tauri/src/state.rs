@@ -15,8 +15,8 @@ use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
     AccountDto, BranchListDto, ConnectPromptDto, CoreStatusDto, ErrorDto, GitHubDto, McpStatusDto,
-    PreferencesDto, ProjectGitHubDto, RepositoryListDto, WorkspaceDto, WorkspaceSwitchDto,
-    WorkspacesDto,
+    PreferencesDto, ProjectGitHubDto, RepositoryListDto, UsageDto, WorkspaceDto,
+    WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::events;
 
@@ -309,6 +309,20 @@ impl CoreState {
                 .map(|status| ProjectGitHubDto::from(&status))
         })
         .await
+    }
+
+    /// What each CLI reports about its plan limits (ADR 0042), from the
+    /// monitor's cache; `refresh` reads the CLIs again now. Never waits for a
+    /// CLI, and is no use case of the Core: it answers in any phase.
+    pub fn usage(&self, refresh: bool) -> Result<UsageDto, ErrorDto> {
+        let core = self.current()?;
+        let monitor = core.usage();
+        let snapshot = if refresh {
+            monitor.refresh()
+        } else {
+            monitor.snapshot()
+        };
+        Ok(UsageDto::from(&snapshot))
     }
 
     /// The workspaces a switch can go back to (ADR 0017).

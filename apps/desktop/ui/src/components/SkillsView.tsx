@@ -34,9 +34,29 @@ function scopeLabel(scope: SkillScopeDto): { text: string; title?: string } {
 
 /** Where the skill folder is: the global folder, or the name of the Project (its id while the Projects are unknown). */
 function originLabel(skill: SkillDto, projects: ProjectDto[]): string {
-  if (skill.origin.kind === "global") return "global";
+  const where = skill.origin.kind === "global" ? "global" : projectName(skill, projects);
+  const tool = toolFolder(skill);
+  return tool === null ? where : `${where} · ${tool}`;
+}
+
+function projectName(skill: SkillDto, projects: ProjectDto[]): string {
   const id = skill.origin.project_id ?? "";
   return projects.find((project) => project.project_id === id)?.name ?? (id || "project");
+}
+
+const TOOL_FOLDERS: Record<string, string> = {
+  claude: ".claude",
+  agents: ".agents",
+  codex: ".codex",
+  opencode: ".opencode",
+  "opencode-config": ".config/opencode",
+};
+
+/** The folder of another tool a skill was found in (`.claude`, ...), read from its id; `null` for Cortex's own folders. */
+function toolFolder(skill: SkillDto): string | null {
+  const parts = skill.skill_id.split("/");
+  const rest = skill.origin.kind === "global" ? parts.slice(1) : parts.slice(2);
+  return rest.length > 1 ? (TOOL_FOLDERS[rest[0]] ?? null) : null;
 }
 
 function stateLabel(skill: SkillDto): string {
@@ -77,7 +97,7 @@ function emptyMessage(dataDir: string | null): string {
   const folder = dataDir
     ? `the global skills folder (${dataDir}${dataDir.includes("\\") ? "\\" : "/"}skills)`
     : "the skills folder of the Cortex data directory";
-  return `No skills found. Add a folder with skill.json to ${folder} or to <project>/.cortex/skills.`;
+  return `No skills found. Add a folder with a SKILL.md to ${folder}, to <project>/.claude/skills or to ~/.claude/skills.`;
 }
 
 function agentLabel(agent: AgentDto): string {

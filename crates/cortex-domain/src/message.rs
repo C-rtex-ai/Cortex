@@ -596,15 +596,24 @@ impl MessageLog {
     /// The sequence of the newest message that waits for `agent_id` at `now`
     /// and is worth waking an idle Agent for: a request or a response from
     /// another Agent, or a notice from Cortex. A status from an Agent asks
-    /// nothing, so it waits for the turn the Agent takes anyway (WIT-22).
-    pub fn newest_waking_for(&self, agent_id: &AgentId, now: Timestamp) -> Option<u64> {
+    /// nothing, so it waits for the turn the Agent takes anyway (WIT-22),
+    /// unless `statuses_wake`: an Orchestrator exists to follow the statuses of
+    /// its Workers, and no turn of its own would come to read them.
+    pub fn newest_waking_for(
+        &self,
+        agent_id: &AgentId,
+        now: Timestamp,
+        statuses_wake: bool,
+    ) -> Option<u64> {
         self.messages
             .iter()
             .rev()
             .find(|message| {
                 &message.reader == agent_id
                     && message.is_waiting(now)
-                    && (message.kind != MessageKind::Status || message.sender == Sender::Core)
+                    && (statuses_wake
+                        || message.kind != MessageKind::Status
+                        || message.sender == Sender::Core)
             })
             .map(|message| message.sequence)
     }

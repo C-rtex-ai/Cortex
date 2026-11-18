@@ -29,6 +29,7 @@ use cortex_domain::ports::{
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
+use cortex_domain::snapshot::SnapshotPort;
 use cortex_domain::verification::VerificationSpec;
 use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
@@ -80,9 +81,11 @@ mod runtimes;
 mod settings;
 mod setup;
 mod skills;
+mod snapshots;
 mod supervisor;
 mod terminal;
 mod threads;
+mod usage;
 mod verification;
 
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
@@ -197,6 +200,11 @@ pub use setup::{
     InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
 };
 pub use skills::{AgentSkills, SkillDecision, SkillView, SkillsView};
+pub use snapshots::{RestoredProject, SnapshotView};
+pub use cortex_domain::usage::{
+    UsageConsumption, UsageReading, UsageSource, UsageUnavailable, UsageWindow,
+};
+pub use usage::{RuntimeUsage, UsageMonitor, UsageSnapshot, UsageState};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
@@ -285,6 +293,9 @@ pub struct ApiDependencies {
     pub collaboration: Arc<dyn CollaborationRepository>,
     /// The skill of collaboration on disk and the `cortex` command.
     pub collaboration_assets: Arc<dyn CollaborationAssets>,
+    /// The compressed copies of a project's folder taken before its sessions
+    /// (ADR 0043).
+    pub snapshots: Arc<dyn SnapshotPort>,
     /// Looks at a project's folder, read-only (session 04, ADR 0039).
     pub project_scanner: Arc<dyn ProjectScannerPort>,
     /// The user's decisions about the instruction files of each project.
@@ -384,6 +395,7 @@ pub struct CortexApi {
     collaboration: Arc<dyn CollaborationRepository>,
     collaboration_writer: Mutex<()>,
     collaboration_assets: Arc<dyn CollaborationAssets>,
+    snapshots: Arc<dyn SnapshotPort>,
     project_scanner: Arc<dyn ProjectScannerPort>,
     project_context: Arc<dyn ProjectContextRepository>,
     local_repository: Arc<dyn LocalRepositoryPort>,
@@ -576,6 +588,7 @@ impl CortexApi {
             collaboration: deps.collaboration,
             collaboration_writer: Mutex::new(()),
             collaboration_assets: deps.collaboration_assets,
+            snapshots: deps.snapshots,
             project_scanner: deps.project_scanner,
             project_context: deps.project_context,
             local_repository: deps.local_repository,

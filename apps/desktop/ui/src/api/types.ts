@@ -861,6 +861,56 @@ export interface RuntimeSetupDto {
   runtimes: RuntimeSetupItemDto[];
 }
 
+/** One limit of a plan, as a CLI reports it (ADR 0042). */
+export interface UsageWindowDto {
+  /** The window's name from its length: `5h`, `Weekly`, `Monthly`, `3d`. */
+  label: string;
+  duration_minutes: number | null;
+  used_percent: number;
+  /** Exactly `100 - used_percent`. */
+  remaining_percent: number;
+  /** RFC 3339; `null` when the CLI gave no usable reset time. */
+  resets_at: string | null;
+}
+
+/** What a CLI counted it used in the last days; not a limit. */
+export interface UsageConsumptionDto {
+  period_days: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
+}
+
+/**
+ * One CLI's usage (ADR 0042). `checking`: nothing read yet. `available`: what the CLI reported, `windows` being empty
+ * when it reports no limits at all. `unavailable`: no real data, with the reason; nothing is ever estimated.
+ */
+export interface RuntimeUsageDto {
+  runtime_id: string;
+  display_name: string;
+  /** A read of this CLI runs now. */
+  refreshing: boolean;
+  status: "checking" | "available" | "unavailable";
+  windows: UsageWindowDto[];
+  plan: string | null;
+  consumption: UsageConsumptionDto | null;
+  /** RFC 3339: when what is shown was true. */
+  observed_at: string | null;
+  /** Older than the CLI keeps its readings fresh. */
+  stale: boolean;
+  /** Why the latest read failed, when the numbers are from an earlier one. */
+  note: string | null;
+  /** `unavailable`: why, what a person can do, and a command to copy. */
+  reason: string | null;
+  hint: string | null;
+  command: string | null;
+}
+
+/** What `usage_snapshot` answers: the CLIs in the order the topbar shows them. */
+export interface UsageDto {
+  runtimes: RuntimeUsageDto[];
+}
+
 /** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */
 export interface PolicyScopeDto {
   kind: "global" | "project" | "agent";
@@ -1004,7 +1054,7 @@ export interface SettingsDto {
 
 export type ApprovalRisk = "low" | "uncertain" | "high";
 export type ApprovalState = "pending" | "allowed" | "denied";
-export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn" | "role" | "yolo";
 
 /** A tool permission request of a running turn (S13.1). */
 export interface ApprovalDto {
@@ -1085,7 +1135,35 @@ export type OnboardingChange =
 // ------------------------------------------------------------ collaboration --
 
 /** How an Agent stands in the collaboration of its project (WIT-22). */
-export type CollaborationStanding = "joined" | "needs_restart" | "not_running" | "unsupported" | "terminal";
+/** `orchestrator` reaches Cortex through the MCP tools, so it has nothing to join; it is reachable while it runs. */
+export type CollaborationStanding =
+  | "joined"
+  | "needs_restart"
+  | "not_running"
+  | "unsupported"
+  | "terminal"
+  | "orchestrator";
+
+/** The latest snapshot of a project (ADR 0043): its folder, compressed before its first session or before a restore. */
+export interface SnapshotDto {
+  project_id: string;
+  project_name: string;
+  snapshot_id: string;
+  taken_at: string;
+  reason: "session" | "restore";
+  files: number;
+  bytes: number;
+}
+
+/** What a restore did to one project; `failed` lists the first files it could not replace or delete. */
+export interface RestoredProjectDto {
+  project_id: string;
+  project_name: string;
+  taken_at: string;
+  restored: number;
+  removed: number;
+  failed: string[];
+}
 
 /** An Agent of the project and what can be done with it. */
 export interface ParticipantDto {

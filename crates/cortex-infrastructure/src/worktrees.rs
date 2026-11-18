@@ -542,6 +542,7 @@ impl Git<'_> {
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .to_vec(),
             timeout,
+            stdin: Vec::new(),
         };
         let outcome = self
             .commands

@@ -26,7 +26,7 @@ use cortex_domain::process::{ProcessExit, ProcessSnapshot};
 use cortex_domain::redaction::Redactor;
 use cortex_domain::runtime::{
     RuntimeEvent, RuntimeEventSink, RuntimeSession, RuntimeStartRequest, TerminalPrompt,
-    capability_missing, unsupported_in_terminal_mode,
+    YOLO_ENV, capability_missing, unsupported_in_terminal_mode,
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
@@ -575,6 +575,8 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
+        // Before the first session of the Project: its folder, compressed (ADR 0043).
+        self.snapshot_before_session(&agent, &project, correlation_id);
         // An Orchestrator has no tool to read a skill's files, so it gets none.
         let mut skills = if agent.role() == AgentRole::Orchestrator {
             Vec::new()
@@ -621,6 +623,14 @@ impl CortexApi {
         }
         let session_id = opened.expect("an admitted start opened its session");
         let mut environment = self.session_environment(agent_id, &session_id);
+        // YOLO reaches a terminal-mode Agent as its CLI's own flag (ADR 0043):
+        // Cortex cannot answer the questions that CLI asks in its terminal.
+        if agent.interaction() == InteractionMode::Terminal && self.approvals.yolo() {
+            environment.push(EnvVar {
+                name: YOLO_ENV.to_owned(),
+                value: Secret::new("1".to_owned()),
+            });
+        }
         if let Some(joining) = joining {
             environment.push(joining.path);
             self.note_joined(agent_id, &session_id);

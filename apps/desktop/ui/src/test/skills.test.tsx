@@ -426,7 +426,7 @@ describe("Skills screen", () => {
 
       expect(
         await screen.findByText(
-          "No skills found. Add a folder with skill.json to the global skills folder (~\\AppData\\Local\\Cortex\\skills) or to <project>/.cortex/skills.",
+          "No skills found. Add a folder with a SKILL.md to the global skills folder (~\\AppData\\Local\\Cortex\\skills), to <project>/.claude/skills or to ~/.claude/skills.",
         ),
       ).toBeInTheDocument();
       expect(within(screen.getByRole("table", { name: "Skills" })).getAllByRole("row")).toHaveLength(1);

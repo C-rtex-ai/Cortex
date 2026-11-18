@@ -131,6 +131,17 @@ pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
 /// Cortex tools (ADR 0035).
 pub const ORCHESTRATOR_ROLE: &str = "orchestrator_role";
 
+/// The variable Cortex adds to the session of a terminal-mode Agent started
+/// while YOLO is on (ADR 0043). That CLI asks the person in its own terminal,
+/// where Cortex cannot answer, so its adapter starts it with the CLI's own
+/// flag that bypasses the questions.
+pub const YOLO_ENV: &str = "CORTEX_YOLO";
+
+/// Whether `environment` asks for the session to start in YOLO.
+pub fn yolo_requested(environment: &[EnvVar]) -> bool {
+    environment.iter().any(|variable| variable.name == YOLO_ENV)
+}
+
 /// What an adapter tells an Orchestrator's model it is (ADR 0035). It explains
 /// the role and what to do when a worker fails; it grants and withholds
 /// nothing, since the restriction is enforced by the Core and the runtime's

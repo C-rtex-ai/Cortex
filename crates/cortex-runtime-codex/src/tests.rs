@@ -2096,3 +2096,23 @@ fn the_model_list_keeps_the_models_codexs_picker_lists() {
     };
     assert!(read_models(&broken).is_empty());
 }
+
+#[test]
+fn yolo_starts_a_terminal_with_the_clis_bypass_flag() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request_in(&[], InteractionMode::Terminal);
+    request.environment = vec![EnvVar {
+        name: cortex_domain::runtime::YOLO_ENV.to_owned(),
+        value: Secret::new("1".to_owned()),
+    }];
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    assert_eq!(
+        fixture.console_launch().args,
+        ["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
+    );
+}

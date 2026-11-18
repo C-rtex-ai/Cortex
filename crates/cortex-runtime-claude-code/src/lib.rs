@@ -92,6 +92,7 @@ use cortex_domain::runtime::{
     ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
     RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -328,6 +329,10 @@ impl AgentRuntime for ClaudeCodeRuntime {
             args.extend(orchestrator_arguments());
         } else {
             args.extend(skill_arguments(&request.skills));
+        }
+        // A terminal asks the person itself: YOLO starts it without the questions.
+        if terminal && yolo_requested(&request.environment) {
+            args.push("--dangerously-skip-permissions".to_owned());
         }
         let executable = self.resolve_executable(correlation_id)?;
         let spec = ProcessSpec {

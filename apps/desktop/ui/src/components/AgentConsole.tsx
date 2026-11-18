@@ -6,7 +6,9 @@ import { buildFeed, type FeedStatus } from "../feed";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useSettings } from "../state/SettingsProvider";
+import { useSkills } from "../state/SkillsProvider";
 import { isProducingOutput, useAgentOutput } from "../state/useAgentOutput";
+import { expandSkillCalls, slashCommands } from "../skillCommands";
 import { shortId } from "./AgentCard";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
 import { Button } from "./Button";
@@ -65,6 +67,7 @@ function useStateChanges(agent: AgentDto | null): FeedStatus[] {
 export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   const { state, sendInstruction, dismissCommandError } = useAgents();
   const { approvals } = useSettings();
+  const { skills, refresh: refreshSkills } = useSkills();
   const [drafts, setDrafts] = useState<Drafts>({});
   const agent = state.agents.find((candidate) => candidate.agent_id === state.selectedId) ?? null;
   // A terminal-mode Agent has no structured output to read: its terminal is in its card.
@@ -83,6 +86,15 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   );
 
   const terminalMode = agent?.interaction === "terminal";
+  const commands = useMemo(
+    () =>
+      slashCommands(skills?.skills ?? [], (skill) =>
+        skill.origin.kind === "global"
+          ? "global"
+          : (state.projects.find((project) => project.project_id === skill.origin.project_id)?.name ?? "project"),
+      ),
+    [skills, state.projects],
+  );
   // The terminal asks the user something first: typed text would answer it (QA-001).
   const question = agent && terminalMode && agent.terminal_prompt ? TERMINAL_QUESTION_NOTE[agent.terminal_prompt] : null;
   const canSend = agent !== null && agentActions(agent.state).canSend && question === null;
@@ -103,7 +115,9 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   const submit = async () => {
     if (!agent || !canSubmit) return;
     const sent = draft;
-    if (await sendInstruction(agent.agent_id, sent, terminalMode)) {
+    // A terminal-mode Agent types `/skill` into its own TUI; a structured one is told which files to read.
+    const text = terminalMode ? sent : expandSkillCalls(sent, commands);
+    if (await sendInstruction(agent.agent_id, text, terminalMode)) {
       // Keep whatever was typed while the Core was answering.
       setDrafts((held) => (held[agent.agent_id] === sent ? { ...held, [agent.agent_id]: "" } : held));
     }
@@ -140,6 +154,9 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
         inputDisabled: !canSend,
         sendDisabled: !canSubmit,
         sendTitle,
+        commands,
+        // Its identity never changes: the field reads the skills once per `/` typed, not once per render.
+        onCommandsOpen: refreshSkills,
       }
     : {
         context: "workspace",

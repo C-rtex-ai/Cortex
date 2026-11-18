@@ -410,9 +410,10 @@ fn a_session_started_after_the_switch_gets_the_skill_first_and_the_command_on_it
     assert!(view.participants[0].can_message);
 }
 
-#[test]
-fn an_orchestrator_has_no_shell_so_it_never_takes_part_nor_gets_the_command() {
-    const ORCHESTRATOR: &str = "orchestrator-collab";
+const ORCHESTRATOR: &str = "orchestrator-collab";
+
+/// A fixture whose runtimes include an orchestrating one that runs the command.
+fn fixture_with_orchestrator() -> Fixture {
     let base = FakeRuntime::orchestrating(ORCHESTRATOR).capabilities();
     let runtime = FakeRuntime::declaring(
         ORCHESTRATOR,
@@ -422,21 +423,31 @@ fn an_orchestrator_has_no_shell_so_it_never_takes_part_nor_gets_the_command() {
             ..base
         },
     );
-    let fixture = Fixture::with_mcp_runtimes(registry().with_runtime(runtime));
-    turn_on(&fixture);
-    let project = fixture.project();
+    Fixture::with_mcp_runtimes(registry().with_runtime(runtime))
+}
+
+/// A started Orchestrator of the project.
+fn started_orchestrator(fixture: &Fixture, name: &str) -> Agent {
     let boss = fixture
         .api
         .create_agent(CreateAgentRequest {
-            display_name: "Boss".to_owned(),
-            project_id: project.project_id().clone(),
+            display_name: name.to_owned(),
+            project_id: fixture.project().project_id().clone(),
             runtime_id: ORCHESTRATOR.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
             role: cortex_domain::agent::AgentRole::Orchestrator,
         })
         .unwrap();
-    fixture.api.start_agent(boss.agent_id()).unwrap();
+    fixture.api.start_agent(boss.agent_id()).unwrap()
+}
+
+#[test]
+fn an_orchestrator_has_no_shell_so_it_never_gets_the_command_but_its_workers_see_it() {
+    let fixture = fixture_with_orchestrator();
+    turn_on(&fixture);
+    let project = fixture.project();
+    let boss = started_orchestrator(&fixture, "Boss");
     let worker = started(&fixture, "Worker");
 
     let environment = &fixture.runtimes.fake(ORCHESTRATOR).environments()[0];
@@ -449,10 +460,54 @@ fn an_orchestrator_has_no_shell_so_it_never_takes_part_nor_gets_the_command() {
         .api
         .get_collaboration_as(&user(), project.project_id())
         .unwrap();
-    assert_eq!(view.participants.len(), 1, "{view:?}");
-    assert_eq!(view.participants[0].agent_id, *worker.agent_id());
+    assert_eq!(view.participants.len(), 2, "{view:?}");
+    assert_eq!(standing_of(&view, &boss), Standing::Coordinator);
+    // The worker it created reaches it: this is what its report goes to.
     let peers = fixture.api.list_peers_as(&as_agent(&worker), None).unwrap();
-    assert!(peers.peers.is_empty(), "{peers:?}");
+    assert_eq!(peers.peers.len(), 1, "{peers:?}");
+    let seen = &peers.peers[0];
+    assert_eq!(seen.agent_id, *boss.agent_id());
+    assert_eq!(seen.standing.as_str(), "orchestrator");
+    assert!(seen.can_message, "it runs, and reads by the MCP tool");
+    assert!(!seen.can_delegate, "it only coordinates");
+    // And the Orchestrator sees its worker.
+    let boss_peers = fixture.api.list_peers_as(&as_agent(&boss), None).unwrap();
+    assert_eq!(boss_peers.peers.len(), 1);
+    assert_eq!(boss_peers.peers[0].agent_id, *worker.agent_id());
+    // A task is never delegated to it.
+    assert_eq!(
+        refused(delegate(&fixture, &worker, &boss)),
+        "task.agent_not_eligible"
+    );
+}
+
+#[test]
+fn a_worker_can_message_the_orchestrator_that_created_it_and_a_status_wakes_the_idle_one() {
+    let fixture = fixture_with_orchestrator();
+    turn_on(&fixture);
+    let boss = started_orchestrator(&fixture, "Boss");
+    let worker = started(&fixture, "Worker");
+    let boss_session = fixture.runtimes.fake(ORCHESTRATOR).sessions()[0].clone();
+
+    // `cortex send --to <boss>` is this call, with the kind the command defaults to.
+    fixture
+        .api
+        .post_message_as(
+            &as_agent(&worker),
+            request(&fixture, &boss, MessageKind::Status, "parser reviewed: 2 panics"),
+        )
+        .unwrap();
+    settle(&fixture);
+
+    let inputs = boss_session.inputs();
+    assert_eq!(inputs.len(), 1, "an idle orchestrator follows its workers: {inputs:?}");
+    assert!(inputs[0].contains("1 message from other agents wait in your inbox"));
+    assert!(!inputs[0].contains("panics"), "a wake never carries a body");
+    let read = fixture
+        .api
+        .read_messages_as(&as_agent(&boss), ReadMessagesRequest::default())
+        .unwrap();
+    assert_eq!(read.messages.len(), 1);
 }
 
 #[test]

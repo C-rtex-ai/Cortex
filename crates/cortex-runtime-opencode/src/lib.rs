@@ -100,7 +100,7 @@ use cortex_domain::runtime::{
     ABORT_GRACE, AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport,
     ORCHESTRATOR_ROLE, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent,
     RuntimeEventSink, RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure,
-    TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress,
+    TurnFailureKind, TurnOutcome, capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -416,6 +416,12 @@ impl OpenCodeRuntime {
                 ),
             ),
             Generation::Two => {
+                // A terminal asks the person itself: YOLO starts it with `--auto`,
+                // which allows what its config does not deny (v1 has no such flag).
+                let mut flags = vec![STANDALONE_FLAG.to_owned()];
+                if yolo_requested(&request.environment) {
+                    flags.push("--auto".to_owned());
+                }
                 let environment = with_permission_config(
                     request.environment,
                     &request.skills,
@@ -423,7 +429,7 @@ impl OpenCodeRuntime {
                 )
                 .ok_or_else(|| config_not_an_object(correlation_id))?;
                 (
-                    vec![STANDALONE_FLAG.to_owned()],
+                    flags,
                     match model {
                         Some(model) => with_model(environment, &model),
                         None => environment,

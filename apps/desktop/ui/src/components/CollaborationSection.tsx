@@ -23,6 +23,7 @@ const STANDING: Record<CollaborationStanding, string> = {
   not_running: "Joins when started",
   unsupported: "Runtime not supported",
   terminal: "Terminal mode, not eligible",
+  orchestrator: "Orchestrator, reads by MCP",
 };
 
 const DELEGATION: Record<DelegationState, string> = {

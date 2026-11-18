@@ -59,12 +59,14 @@ import type {
   RuntimeSetupItemDto,
   SkillConflictDto,
   SkillDto,
+  SnapshotDto,
   SkillsDto,
   TaskDto,
   VerificationDto,
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  UsageDto,
   WorkspaceSwitchDto,
   WorkspacesDto,
 } from "../api/types";
@@ -598,6 +600,10 @@ export class FakeCore implements CortexClient {
   /** What the Core read from `behaviors.json`; `effectiveBehaviours` holds what it decides for each Agent, by id. */
   behaviours: Omit<BehavioursDto, "effective"> = { behaviors: [], invalid: [], ignored_permissions: [], conflicts: [] };
   effectiveBehaviours = new Map<string, AgentBehavioursDto>();
+  /** What `usageSnapshot` and `refreshUsage` answer; no CLI unless a test says so. */
+  usage: UsageDto = { runtimes: [] };
+  /** While set, the usage commands reject with it, like a Core that has none. */
+  usageProblem: { code: string; message: string } | null = null;
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
   setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
   /** What `listWorkspaces` answers; `switchWorkspace` keeps it current. */
@@ -1474,6 +1480,18 @@ export class FakeCore implements CortexClient {
     return structuredClone(this.setup);
   }
 
+  async usageSnapshot(): Promise<UsageDto> {
+    this.record("usageSnapshot");
+    if (this.usageProblem) throw errorDto(this.usageProblem.code, this.usageProblem.message);
+    return structuredClone(this.usage);
+  }
+
+  async refreshUsage(): Promise<UsageDto> {
+    this.record("refreshUsage");
+    if (this.usageProblem) throw errorDto(this.usageProblem.code, this.usageProblem.message);
+    return structuredClone(this.usage);
+  }
+
   /** Like the Core: refused while a job runs; otherwise every CLI is checked again (`checking` until a test ends it). */
   async checkRuntimeSetup() {
     this.record("checkRuntimeSetup");
@@ -1628,6 +1646,8 @@ export class FakeCore implements CortexClient {
   };
   /** The permission requests, oldest pending first; `askApproval` adds one and announces it. */
   approvals: ApprovalDto[] = [];
+  yolo = false;
+  snapshots: SnapshotDto[] = [];
   /** What the next launch question answers; the Core answers it once per launch. */
   feedbackDue = false;
   /** Set when a feedback entry was confirmed, which the Core keeps for good. */
@@ -1689,6 +1709,46 @@ export class FakeCore implements CortexClient {
   async listApprovals() {
     this.record("listApprovals");
     return this.approvals.map((approval) => ({ ...approval }));
+  }
+
+  async listSnapshots() {
+    this.record("listSnapshots");
+    return structuredClone(this.snapshots);
+  }
+
+  /** Like the Core: nothing to restore is refused, and what was restored leaves a snapshot of the state it replaced. */
+  async restoreSnapshots() {
+    this.record("restoreSnapshots");
+    if (this.snapshots.length === 0) throw errorDto("snapshot.none", "There is no snapshot to restore yet");
+    const restored = this.snapshots.map((snapshot) => ({
+      project_id: snapshot.project_id,
+      project_name: snapshot.project_name,
+      taken_at: snapshot.taken_at,
+      restored: snapshot.files,
+      removed: 1,
+      failed: [],
+    }));
+    this.snapshots = this.snapshots.map((snapshot) => ({ ...snapshot, reason: "restore" as const, taken_at: tick() }));
+    return restored;
+  }
+
+  async getYolo() {
+    this.record("getYolo");
+    return this.yolo;
+  }
+
+  /** Like the Core: turning it on allows what waits. */
+  async setYolo(enabled: boolean) {
+    this.record("setYolo", enabled);
+    this.yolo = enabled;
+    if (enabled) {
+      for (const approval of this.approvals.filter((candidate) => candidate.state === "pending")) {
+        Object.assign(approval, { state: "allowed", decided_by: "yolo", decided_at: tick() });
+        this.emit("approval.decided", { approval_id: approval.approval_id, state: "allowed" });
+      }
+    }
+    this.emit("yolo.changed", { enabled });
+    return enabled;
   }
 
   async decideApproval(approvalId: string, allow: boolean) {

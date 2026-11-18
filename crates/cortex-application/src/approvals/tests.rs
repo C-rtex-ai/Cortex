@@ -455,3 +455,84 @@ fn a_worker_on_the_same_runtime_is_still_judged_by_the_assessment() {
         [("w1".to_owned(), PermissionAnswer::Allow)]
     );
 }
+
+// --- YOLO (ADR 0043) --------------------------------------------------------
+
+#[test]
+fn yolo_allows_every_request_at_once_even_a_high_risk_one_with_automatic_decisions_off() {
+    let (fixture, _, session) = fixture(false);
+    assert!(!fixture.api.yolo(), "a start is always without it");
+
+    fixture.api.set_yolo(true).unwrap();
+    ask(&session, "r1", "Bash", json!({ "command": "git push --force" }));
+    ask(&session, "r2", "Read", json!({ "file_path": "../../outside.txt" }));
+
+    assert_eq!(
+        session.permission_answers(),
+        [
+            ("r1".to_owned(), PermissionAnswer::Allow),
+            ("r2".to_owned(), PermissionAnswer::Allow),
+        ]
+    );
+    let approvals = fixture.api.list_approvals().unwrap();
+    assert!(
+        approvals.iter().all(|approval| approval.state == ApprovalState::Allowed
+            && approval.decided_by == Some(DecidedBy::Yolo)),
+        "{approvals:?}"
+    );
+    assert!(
+        !fixture
+            .bus
+            .published()
+            .iter()
+            .any(|event| event.event_type == "approval.requested"),
+        "nothing is asked of the user"
+    );
+}
+
+#[test]
+fn turning_yolo_on_allows_what_waits_and_turning_it_off_asks_again() {
+    let (fixture, _, session) = fixture(false);
+    ask(&session, "r1", "Bash", json!({ "command": "rm -rf build" }));
+    assert!(session.permission_answers().is_empty(), "it waits");
+
+    fixture.api.set_yolo(true).unwrap();
+
+    assert_eq!(
+        session.permission_answers(),
+        [("r1".to_owned(), PermissionAnswer::Allow)]
+    );
+    let waited = only(&fixture);
+    assert_eq!(waited.state, ApprovalState::Allowed);
+    assert_eq!(waited.decided_by, Some(DecidedBy::Yolo));
+    let events = fixture.bus.published();
+    assert!(events.iter().any(|event| event.event_type == "yolo.changed"
+        && event.payload["enabled"] == true
+        && event.payload["released"] == 1));
+
+    fixture.api.set_yolo(false).unwrap();
+    assert!(!fixture.api.yolo());
+    ask(&session, "r2", "Bash", json!({ "command": "rm -rf dist" }));
+
+    assert_eq!(session.permission_answers().len(), 1, "r2 waits again");
+    let pending = fixture
+        .api
+        .list_approvals()
+        .unwrap()
+        .into_iter()
+        .find(|approval| approval.state == ApprovalState::Pending);
+    assert!(pending.is_some());
+}
+
+#[test]
+fn yolo_does_not_give_an_orchestrator_a_shell() {
+    let fixture = Fixture::orchestrating(true);
+    let (_, session) = orchestrator_session(&fixture, false);
+    fixture.api.set_yolo(true).unwrap();
+
+    ask(&session, "o1", "Bash", json!({ "command": "ls" }));
+
+    let answers = session.permission_answers();
+    assert_eq!(answers.len(), 1);
+    assert!(denied(&answers[0].1), "its role decides, not YOLO: {answers:?}");
+}

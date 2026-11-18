@@ -58,6 +58,10 @@
   line-height: 1.5;
 }
 
+.danger {
+  border-color: var(--failure);
+}
+
 .row {
   display: flex;
   align-items: center;

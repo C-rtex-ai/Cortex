@@ -2428,3 +2428,31 @@ fn the_runtime_declares_the_role_and_names_the_cortex_server_as_the_core_expects
         "the Core allows exactly the tools of the server this adapter registers"
     );
 }
+
+#[test]
+fn yolo_starts_a_terminal_with_the_clis_bypass_flag_and_a_structured_session_never_with_it() {
+    let yolo = vec![EnvVar {
+        name: cortex_domain::runtime::YOLO_ENV.to_owned(),
+        value: Secret::new("1"),
+    }];
+    for (interaction, bypassed) in [
+        (InteractionMode::Terminal, true),
+        (InteractionMode::Structured, false),
+    ] {
+        let fixture = Fixture::new();
+        let mut request = fixture.request_in(&[], interaction);
+        request.environment = yolo.clone();
+
+        fixture
+            .runtime
+            .start(request, fixture.sink.clone(), &cid())
+            .unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        assert_eq!(
+            args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
+            bypassed,
+            "{interaction:?}: {args:?}"
+        );
+    }
+}

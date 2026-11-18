@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
-use cortex_application::{GitHubDeps, GitHubService, IdentityDeps, IdentityService};
+use cortex_application::{GitHubDeps, GitHubService, IdentityDeps, IdentityService, UsageMonitor};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::github::GitHubTokenStore;
@@ -27,6 +27,7 @@ use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
+use cortex_domain::usage::UsageSource;
 use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::browser::SystemBrowser;
 use cortex_infrastructure::clock::SystemClock;
@@ -65,11 +66,13 @@ use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
+use cortex_infrastructure::snapshots::FileSnapshots;
 pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
 use cortex_infrastructure::avatar::HttpAvatars;
 use cortex_infrastructure::supabase_auth::SupabaseAuth;
 use cortex_infrastructure::transcripts::FileTranscripts;
+use cortex_infrastructure::usage::{ClaudeCodeUsage, CodexUsage, OpenCodeUsage};
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
@@ -103,7 +106,22 @@ pub struct RuntimeContext<'a> {
 /// Starts the Core with the production runtimes: Claude Code (ADR 0003),
 /// Codex and OpenCode (ADR 0009).
 pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
-    start_with(options, production_runtimes)
+    boot(options, production_runtimes, user_home())
+}
+
+/// `start` without the user's home: the production runtimes, but no skills read
+/// from `~/.claude/skills` and the like. For hosts that must not depend on the
+/// machine they run on, such as the desktop's own tests.
+pub fn start_isolated(options: BootOptions) -> Result<RunningCore, CortexError> {
+    boot(options, production_runtimes, None)
+}
+
+/// The user's home folder, where other tools keep their skills (ADR 0043).
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Moves the `config.json` of the data directory `options` names aside, as
@@ -225,6 +243,16 @@ fn warn_about_verifications(
 pub fn start_with(
     options: BootOptions,
     runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+) -> Result<RunningCore, CortexError> {
+    boot(options, runtimes, None)
+}
+
+/// `start_with`, and the home folder whose skills folders are read too: only
+/// the real start has one, so a test never reads the machine's skills.
+fn boot(
+    options: BootOptions,
+    runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+    user_home: Option<PathBuf>,
 ) -> Result<RunningCore, CortexError> {
     let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
     let ids: Arc<dyn IdPort> = Arc::new(UuidV7Ids);
@@ -376,7 +404,9 @@ pub fn start_with(
             );
         }
         supported
-    });
+    })
+    .collect::<Vec<_>>();
+    let usage_runtimes = adapters.clone();
     let runtimes: Arc<dyn RuntimeRegistryPort> = Arc::new(StaticRuntimeRegistry::new(adapters));
     // Claude Code is the reference runtime (Plan D-01).
     let planner = RuntimePlanner::new(
@@ -416,6 +446,15 @@ pub fn start_with(
     };
     let collaboration_files =
         CollaborationFiles::new(Arc::clone(&filesystem), dirs.data_dir(), command_dir());
+    // The Usage Monitor (ADR 0042) is no use case of the Core: it reads the
+    // CLIs of the registered runtimes and knows no Agent or Session.
+    let usage = usage_monitor(
+        &usage_runtimes,
+        &commands,
+        &filesystem,
+        dirs.data_dir().join(USAGE_DIR),
+        (&clock, &ids, &log),
+    );
     let api = CortexApi::new(ApiDependencies {
         log: log.clone(),
         ids: ids.clone(),
@@ -435,7 +474,7 @@ pub fn start_with(
                     .map(|n| n as usize),
             },
         },
-        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
+        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir()).with_user_home(user_home)),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
         commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
@@ -452,6 +491,7 @@ pub fn start_with(
             storage.clone(),
         )),
         collaboration_assets: Arc::new(collaboration_files),
+        snapshots: Arc::new(FileSnapshots::new(dirs.snapshots_dir())),
         project_scanner: project_scanner.clone(),
         // The same runner reads the working tree, the history and the remotes (session 06, ADR 0041).
         local_repository: project_scanner,
@@ -536,7 +576,56 @@ pub fn start_with(
         mcp,
         log,
         router,
+        usage,
     })
+}
+
+/// Where the Claude Code bridge and its snapshot live, under the data
+/// directory.
+const USAGE_DIR: &str = "usage";
+
+/// The Usage Monitor over the CLIs `runtimes` registered, in the order the
+/// topbar shows them: Claude Code, Codex, OpenCode. A runtime that is not
+/// registered has no entry. The bridge script of Claude Code is written here;
+/// if that fails the usage still reads, and says it has no snapshot.
+fn usage_monitor(
+    runtimes: &[Arc<dyn AgentRuntime>],
+    commands: &Arc<dyn CommandPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+    dir: PathBuf,
+    (clock, ids, log): (&Arc<dyn ClockPort>, &Arc<dyn IdPort>, &Arc<dyn LogPort>),
+) -> Arc<UsageMonitor> {
+    let runtime = |runtime_id: &str| {
+        runtimes
+            .iter()
+            .find(|runtime| runtime.runtime_id().as_str() == runtime_id)
+            .cloned()
+    };
+    let mut sources: Vec<Arc<dyn UsageSource>> = Vec::new();
+    let claude_id = cortex_runtime_claude_code::RUNTIME_ID;
+    if runtime(claude_id).is_some() {
+        let claude = ClaudeCodeUsage::new(claude_id, Arc::clone(filesystem), dir);
+        let correlation_id = CorrelationId::generate(ids.as_ref());
+        if let Err(error) = claude.install_bridge(&correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "usage.bridge_not_written",
+                    &correlation_id,
+                )
+                .field("message", error.message()),
+            );
+        }
+        sources.push(Arc::new(claude));
+    }
+    if let Some(codex) = runtime(cortex_runtime_codex::RUNTIME_ID) {
+        sources.push(Arc::new(CodexUsage::new(codex, Arc::clone(commands))));
+    }
+    if let Some(opencode) = runtime(cortex_runtime_opencode::RUNTIME_ID) {
+        sources.push(Arc::new(OpenCodeUsage::new(opencode, Arc::clone(commands))));
+    }
+    UsageMonitor::new(sources, Arc::clone(clock), Arc::clone(ids), Arc::clone(log))
 }
 
 /// Where the desktop remembers the workspaces the user opened (ADR 0017):
@@ -699,6 +788,29 @@ pub fn recent_workspaces(
     Ok(recent)
 }
 
+/// The data directory a switch opens. A workspace already in `history` opens
+/// where it is, as it did before workspaces had a `.cortex` folder; any other
+/// folder gets its `.cortex` folder, so nothing is written into the folder
+/// itself.
+fn switch_target(
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+    correlation_id: &CorrelationId,
+) -> PathBuf {
+    let known = history
+        .and_then(|history| history.recent(correlation_id).ok())
+        .is_some_and(|recent| {
+            recent
+                .iter()
+                .any(|path| workspaces::same_workspace(path, &target))
+        });
+    if known {
+        target
+    } else {
+        CortexDirs::workspace_data_dir(&target)
+    }
+}
+
 /// How a workspace switch ended.
 pub enum WorkspaceSwitch {
     /// The target was refused before anything stopped: the current Core
@@ -730,7 +842,8 @@ pub fn switch_workspace(
     switch_workspace_with(current, target, history, production_runtimes)
 }
 
-/// Moves the Core to the workspace `target` (ADR 0017). The target is checked
+/// Moves the Core to the workspace `target` (ADR 0017, see `switch_target`).
+/// The target is checked
 /// while `current` still runs; then `current` shuts down as it does on exit
 /// (its running Agents stop, its lock is released, I-L2) and a Core starts in
 /// `target`. If that start fails, the previous workspace starts again. Each
@@ -746,6 +859,7 @@ pub fn switch_workspace_with(
     runtimes: impl Fn(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
 ) -> WorkspaceSwitch {
     let correlation_id = CorrelationId::generate(current.ids.as_ref());
+    let target = switch_target(target, history, &correlation_id);
     let previous = current.data_dir().to_path_buf();
     if let Err(error) = workspaces::check_switch_target(&previous, &target, &correlation_id) {
         current.log.log(
@@ -982,11 +1096,19 @@ pub struct RunningCore {
     log: Arc<dyn LogPort>,
     /// The model router, which may run a server of its own (S13.1).
     router: Arc<dyn ModelRouterPort>,
+    /// What each CLI reports about its plan limits (ADR 0042).
+    usage: Arc<UsageMonitor>,
 }
 
 impl RunningCore {
     pub fn api(&self) -> &CortexApi {
         &self.api
+    }
+
+    /// The Usage Monitor: not a use case, so it answers in any phase of the
+    /// Core and never waits for an Agent.
+    pub fn usage(&self) -> &Arc<UsageMonitor> {
+        &self.usage
     }
 
     /// The data directory this Core resolved and owns (explicit option,

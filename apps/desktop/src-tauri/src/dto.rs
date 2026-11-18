@@ -7,6 +7,7 @@ use std::error::Error;
 use std::fmt;
 
 use cortex_application::{AccountState, AccountView};
+use cortex_application::{RestoredProject, SnapshotView};
 use cortex_application::{
     Agent, AgentFailure, AgentSkills, AgentWork, ApprovedProposal, AttemptOutcome, Cause,
     ConnectedClient, CortexError, EffectiveSkill, ErrorCategory, Estimate, Event, Execution,
@@ -34,6 +35,9 @@ use cortex_application::{
     InstructionView, MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
     MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, ProjectInsights, Repository, RootAccess, Skipped,
     StackFinding, display_path,
+};
+use cortex_application::{
+    RuntimeUsage, Timestamp, UsageConsumption, UsageSnapshot, UsageState, UsageWindow,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -2564,6 +2568,184 @@ impl From<&FileDiff> for FileDiffDto {
     }
 }
 
+/// The latest snapshot of a project (ADR 0043).
+#[derive(Debug, Serialize)]
+pub struct SnapshotDto {
+    pub project_id: String,
+    pub project_name: String,
+    pub snapshot_id: String,
+    pub taken_at: String,
+    /// `session` (before the project's first session) or `restore` (before a restore).
+    pub reason: &'static str,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+impl From<&SnapshotView> for SnapshotDto {
+    fn from(view: &SnapshotView) -> Self {
+        Self {
+            project_id: view.project_id.as_str().to_owned(),
+            project_name: view.project_name.clone(),
+            snapshot_id: view.snapshot.snapshot_id.clone(),
+            taken_at: view.snapshot.taken_at.to_rfc3339(),
+            reason: view.snapshot.reason.as_str(),
+            files: view.snapshot.files,
+            bytes: view.snapshot.bytes,
+        }
+    }
+}
+
+/// What a restore did to one project.
+#[derive(Debug, Serialize)]
+pub struct RestoredProjectDto {
+    pub project_id: String,
+    pub project_name: String,
+    pub taken_at: String,
+    pub restored: u32,
+    pub removed: u32,
+    /// Files it could not replace or delete (the first few).
+    pub failed: Vec<String>,
+}
+
+impl From<&RestoredProject> for RestoredProjectDto {
+    fn from(restored: &RestoredProject) -> Self {
+        Self {
+            project_id: restored.project_id.as_str().to_owned(),
+            project_name: restored.project_name.clone(),
+            taken_at: restored.snapshot.taken_at.to_rfc3339(),
+            restored: restored.report.restored,
+            removed: restored.report.removed,
+            failed: restored.report.failed.clone(),
+        }
+    }
+}
+
+/// What `usage_snapshot` answers (ADR 0042): what each CLI reports about its
+/// plan limits, as it reports it. Nothing here is estimated: a CLI with no
+/// data is `unavailable` and says why.
+#[derive(Debug, Serialize)]
+pub struct UsageDto {
+    pub runtimes: Vec<RuntimeUsageDto>,
+}
+
+impl From<&UsageSnapshot> for UsageDto {
+    fn from(snapshot: &UsageSnapshot) -> Self {
+        Self {
+            runtimes: snapshot.runtimes.iter().map(RuntimeUsageDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RuntimeUsageDto {
+    pub runtime_id: String,
+    pub display_name: String,
+    /// A read of this CLI is running now.
+    pub refreshing: bool,
+    /// `checking` (nothing read yet), `available` or `unavailable`.
+    pub status: &'static str,
+    /// The limits the CLI reports; empty when it reports none (`available`
+    /// then holds only `consumption`).
+    pub windows: Vec<UsageWindowDto>,
+    pub plan: Option<String>,
+    pub consumption: Option<UsageConsumptionDto>,
+    /// When what is shown was true (RFC 3339).
+    pub observed_at: Option<String>,
+    /// Older than the CLI keeps its readings fresh.
+    pub stale: bool,
+    /// Why the latest read failed, when the numbers are from an earlier one.
+    pub note: Option<String>,
+    /// `unavailable`: why, what to do and a command to copy.
+    pub reason: Option<String>,
+    pub hint: Option<String>,
+    pub command: Option<String>,
+}
+
+impl From<&RuntimeUsage> for RuntimeUsageDto {
+    fn from(runtime: &RuntimeUsage) -> Self {
+        let mut dto = Self {
+            runtime_id: runtime.runtime_id.clone(),
+            display_name: runtime.display_name.clone(),
+            refreshing: runtime.refreshing,
+            status: "checking",
+            windows: Vec::new(),
+            plan: None,
+            consumption: None,
+            observed_at: None,
+            stale: false,
+            note: None,
+            reason: None,
+            hint: None,
+            command: None,
+        };
+        match &runtime.state {
+            UsageState::Checking => {}
+            UsageState::Available {
+                reading,
+                stale,
+                note,
+            } => {
+                dto.status = "available";
+                dto.windows = reading.windows.iter().map(UsageWindowDto::from).collect();
+                dto.plan = reading.plan.clone();
+                dto.consumption = reading.consumption.as_ref().map(UsageConsumptionDto::from);
+                dto.observed_at = Some(reading.observed_at.to_rfc3339());
+                dto.stale = *stale;
+                dto.note = note.clone();
+            }
+            UsageState::Unavailable(problem) => {
+                dto.status = "unavailable";
+                dto.reason = Some(problem.reason.clone());
+                dto.hint = problem.hint.clone();
+                dto.command = problem.command.clone();
+            }
+        }
+        dto
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageWindowDto {
+    /// `5h`, `Weekly`, `Monthly`, ...
+    pub label: String,
+    pub duration_minutes: Option<u32>,
+    pub used_percent: f64,
+    /// Exactly `100 - used_percent`.
+    pub remaining_percent: f64,
+    pub resets_at: Option<String>,
+}
+
+impl From<&UsageWindow> for UsageWindowDto {
+    fn from(window: &UsageWindow) -> Self {
+        Self {
+            label: window.label(),
+            duration_minutes: window.duration_minutes(),
+            used_percent: window.used_percent(),
+            remaining_percent: window.remaining_percent(),
+            resets_at: window.resets_at().map(Timestamp::to_rfc3339),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageConsumptionDto {
+    pub period_days: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+impl From<&UsageConsumption> for UsageConsumptionDto {
+    fn from(consumption: &UsageConsumption) -> Self {
+        Self {
+            period_days: consumption.period_days,
+            input_tokens: consumption.input_tokens,
+            output_tokens: consumption.output_tokens,
+            cost_usd: consumption.cost_usd,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -3116,5 +3298,89 @@ impl From<&CollaborationView> for CollaborationDto {
                 .map(CollaborationMessageDto::from)
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_serializes_the_numbers_the_cli_gave_and_nothing_it_did_not() {
+        use cortex_application::{UsageReading, UsageUnavailable};
+
+        let reading = UsageReading {
+            windows: vec![
+                UsageWindow::new(23.5, Some(300), Some(Timestamp::from_unix_millis(1_000)))
+                    .unwrap(),
+            ],
+            plan: Some("plus".to_owned()),
+            consumption: None,
+            observed_at: Timestamp::from_unix_millis(500),
+        };
+        let snapshot = UsageSnapshot {
+            runtimes: vec![
+                RuntimeUsage {
+                    runtime_id: "codex".to_owned(),
+                    display_name: "Codex".to_owned(),
+                    refreshing: false,
+                    state: UsageState::Available {
+                        reading,
+                        stale: true,
+                        note: Some("No network".to_owned()),
+                    },
+                },
+                RuntimeUsage {
+                    runtime_id: "claude-code".to_owned(),
+                    display_name: "Claude Code".to_owned(),
+                    refreshing: true,
+                    state: UsageState::Unavailable(
+                        UsageUnavailable::new("usage.bridge_missing", "Not connected")
+                            .with_hint("Set the status line")
+                            .with_command("powershell -File x.ps1"),
+                    ),
+                },
+                RuntimeUsage {
+                    runtime_id: "opencode".to_owned(),
+                    display_name: "OpenCode".to_owned(),
+                    refreshing: true,
+                    state: UsageState::Checking,
+                },
+            ],
+        };
+
+        let value = serde_json::to_value(UsageDto::from(&snapshot)).unwrap();
+
+        assert_eq!(
+            value["runtimes"][0],
+            json!({
+                "runtime_id": "codex",
+                "display_name": "Codex",
+                "refreshing": false,
+                "status": "available",
+                "windows": [{
+                    "label": "5h",
+                    "duration_minutes": 300,
+                    "used_percent": 23.5,
+                    "remaining_percent": 76.5,
+                    "resets_at": "1970-01-01T00:00:01.000Z",
+                }],
+                "plan": "plus",
+                "consumption": null,
+                "observed_at": "1970-01-01T00:00:00.500Z",
+                "stale": true,
+                "note": "No network",
+                "reason": null,
+                "hint": null,
+                "command": null,
+            })
+        );
+        let claude = &value["runtimes"][1];
+        assert_eq!(claude["status"], "unavailable");
+        assert_eq!(claude["reason"], "Not connected");
+        assert_eq!(claude["command"], "powershell -File x.ps1");
+        assert_eq!(claude["windows"], json!([]), "no numbers without a reading");
+        assert_eq!(value["runtimes"][2]["status"], "checking");
     }
 }

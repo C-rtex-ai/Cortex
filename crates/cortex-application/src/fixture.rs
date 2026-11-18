@@ -32,7 +32,7 @@ use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
     FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeLocalRepository,
     FakeProcessPort, FakeProjectScanner, FakeRouter, FakeRuntime, FakeRuntimeRegistry,
-    FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    FakeSkillSource, FakeSnapshots, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
     InMemoryAgentRepository, InMemoryCollaborationRepository, InMemoryConversationRepository,
     InMemoryGitHubLinks, InMemoryMessageRepository, InMemoryOAuthStore,
     InMemoryObjectiveRepository, InMemoryProjectContext, InMemoryProjectRepository,
@@ -448,6 +448,7 @@ pub(crate) struct Fixture {
     pub(crate) collaboration: Arc<InMemoryCollaborationRepository>,
     /// The skill and the `cortex` command of collaboration, without a disk.
     pub(crate) collaboration_assets: Arc<FakeCollaborationAssets>,
+    pub(crate) snapshots: Arc<FakeSnapshots>,
     /// What the scan of each project's folder finds, and what the user
     /// decided about its instruction files (session 04).
     pub(crate) project_scanner: Arc<FakeProjectScanner>,
@@ -800,6 +801,7 @@ impl Fixture {
         let transcripts = Arc::new(MemoryTranscripts::default());
         let collaboration = Arc::new(InMemoryCollaborationRepository::default());
         let collaboration_assets = Arc::new(FakeCollaborationAssets::default());
+        let snapshots = Arc::new(FakeSnapshots::default());
         let filesystem = Arc::new(FakeFilesystem::with_directories(
             std::iter::once(root.clone()).chain(directories.iter().cloned()),
         ));
@@ -862,6 +864,7 @@ impl Fixture {
             transcripts: transcripts.clone(),
             collaboration: collaboration.clone(),
             collaboration_assets: collaboration_assets.clone(),
+            snapshots: snapshots.clone(),
             project_scanner: project_scanner.clone(),
             project_context: project_context.clone(),
             local_repository: local_repository.clone(),
@@ -896,6 +899,7 @@ impl Fixture {
             transcripts,
             collaboration,
             collaboration_assets,
+            snapshots,
             project_scanner,
             project_context,
             local_repository,

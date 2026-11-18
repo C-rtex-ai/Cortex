@@ -71,6 +71,10 @@ pub enum Standing {
     Unsupported,
     /// A terminal-mode Agent: its approvals happen in its own console.
     Terminal,
+    /// The Orchestrator: it reaches Cortex through the MCP tools, not the
+    /// `cortex` command, so there is nothing for it to join. It reads its
+    /// inbox and answers with `read_messages` and `post_message`.
+    Coordinator,
 }
 
 impl Standing {
@@ -81,6 +85,7 @@ impl Standing {
             Self::NotRunning => "not_running",
             Self::Unsupported => "unsupported",
             Self::Terminal => "terminal",
+            Self::Coordinator => "orchestrator",
         }
     }
 }
@@ -942,9 +947,23 @@ impl CortexApi {
     ) -> Result<Vec<Participant>, CortexError> {
         let mut participants = Vec::new();
         for agent in self.agents.list(correlation_id)? {
+            if agent.project_id() != project_id {
+                continue;
+            }
             // An Orchestrator coordinates through Cortex tools and has no
-            // shell, so it never takes part.
-            if agent.project_id() != project_id || agent.role() == AgentRole::Orchestrator {
+            // shell, so it never joins; but the Workers it created must see it
+            // to report to it, and a message to it is read once it is running.
+            // It takes no Task: it only coordinates (`ensure_can_run_tasks`).
+            if agent.role() == AgentRole::Orchestrator {
+                participants.push(Participant {
+                    agent_id: agent.agent_id().clone(),
+                    display_name: agent.display_name().to_string(),
+                    runtime_id: agent.runtime_id().to_string(),
+                    state: agent.state(),
+                    standing: Standing::Coordinator,
+                    can_message: matches!(agent.state(), AgentState::Ready | AgentState::Busy),
+                    can_delegate: false,
+                });
                 continue;
             }
             let runtime = self.runtimes.runtime(agent.runtime_id());
@@ -1315,7 +1334,9 @@ impl CortexApi {
 
     /// Wakes every idle, joined Agent of a collaborating project that has
     /// messages waiting and may be woken now; returns how long until the
-    /// nearest held wake may go.
+    /// nearest held wake may go. An Orchestrator has no command to join with:
+    /// it is woken without it, and for a status too, since following what its
+    /// Workers report is all it does.
     fn wake_idle_agents(
         &self,
         correlation_id: &CorrelationId,
@@ -1328,14 +1349,16 @@ impl CortexApi {
         let now = self.clock.now();
         let mut next: Option<i64> = None;
         for agent in self.agents.list(correlation_id)? {
+            let coordinator = agent.role() == AgentRole::Orchestrator;
             if !log.is_enabled(agent.project_id())
                 || agent.state() != AgentState::Ready
-                || !self.is_joined(agent.agent_id())
+                || !(coordinator || self.is_joined(agent.agent_id()))
             {
                 continue;
             }
             let waiting = messages.waiting_for(agent.agent_id(), now);
-            let Some(newest) = messages.newest_waking_for(agent.agent_id(), now) else {
+            let Some(newest) = messages.newest_waking_for(agent.agent_id(), now, coordinator)
+            else {
                 continue;
             };
             let decision = self

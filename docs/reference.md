@@ -607,7 +607,7 @@ Everything else fails with `permission.denied` (kind `authorization_error`): sto
 
 List the agents of your project you can reach, and what you can do with each (collaboration, WIT-22). An agent sees its own project only (`collaboration.out_of_scope` for another); your user credential names the project with `project_id`.
 
-`collaboration` is `true` when a person turned collaboration on for the project. While it is off, an agent gets `collaboration: false` and an empty `peers` (the agents of a project do not see each other); the user still gets the list. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command) or `terminal` (a terminal-mode agent).
+`collaboration` is `true` when a person turned collaboration on for the project. While it is off, an agent gets `collaboration: false` and an empty `peers` (the agents of a project do not see each other); the user still gets the list. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command), `terminal` (a terminal-mode agent) or `orchestrator` (the project's orchestrator: it has no command to join with, so it reads with `read_messages`; it is listed so that the workers it created can report to it, `can_message` is true while it runs, `can_delegate` never).
 
 Annotations: read-only, not destructive.
 
@@ -792,7 +792,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `name` | string | Display name |
 | `runtime_id` | string | Runtime it runs on |
 | `state` | string | Its state, as in Agent |
-| `standing` | string | `joined`, `needs_restart`, `not_running`, `unsupported` or `terminal` |
+| `standing` | string | `joined`, `needs_restart`, `not_running`, `unsupported`, `terminal` or `orchestrator` |
 | `can_message` | bool | A message to it will be read |
 | `can_delegate` | bool | A task delegated to it will run |
 
@@ -857,6 +857,7 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 | Hide / Show orchestrator (or console) | Hides or shows the right panel. The name follows the active tab |
 | New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
 | Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
+| Usage (one indicator per CLI) | What is left of each agent CLI's plan limits, as the CLI reports it (ADR 0042): `Claude Code`, `Codex`, `OpenCode` with a meter and the tightest window (`5h 76%`). A CLI that reports nothing says `Unavailable`; an old reading says `stale`. Click for every window, its reset, the plan, the consumption OpenCode counts, the reason and a command to copy when a CLI has no data, and Refresh. `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
 
 ### Agents screen and agent cards
 

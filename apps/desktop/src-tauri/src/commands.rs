@@ -19,7 +19,7 @@ use cortex_bootstrap::{AppPreferences, OnboardingChange, OnboardingView};
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
-use crate::dto::{AccountDto, ErrorCategoryDto};
+use crate::dto::{AccountDto, ErrorCategoryDto, RestoredProjectDto, SnapshotDto, UsageDto};
 use crate::dto::{
     AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, CollaborationDto, ConnectedClientDto,
     ConversationDto, CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto,
@@ -958,6 +958,21 @@ pub async fn set_collaboration(
         .await
 }
 
+/// What each CLI reports about its plan limits (ADR 0042), from the
+/// monitor's cache. Never waits for a CLI: one whose cache ran out is read in
+/// the background, so poll to see the result. A CLI with no data says why;
+/// nothing is estimated.
+#[tauri::command]
+pub async fn usage_snapshot(state: State<'_, CoreState>) -> Result<UsageDto, ErrorDto> {
+    state.usage(false)
+}
+
+/// Reads every CLI's usage again, in the background (the Refresh button).
+#[tauri::command]
+pub async fn refresh_usage(state: State<'_, CoreState>) -> Result<UsageDto, ErrorDto> {
+    state.usage(true)
+}
+
 /// The Runtimes screen (ADR 0015): each runtime's CLI (found, version,
 /// signed in), its install offer and the install job, and whether to offer
 /// the first-run setup. A runtime never checked is checked in the
@@ -1038,6 +1053,44 @@ pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalD
                 .map(|approvals| approvals.iter().map(ApprovalDto::from).collect())
         })
         .await
+}
+
+/// The latest snapshot of each project that has one (ADR 0043).
+#[tauri::command]
+pub async fn list_snapshots(state: State<'_, CoreState>) -> Result<Vec<SnapshotDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_snapshots()
+                .map(|views| views.iter().map(SnapshotDto::from).collect())
+        })
+        .await
+}
+
+/// Puts every project back as its latest snapshot had it; the state it had is
+/// snapshotted first, so another call undoes it.
+#[tauri::command]
+pub async fn restore_snapshots(
+    state: State<'_, CoreState>,
+) -> Result<Vec<RestoredProjectDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.restore_snapshots()
+                .map(|restored| restored.iter().map(RestoredProjectDto::from).collect())
+        })
+        .await
+}
+
+/// Whether YOLO is on (ADR 0043): it is never saved, so it is off after a start.
+#[tauri::command]
+pub async fn get_yolo(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    state.call(|api| Ok(api.yolo())).await
+}
+
+/// Turns YOLO on or off: every permission request of a Worker is allowed at
+/// once, and what waits is allowed when it is turned on.
+#[tauri::command]
+pub async fn set_yolo(state: State<'_, CoreState>, enabled: bool) -> Result<bool, ErrorDto> {
+    state.call(move |api| api.set_yolo(enabled)).await
 }
 
 /// The user allows or denies a waiting request.
@@ -3882,7 +3935,7 @@ mod tests {
         assert_eq!(switched.status.phase, Some("READY"));
         assert_eq!(
             switched.status.data_dir.as_deref(),
-            second.to_str(),
+            second.join(".cortex").to_str(),
             "the status names the new workspace"
         );
         assert!(agent_ids(&harness).is_empty());
@@ -3909,8 +3962,11 @@ mod tests {
     #[test]
     fn a_refused_switch_leaves_the_core_as_it_was() {
         let harness = Harness::start();
+        // The `.cortex` folder of a project holds other content: no workspace.
         let project_dir = harness.project_dir();
-        std::fs::write(project_dir.join("README.md"), "# Demo").unwrap();
+        let cortex_dir = project_dir.join(".cortex");
+        std::fs::create_dir_all(&cortex_dir).unwrap();
+        std::fs::write(cortex_dir.join("README.md"), "# Demo").unwrap();
 
         let error = switch(&harness, &project_dir).unwrap_err();
         assert_eq!(error.code, "workspace.not_a_workspace");
@@ -3918,7 +3974,7 @@ mod tests {
         let status = harness.state().status();
         assert_eq!(status.phase, Some("READY"));
         assert_eq!(status.data_dir.as_deref(), harness.data_dir().to_str());
-        assert!(!project_dir.join("config.json").exists());
+        assert!(!cortex_dir.join("config.json").exists());
     }
 
     #[test]
@@ -3929,7 +3985,7 @@ mod tests {
 
         harness.state().shutdown().unwrap();
         assert_eq!(harness.state().status().phase, Some("STOPPED"));
-        for data_dir in [harness.data_dir(), second] {
+        for data_dir in [harness.data_dir(), second.join(".cortex")] {
             let core = cortex_bootstrap::start(BootOptions {
                 data_dir: Some(data_dir),
             })
