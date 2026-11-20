@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FakeCore, makeAgent } from "./fakeCore";
@@ -9,20 +9,12 @@ function slotOf(name: string): HTMLElement {
   return card(name).parentElement!.parentElement!;
 }
 
-/** Makes every grid report `count` columns, as the real layout would at that width. */
-function gridColumns(count: number) {
-  const original = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
-    const style = original(element, pseudo);
-    return new Proxy(style, {
-      get: (target, key) =>
-        key === "gridTemplateColumns"
-          ? Array(count).fill("320px").join(" ")
-          : (Reflect.get(target, key) as unknown) instanceof Function
-            ? (Reflect.get(target, key) as (...args: unknown[]) => unknown).bind(target)
-            : Reflect.get(target, key),
-    });
-  });
+/** Drags the resize corner of a card (the last child of its slot, outside the faces) and releases it. */
+function drag(name: string, from: { x: number; y: number }, to: { x: number; y: number }) {
+  const corner = slotOf(name).lastElementChild as HTMLElement;
+  fireEvent.pointerDown(corner, { pointerId: 1, clientX: from.x, clientY: from.y });
+  fireEvent.pointerMove(corner, { pointerId: 1, clientX: to.x, clientY: to.y });
+  fireEvent.pointerUp(corner, { pointerId: 1, clientX: to.x, clientY: to.y });
 }
 
 afterEach(() => {
@@ -31,53 +23,27 @@ afterEach(() => {
 });
 
 describe("Agent card size", () => {
-  it("grows and shrinks from the keyboard, keeps the size per agent and resets on double-click", async () => {
-    const alpha = makeAgent({ display_name: "alpha" });
-    const core = new FakeCore({ agents: [alpha, makeAgent({ display_name: "beta" })] });
+  it("a drag past the range stops at the sizes the Settings page offers", async () => {
+    // jsdom has no pointer capture; the drag does not need it.
+    Element.prototype.setPointerCapture = vi.fn();
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     await renderApp(core);
-    expect(slotOf("alpha").style.height).toBe("300px");
 
-    const handle = screen.getByRole("button", { name: "Resize alpha" });
-    fireEvent.keyDown(handle, { key: "ArrowDown" });
-    fireEvent.keyDown(handle, { key: "ArrowDown" });
-    expect(slotOf("alpha").style.height).toBe("340px");
-    expect(slotOf("beta").style.height).toBe("300px");
-    for (let step = 0; step < 50; step += 1) fireEvent.keyDown(handle, { key: "ArrowUp" });
+    drag("alpha", { x: 0, y: 0 }, { x: 5000, y: 5000 });
+    await waitFor(() => expect(core.preferences).toMatchObject({ card_width: 800, card_height: 800 }));
+
+    drag("alpha", { x: 0, y: 0 }, { x: -5000, y: -5000 });
+    await waitFor(() => expect(core.preferences).toMatchObject({ card_width: 280, card_height: 220 }));
     expect(slotOf("alpha").style.height).toBe("220px");
-
-    fireEvent.keyDown(handle, { key: "ArrowDown" });
-    expect(JSON.parse(localStorage.getItem(`cortex.agentCardSize.${alpha.agent_id}`)!)).toEqual({
-      height: 240,
-      span: 1,
-    });
-    fireEvent.doubleClick(handle);
-    expect(slotOf("alpha").style.height).toBe("300px");
-    expect(localStorage.getItem(`cortex.agentCardSize.${alpha.agent_id}`)).toBeNull();
   });
 
-  it("spans grid columns but never more than the grid has", async () => {
-    gridColumns(2);
+  it("every card has the same size: a size once kept per agent is not read", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
     localStorage.setItem(`cortex.agentCardSize.${alpha.agent_id}`, JSON.stringify({ height: 400, span: 3 }));
-    await renderApp(new FakeCore({ agents: [alpha] }));
-
-    expect(slotOf("alpha").style.height).toBe("400px");
-    expect(slotOf("alpha").style.gridColumn).toBe("span 2");
-    const handle = screen.getByRole("button", { name: "Resize alpha" });
-    fireEvent.keyDown(handle, { key: "ArrowLeft" });
-    expect(slotOf("alpha").style.gridColumn).toBe("");
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(slotOf("alpha").style.gridColumn).toBe("span 2");
-  });
-
-  it("ignores a saved size it cannot read and does not select the card", async () => {
-    const alpha = makeAgent({ display_name: "alpha" });
-    localStorage.setItem(`cortex.agentCardSize.${alpha.agent_id}`, "{not json");
-    const { user } = await renderApp(new FakeCore({ agents: [alpha] }));
+    await renderApp(new FakeCore({ agents: [alpha, makeAgent({ display_name: "beta" })] }));
 
     expect(slotOf("alpha").style.height).toBe("300px");
-    await user.click(screen.getByRole("button", { name: "Resize alpha" }));
-    expect(card("alpha").className).not.toMatch(/selected/);
+    expect(slotOf("beta").style.height).toBe("300px");
+    expect(slotOf("alpha").style.gridColumn).toBe("");
   });
 });
