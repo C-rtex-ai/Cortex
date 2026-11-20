@@ -81,6 +81,9 @@ function Server({ mcp }: { mcp: McpStatusDto | null }) {
   );
 }
 
+/** Why Copy and Regenerate wait: the server refuses the token while it is off, so a copy of it would not work. */
+const OFF_TOKEN = "The server refuses the user token while it is off. Turn it on to copy or regenerate it";
+
 /**
  * The user token of local MCP clients (SEC-002). Whoever has it acts as the user, and any program the user runs can
  * read the data directory, so it is off until the user turns it on here. The file holds it sealed: Copy is the only
@@ -151,6 +154,7 @@ function LocalToken() {
         A local client configured with the user token acts as you, with full access to Cortex. Turn it on only for
         clients you run yourself; agents never receive it.
       </p>
+      {enabled === false ? <p className={styles.hint}>{OFF_TOKEN}.</p> : null}
       <div className={styles.buttons}>
         <Button
           variant={enabled ? undefined : "primary"}
@@ -159,7 +163,7 @@ function LocalToken() {
         >
           {enabled ? "Turn off" : "Turn on"}
         </Button>
-        <Button disabled={unknown || busy} onClick={() => void copy()}>
+        <Button disabled={!enabled || busy} title={enabled === false ? OFF_TOKEN : undefined} onClick={() => void copy()}>
           {copied ? "Copied" : "Copy token"}
         </Button>
         {confirming ? (
@@ -178,7 +182,7 @@ function LocalToken() {
             </Button>
           </>
         ) : (
-          <Button disabled={unknown || busy} onClick={() => setConfirming(true)}>
+          <Button disabled={!enabled || busy} title={enabled === false ? OFF_TOKEN : undefined} onClick={() => setConfirming(true)}>
             Regenerate
           </Button>
         )}

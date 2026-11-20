@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { FakeCore, makeApproval } from "./fakeCore";
+import { FakeCore, makeAgent, makeApproval, makeAttempt, makeObjective, makeVerification } from "./fakeCore";
 import { renderApp, openPage } from "./renderApp";
 
 describe("Approvals", () => {
@@ -93,5 +93,85 @@ describe("Approvals", () => {
 
     await screen.findByRole("img", { name: "1 pending approval request" });
     expect(screen.queryByRole("log", { name: "Notices" })).toBeNull();
+  });
+});
+
+describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
+  /** One Task held by a failed check, one held by something else, and a running one. */
+  function held() {
+    const alpha = makeAgent({ display_name: "alpha" });
+    const core = new FakeCore({ agents: [alpha] });
+    core.objectives = [
+      makeObjective(
+        [
+          {
+            title: "Fix the slug",
+            status: "BLOCKED",
+            // A command line in the Core's sentence: the plain title shows, the command waits behind Show details.
+            cause: { code: "verification.failed", message: "`npm test` exited with 1 (expected 0)" },
+            attempts: [makeAttempt(alpha.agent_id, { outcome: "FAILED", verification: makeVerification() })],
+          },
+          { title: "Other", status: "BLOCKED", cause: { code: "runtime.turn_failed", message: "The runtime said no" } },
+          { title: "Busy", status: "RUNNING" },
+        ],
+        { title: "Slug" },
+      ),
+    ];
+    return { core, task: core.objectives[0].tasks[0] };
+  }
+
+  const group = () => within(screen.getByRole("region", { name: "Task verification" }));
+
+  it("lists only the tasks the check holds, with what it found, and counts them with the permissions", async () => {
+    const { core } = held();
+    core.askApproval({ summary: "cargo test" });
+    const { user } = await renderApp(core);
+    await openPage(user, "Approvals");
+
+    expect(await screen.findByText("2 waiting")).toBeInTheDocument();
+    // The area in the sidebar and the page in its own column both count.
+    expect(await screen.findAllByRole("img", { name: "2 pending approval requests" })).toHaveLength(2);
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+    expect(row.getByText(/The check for this task failed\./)).toBeInTheDocument();
+    expect(row.getByText("Slug · alpha")).toBeInTheDocument();
+    expect(row.getByText("Verification · npm test exit 1 (expected 0)")).toBeInTheDocument();
+    expect(group().queryByText("Other")).toBeNull();
+    expect(group().queryByText("Busy")).toBeNull();
+  });
+
+  it("does nothing until a person decides, and Approve goes through the Core for the attempt shown", async () => {
+    const { core, task } = held();
+    const { user } = await renderApp(core);
+    await openPage(user, "Approvals");
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+    expect(core.callsTo("approveTask")).toEqual([]);
+    expect(core.callsTo("retryTask")).toEqual([]);
+    expect(core.callsTo("cancelTask")).toEqual([]);
+
+    await user.click(row.getByRole("button", { name: "Approve task Fix the slug" }));
+
+    expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
+    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
+  });
+
+  it("offers Retry as well, through the Core", async () => {
+    const { core, task } = held();
+    const { user } = await renderApp(core);
+    await openPage(user, "Approvals");
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+
+    await user.click(row.getByRole("button", { name: "Retry task Fix the slug" }));
+
+    expect(core.callsTo("retryTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
+    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+  });
+
+  it("says so when no task waits for a decision", async () => {
+    const { user } = await renderApp(new FakeCore());
+    await openPage(user, "Approvals");
+
+    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
   });
 });

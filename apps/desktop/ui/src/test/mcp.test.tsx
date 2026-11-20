@@ -118,13 +118,32 @@ describe("MCP screen", () => {
       expect(core.callsTo("setLocalTokenEnabled")).toEqual([[true], [false]]);
     });
 
+    it("offers neither Copy nor Regenerate while the token is off, and says why", async () => {
+      const core = new FakeCore();
+      running(core);
+      const { user } = await openMcp(core);
+
+      await screen.findByText("User token off");
+      expect(screen.getByRole("button", { name: "Copy token" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Regenerate" })).toBeDisabled();
+      expect(screen.getAllByText(/The server refuses the user token while it is off/).length).toBeGreaterThan(0);
+      expect(core.callsTo("revealLocalToken")).toEqual([]);
+
+      await user.click(screen.getByRole("button", { name: "Turn on" }));
+      await screen.findByText("User token on");
+      expect(screen.getByRole("button", { name: "Copy token" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Regenerate" })).toBeEnabled();
+      expect(screen.queryByText(/The server refuses the user token while it is off/)).toBeNull();
+    });
+
     it("copies the token only on Copy and regenerates it after a confirmation", async () => {
       const core = new FakeCore();
+      core.localToken.enabled = true;
       running(core);
       const { user } = await openMcp(core);
       const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
 
-      await screen.findByText("User token off");
+      await screen.findByText("User token on");
       expect(core.callsTo("revealLocalToken")).toEqual([]);
       await user.click(screen.getByRole("button", { name: "Copy token" }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith("a".repeat(64)));

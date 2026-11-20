@@ -95,6 +95,11 @@
   gap: 6px;
 }
 
+.evidence {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
 .outcome {
   font-size: 11px;
   color: var(--text-secondary);

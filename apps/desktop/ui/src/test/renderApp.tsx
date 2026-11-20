@@ -32,7 +32,6 @@ export async function openPage(user: ReturnType<typeof userEvent.setup>, label: 
   await user.click(
     within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: new RegExp(`^${area.label}`) }),
   );
-  if (area.pages.length === 1) return;
   const nav = within(screen.getByRole("navigation", { name: `${area.label} pages` }));
   await user.click(nav.getByRole("button", { name: new RegExp(`^${label}`) }));
 }

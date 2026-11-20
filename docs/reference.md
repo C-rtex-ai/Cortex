@@ -847,7 +847,7 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 | Area | Pages |
 | --- | --- |
 | Workspace | Agents, Tasks, Projects |
-| Activity | Processes |
+| Activity | Processes, Events |
 | Control | Approvals, Permissions (Automatic Decisions, YOLO mode) |
 | Extensions | MCP, Skills, Hooks, Behaviours |
 | Settings | General, Runtimes, Models (model router, Default Model), Account, Apps |
@@ -856,7 +856,7 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 | --- | --- |
 | An area | Opens the page last seen in that area in this window, or its first page. The current area and page are marked; the page title takes the focus. The search text is cleared when you change page |
 | A page of the area | Opens that page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
-| Badges | Control counts the permission requests waiting for you (also on Approvals); Extensions counts the pending MCP authorization requests (also on MCP). Opening a page decides nothing |
+| Badges | Control counts the permission requests and the tasks held by a check that wait for you (also on Approvals); Extensions counts the pending MCP authorization requests (also on MCP). Opening a page decides nothing |
 | Reload of the window | Comes back to the same page (kept for the window only). A workspace switch opens on Workspace › Agents |
 | Narrow window (under 900 px) | The main sidebar becomes a rail of icons; names are in the tooltips. The workspace path and the usage indicator are hidden |
 | Footer | Restore, Settings, Feedback; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), the usage indicator, and the account |
@@ -976,6 +976,27 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Graph line (an objective with more than one task) | Read-only: "Step N · after A (STATUS) · unblocks B (STATUS)". Tasks of one step wait for the same tasks and can run side by side |
 | Evidence (a task that has any) | A disclosure under the row: why the task is complete (the check that passed, or who approved it), the verification, what its attempts handed over (artifacts and refused outputs), the worktree they ran in, the decisions and the moves |
 
+### Events screen
+
+| Action | Effect |
+| --- | --- |
+| List | Read-only, newest first, at most the latest 200 of the events the Core forwards to the window (`is_forwarded` in `events.rs`), from the moment the window opened. A row: time, what happened, the agent and task when known. Nothing is read from the Core to fill it |
+| Show details | The event type and the correlation id. The payload of an event is not kept |
+| Clear | Empties the list of this window. Changes nothing in the Core |
+| Reload of the window | Starts the list empty |
+
+### Approvals screen
+
+| Action | Effect |
+| --- | --- |
+| Allow, Deny (a permission request under "Waiting for you") | `decide_approval`. A request nobody decides in time, or whose turn ends first, is denied by the Core |
+| Approve (a task under "Task verification": `BLOCKED` with a `verification.*` cause) | `approve_task` for the attempt shown; the same call as the button on the task's row in Tasks |
+| Retry (same list) | `retry_task` for the attempt shown |
+| Cancel (same list) | `cancel_task`: the task and those that depend on it are cancelled |
+| "Decided" | Read-only: the latest permission requests and who decided them |
+
+Opening the page, or counting what is on it, decides nothing. A task stays in "Task verification" until a person decides.
+
 ### Processes screen
 
 | Action | Effect |
@@ -988,7 +1009,9 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Action | Effect |
 | --- | --- |
 | Refresh | Re-reads the pending requests and connected clients |
-| Server | Read-only: status (Running or Off), local endpoint, public URL or "Local only" |
+| Server | Read-only: status (Running or Off), local endpoint, public URL or "Local only". There is no switch for the server or its port: they are `mcp.enabled` and `mcp.port` in `config.json`, read when Cortex starts |
+| Turn on, Turn off (Local clients) | `set_local_token_enabled`. The user token is off until turned on |
+| Copy token, Regenerate | `reveal_local_token`, `regenerate_local_token`. Disabled while the token is off: the server refuses it then (`401`), so a copy would not work |
 | Deny (a pending request) | Refuses the remote client's authorization request, with one click |
 | Approve | Opens a field for the code shown on the browser page that started the connection. The window never displays that code |
 | Confirm | Approves the request if the typed code matches (otherwise an error appears under the field and the request stays pending). A request expires after 5 minutes |

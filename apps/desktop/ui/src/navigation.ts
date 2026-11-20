@@ -11,6 +11,7 @@ export type PageId =
   | "workspace/tasks"
   | "workspace/projects"
   | "activity/processes"
+  | "activity/events"
   | "control/approvals"
   | "control/permissions"
   | "extensions/mcp"
@@ -32,7 +33,7 @@ export interface AreaSpec {
 
 export const AREAS = [
   { id: "workspace", label: "Workspace", pages: ["workspace/agents", "workspace/tasks", "workspace/projects"] },
-  { id: "activity", label: "Activity", pages: ["activity/processes"] },
+  { id: "activity", label: "Activity", pages: ["activity/processes", "activity/events"] },
   { id: "control", label: "Control", pages: ["control/approvals", "control/permissions"] },
   {
     id: "extensions",
@@ -52,6 +53,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   "workspace/tasks": "Tasks",
   "workspace/projects": "Projects",
   "activity/processes": "Processes",
+  "activity/events": "Events",
   "control/approvals": "Approvals",
   "control/permissions": "Permissions",
   "extensions/mcp": "MCP",

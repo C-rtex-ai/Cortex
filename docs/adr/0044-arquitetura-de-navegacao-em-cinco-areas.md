@@ -69,7 +69,7 @@ Conteúdo das páginas novas, só com o que já existe:
 | # | Ajuste | Evidência | Efeito |
 | --- | --- | --- | --- |
 | A1 | **Projects entra em Workspace** (aprovado pelo usuário, 2026-11-18) | Conectar uma pasta é o primeiro passo do fluxo e hoje exige engrenagem › Projects › botão (D1, seção 5); `ProjectsView` é o único lugar de "contexto" real (ADR 0039) | Workspace = Agents, Tasks, **Projects** |
-| A2 | **Events não vira página** | O barramento é em memória; a UI só o usa para reler listas; não há histórico (D1, 3.4) | Activity = Processes. Retirada segura (seção 10) |
+| A2 | **Events não vira página** (revisto no Dia 4, ADR 0045: virou Activity › Events, só com o que chegou à janela) | O barramento é em memória; a UI só o usa para reler listas; não há histórico (D1, 3.4) | Activity = Processes. Retirada segura (seção 10) |
 | A3 | **Tools e Resources não viram página** | Tools: o servidor MCP expõe 35 tools que a janela não lista (`docs/user-guide.md:201`), sem API de listagem para a UI. Resources: só `resources.max_active_processes` no `config.json` | Retiradas; reentram como seção de MCP / contador de Processes quando o Core expuser dados |
 | A4 | **"Automatic Decisions" fica inteira em Permissions** | Um interruptor controla permissão e roteamento (`approvals.rs:204`, `model_routing.rs:76`); separar mudaria a semântica. O usuário precisa ver que ele afeta permissões | Models só lê o roteador e diz onde está o interruptor |
 | A5 | **Apps vai para Settings** (aprovado pelo usuário, 2026-11-18) | Instala outros produtos (MyCortex, Cortex-Edit); não amplia agentes nem entra no fluxo principal; fora da hipótese do Dia 1 | Settings › Apps. Reversível: é uma linha na tabela |
@@ -267,7 +267,8 @@ Implementado como decidido, com estes desvios (relatório: `Planning/sprint-simp
 4. **`SettingsView` não foi dividido em componentes:** recebe `page` e cada `Section` diz em qual página aparece (`shown`). O
    gravador continua único (`saveSettings(automatic, model)`).
 5. **Adiado para o Dia 4:** o grupo "Task verification" em Approvals (e o badge de Control contando tarefas aprováveis), o tipo
-   `PageState` comum e o texto "Connect a project first" em Tasks.
+   `PageState` comum e o texto "Connect a project first" em Tasks. **Resolvido no Dia 4 (ADR 0045):** o grupo e o badge entraram;
+   `PageState` foi descartado; "Connect a project first" passou ao Dia 5.
 6. `navigate` aceita `PageId` e os 12 valores antigos de `Screen` (`pageOf` / `LEGACY_SCREEN`); `Screen` agora vive em `navigation.ts`.
 
 ## Apêndice — contrato (`apps/desktop/ui/src/navigation.ts`)

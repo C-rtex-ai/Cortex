@@ -37,7 +37,7 @@ The five areas and their pages:
 | Area | Pages |
 | --- | --- |
 | Workspace | Agents, Tasks, Projects |
-| Activity | Processes |
+| Activity | Processes, Events |
 | Control | Approvals, Permissions |
 | Extensions | MCP, Skills, Hooks, Behaviours |
 | Settings (sidebar footer) | General, Runtimes, Models, Account, Apps |
@@ -186,6 +186,14 @@ Collaboration lets the agents of one project see each other, message each other 
 
 ## 7. Processes, Runtimes, MCP and Skills screens
 
+### Events
+
+Activity › Events lists what the Core announced to this window since it opened, newest first, at most the latest 200: the time, what happened in plain words (`Task failed`, `Permission requested`, `Agent created`) and the agent and task it is about, when the window still knows them. Show details gives the event type and its correlation id. The page keeps no payload, so no task text or command line is stored in it. It is not a history: events from before the window opened, and events the Core does not forward to the window, are not there, and reloading the window starts the list empty. Clear empties the list of this window and changes nothing in the Core. The full record is the log: Settings › General › Diagnostics › Open logs folder.
+
+### Approvals
+
+Control › Approvals is what waits for you, in three lists. **Waiting for you** holds the tool permission requests of the running turns, with Allow and Deny; a request nobody decides in time, or whose turn ends first, is denied by the Core. **Task verification** holds the tasks a check blocked (`BLOCKED` with a `verification.*` cause), each with what the check found and its evidence, and Approve, Retry and Cancel: the same decisions as on the task's row in Tasks, so deciding in either place gives the same result. A task waits there as long as it takes, and nothing is decided by opening the page. **Decided** lists the latest permission requests and who decided them. The number on Control and on Approvals counts both lists.
+
 ### Processes
 
 Lists the runtime processes the Core has alive: PID, PPID, command, owner (agent name and short ID), kind (always `runtime`), started (local time) and Memory (the working set of the runtime's main process, not of its children; a dash when Windows does not say). A Codex agent starts a process for each turn only, so a ready Codex agent has no row between turns. Search filters by PID, command or owner. Refresh re-reads the list; it also follows Core events. The CLI process of a terminal-mode agent appears here like any other.
@@ -211,7 +219,7 @@ Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it wit
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
 - The server exposes 35 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `update_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`, `list_peers`, `delegate_task`, `get_delegation`. Agents created over MCP are structured. The last three are what the `cortex` command of [Collaboration between agents](#collaboration-between-agents) calls; turning collaboration on or off is not an MCP tool.
-- Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
+- Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Both are disabled while the token is off, because the server refuses it then (a copy would not work). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The Extensions area and its MCP page show the pending count.
 - Connected clients: client, return hosts and authorization time. Revoke asks "Revoke access?" and takes the access away on Confirm revoke.
@@ -292,13 +300,13 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 
 These elements are drawn so the layout is complete. They are greyed, show the tooltip "Not available yet" where they have one, and do nothing.
 
-- Context, Resources, Events and Tools are not in the window: what is real of them is in Workspace › Projects, Activity › Processes and Extensions › MCP. The Hooks and Behaviours pages are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files).
+- Context, Resources and Tools are not in the window: what is real of them is in Workspace › Projects, Activity › Processes and Extensions › MCP. Events is Activity › Events, a short list of what just happened in this window and not a history. The Hooks and Behaviours pages are read-only (they list what `hooks.json` and `behaviors.json` define, and changing them takes editing those files and restarting Cortex; Behaviours has no Refresh because nothing it could re-read changes before a restart). Why each is not a page, and what would bring it back, is in ADR 0045.
 - Account menu (sidebar footer): Switch account is disabled. Signing in is optional: Settings › Account lets you sign in with Google or GitHub, link or unlink a method, and sign out. Nothing in Cortex needs an account, so projects and agents work the same when you are signed out. Signing in with GitHub proves who you are and gives no access to repositories; that is a separate permission, asked only when you connect a repository. Sign-in works once Google and GitHub are enabled on the server; until then it says the provider is unavailable.
 - Card front: the "step -" label and its progress bar. Agents search row: the overall progress dash and bar.
 
 ## 10. Not implemented
 
-Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, and removing projects from the window.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support. (Removing a project is in Workspace › Projects, once its agents are removed.)
 
 ## 11. Limitations
 

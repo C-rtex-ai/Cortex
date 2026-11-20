@@ -62,7 +62,6 @@ describe("The dominant action of a screen", () => {
     ["MCP", "Refresh"],
     ["Skills", "Rescan"],
     ["Hooks", "Refresh"],
-    ["Behaviours", "Refresh"],
   ] as const)("is not the refresh button of %s in Extensions", async (section, refresh) => {
     const { user } = await renderApp(new FakeCore());
     await openPage(user, section);
@@ -71,5 +70,13 @@ describe("The dominant action of a screen", () => {
     const header = within(screen.getByRole("banner"));
     expect(isPrimary(header.getByRole("button", { name: refresh }))).toBe(false);
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(0);
+  });
+
+  it("offers no refresh on Behaviours: nothing it could re-read changes before a restart", async () => {
+    const { user } = await renderApp(new FakeCore());
+    await openPage(user, "Behaviours");
+    await screen.findByRole("heading", { name: "Behaviours" });
+
+    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 });

@@ -1,14 +1,16 @@
 import { useState, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
-import type { ApprovalDto, ErrorDto } from "../api/types";
+import type { ApprovalDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
 import { plainApprovalReason } from "../plainError";
 import { useAgents } from "../state/AgentsProvider";
 import { useSettings } from "../state/SettingsProvider";
-import { agentName } from "../taskView";
+import { useTasks } from "../state/TasksProvider";
+import { agentName, approvableTasks, excerpt, lastAttempt, taskDetail } from "../taskView";
 import { Button } from "./Button";
 import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
+import { TaskEvidence } from "./TaskEvidence";
 import styles from "./ApprovalsView.module.css";
 
 const DECIDED_BY: Record<string, string> = {
@@ -47,14 +49,96 @@ function Row({ approval, children }: { approval: ApprovalDto; children?: ReactNo
 }
 
 /**
- * The tool permission requests of the running turns (S13.1, ADR 0030): the ones that wait for the user, with Allow and
- * Deny, then the latest decided ones and who decided them. A request that waits too long, or whose turn ends, is
- * denied by the Core.
+ * A Task whose verification holds it (ADR 0020), with what the check found beside the three decisions the Tasks row
+ * offers: nothing happens until a person picks one, and each goes through the Core like the row's button.
+ */
+function VerificationRow({
+  objective,
+  task,
+  busy,
+  onDecide,
+}: {
+  objective: ObjectiveDto;
+  task: TaskDto;
+  busy: boolean;
+  onDecide: (action: (taskId: string, executionId?: string) => Promise<void>, task: TaskDto) => Promise<void>;
+}) {
+  const { state } = useAgents();
+  const { approveTask, retryTask, cancelTask } = useTasks();
+  const detail = taskDetail(task);
+  const last = lastAttempt(task);
+  return (
+    <li className={styles.row} aria-label={`Task ${task.title}`}>
+      <div className={styles.info}>
+        <span className={styles.tool}>{task.title}</span>
+        <span className={styles.summary} title={detail?.text}>
+          {detail ? excerpt(detail.text) : "—"}
+        </span>
+        <span className={styles.meta}>
+          {last ? `${objective.title} · ${agentName(last.agent_id, state.agents, state.loaded)}` : objective.title}
+        </span>
+        {detail?.raw !== undefined ? (
+          <Details>
+            <Fact label="Code">{detail.code}</Fact>
+            <Fact label="Message">{detail.raw}</Fact>
+          </Details>
+        ) : null}
+      </div>
+      <div className={styles.actions}>
+        <Button
+          size="sm"
+          variant="primary"
+          aria-label={`Approve task ${task.title}`}
+          disabled={busy}
+          onClick={() => void onDecide(approveTask, task)}
+        >
+          Approve
+        </Button>
+        <Button
+          size="sm"
+          aria-label={`Retry task ${task.title}`}
+          disabled={busy}
+          onClick={() => void onDecide(retryTask, task)}
+        >
+          Retry
+        </Button>
+        <Button
+          size="sm"
+          aria-label={`Cancel task ${task.title}`}
+          disabled={busy}
+          onClick={() => void onDecide(cancelTask, task)}
+        >
+          Cancel
+        </Button>
+      </div>
+      <div className={styles.evidence}>
+        <TaskEvidence task={task} agents={state.agents} />
+      </div>
+    </li>
+  );
+}
+
+/**
+ * What waits for the user. The tool permission requests of the running turns (S13.1, ADR 0030) come first, with Allow
+ * and Deny, then the Tasks whose verification a person decides (ADR 0020, ADR 0044), then the latest permissions
+ * decided and who decided them. A permission request that waits too long, or whose turn ends, is denied by the Core;
+ * a Task waits as long as it takes.
  */
 export function ApprovalsView() {
   const { approvals, error, decide } = useSettings();
+  const { objectives, cancelling } = useTasks();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [deciding, setDeciding] = useState<string | null>(null);
+
+  /** A decision about a Task, as of the attempt shown; a refusal shows above the lists. */
+  const decideTask = async (action: (taskId: string, executionId?: string) => Promise<void>, task: TaskDto) => {
+    setFailure(null);
+    try {
+      await action(task.task_id, lastAttempt(task)?.execution_id);
+    } catch (reason) {
+      setFailure(toErrorDto(reason));
+    }
+  };
 
   const answer = async (approvalId: string, allow: boolean) => {
     setDeciding(approvalId);
@@ -70,6 +154,7 @@ export function ApprovalsView() {
 
   const pending = (approvals ?? []).filter((approval) => approval.state === "pending");
   const decided = (approvals ?? []).filter((approval) => approval.state !== "pending");
+  const verifications = approvableTasks(objectives);
   return (
     <div className={styles.area}>
       {failure ? (
@@ -110,6 +195,26 @@ export function ApprovalsView() {
                   </Button>
                 </div>
               </Row>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className={styles.section} aria-label="Task verification">
+        <h2 className={styles.title}>Task verification</h2>
+        {objectives === null ? (
+          <p className={styles.empty}>Loading…</p>
+        ) : verifications.length === 0 ? (
+          <p className={styles.empty}>No task is waiting for a verification decision.</p>
+        ) : (
+          <ul className={styles.list}>
+            {verifications.map(({ objective, task }) => (
+              <VerificationRow
+                key={task.task_id}
+                objective={objective}
+                task={task}
+                busy={cancelling.has(task.task_id)}
+                onDecide={decideTask}
+              />
             ))}
           </ul>
         )}

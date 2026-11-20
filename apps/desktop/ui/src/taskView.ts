@@ -11,6 +11,13 @@ export function isApprovable(task: TaskDto): boolean {
   return task.status === "BLOCKED" && (task.cause?.code.startsWith("verification.") ?? false);
 }
 
+/** The Tasks, with their Objective, whose verification waits for a person's decision, in the order the Core lists them. */
+export function approvableTasks(objectives: ObjectiveDto[] | null): { objective: ObjectiveDto; task: TaskDto }[] {
+  return (objectives ?? []).flatMap((objective) =>
+    objective.tasks.filter(isApprovable).map((task) => ({ objective, task })),
+  );
+}
+
 /** A Task a person may move to another Agent: it waits (`CREATED`, `READY` or `BLOCKED`) and no attempt runs. */
 export function isReassignable(task: TaskDto): boolean {
   const last = lastAttempt(task);

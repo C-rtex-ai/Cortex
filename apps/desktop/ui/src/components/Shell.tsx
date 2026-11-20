@@ -20,6 +20,7 @@ import { shouldAutoOpen, type GuideActionKind } from "../onboarding/model";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
 import { ErrorFixesContext } from "../state/ErrorFixes";
+import { useEvents } from "../state/EventsProvider";
 import { useHooks } from "../state/HooksProvider";
 import { useMcp } from "../state/McpProvider";
 import { useOnboarding } from "../state/OnboardingProvider";
@@ -30,11 +31,13 @@ import { useSettings } from "../state/SettingsProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { useWorkspace } from "../state/WorkspaceProvider";
+import { approvableTasks } from "../taskView";
 import { RestoreSnapshotDialog } from "./RestoreSnapshotDialog";
 import { YoloBanner } from "./YoloBanner";
 import { AddAgentDialog } from "./AddAgentDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { ApprovalsView } from "./ApprovalsView";
+import { EventsView } from "./EventsView";
 import { AgentGrid } from "./AgentGrid";
 import { BehavioursView } from "./BehavioursView";
 import { Button } from "./Button";
@@ -84,12 +87,16 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const tasks = useTasks();
   const skills = useSkills();
   const hooks = useHooks();
+  const events = useEvents();
   const behaviours = useBehaviours();
   const projects = useProjects();
   const runtimeSetup = useRuntimeSetup();
   const onboarding = useOnboarding();
   const { approvals, yolo } = useSettings();
-  const pendingApprovals = approvals?.filter((approval) => approval.state === "pending").length ?? 0;
+  // What waits for the person in Control › Approvals: tool permissions and task verifications (ADR 0044, section 5).
+  const pendingApprovals =
+    (approvals?.filter((approval) => approval.state === "pending").length ?? 0) +
+    approvableTasks(tasks.objectives).length;
   // The page on screen. A reload of the window comes back to it; a value it cannot read opens the Agents.
   const [initialPage] = useState<PageId>(() => parseRoute(recall(ROUTE_KEY)) ?? HOME);
   const [page, setPage] = useState<PageId>(initialPage);
@@ -378,6 +385,20 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               />
               <ProcessTable query={query} />
             </>
+          ) : page === "activity/events" ? (
+            <>
+              <Header
+                title="Events"
+                count={count(events.events.length, "event", "events")}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+              >
+                <Button onClick={events.clear} disabled={events.events.length === 0}>
+                  Clear
+                </Button>
+              </Header>
+              <EventsView />
+            </>
           ) : page === "settings/runtimes" ? (
             <>
               <Header
@@ -443,9 +464,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 panelOpen={panelOpen}
                 onTogglePanel={togglePanel}
               >
-                <Button onClick={() => void behaviours.refresh()}>
-                  Refresh
-                </Button>
+                {/* No Refresh: the file is read at start-up and the Core announces no change, so a re-read shows the same. */}
+                {null}
               </Header>
               <BehavioursView dataDir={core.data_dir_display} />
             </>
