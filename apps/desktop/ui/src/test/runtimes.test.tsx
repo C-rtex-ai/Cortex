@@ -6,7 +6,7 @@ import { App } from "../App";
 
 import type { RuntimeSetupItemDto } from "../api/types";
 import { FakeCore, errorDto, makeInstallTask, makeSetupItem } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { renderApp, openPage } from "./renderApp";
 
 /** Polled reads come every second: give them room. */
 const POLLED = { timeout: 4000 };
@@ -23,7 +23,7 @@ const fresh = () =>
 
 async function openRuntimes(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Runtimes" }));
+  await openPage(rendered.user, "Runtimes");
   await screen.findByRole("heading", { name: "Runtimes" });
   return rendered;
 }

@@ -39,7 +39,7 @@ async function walkTo(user: User, title: string) {
 }
 
 describe("The tour", () => {
-  it("opens once the guide is closed, on Agents with no welcome of its own, then walks the five screens, the Configuration and the first agent, in that order", async () => {
+  it("opens once the guide is closed, on Agents with no welcome of its own, then walks the core pages, the Extensions and the first agent, in that order", async () => {
     const { user } = await openTour(firstLaunch());
     expect(tour()).toHaveAccessibleDescription(/one running copy of an agent CLI/);
 
@@ -51,16 +51,23 @@ describe("The tour", () => {
       await waitFor(() => expect(document.querySelector(`[data-tour="${step.target}"]`)).not.toBeNull());
       if (step.id !== "agent") await press(user, "Next");
     }
-    expect(seen).toEqual(["Agents", "Tasks", "Approvals", "Processes", "Runtimes", "Configuration", "Create your first agent"]);
+    expect(seen).toEqual(["Agents", "Tasks", "Approvals", "Processes", "Runtimes", "Extensions", "Create your first agent"]);
   });
 
-  it("shows the real screen of each step under it", async () => {
+  it("shows the real page of each step under it, and points at its area", async () => {
     const { user } = await openTour(firstLaunch());
-    await walkTo(user, "Configuration");
-    expect(await screen.findByRole("navigation", { name: "Configuration" })).toHaveAttribute("data-tour", "config");
+    await walkTo(user, "Extensions");
+    const primary = within(screen.getByRole("navigation", { name: "Primary" }));
+    await waitFor(() => expect(primary.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "page"));
+    expect(primary.getByRole("button", { name: "Extensions" })).toHaveAttribute("data-tour", "area-extensions");
+    expect(screen.getByRole("heading", { level: 1, name: "MCP" })).toBeInTheDocument();
     await press(user, "Previous step");
     await screen.findByRole("heading", { name: "Runtimes", level: 2 });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page"));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("navigation", { name: "Settings pages" })).getByRole("button", { name: "Runtimes" }),
+      ).toHaveAttribute("aria-current", "page"),
+    );
   });
 
   it("offers every agent CLI on its last step, with the official marks, and opens New agent on the one picked", async () => {

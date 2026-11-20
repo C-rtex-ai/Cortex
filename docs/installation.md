@@ -71,7 +71,7 @@ The setup's details pane lists every step it ran; leave the last page open and u
 
 ### First start: agent CLI setup
 
-The last page of the setup starts Cortex. On the first start of an installation with no agents, Cortex opens the **Runtimes** screen in setup mode instead of the Agents screen. The same screen stays in the sidebar (SYSTEM → Runtimes) for later checks, retries and manual steps.
+The last page of the setup starts Cortex. On the first start of an installation with no agents, Cortex opens the **Runtimes** screen in setup mode instead of the Agents screen. The same page stays under Settings › Runtimes for later checks, retries and manual steps.
 
 For each runtime the screen shows what Cortex found: the executable, its version and whether the CLI says it is signed in. Cortex asks the CLI itself, with read-only commands and a timeout: `claude --version` and `claude auth status --json`, `codex --version` and `codex login status`, `opencode --version` and `opencode providers list` (OpenCode 2: `opencode auth list --standalone --format json`). Their answers are read for the version and the signed-in state only; they are never stored or logged.
 

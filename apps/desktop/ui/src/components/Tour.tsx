@@ -11,7 +11,7 @@ import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { trapFocus, useModalFocus } from "./AddAgentDialog";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./ConfirmDialog";
-import type { Screen } from "./Sidebar";
+import type { PageId } from "../navigation";
 import styles from "./Tour.module.css";
 
 // shortcut: icons and brand marks load from the Iconify API at run time, so they are blank offline; bundle them if that matters.
@@ -79,7 +79,7 @@ export function Tour({
   onClose,
   onCreateAgent,
 }: {
-  onNavigate: (screen: Screen) => void;
+  onNavigate: (page: PageId) => void;
   onClose: () => void;
   /** Ends the tour on the New agent dialog, with this runtime chosen. */
   onCreateAgent: (runtimeId: string) => void;

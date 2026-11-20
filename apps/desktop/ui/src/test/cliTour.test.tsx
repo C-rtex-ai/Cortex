@@ -181,7 +181,7 @@ describe("The steps of the tour", () => {
     await heading("Bring an agent CLI");
     await press(user, "Open Runtimes");
     await screen.findByRole("heading", { name: "Set up agent CLIs" });
-    await user.click(screen.getByRole("button", { name: /^Agents/ }));
+    await user.click(screen.getByRole("button", { name: /^Workspace/ }));
 
     // Nothing was saved, yet the tour was begun: Resume guide takes the person straight back to it.
     await user.click(await screen.findByRole("button", { name: "Resume guide" }));

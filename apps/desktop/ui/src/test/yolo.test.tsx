@@ -2,12 +2,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FakeCore, makeAgent } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 describe("YOLO mode", () => {
   async function openYolo(core: FakeCore) {
     const { user } = await renderApp(core);
-    await openConfig(user, "General");
+    await openPage(user, "Permissions");
     const box = await screen.findByRole("checkbox", { name: "Allow every command without asking" });
     return { user, box };
   }

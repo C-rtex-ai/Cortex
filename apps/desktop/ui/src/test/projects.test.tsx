@@ -13,7 +13,7 @@ import {
   makeProject,
   makeRepository,
 } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 const PROJECT = makeProject({ project_id: "project-1", name: "cortex", root_path: "C:\\work\\cortex" });
 const OTHER = makeProject({ project_id: "project-2", name: "site", root_path: "C:\\work\\site" });
@@ -27,7 +27,7 @@ function seed(insights: Partial<ProjectInsightsDto> = {}, agents: AgentDto[] = [
 
 async function openProjects(core: FakeCore) {
   const rendered = await renderApp(core);
-  await openConfig(rendered.user, "Projects");
+  await openPage(rendered.user, "Projects");
   await screen.findByRole("heading", { name: "Projects" });
   return rendered;
 }
@@ -43,19 +43,17 @@ const file = (path: string) => screen.getByRole("listitem", { name: path });
 const buttonsOf = (row: HTMLElement) => within(row).getAllByRole("button").map((button) => button.textContent);
 
 describe("Projects screen", () => {
-  it("opens from the Configuration sidebar while the main sidebar keeps its five sections", async () => {
+  it("opens from Workspace, beside Agents and Tasks, and not from the main sidebar", async () => {
     const { user } = await renderApp(seed());
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    for (const name of ["Agents", "Tasks", "Approvals", "Processes", "Runtimes"]) {
-      expect(primary.getByRole("button", { name })).toBeInTheDocument();
-    }
     expect(primary.queryByRole("button", { name: "Projects" })).toBeNull();
 
-    await openConfig(user, "Projects");
+    await openPage(user, "Projects");
 
     expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
-    const config = within(screen.getByRole("navigation", { name: "Configuration" }));
-    expect(config.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-current", "page");
+    const pages = within(screen.getByRole("navigation", { name: "Workspace pages" }));
+    expect(pages.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-current", "page");
+    expect(primary.getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("1 project")).toBeInTheDocument();
   });
 
@@ -64,7 +62,7 @@ describe("Projects screen", () => {
     const { user } = await renderApp(core);
     expect(core.callsTo("inspectProject")).toEqual([]);
 
-    await openConfig(user, "Projects");
+    await openPage(user, "Projects");
     await screen.findByRole("heading", { name: "Repository" });
     expect(core.callsTo("inspectProject")).toEqual([["project-1"]]);
 

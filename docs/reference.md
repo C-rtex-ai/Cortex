@@ -828,7 +828,7 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 
 ## Interface actions
 
-Everything the window offers. Cortex has no menus, global shortcuts or settings screen. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).
+Everything the window offers. Cortex has no menus or global shortcuts. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).
 
 ### Window and title bar
 
@@ -842,21 +842,40 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 
 ### Sidebar
 
+The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity, Control and Extensions; Settings is the first item of its footer. An area with more than one page shows its pages in a second column beside the main sidebar.
+
+| Area | Pages |
+| --- | --- |
+| Workspace | Agents, Tasks, Projects |
+| Activity | Processes |
+| Control | Approvals, Permissions (Automatic Decisions, YOLO mode) |
+| Extensions | MCP, Skills, Hooks, Behaviours |
+| Settings | General, Runtimes, Models (model router, Default Model), Account, Apps |
+
 | Action | Effect |
 | --- | --- |
-| Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks, Behaviours | Opens that screen (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define). The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
-| Context, Resources, Events, Tools | Disabled (not yet functional), tooltip "Not available yet" |
-| Footer | Shows WORKSPACE, the Core phase, the version and the data directory (hover for the full path) |
-| Account menu | Opens a menu: Account settings (opens Settings -> My Account), Sign out (asks to confirm); Switch account is disabled. Escape closes it |
-| Settings -> My Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. GitHub repositories are a separate, optional authorization: signing in with GitHub gives no repository access. "Connect GitHub repositories" first shows what it asks (one read-only permission: the names and branches of the repositories you choose; nothing is written, no code is read, nothing is cloned), then a code to enter at GitHub (Cancel to stop). Connected, it shows the GitHub login, "Choose repositories on GitHub" and Disconnect, which forgets the authorization here after a confirmation and offers a button to revoke it at GitHub (checkouts, projects and links are untouched). Expired: "Reconnect". A build without a GitHub App answers `github.not_configured`. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
+| An area | Opens the page last seen in that area in this window, or its first page. The current area and page are marked; the page title takes the focus. The search text is cleared when you change page |
+| A page of the area | Opens that page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
+| Badges | Control counts the permission requests waiting for you (also on Approvals); Extensions counts the pending MCP authorization requests (also on MCP). Opening a page decides nothing |
+| Reload of the window | Comes back to the same page (kept for the window only). A workspace switch opens on Workspace › Agents |
+| Narrow window (under 900 px) | The main sidebar becomes a rail of icons; names are in the tooltips. The workspace path and the usage indicator are hidden |
+| Footer | Restore, Settings, Feedback; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), the usage indicator, and the account |
+| Account menu | Opens a menu: Sign in, Manage account (opens Settings › Account), Switch account and Sign out (asks to confirm) when signed in. Escape closes it |
+| Settings › Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. GitHub repositories are a separate, optional authorization: signing in with GitHub gives no repository access. "Connect GitHub repositories" first shows what it asks (one read-only permission: the names and branches of the repositories you choose; nothing is written, no code is read, nothing is cloned), then a code to enter at GitHub (Cancel to stop). Connected, it shows the GitHub login, "Choose repositories on GitHub" and Disconnect, which forgets the authorization here after a confirmation and offers a button to revoke it at GitHub (checkouts, projects and links are untouched). Expired: "Reconnect". A build without a GitHub App answers `github.not_configured`. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
 
-### Header (every screen)
+### Header (every page)
 
 | Action | Effect |
 | --- | --- |
-| Hide / Show orchestrator (or console) | Hides or shows the right panel. The name follows the active tab |
+| Page actions, then Hide / Show console | The page's actions come first, its main action right before the Console button, which is always last. The title and the count shorten with an ellipsis before any button is cut |
+| Hide / Show console | Hides or shows the right panel. It starts open in a window at least 1280 px wide. Under 1160 px it lies over the page and has its own close button |
 | New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
 | Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
+
+### Usage indicator (sidebar footer)
+
+| Action | Effect |
+| --- | --- |
 | Usage (one indicator per CLI) | What is left of each agent CLI's plan limits, as the CLI reports it (ADR 0042): `Claude Code`, `Codex`, `OpenCode` with a meter and the tightest window (`5h 76%`). A CLI that reports nothing says `Unavailable`; an old reading says `stale`. Click for every window, its reset, the plan, the consumption OpenCode counts, the reason and a command to copy when a CLI has no data, and Refresh. `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
 
 ### Agents screen and agent cards

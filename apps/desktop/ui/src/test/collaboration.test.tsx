@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 
 import type { CollaborationDto, DelegationDto, ParticipantDto } from "../api/types";
 import { FakeCore, makeAgent, makeProject } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 /** The app on Settings › Skills, where the collaboration skill lives (S14). */
 async function openSkills(core: FakeCore) {
   const rendered = await renderApp(core);
-  await openConfig(rendered.user, "Skills");
+  await openPage(rendered.user, "Skills");
   await screen.findByRole("heading", { name: "Skills" });
   return rendered;
 }
@@ -228,7 +228,7 @@ describe("Collaboration skill in Settings › Skills", () => {
     await user.click(section().getByRole("button", { name: "Open the MCP page" }));
 
     expect(
-      within(screen.getByRole("navigation", { name: "Configuration" })).getByRole("button", { name: "MCP" }),
+      within(screen.getByRole("navigation", { name: "Extensions pages" })).getByRole("button", { name: "MCP" }),
     ).toHaveAttribute("aria-current", "page");
   });
 

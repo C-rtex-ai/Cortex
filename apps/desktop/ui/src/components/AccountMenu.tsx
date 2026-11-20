@@ -6,7 +6,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./AccountMenu.module.css";
 
-/** The id of Settings' My Account section, which "Manage account" brings into view. */
+/** The id of the My Account section, on Settings › Account. */
 export const MY_ACCOUNT_ID = "settings-my-account";
 
 const PROVIDERS: [ProviderId, string][] = [
@@ -36,7 +36,7 @@ export function AccountPhoto({ src, name }: { src: string | null; name: string |
 /**
  * The account row of the sidebar footer and its popover. Signed in, it shows the account's photo and name (or its
  * email); otherwise the beta participant's name, when the beta service has it, or a dash. "Manage account" opens
- * Settings at My Account; "Sign in" and "Switch account" offer the providers; "Sign out" asks first. While a sign-in
+ * Settings › Account; "Sign in" and "Switch account" offer the providers; "Sign out" asks first. While a sign-in
  * waits for the browser, the row says so and the popover offers to cancel it.
  */
 export function AccountMenu({ name = null, onOpenSettings }: { name?: string | null; onOpenSettings?: () => void }) {
@@ -93,15 +93,8 @@ export function AccountMenu({ name = null, onOpenSettings }: { name?: string | n
     action();
   };
 
-  const manage = () => {
-    onOpenSettings?.();
-    // Settings renders with the navigation; then My Account comes into view and takes the focus.
-    setTimeout(() => {
-      const section = document.getElementById(MY_ACCOUNT_ID);
-      section?.scrollIntoView?.({ block: "start" });
-      section?.focus();
-    });
-  };
+  // Settings › Account is its own page now: opening it brings My Account into view and the focus to its title.
+  const manage = () => onOpenSettings?.();
 
   const items: (readonly [string, (() => void) | null])[] =
     view === "providers"

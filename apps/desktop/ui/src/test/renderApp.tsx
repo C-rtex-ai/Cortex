@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 
 import type { DesktopWindow } from "../api/client";
 import { App } from "../App";
+import { AREAS, PAGE_LABELS, areaOf, type PageId } from "../navigation";
 import { FakeCore } from "./fakeCore";
 
 interface RenderOptions {
@@ -23,11 +24,17 @@ export async function renderApp(core: FakeCore, options: RenderOptions = {}) {
   return { user, ...view };
 }
 
-/** Opens a section of Settings the way a person does: the gear, then the Configuration sidebar. */
-export async function openConfig(user: ReturnType<typeof userEvent.setup>, name: "General" | "MCP" | "Skills" | "Hooks" | "Behaviours" | "Projects") {
-  await user.click(screen.getByRole("button", { name: /^Settings/ }));
-  const nav = within(screen.getByRole("navigation", { name: "Configuration" }));
-  await user.click(nav.getByRole("button", { name: new RegExp(`^${name}`) }));
+/** Opens a page the way a person does: its area in the main sidebar, then the page in the area's sidebar (ADR 0044). */
+export async function openPage(user: ReturnType<typeof userEvent.setup>, label: string) {
+  const page = (Object.keys(PAGE_LABELS) as PageId[]).find((id) => PAGE_LABELS[id] === label);
+  if (!page) throw new Error(`No page is named ${label}`);
+  const area = AREAS.find((spec) => spec.id === areaOf(page))!;
+  await user.click(
+    within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: new RegExp(`^${area.label}`) }),
+  );
+  if (area.pages.length === 1) return;
+  const nav = within(screen.getByRole("navigation", { name: `${area.label} pages` }));
+  await user.click(nav.getByRole("button", { name: new RegExp(`^${label}`) }));
 }
 
 /** Opens "Show details" inside `scope`: the technical side of a message stays closed until a person asks for it. */

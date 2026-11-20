@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { THEMES, THEME_KEY, storedTheme } from "../theme";
 import { FakeCore } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 afterEach(() => {
   localStorage.clear();
@@ -12,7 +12,7 @@ afterEach(() => {
 
 async function openPicker() {
   const rendered = await renderApp(new FakeCore());
-  await rendered.user.click(screen.getByRole("button", { name: "Settings" }));
+  await openPage(rendered.user, "General");
   await rendered.user.click(await screen.findByRole("button", { name: "Change theme" }));
   return { ...rendered, dialog: screen.getByRole("dialog", { name: "Theme" }) };
 }

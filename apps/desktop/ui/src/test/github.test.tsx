@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ConnectPromptDto, GitHubDto } from "../api/types";
 import { FakeCore, connectedGitHub, errorDto, notConnectedGitHub } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 /** Opens Settings and returns the My Account section, once the account and the GitHub connection were read. */
 async function openAccount(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Settings" }));
+  await openPage(rendered.user, "Account");
   const region = await screen.findByRole("region", { name: "My Account" });
   const account = within(region);
   await waitFor(() => expect(account.queryByText("Loading…")).toBeNull());

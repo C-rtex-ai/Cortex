@@ -11,7 +11,7 @@ import styles from "./UsageMonitor.module.css";
  * their resets and the reason when a CLI has no data. Everything shown was reported by the CLI; a CLI that reports
  * nothing says `Unavailable`. It depends on no agent or session, and shows nothing outside its provider.
  */
-export function UsageMonitor() {
+export function UsageMonitor({ stacked = false }: { stacked?: boolean }) {
   const monitor = useOptionalUsage();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -40,7 +40,7 @@ export function UsageMonitor() {
   if (!monitor || runtimes.length === 0) return null;
 
   return (
-    <div className={styles.root} ref={root}>
+    <div className={`${styles.root} ${stacked ? styles.stacked : ""}`} ref={root}>
       <button
         ref={trigger}
         type="button"

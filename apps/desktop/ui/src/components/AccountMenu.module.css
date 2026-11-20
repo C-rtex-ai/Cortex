@@ -58,6 +58,18 @@
   background: var(--surface);
 }
 
+/* In the 56px rail of a narrow window: the photo shows, the popover keeps its own width. */
+@media (max-width: 899px) {
+  .trigger {
+    overflow: hidden;
+  }
+
+  .menu {
+    right: auto;
+    width: 200px;
+  }
+}
+
 .avatar {
   width: 24px;
   height: 24px;

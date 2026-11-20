@@ -8,6 +8,8 @@ import { BetaActivation } from "./beta/BetaActivation";
 import { participantName } from "./feedback/betaFeedback";
 import { Loader, type LoaderState } from "./components/Loader";
 import { Shell } from "./components/Shell";
+import { ROUTE_KEY } from "./navigation";
+import { remember } from "./windowMemory";
 import { AccountProvider } from "./state/AccountProvider";
 import { GitHubProvider } from "./state/GitHubProvider";
 import { AgentsProvider } from "./state/AgentsProvider";
@@ -136,6 +138,11 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
     await client.resetConfiguration();
     reload();
   }, [client, reload]);
+  // Another workspace has other projects and agents: the page the window remembered was about the old one.
+  const switched = useCallback(() => {
+    remember(ROUTE_KEY, null);
+    reload();
+  }, [reload]);
   const loader: LoaderState =
     gate.kind === "loading"
       ? { kind: "loading", note: gate.phase ? `Core is ${gate.phase.toLowerCase()}` : undefined }
@@ -147,7 +154,7 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
 
   return (
     <DesktopWindowProvider host={desktopWindow}>
-      <WorkspaceProvider client={client} onSwitched={reload}>
+      <WorkspaceProvider client={client} onSwitched={switched}>
         {gate.kind === "ready" && activation === "active" ? (
           <AgentsProvider client={client}>
             <ProcessesProvider client={client}>

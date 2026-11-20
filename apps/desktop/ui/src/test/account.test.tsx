@@ -8,12 +8,12 @@ import { AccountSection } from "../components/AccountSection";
 import { AccountProvider } from "../state/AccountProvider";
 import { GitHubProvider } from "../state/GitHubProvider";
 import { FakeCore, errorDto, signedInAccount, signedOutAccount } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 /** Opens Settings and returns the My Account section, once the account was read. */
 async function openAccount(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Settings" }));
+  await openPage(rendered.user, "Account");
   const region = await screen.findByRole("region", { name: "My Account" });
   const account = within(region);
   await waitFor(() => expect(account.queryByText("Loading…")).toBeNull());
@@ -538,15 +538,17 @@ describe("account menu", () => {
     expect(within(row()).queryByText("Account error")).toBeNull();
   });
 
-  it("opens Settings at My Account from Manage account", async () => {
+  it("opens Settings › Account from Manage account, with the focus on its title", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);
     await user.click(row());
 
     await user.click(item("Manage account"));
 
-    const region = await screen.findByRole("region", { name: "My Account" });
-    await waitFor(() => expect(region).toHaveFocus());
+    expect(await screen.findByRole("region", { name: "My Account" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Account" })).toHaveFocus());
+    const pages = within(screen.getByRole("navigation", { name: "Settings pages" }));
+    expect(pages.getByRole("button", { name: "Account" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("group", { name: "Account" })).toBeNull();
   });
 });

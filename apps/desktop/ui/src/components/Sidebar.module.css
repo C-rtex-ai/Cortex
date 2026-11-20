@@ -239,3 +239,70 @@
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * A narrow window (ADR 0044, section 7): a 56px rail of icons. The names stay in the accessibility tree and in the
+ * tooltips; the workspace path and the usage indicator wait for a wider window.
+ */
+@media (max-width: 899px) {
+  .sidebar {
+    width: 56px;
+  }
+
+  .brand {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .wordmark,
+  .label,
+  .path {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .item {
+    position: relative;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .item .badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    line-height: 14px;
+  }
+
+  .footer {
+    padding: 10px 6px 0;
+  }
+
+  .settings {
+    justify-content: center;
+  }
+
+  .workspaceHead,
+  .usage {
+    display: none;
+  }
+
+  .workspaceSwitch {
+    justify-content: center;
+    margin: 0;
+  }
+}

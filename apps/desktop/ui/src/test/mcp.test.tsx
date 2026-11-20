@@ -2,11 +2,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BROWSER_CODE, FakeCore, deferred, errorDto, makeConnectedClient, makePending } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 async function openMcp(core: FakeCore, options: Parameters<typeof renderApp>[1] = {}) {
   const rendered = await renderApp(core, options);
-  await openConfig(rendered.user, "MCP");
+  await openPage(rendered.user, "MCP");
   await screen.findByRole("heading", { name: "MCP" });
   return rendered;
 }
@@ -33,12 +33,13 @@ afterEach(() => {
 });
 
 describe("MCP screen", () => {
-  it("opens from the Configuration sidebar of Settings, replacing the other screens, with the sections of the ADR", async () => {
+  it("opens from Extensions, replacing the other pages, with the sections of the ADR", async () => {
     const core = new FakeCore();
     await openMcp(core);
 
     expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Workspace" })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
     for (const section of ["Server", "Authorization requests", "Connected clients"]) {
@@ -735,17 +736,17 @@ describe("MCP screen", () => {
     });
   });
 
-  // MCP lives in Settings now: the count rides on the gear, so a request waiting for approval is seen from any screen.
+  // The count rides on the Extensions area, so a request waiting for approval is seen from any page (ADR 0044).
   describe("sidebar badge", () => {
     const named = (count: number) => `${count} pending authorization ${count === 1 ? "request" : "requests"}`;
-    const badge = (count: number) => screen.queryByRole("button", { name: `Settings ${named(count)}` });
+    const badge = (count: number) => screen.queryByRole("button", { name: `Extensions ${named(count)}` });
 
     it("counts the pending requests from any screen, without opening MCP", async () => {
       const core = new FakeCore();
       core.pending = [makePending(), makePending()];
       await renderApp(core);
 
-      expect(await screen.findByRole("button", { name: "Settings 2 pending authorization requests" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Extensions 2 pending authorization requests" })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
     });
 
@@ -755,7 +756,7 @@ describe("MCP screen", () => {
       await waitFor(() => expect(core.callsTo("listPendingAuthorizations")).toHaveLength(1));
 
       expect(screen.queryByRole("button", { name: /pending authorization/ })).toBeNull();
-      expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Extensions" })).toBeInTheDocument();
     });
 
     it("follows the events: up on a request, down on a decision", async () => {
@@ -768,15 +769,15 @@ describe("MCP screen", () => {
       await act(async () => {
         first = core.announceAuthorization(makePending());
       });
-      expect(await screen.findByRole("button", { name: "Settings 1 pending authorization request" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Extensions 1 pending authorization request" })).toBeInTheDocument();
 
       await act(async () => {
         core.announceAuthorization(makePending());
       });
-      expect(await screen.findByRole("button", { name: "Settings 2 pending authorization requests" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Extensions 2 pending authorization requests" })).toBeInTheDocument();
 
       await act(async () => core.decideAuthorization(first.request_id, false));
-      expect(await screen.findByRole("button", { name: "Settings 1 pending authorization request" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Extensions 1 pending authorization request" })).toBeInTheDocument();
       expect(badge(2)).toBeNull();
     });
 
@@ -784,12 +785,13 @@ describe("MCP screen", () => {
       const core = new FakeCore();
       core.pending = [makePending({ client_name: "ChatGPT" })];
       const { user } = await openMcp(core);
-      await screen.findByRole("img", { name: "1 pending authorization request" });
+      // On the area and on the MCP page item.
+      expect(await screen.findAllByRole("img", { name: "1 pending authorization request" })).toHaveLength(2);
 
       await user.click(within(await screen.findByRole("group", { name: "Authorization request from ChatGPT" })).getByRole("button", { name: "Deny" }));
 
       await waitFor(() => expect(screen.queryByRole("img", { name: /pending authorization/ })).toBeNull());
-      expect(screen.queryByRole("button", { name: /^Settings .*pending authorization/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Extensions .*pending authorization/ })).toBeNull();
       expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
     });
 
@@ -797,18 +799,18 @@ describe("MCP screen", () => {
       const core = new FakeCore();
       core.pending = [makePending()];
       const { user } = await renderApp(core);
-      await user.click(screen.getByRole("button", { name: "Processes" }));
+      await openPage(user, "Processes");
       await screen.findByRole("heading", { name: "Processes" });
 
-      expect(await screen.findByRole("button", { name: "Settings 1 pending authorization request" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Extensions 1 pending authorization request" })).toBeInTheDocument();
     });
 
-    it("is on the MCP item of the Configuration sidebar too, once Settings is open", async () => {
+    it("is on the MCP item of the Extensions pages too, once the area is open", async () => {
       const core = new FakeCore();
       core.pending = [makePending()];
       await openMcp(core);
 
-      const nav = within(screen.getByRole("navigation", { name: "Configuration" }));
+      const nav = within(screen.getByRole("navigation", { name: "Extensions pages" }));
       expect(await nav.findByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
     });
   });

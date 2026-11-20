@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FakeCore, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, openPage } from "./renderApp";
 
 const agentConsole = () => within(screen.getByRole("complementary", { name: "Agent console" }));
 
@@ -126,12 +126,12 @@ describe("Right panel: visibility", () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     const { user } = await renderApp(core);
 
-    await user.click(screen.getByRole("button", { name: "Processes" }));
+    await openPage(user, "Processes");
     expect(screen.getByRole("heading", { name: "Processes" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide console" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Hide console" }));
-    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await openPage(user, "Agents");
     expect(screen.queryByRole("complementary")).toBeNull();
     expect(screen.getByRole("button", { name: "Show console" })).toBeInTheDocument();
   });

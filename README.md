@@ -33,7 +33,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 - No `cortex` command-line tool and no settings screen (edit `config.json` and restart). The installer is not code-signed.
 - Structured agents cannot do anything that needs approval: Claude Code runs with `--permission-prompts none`, Codex with `--sandbox read-only`, and OpenCode permission requests are rejected.
 - Sessions and agent output are in memory: after a normal close agents come back STOPPED, and if Cortex ended abruptly while they were active they come back CRASHED. Either way they must be started again.
-- Several sidebar items (Context, Resources, Events, Tools) and the account menu are visible but not functional. The Hooks and Behaviours screens open but are read-only: they show what `hooks.json` and `behaviors.json` define.
+- The window has five areas: Workspace, Activity, Control, Extensions and Settings (ADR 0044). Context, Resources, Events and Tools have no page. The Hooks and Behaviours pages open but are read-only: they show what `hooks.json` and `behaviors.json` define.
 
 The full list is in the [user guide](docs/user-guide.md).
 

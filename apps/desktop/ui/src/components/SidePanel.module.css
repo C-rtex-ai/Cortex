@@ -30,6 +30,42 @@
   color: var(--text);
 }
 
+/* Only in a narrow window, where the panel covers the header's Console button. */
+.close {
+  display: none;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+/* Beside a page it would leave the page under 480px (ADR 0044, section 7): it lies over the page instead. */
+@media (max-width: 1159px) {
+  .panel {
+    position: absolute;
+    top: var(--yolo-bar-height, 0px);
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    width: min(360px, 100%);
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.25);
+  }
+
+  .close {
+    display: inline-flex;
+  }
+}
+
 .body {
   flex: 1;
   min-height: 0;

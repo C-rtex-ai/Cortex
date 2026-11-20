@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import type { HookDto, HookRunDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 async function open(core: FakeCore, name: "Hooks" | "Behaviours") {
   const rendered = await renderApp(core);
-  await openConfig(rendered.user, name);
+  await openPage(rendered.user, name);
   await screen.findByRole("heading", { name });
   return rendered;
 }

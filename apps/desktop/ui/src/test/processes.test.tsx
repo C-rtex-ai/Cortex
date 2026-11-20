@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import type { ProcessDto } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent, makeProcess } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, openPage } from "./renderApp";
 
 async function openProcesses(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Processes" }));
+  await openPage(rendered.user, "Processes");
   await screen.findByRole("heading", { name: "Processes" });
   return rendered;
 }
@@ -41,8 +41,8 @@ describe("Processes screen", () => {
     core.processes = [makeProcess(alpha.agent_id), makeProcess(alpha.agent_id)];
     await openProcesses(core);
 
-    expect(screen.getByRole("button", { name: "Processes" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "Activity" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Workspace" })).not.toHaveAttribute("aria-current");
     expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
       "PID",
       "PPID",
@@ -149,7 +149,7 @@ describe("Processes screen", () => {
     const { user } = await renderApp(core);
     core.processes = [makeProcess(alpha.agent_id, { pid: 4242 })];
 
-    await user.click(screen.getByRole("button", { name: "Processes" }));
+    await openPage(user, "Processes");
 
     await waitFor(() => expect(pidsShown()).toEqual(["4242"]));
   });
@@ -264,10 +264,10 @@ describe("Processes screen", () => {
     await user.type(screen.getByRole("textbox", { name: "Search agents" }), "alp");
     expect(screen.queryByRole("group", { name: "beta" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Processes" }));
+    await openPage(user, "Processes");
     expect(screen.getByRole("textbox", { name: "Search processes" })).toHaveValue("");
 
-    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await openPage(user, "Agents");
     expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Search agents" })).toHaveValue("");
     expect(card("beta")).toBeInTheDocument();

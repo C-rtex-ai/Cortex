@@ -30,8 +30,20 @@ function sameSize(a: CardSize, b: CardSize): boolean {
   return a.width === b.width && a.height === b.height;
 }
 
-function Section({ title, anchor, children }: { title: string; anchor?: string; children: ReactNode }) {
+function Section({
+  title,
+  anchor,
+  shown = true,
+  children,
+}: {
+  title: string;
+  anchor?: string;
+  /** Whether the section belongs to the page on screen (ADR 0044): each page shows only its own sections. */
+  shown?: boolean;
+  children: ReactNode;
+}) {
   const id = useId();
+  if (!shown) return null;
   return (
     // An anchored section can take the focus, for the links that open Settings at it.
     <section id={anchor} tabIndex={anchor ? -1 : undefined} className={styles.section} aria-labelledby={id}>
@@ -43,12 +55,27 @@ function Section({ title, anchor, children }: { title: string; anchor?: string; 
   );
 }
 
+/** Which page of the settings is on screen (ADR 0044): Control › Permissions, or Settings › General, Models, Account. */
+export type SettingsPage = "general" | "permissions" | "models" | "account";
+
 /**
- * The Settings screen (S13.1, ADR 0030). The Core's settings (Automatic Decisions, the Default Model) and the user's
- * preferences (notices, startup, default workspace) apply as soon as they are saved. My Account signs in to the
- * optional Cortex account (Session 02).
+ * The pages of the settings (S13.1, ADR 0030, ADR 0044). The Core's settings (Automatic Decisions, the Default Model)
+ * and the user's preferences (notices, startup, default workspace) apply as soon as they are saved. My Account signs in
+ * to the optional Cortex account (Session 02). Permissions and Models both save through `saveSettings`, each passing
+ * the current value of the other half.
  */
-export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpenGuide?: () => void }) {
+export function SettingsView({
+  core,
+  page,
+  onOpenGuide,
+  onOpenPermissions,
+}: {
+  core: CoreStatusDto;
+  page: SettingsPage;
+  onOpenGuide?: () => void;
+  /** Opens Control › Permissions, where the switch of the router is. */
+  onOpenPermissions?: () => void;
+}) {
   const { settings, preferences, error, saveSettings, savePreferences, openLogsFolder, yolo, setYolo } = useSettings();
   const guide = useOnboarding();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
@@ -109,6 +136,18 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
     );
   };
 
+  // Both pages that read the Core's settings say when they could not be read.
+  const problem = settings?.problem ? (
+    <>
+      <p className={styles.warning} role="status">
+        The saved settings could not be read, so Cortex is using the defaults.
+      </p>
+      <Details>
+        <Fact label="Problem">{settings.problem}</Fact>
+      </Details>
+    </>
+  ) : null;
+
   return (
     <div className={styles.area}>
       {failure ? (
@@ -125,11 +164,13 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         {saved ? "Saved." : ""}
       </p>
 
-      <Section title="My Account" anchor={MY_ACCOUNT_ID}>
-        <AccountSection />
-      </Section>
+      {page === "account" ? (
+        <Section title="My Account" anchor={MY_ACCOUNT_ID}>
+          <AccountSection />
+        </Section>
+      ) : null}
 
-      {onOpenGuide ? (
+      {page === "general" && onOpenGuide ? (
         <Section title="Getting started">
           <p className={styles.text}>
             {guide.onboarding
@@ -151,7 +192,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         </Section>
       ) : null}
 
-      <Section title="Automatic Decisions">
+      <Section title="Automatic Decisions" shown={page === "permissions"}>
         {settings ? (
           <>
             <label className={styles.row}>
@@ -177,36 +218,15 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
               <li>High-risk actions always need your approval. No model&apos;s answer approves anything.</li>
               <li>Turning this on or off does not decide requests that already wait.</li>
             </ul>
-            <dl className={styles.facts}>
-              <dt>Router</dt>
-              <dd>
-                <span className={styles.value}>{settings.router.name ?? "none"}</span>
-                {" · "}
-                <span>{ROUTER_STATES[settings.router.state] ?? settings.router.state}</span>
-                {settings.router.detail ? (
-                  <Details>
-                    <Fact label="Router">{settings.router.detail}</Fact>
-                  </Details>
-                ) : null}
-              </dd>
-            </dl>
-            {settings.problem ? (
-              <>
-                <p className={styles.warning} role="status">
-                  The saved settings could not be read, so Cortex is using the defaults.
-                </p>
-                <Details>
-                  <Fact label="Problem">{settings.problem}</Fact>
-                </Details>
-              </>
-            ) : null}
+            <p className={styles.hint}>The router and the Default Model are in Settings › Models.</p>
+            {problem}
           </>
         ) : (
           <p className={styles.hint}>Loading…</p>
         )}
       </Section>
 
-      <Section title="YOLO mode">
+      <Section title="YOLO mode" shown={page === "permissions"}>
         <label className={styles.row}>
           <input
             type="checkbox"
@@ -251,7 +271,41 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         ) : null}
       </Section>
 
-      <Section title="Default Model">
+      <Section title="Model router" shown={page === "models"}>
+        {settings ? (
+          <>
+            <dl className={styles.facts}>
+              <dt>Router</dt>
+              <dd>
+                <span className={styles.value}>{settings.router.name ?? "none"}</span>
+                {" · "}
+                <span>{ROUTER_STATES[settings.router.state] ?? settings.router.state}</span>
+                {settings.router.detail ? (
+                  <Details>
+                    <Fact label="Router">{settings.router.detail}</Fact>
+                  </Details>
+                ) : null}
+              </dd>
+            </dl>
+            <p className={styles.hint}>
+              The router picks the model of each Task only while Automatic Decisions is on. It is{" "}
+              {settings.automatic_decisions ? "on" : "off"} now; the switch is in Control › Permissions.
+            </p>
+            {onOpenPermissions ? (
+              <div className={styles.actions}>
+                <Button size="sm" onClick={onOpenPermissions}>
+                  Open Permissions
+                </Button>
+              </div>
+            ) : null}
+            {problem}
+          </>
+        ) : (
+          <p className={styles.hint}>Loading…</p>
+        )}
+      </Section>
+
+      <Section title="Default Model" shown={page === "models"}>
         {settings ? (
           settings.models.length > 0 ? (
             <>
@@ -287,7 +341,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         )}
       </Section>
 
-      <Section title="Appearance">
+      <Section title="Appearance" shown={page === "general"}>
         <p className={styles.text}>{THEMES.find((theme) => theme.id === storedTheme())?.name}</p>
         <p className={styles.hint}>Applies to the whole window at once and is kept for the next runs.</p>
         <div className={styles.actions}>
@@ -296,7 +350,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         {pickingTheme ? <ThemeDialog onClose={() => setPickingTheme(false)} /> : null}
       </Section>
 
-      <Section title="Agent card size">
+      <Section title="Agent card size" shown={page === "general"}>
         {preferences ? (
           <>
             <div className={styles.pair}>
@@ -356,7 +410,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         )}
       </Section>
 
-      <Section title="Notifications">
+      <Section title="Notifications" shown={page === "general"}>
         {preferences ? (
           <>
             {(
@@ -385,7 +439,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         )}
       </Section>
 
-      <Section title="Startup">
+      <Section title="Startup" shown={page === "general"}>
         {preferences ? (
           <label className={styles.row}>
             <input
@@ -405,7 +459,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         )}
       </Section>
 
-      <Section title="Default workspace folder">
+      <Section title="Default workspace folder" shown={page === "general"}>
         {preferences ? (
           <>
             <label className={styles.field} htmlFor={workspaceId}>
@@ -453,7 +507,7 @@ export function SettingsView({ core, onOpenGuide }: { core: CoreStatusDto; onOpe
         )}
       </Section>
 
-      <Section title="Diagnostics">
+      <Section title="Diagnostics" shown={page === "general"}>
         <dl className={styles.facts}>
           <dt>Version</dt>
           <dd className={styles.value}>v{core.version}</dd>

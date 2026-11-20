@@ -8,6 +8,9 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+// The tests see a wide window (jsdom says 1024), where the Console opens with the app (ADR 0044, section 7).
+Object.defineProperty(window, "innerWidth", { value: 1280, writable: true, configurable: true });
+
 // jsdom has no pointer capture nor ResizeObserver; tests that need one stub their own.
 Element.prototype.setPointerCapture ??= () => {};
 Element.prototype.releasePointerCapture ??= () => {};

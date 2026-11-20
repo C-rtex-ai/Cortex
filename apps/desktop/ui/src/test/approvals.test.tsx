@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FakeCore, makeApproval } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { renderApp, openPage } from "./renderApp";
 
 describe("Approvals", () => {
   it("counts the waiting requests in the sidebar as they arrive", async () => {
@@ -24,7 +24,7 @@ describe("Approvals", () => {
     const push = core.askApproval({ summary: "git push --force", risk: "high", reason: "approval.dangerous_command" });
     core.approvals.push(makeApproval({ state: "allowed", decided_by: "automatic", tool: "Read", summary: "src/a.rs", risk: "low" }));
     const { user } = await renderApp(core);
-    await user.click(screen.getByRole("button", { name: /^Approvals/ }));
+    await openPage(user, "Approvals");
     await screen.findByText("2 waiting");
 
     const waiting = within(screen.getByRole("region", { name: "Waiting for you" }));

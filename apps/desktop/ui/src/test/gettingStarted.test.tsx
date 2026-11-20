@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import type { OnboardingDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeSetupItem } from "./fakeCore";
+import { openPage } from "./renderApp";
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -263,9 +264,9 @@ describe("Closing and reopening", () => {
     await screen.findByText("Question 2 of 3");
     const before = writes(core).length;
 
-    await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Processes" }));
+    await openPage(user, "Processes");
     expect(await screen.findByRole("heading", { level: 1, name: "Processes" })).toBeInTheDocument();
-    await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Agents" }));
+    await openPage(user, "Agents");
     expect(writes(core)).toHaveLength(before);
 
     await user.click(await screen.findByRole("button", { name: "Resume guide" }));

@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { Sidebar } from "../components/Sidebar";
+import { ROUTE_KEY } from "../navigation";
 import { FakeCore, deferred, errorDto, makeAgent } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -66,6 +67,21 @@ describe("Workspace switch", () => {
     await screen.findByText("1 agent");
     expect(screen.getByRole("group", { name: "Reviewer" })).toBeInTheDocument();
     expect(core.agents[0]?.state).toBe("STOPPED");
+  });
+
+  // ADR 0044, section 5: the page the window remembered was about the old workspace.
+  it("opens the new workspace on the Agents, not on the page the old one was at", async () => {
+    const core = new FakeCore();
+    const { user } = await renderApp(core);
+    await openPage(user, "Hooks");
+    expect(sessionStorage.getItem(ROUTE_KEY)).toBe("v1:extensions/hooks");
+
+    const dialog = await openSwitch(user);
+    await user.type(dialog.getByRole("textbox", { name: "Folder" }), NEW_WORKSPACE);
+    await user.click(dialog.getByRole("button", { name: "Switch" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
+    expect(core.callsTo("switchWorkspace")).toEqual([[NEW_WORKSPACE]]);
   });
 
   it("keeps the dialog and the views as they were when the Core refuses the folder", async () => {
@@ -162,13 +178,13 @@ describe("Workspace switch", () => {
 
   it("has no switch button unless the shell wires one", async () => {
     const core = new FakeCore();
-    const { unmount } = render(<Sidebar core={core.status} screen="agents" onNavigate={vi.fn()} />);
+    const { unmount } = render(<Sidebar core={core.status} page="workspace/agents" onOpenArea={vi.fn()} onNavigate={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /Switch workspace/ })).toBeNull();
     expect(screen.getByTitle("C:\\Users\\tester\\AppData\\Local\\Cortex")).toHaveTextContent("~\\AppData\\Local\\Cortex");
     unmount();
 
     const onSwitchWorkspace = vi.fn();
-    render(<Sidebar core={core.status} screen="agents" onNavigate={vi.fn()} onSwitchWorkspace={onSwitchWorkspace} />);
+    render(<Sidebar core={core.status} page="workspace/agents" onOpenArea={vi.fn()} onNavigate={vi.fn()} onSwitchWorkspace={onSwitchWorkspace} />);
     // The path itself is the control, and its name says both what it does and the current workspace.
     const button = screen.getByRole("button", { name: "Switch workspace: ~\\AppData\\Local\\Cortex" });
     expect(within(button).getByTitle("C:\\Users\\tester\\AppData\\Local\\Cortex")).toHaveTextContent(

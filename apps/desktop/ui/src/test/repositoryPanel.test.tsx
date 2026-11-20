@@ -11,7 +11,7 @@ import {
   makeProject,
   makeProjectGitHub,
 } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 const PROJECT = makeProject({ project_id: "project-1", name: "cortex", root_path: "C:\\work\\cortex" });
 
@@ -60,7 +60,7 @@ function seed(github: GitHubDto | null = null) {
 /** Opens the Projects screen and waits until the panel read the repository and GitHub's side of the project. */
 async function openPanel(core: FakeCore) {
   const rendered = await renderApp(core);
-  await openConfig(rendered.user, "Projects");
+  await openPage(rendered.user, "Projects");
   await screen.findByRole("heading", { name: "Local changes" });
   await screen.findByRole("heading", { name: "GitHub" });
   await waitFor(() => expect(screen.queryByText("Reading the repository…")).toBeNull());
@@ -151,7 +151,7 @@ describe("Repository panel: changes and history", () => {
     const core = seed();
     core.githubFailures.set("repositoryChanges", errorDto("repository.unreadable", "Git could not read this repository"));
     const { user } = await renderApp(core);
-    await openConfig(user, "Projects");
+    await openPage(user, "Projects");
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Git could not read this repository");
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -172,7 +172,7 @@ describe("Repository panel: changes and history", () => {
     const core = seed(connectedGitHub());
     core.githubFailures.set("repositoryChanges", errorDto(code, "Git said no"));
     const { user } = await renderApp(core);
-    await openConfig(user, "Projects");
+    await openPage(user, "Projects");
 
     expect(await screen.findByText(explanation)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();

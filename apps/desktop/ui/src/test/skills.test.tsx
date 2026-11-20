@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import type { EffectiveSkillStatus, SkillDto } from "../api/types";
 import { FakeCore, errorDto, makeAgent, makeEffectiveSkill, makeSkill } from "./fakeCore";
-import { openConfig, renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 async function openSkills(core: FakeCore) {
   const rendered = await renderApp(core);
-  await openConfig(rendered.user, "Skills");
+  await openPage(rendered.user, "Skills");
   await screen.findByRole("heading", { name: "Skills" });
   return rendered;
 }
@@ -69,7 +69,7 @@ describe("Skills screen", () => {
     await openSkills(core);
 
     expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "Workspace" })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.getByRole("button", { name: "Rescan" })).toBeInTheDocument();
     expect(await screen.findByText("5 skills")).toBeInTheDocument();

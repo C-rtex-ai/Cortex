@@ -3,13 +3,21 @@ import { describe, expect, it, vi } from "vitest";
 
 import { FakeCore, errorDto } from "./fakeCore";
 import { ROUTER_POLL_MS } from "../state/SettingsProvider";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
-async function openSettings(core: FakeCore) {
+/** What each page shows once the Core answered: the tests act on it right after. */
+const LOADED = {
+  General: () => screen.findByRole("checkbox", { name: "Task failed" }),
+  Permissions: () => screen.findByRole("checkbox", { name: /Let Cortex decide/ }),
+  Models: () => screen.findByRole("option", { name: "opus" }),
+  Account: () => screen.findByRole("region", { name: "My Account" }),
+};
+
+async function openSettings(core: FakeCore, page: keyof typeof LOADED = "General") {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Settings" }));
-  await screen.findByRole("heading", { name: "Settings" });
-  await screen.findByRole("option", { name: "opus" });
+  await openPage(rendered.user, page);
+  await screen.findByRole("heading", { level: 1, name: page });
+  await LOADED[page]();
   return rendered;
 }
 
@@ -17,43 +25,66 @@ function section(name: string) {
   return within(screen.getByRole("region", { name }));
 }
 
-describe("Settings screen", () => {
-  it("opens from the sidebar with every section, and says plainly what Cortex does not have", async () => {
-    await openSettings(new FakeCore());
+/** The headings of the sections on screen. */
+function sections(): string[] {
+  return screen.getAllByRole("region").map((region) => within(region).getAllByRole("heading")[0].textContent ?? "");
+}
 
-    expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-    for (const name of [
-      "My Account",
-      "Automatic Decisions",
-      "Default Model",
+describe("Settings pages", () => {
+  it("splits the old Settings screen into General, Account, Models and Control › Permissions, each section once", async () => {
+    const { user } = await openSettings(new FakeCore());
+
+    const area = within(screen.getByRole("navigation", { name: "Primary" }));
+    expect(area.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(sections()).toEqual([
+      "Getting started",
       "Appearance",
+      "Agent card size",
       "Notifications",
       "Startup",
       "Default workspace folder",
       "Diagnostics",
-    ]) {
-      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
-    }
+    ]);
+    expect(section("Appearance").getByText("Cortex Dark")).toBeInTheDocument();
+    expect(section("Appearance").getByRole("button", { name: "Change theme" })).toBeInTheDocument();
+
+    await openPage(user, "Account");
+    await LOADED.Account();
+    expect(sections()).toEqual(["My Account"]);
     expect(await section("My Account").findByText("Not signed in.")).toBeInTheDocument();
     expect(section("My Account").getByRole("button", { name: "Sign in with Google" })).toBeInTheDocument();
     expect(section("My Account").getByRole("button", { name: "Sign in with GitHub" })).toBeInTheDocument();
-    expect(section("Appearance").getByText("Cortex Dark")).toBeInTheDocument();
-    expect(section("Appearance").getByRole("button", { name: "Change theme" })).toBeInTheDocument();
+
+    await openPage(user, "Models");
+    await LOADED.Models();
+    expect(sections()).toEqual(["Model router", "Default Model"]);
+
+    await openPage(user, "Permissions");
+    await LOADED.Permissions();
+    expect(sections()).toEqual(["Automatic Decisions", "YOLO mode"]);
+    expect(area.getByRole("button", { name: "Control" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("turns Automatic Decisions on and shows the router's state", async () => {
+  it("turns Automatic Decisions on in Permissions, and Models shows the router's state", async () => {
     const core = new FakeCore();
     core.settings.router = { name: "KEV-4B", state: "starting", detail: "kev.serve is loading" };
-    const { user } = await openSettings(core);
+    const { user } = await openSettings(core, "Permissions");
     const automatic = section("Automatic Decisions");
 
-    expect(automatic.getByText("KEV-4B")).toBeInTheDocument();
-    expect(automatic.getByText("starting")).toBeInTheDocument();
     expect(automatic.getByText(/High-risk actions always need your approval/)).toBeInTheDocument();
     await user.click(automatic.getByRole("checkbox"));
 
     expect(core.callsTo("updateSettings")).toEqual([[true, "sonnet"]]);
     await waitFor(() => expect(automatic.getByRole("checkbox")).toBeChecked());
+
+    await openPage(user, "Models");
+    const router = section("Model router");
+    expect(router.getByText("KEV-4B")).toBeInTheDocument();
+    expect(router.getByText("starting")).toBeInTheDocument();
+    expect(router.getByText(/It is on now/)).toBeInTheDocument();
+    // Models only reads the switch: it leads to Permissions, which is where it changes.
+    await user.click(router.getByRole("button", { name: "Open Permissions" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Permissions" })).toBeInTheDocument();
   });
 
   it("reads the router's state again while it starts, and stops once it is ready", async () => {
@@ -61,15 +92,15 @@ describe("Settings screen", () => {
     try {
       const core = new FakeCore();
       core.settings.router = { name: "KEV-4B", state: "starting", detail: "kev.serve is loading" };
-      await openSettings(core);
-      const automatic = section("Automatic Decisions");
-      expect(automatic.getByText("starting")).toBeInTheDocument();
+      await openSettings(core, "Models");
+      const router = section("Model router");
+      expect(router.getByText("starting")).toBeInTheDocument();
 
       core.settings.router = { name: "KEV-4B", state: "ready", detail: null };
       await act(async () => {
         vi.advanceTimersByTime(ROUTER_POLL_MS);
       });
-      await waitFor(() => expect(automatic.getByText("ready")).toBeInTheDocument());
+      await waitFor(() => expect(router.getByText("ready")).toBeInTheDocument());
 
       const reads = core.callsTo("getSettings").length;
       await act(async () => {
@@ -83,7 +114,7 @@ describe("Settings screen", () => {
 
   it("offers only the registry's models as the Default Model, apart from the per-task choice", async () => {
     const core = new FakeCore();
-    const { user } = await openSettings(core);
+    const { user } = await openSettings(core, "Models");
     const model = section("Default Model");
 
     const select = model.getByRole("combobox", { name: "Model" });
@@ -105,7 +136,7 @@ describe("Settings screen", () => {
     core.updateSettings = async () => {
       throw errorDto("settings.invalid", "The default model is not one the runtimes offer");
     };
-    const { user } = await openSettings(core);
+    const { user } = await openSettings(core, "Permissions");
 
     await user.click(section("Automatic Decisions").getByRole("checkbox"));
 

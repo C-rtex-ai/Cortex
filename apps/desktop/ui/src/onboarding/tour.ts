@@ -1,16 +1,17 @@
 import type { OnboardingChange } from "../api/types";
-import type { Screen } from "../components/Sidebar";
+import type { PageId } from "../navigation";
 
 /*
- * The steps of the tour, apart from the window, in their fixed order: the five places of the sidebar, then the
- * Configuration, then the first agent. Each step opens the real screen and points at the real element
- * (`data-tour="<target>"`). The questions of the interview are asked by the CLI tour (`cliTour.ts`).
+ * The steps of the tour, apart from the window, in their fixed order: the pages of the core loop, where they live in
+ * the five areas (ADR 0044), then the Extensions, then the first agent. Each step opens the real page and points at the
+ * real element (`data-tour="<target>"`: an area of the main sidebar, or a page of the area's sidebar). The questions of
+ * the interview are asked by the CLI tour (`cliTour.ts`).
  */
 
 export interface TourStep {
   id: string;
-  /** The screen shown under the step. */
-  screen: Screen;
+  /** The page shown under the step. */
+  screen: PageId;
   /** The `data-tour` value of the element the step points at. */
   target: string;
   /** An Iconify icon name. */
@@ -22,55 +23,55 @@ export interface TourStep {
 export const TOUR_STEPS: TourStep[] = [
   {
     id: "agents",
-    screen: "agents",
-    target: "agents",
+    screen: "workspace/agents",
+    target: "workspace/agents",
     icon: "tabler:users",
     title: "Agents",
     text: "Each agent is one running copy of an agent CLI, working in a project folder. Start, watch and stop it from its card.",
   },
   {
     id: "tasks",
-    screen: "tasks",
-    target: "tasks",
+    screen: "workspace/tasks",
+    target: "workspace/tasks",
     icon: "tabler:list-check",
     title: "Tasks",
     text: "The goals handed over from the Console, split into tasks, with the agent that ran each one and what it left behind.",
   },
   {
     id: "approvals",
-    screen: "approvals",
-    target: "approvals",
+    screen: "control/approvals",
+    target: "area-control",
     icon: "tabler:shield-check",
     title: "Approvals",
-    text: "When an agent asks for a permission, the request waits here until you allow or deny it.",
+    text: "In Control. When an agent asks for a permission, the request waits in Approvals until you allow or deny it. Permissions, beside it, holds the rules that decide by themselves.",
   },
   {
     id: "processes",
-    screen: "processes",
-    target: "processes",
+    screen: "activity/processes",
+    target: "area-activity",
     icon: "tabler:cpu",
     title: "Processes",
-    text: "Every process Cortex started for its agents, with its PID, command and owner.",
+    text: "In Activity: every process Cortex started for its agents, with its PID, command and owner.",
   },
   {
     id: "runtimes",
-    screen: "runtimes",
-    target: "runtimes",
+    screen: "settings/runtimes",
+    target: "settings/runtimes",
     icon: "tabler:stack-2",
     title: "Runtimes",
-    text: "The agent CLIs Cortex found on this computer, whether each one is ready, and how to install or sign in.",
+    text: "In Settings: the agent CLIs Cortex found on this computer, whether each one is ready, and how to install or sign in. This tour can be resumed from Settings › General.",
   },
   {
-    id: "config",
-    screen: "settings",
-    target: "config",
-    icon: "tabler:settings",
-    title: "Configuration",
-    text: "Behind the gear: General settings, MCP, Skills, Hooks and Behaviours. This tour can be resumed from General.",
+    id: "extensions",
+    screen: "extensions/mcp",
+    target: "area-extensions",
+    icon: "tabler:puzzle",
+    title: "Extensions",
+    text: "What extends the agents: MCP, Skills, Hooks and Behaviours.",
   },
   {
     id: "agent",
-    screen: "agents",
+    screen: "workspace/agents",
     target: "new-agent",
     icon: "tabler:plus",
     title: "Create your first agent",

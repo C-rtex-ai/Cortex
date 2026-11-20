@@ -2,6 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CoreStatusDto } from "../api/types";
 import { useFeedbackSession } from "../feedback/FeedbackSession";
+import {
+  AREAS,
+  HOME,
+  PAGE_LABELS,
+  ROUTE_KEY,
+  areaOf,
+  pageOf,
+  parseRoute,
+  storedRoute,
+  type AreaId,
+  type PageId,
+  type Screen,
+} from "../navigation";
 import type { FixId } from "../plainError";
 import { shouldAutoOpen, type GuideActionKind } from "../onboarding/model";
 import { useAgents } from "../state/AgentsProvider";
@@ -35,17 +48,29 @@ import { ProcessTable } from "./ProcessTable";
 import { ProjectsView } from "./ProjectsView";
 import { APPS, AppsView } from "./AppsView";
 import { RuntimesView } from "./RuntimesView";
+import { PageNav } from "./PageNav";
 import { SearchBar } from "./SearchBar";
-import { SettingsNav } from "./SettingsNav";
-import { SettingsView } from "./SettingsView";
-import { Sidebar, isConfigScreen, type Screen } from "./Sidebar";
+import { SettingsView, type SettingsPage } from "./SettingsView";
+import { Sidebar } from "./Sidebar";
 import { SidePanel } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
 import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
 import { CliTour } from "./CliTour";
 import { Tour } from "./Tour";
+import { recall, remember } from "../windowMemory";
 import styles from "./Shell.module.css";
+
+/** Below this width the Console starts closed: beside a page it would leave the page too narrow (ADR 0044, section 7). */
+const CONSOLE_OPEN_FROM = 1280;
+
+/** The pages drawn by `SettingsView`, each with its own sections. */
+const SETTINGS_PAGES: Partial<Record<PageId, SettingsPage>> = {
+  "control/permissions": "permissions",
+  "settings/general": "general",
+  "settings/models": "models",
+  "settings/account": "account",
+};
 
 function count(total: number | null, singular: string, plural: string): string {
   return total === null ? "—" : `${total} ${total === 1 ? singular : plural}`;
@@ -65,7 +90,14 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const onboarding = useOnboarding();
   const { approvals, yolo } = useSettings();
   const pendingApprovals = approvals?.filter((approval) => approval.state === "pending").length ?? 0;
-  const [screen, setScreen] = useState<Screen>("agents");
+  // The page on screen. A reload of the window comes back to it; a value it cannot read opens the Agents.
+  const [initialPage] = useState<PageId>(() => parseRoute(recall(ROUTE_KEY)) ?? HOME);
+  const [page, setPage] = useState<PageId>(initialPage);
+  // The last page seen in each area of this window: choosing the area again comes back to it.
+  const lastPages = useRef<Partial<Record<AreaId, PageId>>>({});
+  // The page was opened from the navigation: its title takes the focus.
+  const focusTitle = useRef(false);
+  const main = useRef<HTMLElement>(null);
   // The first-run setup of the agent CLIs, until it is skipped or continued from.
   const [firstRun, setFirstRun] = useState(false);
   // The getting-started guide, open over the screens until it is closed or the sidebar goes somewhere else.
@@ -96,8 +128,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   };
   const startup = useRef(true);
   const [query, setQuery] = useState("");
-  // Open by default; the visibility outlives the screen change.
-  const [panelOpen, setPanelOpen] = useState(true);
+  // Open by default in a wide window; the visibility outlives the page change and is not kept.
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth >= CONSOLE_OPEN_FROM);
   // `true`, or the runtime the guided tour chose for the New agent dialog.
   const [adding, setAdding] = useState<boolean | string>(false);
   const closeDialog = useCallback(() => setAdding(false), []);
@@ -111,14 +143,40 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const [restoringSnapshot, setRestoringSnapshot] = useState(false);
   const closeSnapshotDialog = useCallback(() => setRestoringSnapshot(false), []);
 
-  // Each screen filters its own list, so a filter does not follow the user to the other one.
-  const navigate = (next: Screen) => {
+  // Each page filters its own list, so a filter does not follow the user to the other one. An old screen id still
+  // works: it names the page that holds that screen now.
+  const navigate = (next: PageId | Screen) => {
+    const target = pageOf(next);
     setGuideOpen(false);
-    if (next === screen) return;
-    setScreen(next);
+    if (target === page) return;
+    setPage(target);
     setQuery("");
   };
+  /** A page opened from the navigation or the account menu: the focus moves to its title. */
+  const openPage = (next: PageId) => {
+    // The page already on screen does not change: its title takes the focus now, or the flag would wait for a later change.
+    if (next === page && !guideOpen) {
+      main.current?.querySelector("h1")?.focus();
+      return;
+    }
+    focusTitle.current = true;
+    navigate(next);
+  };
+  /** An area opens on its last page in this window, or on its first one. */
+  const openArea = (area: AreaId) =>
+    openPage(lastPages.current[area] ?? AREAS.find((spec) => spec.id === area)!.pages[0]);
   const togglePanel = () => setPanelOpen((open) => !open);
+
+  useEffect(() => {
+    lastPages.current[areaOf(page)] = page;
+    remember(ROUTE_KEY, storedRoute(page));
+  }, [page]);
+
+  useEffect(() => {
+    if (!focusTitle.current) return;
+    focusTitle.current = false;
+    main.current?.querySelector("h1")?.focus();
+  }, [page, guideOpen]);
 
   // The first answers about the guide and the CLIs decide what the app opens on: the guide, or the setup of the CLIs,
   // or the Agents. A guide that could not be read does not hold the app back: it falls through to what came before it.
@@ -135,7 +193,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
     }
     if (neverSetUp) {
       setFirstRun(true);
-      setScreen((current) => (current === "agents" ? "runtimes" : current));
+      // Wins over the page the window remembered, not over a page the person opened while the app was loading.
+      setPage((current) => (current === initialPage ? "settings/runtimes" : current));
     }
   }, [runtimeSetup.started, runtimeSetup.setup, onboarding.loaded, onboarding.onboarding]);
 
@@ -146,10 +205,10 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
     if (kind === "open-runtimes") {
       // While the CLIs were never set up, Runtimes offers the same first-run choice as at start.
       setFirstRun(runtimeSetup.setup?.first_run === true);
-      setScreen("runtimes");
+      setPage("settings/runtimes");
       return;
     }
-    setScreen("agents");
+    setPage(HOME);
     if (kind === "new-agent") {
       setAdding(true);
       return;
@@ -168,6 +227,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   const runFix = (fix: FixId) =>
     navigate(fix === "open-runtimes" ? "runtimes" : fix === "open-mcp" ? "mcp" : "processes");
 
+  const area = AREAS.find((spec) => spec.id === areaOf(page))!;
+  const settingsPage = SETTINGS_PAGES[page];
+
   return (
     <ErrorFixesContext.Provider value={runFix}>
       <div className={`${styles.shell} ${yolo ? styles.withBanner : ""}`}>
@@ -175,18 +237,25 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
         <Sidebar
           onSendFeedback={openFeedback}
           core={core}
-          screen={screen}
-          onNavigate={navigate}
+          page={page}
+          onOpenArea={openArea}
+          onNavigate={openPage}
           pendingAuthorizations={mcp.pending?.length ?? 0}
           pendingApprovals={pendingApprovals}
           onSwitchWorkspace={() => setSwitchingWorkspace(true)}
           onRestoreSnapshot={() => setRestoringSnapshot(true)}
           accountName={accountName}
         />
-        {isConfigScreen(screen) && !guideOpen ? (
-          <SettingsNav screen={screen} onNavigate={navigate} pendingAuthorizations={mcp.pending?.length ?? 0} />
+        {area.pages.length > 1 && !guideOpen ? (
+          <PageNav
+            area={area}
+            page={page}
+            onNavigate={openPage}
+            pendingAuthorizations={mcp.pending?.length ?? 0}
+            pendingApprovals={pendingApprovals}
+          />
         ) : null}
-        <main className={styles.main}>
+        <main className={styles.main} ref={main}>
           {guideOpen ? (
             <>
               <Header title="Getting started" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
@@ -195,14 +264,14 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               <GettingStarted
                 onClose={closeGuide}
                 onTour={() => setTourOpen(true)}
-                onOpenSettings={() => navigate("settings")}
+                onOpenSettings={() => navigate("settings/account")}
                 onTaskAction={(kind) => {
                   navigate("tasks");
                   setCreatingTask(kind === "new-task");
                 }}
               />
             </>
-          ) : screen === "agents" ? (
+          ) : page === "workspace/agents" ? (
             <>
               <Header
                 title="Agents"
@@ -239,7 +308,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               />
               <AgentGrid query={query} onAdd={() => setAdding(true)} />
             </>
-          ) : screen === "tasks" ? (
+          ) : page === "workspace/tasks" ? (
             <>
               <Header
                 title="Tasks"
@@ -262,7 +331,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <TaskTable />
             </>
-          ) : screen === "approvals" ? (
+          ) : page === "control/approvals" ? (
             <>
               <Header
                 title="Approvals"
@@ -274,20 +343,22 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <ApprovalsView />
             </>
-          ) : screen === "settings" ? (
+          ) : settingsPage ? (
             <>
-              <Header title="Settings" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header title={PAGE_LABELS[page]} count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
                 {null}
               </Header>
               <SettingsView
                 core={core}
+                page={settingsPage}
                 onOpenGuide={() => {
                   setGuideOpen(true);
                   openTours();
                 }}
+                onOpenPermissions={() => openPage("control/permissions")}
               />
             </>
-          ) : screen === "processes" ? (
+          ) : page === "activity/processes" ? (
             <>
               <Header
                 title="Processes"
@@ -307,7 +378,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               />
               <ProcessTable query={query} />
             </>
-          ) : screen === "runtimes" ? (
+          ) : page === "settings/runtimes" ? (
             <>
               <Header
                 title="Runtimes"
@@ -325,14 +396,14 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <RuntimesView firstRun={firstRun} onFirstRunDone={endFirstRun} />
             </>
-          ) : screen === "apps" ? (
+          ) : page === "settings/apps" ? (
             <>
               <Header title="Apps" count={count(APPS.length, "app", "apps")} panelOpen={panelOpen} onTogglePanel={togglePanel}>
                 {null}
               </Header>
               <AppsView />
             </>
-          ) : screen === "skills" ? (
+          ) : page === "extensions/skills" ? (
             <>
               <Header
                 title="Skills"
@@ -346,7 +417,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <SkillsView dataDir={core.data_dir_display} />
             </>
-          ) : screen === "hooks" ? (
+          ) : page === "extensions/hooks" ? (
             <>
               <Header
                 title="Hooks"
@@ -360,7 +431,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <HooksView dataDir={core.data_dir_display} />
             </>
-          ) : screen === "behaviours" ? (
+          ) : page === "extensions/behaviours" ? (
             <>
               <Header
                 title="Behaviours"
@@ -378,7 +449,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
               </Header>
               <BehavioursView dataDir={core.data_dir_display} />
             </>
-          ) : screen === "projects" ? (
+          ) : page === "workspace/projects" ? (
             <>
               <Header
                 title="Projects"
@@ -420,7 +491,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           )}
         </main>
-        {panelOpen ? <SidePanel onOpenTasks={() => navigate("tasks")} /> : null}
+        {panelOpen ? <SidePanel onOpenTasks={() => navigate("tasks")} onClose={togglePanel} /> : null}
         {tourOpen ? (
           <CliTour
             at={tourAt}
