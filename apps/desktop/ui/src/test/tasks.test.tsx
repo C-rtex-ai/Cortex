@@ -117,7 +117,8 @@ describe("Tasks screen", () => {
 
     const waiting = within(row("Document the parser"));
     expect(waiting.getByText("CREATED")).toBeInTheDocument();
-    expect(waiting.getByText("0")).toBeInTheDocument();
+    // Before its first attempt the column says who takes it.
+    expect(waiting.getByText("0 · automatic")).toBeInTheDocument();
     // The tooltip repeats the plain text; the code is not there, it is behind Show details.
     expect(waiting.getByText("Waiting for Write the parser")).toHaveAttribute("title", "Waiting for Write the parser");
 
@@ -784,10 +785,8 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
   it("shows what the check did and the agent reported, and approves the attempt it showed", async () => {
     const { core, task } = failed();
     const { user } = await openTasks(core);
-    const summary = await screen.findByText("Verification · npm test exit 1 (expected 0)");
-    expect(screen.queryByText("I changed slug.js")).not.toBeVisible();
-
-    await user.click(summary);
+    // A BLOCKED task waits for the person: what the check did and the agent said are open before Approve.
+    await screen.findByText("Verification · npm test exit 1 (expected 0)");
 
     expect(screen.getByText("npm test (expected exit 0, timeout 120 s)")).toBeVisible();
     expect(screen.getByText("failed · 1.9 s")).toBeVisible();

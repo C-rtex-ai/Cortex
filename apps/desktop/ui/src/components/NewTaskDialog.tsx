@@ -4,7 +4,6 @@ import { toErrorDto } from "../api/errors";
 import type { CreateTaskRequest, ErrorDto } from "../api/types";
 import { defaultModelLabel, taskAgents, taskModels, taskReadiness, type ReadinessNote } from "../newTask";
 import { useAgents } from "../state/AgentsProvider";
-import { useRunFix } from "../state/ErrorFixes";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSettings } from "../state/SettingsProvider";
 import { useTasks } from "../state/TasksProvider";
@@ -14,7 +13,12 @@ import addStyles from "./AddAgentDialog.module.css";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./NewTaskDialog.module.css";
-import { useAgentCommands } from "./useAgentCommands";
+import { ReadinessNotes } from "./TaskFollowUp";
+
+const NO_PROJECT: ReadinessNote = {
+  text: "No project yet: connect the folder the agents will work in.",
+  action: { kind: "connect-project" },
+};
 
 /**
  * The New task dialog of the Tasks screen, laid out like a tracker's new issue: the project, a title, a description,
@@ -27,14 +31,15 @@ export function NewTaskDialog({ onClose }: { onClose: () => void }) {
   const { createObjective } = useTasks();
   const { settings } = useSettings();
   const { setup } = useRuntimeSetup();
-  const runFix = useRunFix();
-  const runCommand = useAgentCommands();
   const titleId = useId();
   const titleInput = useRef<HTMLInputElement>(null);
   const { projects } = state;
   const selected = state.agents.find((agent) => agent.agent_id === state.selectedId);
-  // The project of the selected Agent, else the first one.
-  const [projectId, setProjectId] = useState(selected?.project_id ?? projects[0]?.project_id ?? "");
+  // The project of the selected Agent, else the first one; one connected from here once there was none.
+  const [chosenProject, setProjectId] = useState(selected?.project_id ?? projects[0]?.project_id ?? "");
+  const projectId = projects.some((project) => project.project_id === chosenProject)
+    ? chosenProject
+    : (projects[0]?.project_id ?? "");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   // "" is the automatic mode, or the model Cortex chooses.
@@ -49,22 +54,19 @@ export function NewTaskDialog({ onClose }: { onClose: () => void }) {
   const models = taskModels(chosen, state.runtimes, settings);
   // A model picked for an Agent that cannot switch is dropped, never sent.
   const sentModel = models?.includes(model) ? model : "";
-  const notes = state.loaded ? taskReadiness(agentId, candidates, state.runtimes, setup) : [];
+  const notes = !state.loaded
+    ? []
+    : projects.length === 0
+      ? [NO_PROJECT]
+      : taskReadiness(agentId, candidates, state.runtimes, setup);
   const runtimeName = (runtimeId: string) =>
     state.runtimes.find((runtime) => runtime.runtime_id === runtimeId)?.display_name ?? runtimeId;
-
-  const fix = (action: NonNullable<ReadinessNote["action"]>) => {
-    if (action.kind === "open-runtimes") {
-      onClose();
-      runFix?.("open-runtimes");
-    } else void runCommand(action.kind, action.agent);
-  };
 
   const name = titleOf(title);
   const blocked = !state.loaded
     ? "Waiting for the projects from the Core"
     : projects.length === 0
-      ? "No project yet. Add an agent first"
+      ? "Connect a project folder first"
       : name === ""
         ? "Write a title first"
         : null;
@@ -196,22 +198,7 @@ export function NewTaskDialog({ onClose }: { onClose: () => void }) {
             </label>
           ) : null}
         </div>
-        {notes.length > 0 ? (
-          <ul className={styles.notes} aria-label="Before it can run">
-            {notes.map((note) => (
-              <li key={note.text} className={styles.note}>
-                <span>{note.text}</span>
-                {note.action ? (
-                  <Button size="sm" disabled={busy} onClick={() => fix(note.action!)}>
-                    {note.action.kind === "open-runtimes"
-                      ? "Open Runtimes"
-                      : `${note.action.kind === "start" ? "Start" : "Resume"} ${note.action.agent.display_name}`}
-                  </Button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <ReadinessNotes notes={notes} disabled={busy} onLeave={onClose} />
         {error ? <ErrorNotice error={error} onDismiss={() => setError(null)} /> : null}
         <div className={styles.footer}>
           <span className={styles.hint}>

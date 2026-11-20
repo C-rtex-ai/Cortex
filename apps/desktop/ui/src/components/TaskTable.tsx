@@ -2,7 +2,9 @@ import { Fragment, useState } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { AgentDto, ErrorDto, ObjectiveDto, TaskDto } from "../api/types";
+import { taskAgents, taskReadiness } from "../newTask";
 import { useAgents } from "../state/AgentsProvider";
+import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { useSettings } from "../state/SettingsProvider";
 import { useTasks } from "../state/TasksProvider";
 import {
@@ -23,16 +25,30 @@ import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import { RoutingDecision, WaitingExclusions } from "./RoutingDecision";
 import { TaskEvidence } from "./TaskEvidence";
-import { changesFolder, FolderCheck, TaskApproval, taskProgress, waitingApprovals } from "./TaskFollowUp";
+import {
+  changesFolder,
+  FolderCheck,
+  ReadinessNotes,
+  TaskApproval,
+  taskProgress,
+  waitingApprovals,
+  WorktreeNote,
+} from "./TaskFollowUp";
 import { TaskStatus } from "./TaskStatus";
 import styles from "./TaskTable.module.css";
 
 const COLUMNS = ["Objective", "Task", "Status", "Attempts", "Detail"];
 
-/** "2 · FAILED · alpha": how many attempts there were, and how the last one went on which Agent. */
+/**
+ * The waits for an Agent that could run the task but is not free: starting or resuming it, or fixing its CLI, ends
+ * them. An ineligible Agent (a capability the task needs) is not one: starting it would change nothing.
+ */
+const AGENT_WAITS = new Set(["waiting.agent_unavailable", "waiting.no_available_agent"]);
+
+/** "2 · FAILED · alpha": how many attempts there were, and how the last one went on which Agent; before the first, who takes it. */
 function attemptsLabel(task: TaskDto, agents: AgentDto[], loaded: boolean): string {
   const last = lastAttempt(task);
-  if (!last) return "0";
+  if (!last) return `0 · ${task.assigned_agent_id ? agentName(task.assigned_agent_id, agents, loaded) : "automatic"}`;
   return `${task.attempts.length} · ${last.outcome ?? "RUNNING"} · ${agentName(last.agent_id, agents, loaded)}`;
 }
 
@@ -52,8 +68,15 @@ function graphLine(links: TaskLinks): string {
 export function TaskTable() {
   const { objectives, error, cancelling, cancelTask, approveTask, retryTask, reassignTask } = useTasks();
   const { state } = useAgents();
+  const { setup } = useRuntimeSetup();
   const { approvals, decide: decideApproval } = useSettings();
   const [actionError, setActionError] = useState<ErrorDto | null>(null);
+  // The project the table is narrowed to; "" shows every project. Offered only with two projects or more.
+  const [projectFilter, setProjectFilter] = useState("");
+  const manyProjects = state.projects.length > 1;
+  const shownProject = manyProjects && state.projects.some((project) => project.project_id === projectFilter) ? projectFilter : "";
+  const projectName = (projectId: string) =>
+    state.projects.find((project) => project.project_id === projectId)?.name ?? projectId;
 
   /** Allows or denies a request a task waits on; a refusal (it expired, it was decided) shows above the table. */
   const answer = async (approvalId: string, allow: boolean) => {
@@ -89,7 +112,8 @@ export function TaskTable() {
     }
   };
 
-  const rows = (objectives ?? []).flatMap((objective: ObjectiveDto) => {
+  const shown = (objectives ?? []).filter((objective) => shownProject === "" || objective.project_id === shownProject);
+  const rows = shown.flatMap((objective: ObjectiveDto) => {
     const links = taskLinks(objective);
     return objective.tasks.map((task) => ({
       objective,
@@ -101,10 +125,27 @@ export function TaskTable() {
 
   let empty: string | null = null;
   if (objectives === null) empty = error ? null : "Loading tasks…";
-  else if (rows.length === 0) empty = "No tasks yet. Create one with New task.";
+  else if (rows.length === 0) empty = shownProject === "" ? "No tasks yet. Create one with New task." : "No tasks in this project.";
 
   return (
     <div className={styles.area}>
+      {manyProjects ? (
+        <div className={styles.filter}>
+          <select
+            className={styles.select}
+            aria-label="Project filter"
+            value={shownProject}
+            onChange={(event) => setProjectFilter(event.target.value)}
+          >
+            <option value="">All projects</option>
+            {state.projects.map((project) => (
+              <option key={project.project_id} value={project.project_id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       {actionError || error ? (
         <div className={styles.notice}>
           <ErrorNotice
@@ -127,11 +168,22 @@ export function TaskTable() {
           const attempts = attemptsLabel(task, state.agents, state.loaded);
           const progress = taskProgress(task, state.agents, state.work);
           const waiting = waitingApprovals(task, approvals);
+          // Only a wait an Agent of the project can end gets the fixes; the Core's reason stays in the Detail column.
+          const notes =
+            (task.status === "READY" || task.status === "CREATED") && task.waiting && AGENT_WAITS.has(task.waiting.code)
+              ? taskReadiness(
+                  task.assigned_agent_id ?? "",
+                  taskAgents(objective.project_id, state.agents),
+                  state.runtimes,
+                  setup,
+                )
+              : [];
+          const objectiveLabel = manyProjects ? `${projectName(objective.project_id)} · ${objective.title}` : objective.title;
           return (
             <Fragment key={task.task_id}>
               <div role="row" className={`${styles.row} ${styles.data}`}>
-                <span role="cell" className={styles.name} title={objective.title}>
-                  {objective.title}
+                <span role="cell" className={styles.name} title={objectiveLabel}>
+                  {objectiveLabel}
                 </span>
                 <span role="cell" className={`${styles.name} ${styles.task}`} title={task.title}>
                   {task.title}
@@ -271,6 +323,13 @@ export function TaskTable() {
                   </div>
                 </div>
               ) : null}
+              {notes.length > 0 ? (
+                <div role="row" className={styles.routing}>
+                  <div role="cell" aria-colspan={6}>
+                    <ReadinessNotes notes={notes} disabled={cancelling.has(task.task_id)} />
+                  </div>
+                </div>
+              ) : null}
               {changesFolder(task) ? (
                 <div role="row" className={styles.routing}>
                   <div role="cell" aria-colspan={6}>
@@ -278,6 +337,7 @@ export function TaskTable() {
                   </div>
                 </div>
               ) : null}
+              <WorktreeNote task={task} />
               {detail?.kind === "waiting" && task.waiting && task.waiting.excluded.length > 0 ? (
                 <div role="row" className={styles.routing}>
                   <div role="cell" aria-colspan={6}>

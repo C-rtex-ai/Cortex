@@ -111,6 +111,7 @@ export function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto
   const evidence = task.result?.evidence ?? null;
   const handed = task.attempts.flatMap(handoffLines);
   const workspace = [...task.attempts].reverse().find((attempt) => attempt.workspace !== null)?.workspace ?? null;
+  const candidate = verification?.candidate_result ?? null;
   const summary = [
     evidence ? `Evidence · ${evidenceLine(evidence)}` : null,
     verification ? `Verification · ${resultLine(verification)}` : null,
@@ -118,10 +119,10 @@ export function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto
     decisions.length > 0 ? `${decisions.length} decision${decisions.length === 1 ? "" : "s"}` : null,
     reassignments.length > 0 ? `${reassignments.length} move${reassignments.length === 1 ? "" : "s"}` : null,
   ].filter((part): part is string => part !== null);
-  const candidate = verification?.candidate_result ?? null;
 
   return (
-    <details className={styles.details}>
+    // Open while a person must decide: what the agent said and what the check did come before Approve.
+    <details className={styles.details} open={task.status === "BLOCKED"}>
       <summary className={styles.summary}>{summary.join(" · ")}</summary>
       <dl className={styles.body}>
         {evidence ? (

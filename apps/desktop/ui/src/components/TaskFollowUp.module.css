@@ -32,6 +32,12 @@
   gap: 4px;
 }
 
+/* Same spacing as the other lines under a task row (TaskTable's `.routing`). */
+.worktree {
+  padding: 2px 16px 4px;
+  border-bottom: 1px solid var(--surface);
+}
+
 .note {
   margin: 0;
   font-size: 11px;

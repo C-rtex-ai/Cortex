@@ -12,11 +12,14 @@ export function taskAgents(projectId: string, agents: AgentDto[]): AgentDto[] {
  * The models a Task may name, or `null` when the choice does not apply: the Core uses a Task's model only on a
  * runtime that switches models, so it is offered only when every Agent that could take the Task (the chosen one,
  * or every Worker of the project in automatic mode) runs on such a runtime. The names are the ones the Core accepts.
+ * A terminal-mode Agent never switches: its Task is typed into the CLI (ADR 0032), and the Router would refuse it one.
  */
 export function taskModels(candidates: AgentDto[], runtimes: RuntimeDto[], settings: SettingsDto | null): string[] | null {
   if (settings === null || settings.models.length === 0 || candidates.length === 0) return null;
-  const switching = candidates.every((agent) =>
-    runtimes.some((runtime) => runtime.runtime_id === agent.runtime_id && runtime.capabilities.includes(MODEL_SWITCHING)),
+  const switching = candidates.every(
+    (agent) =>
+      agent.interaction === "structured" &&
+      runtimes.some((runtime) => runtime.runtime_id === agent.runtime_id && runtime.capabilities.includes(MODEL_SWITCHING)),
   );
   return switching ? settings.models : null;
 }
@@ -31,7 +34,7 @@ export function defaultModelLabel(settings: SettingsDto): string {
 /** Something that would keep the Task waiting once created, with the one action that fixes it here. */
 export interface ReadinessNote {
   text: string;
-  action: { kind: "start" | "resume"; agent: AgentDto } | { kind: "open-runtimes" } | null;
+  action: { kind: "start" | "resume"; agent: AgentDto } | { kind: "open-runtimes" } | { kind: "connect-project" } | null;
 }
 
 const RUNS = new Set(["READY", "BUSY", "STARTING"]);

@@ -21,6 +21,22 @@ function pauseLine(objective: ObjectiveDto): string {
 }
 
 /**
+ * An open Objective none of whose Tasks runs: what its Tasks wait for, so RUNNING is not read as work under way.
+ * `null` while one of them runs.
+ */
+function idleLine(objective: ObjectiveDto): string | null {
+  const count = (statuses: string[]) => objective.tasks.filter((task) => statuses.includes(task.status)).length;
+  if (count(["RUNNING"]) > 0) return null;
+  const waiting = count(["READY", "CREATED"]);
+  const blocked = count(["BLOCKED"]);
+  const parts = [
+    waiting > 0 ? `${waiting} waiting to start` : null,
+    blocked > 0 ? `${blocked} waiting for your decision` : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? `No task is running: ${parts.join(", ")}.` : null;
+}
+
+/**
  * The Objectives of the current conversation that still run or wait for a resume, each with the decisions a person
  * can take: pause, resume, interrupt, cancel. What a Task did is in the feed of the Agent that ran it.
  */
@@ -72,6 +88,8 @@ export function ConsoleTasks({ onOpenTasks }: { onOpenTasks: () => void }) {
               <p className={styles.note} title={`generation ${objective.flow.generation}`}>
                 {pauseLine(objective)}
               </p>
+            ) : running && idleLine(objective) ? (
+              <p className={styles.note}>{idleLine(objective)}</p>
             ) : null}
             <div className={styles.actions}>
               {objective.status === "PAUSED" ? (

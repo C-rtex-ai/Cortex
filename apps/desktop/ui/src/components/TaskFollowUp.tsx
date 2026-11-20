@@ -2,12 +2,83 @@ import { useState } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { AgentDto, AgentWorkDto, ApprovalDto, ErrorDto, ProjectInsightsDto, TaskDto } from "../api/types";
+import type { ReadinessNote } from "../newTask";
+import { useRunFix } from "../state/ErrorFixes";
 import { useProjects } from "../state/ProjectsProvider";
 import { lastAttempt } from "../taskView";
 import { workView } from "../workPhase";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
+import noteStyles from "./NewTaskDialog.module.css";
 import styles from "./TaskFollowUp.module.css";
+import { useAgentCommands } from "./useAgentCommands";
+
+type NoteAction = NonNullable<ReadinessNote["action"]>;
+
+function actionLabel(action: NoteAction): string {
+  if (action.kind === "open-runtimes") return "Open Runtimes";
+  if (action.kind === "connect-project") return "Connect folder…";
+  return `${action.kind === "start" ? "Start" : "Resume"} ${action.agent.display_name}`;
+}
+
+/**
+ * What keeps a task from running, each with the one action that fixes it here, through the same commands as the
+ * Agents, Projects and Runtimes screens. `onLeave` runs before an action that opens another screen.
+ */
+export function ReadinessNotes({
+  notes,
+  disabled = false,
+  onLeave,
+}: {
+  notes: ReadinessNote[];
+  disabled?: boolean;
+  onLeave?: () => void;
+}) {
+  const { connect, connecting, problem, dismissProblem } = useProjects();
+  const runFix = useRunFix();
+  const runCommand = useAgentCommands();
+  const [error, setError] = useState<ErrorDto | null>(null);
+  const [acting, setActing] = useState(false);
+
+  const act = async (action: NoteAction) => {
+    setError(null);
+    if (action.kind === "open-runtimes") {
+      onLeave?.();
+      runFix?.("open-runtimes");
+      return;
+    }
+    setActing(true);
+    try {
+      if (action.kind === "connect-project") await connect();
+      else await runCommand(action.kind, action.agent);
+    } catch (reason) {
+      setError(toErrorDto(reason));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  if (notes.length === 0) return null;
+  const connectProblem = notes.some((note) => note.action?.kind === "connect-project") ? problem : null;
+  return (
+    <>
+      <ul className={noteStyles.notes} aria-label="Before it can run">
+        {notes.map((note) => (
+          <li key={note.text} className={noteStyles.note}>
+            <span>{note.text}</span>
+            {note.action ? (
+              <Button size="sm" disabled={disabled || acting || connecting} onClick={() => void act(note.action!)}>
+                {actionLabel(note.action)}
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {error ? <ErrorNotice error={error} onDismiss={() => setError(null)} /> : null}
+      {connectProblem ? <ErrorNotice error={connectProblem} onDismiss={dismissProblem} /> : null}
+    </>
+  );
+}
 
 /** The permission requests the running attempt of `task` waits on: same Agent, same runtime session. */
 export function waitingApprovals(task: TaskDto, approvals: ApprovalDto[] | null): ApprovalDto[] {
@@ -72,6 +143,28 @@ export function taskProgress(task: TaskDto, agents: AgentDto[], reported: Record
 export function changesFolder(task: TaskDto): boolean {
   const last = lastAttempt(task);
   return last !== null && last.workspace === null && task.status !== "RUNNING" && task.status !== "READY";
+}
+
+/**
+ * Where the result of a task that ran in its own worktree is (ADR 0027): there until a person integrates it, which
+ * the window does not do (`integrate_task` over MCP stages it in the project folder, uncommitted).
+ */
+export function WorktreeNote({ task }: { task: TaskDto }) {
+  const workspace = [...task.attempts].reverse().find((attempt) => attempt.workspace !== null)?.workspace ?? null;
+  if (!workspace || task.status === "RUNNING" || task.status === "READY" || task.status === "CREATED") return null;
+  const where = workspace.branch ? `${workspace.branch} (${workspace.path})` : workspace.path;
+  const text = task.integration
+    ? `Integrated into the project folder: ${task.integration.files} file${task.integration.files === 1 ? "" : "s"} staged, not committed.`
+    : task.status === "COMPLETED"
+      ? `The result is in the worktree ${where}, not in the project folder. Only a person integrates it, with the MCP tool integrate_task.`
+      : `The agent worked in the worktree ${where}, not in the project folder.`;
+  return (
+    <div role="row" className={styles.worktree}>
+      <div role="cell" aria-colspan={6} className={styles.text}>
+        {text}
+      </div>
+    </div>
+  );
 }
 
 function plural(count: number, word: string): string | null {
