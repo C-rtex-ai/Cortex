@@ -1,6 +1,12 @@
 import { useState } from "react";
 
 import type { RuntimeUsageDto } from "../api/types";
+import antigravityLogo from "../assets/brand/antigravity.svg";
+import claudeLogo from "../assets/brand/claude.svg";
+import cursorLogo from "../assets/brand/cursor.svg";
+import kiloLogo from "../assets/brand/kilo.svg";
+import openaiLogo from "../assets/brand/openai.svg";
+import opencodeLogo from "../assets/brand/opencode.svg";
 import { useOptionalUsage } from "../state/UsageProvider";
 import { formatAge, formatAgents, formatCost, formatRemaining, formatReset, formatTokens } from "../usageFormat";
 import { Button } from "./Button";
@@ -44,6 +50,19 @@ export function UsageView() {
   );
 }
 
+/**
+ * Each CLI's logo, its vendor's own icon, by runtime id. OpenCode's is a light mark, so it follows the theme's
+ * `--logo-filter` like Cortex's own logo; the others carry their own colors.
+ */
+const LOGOS: Record<string, { src: string; mark?: boolean }> = {
+  "claude-code": { src: claudeLogo },
+  codex: { src: openaiLogo },
+  opencode: { src: opencodeLogo, mark: true },
+  kilo: { src: kiloLogo },
+  cursor: { src: cursorLogo },
+  antigravity: { src: antigravityLogo },
+};
+
 /** The most spent window of a CLI with a reading; `null` without windows. */
 function highestUse(runtime: RuntimeUsageDto): number | null {
   if (runtime.status !== "available" || runtime.windows.length === 0) return null;
@@ -54,6 +73,7 @@ function RuntimeCard({ runtime, rank }: { runtime: RuntimeUsageDto; rank: number
   const [copied, setCopied] = useState(false);
   const now = Date.now();
   const age = formatAge(runtime.observed_at, now);
+  const logo = LOGOS[runtime.runtime_id];
   const copy = async () => {
     if (!runtime.command) return;
     try {
@@ -72,6 +92,7 @@ function RuntimeCard({ runtime, rank }: { runtime: RuntimeUsageDto; rank: number
         <span className={styles.rank} aria-label={rank === null ? "No rank" : `Rank ${rank}`}>
           {rank === null ? "—" : String(rank).padStart(2, "0")}
         </span>
+        {logo ? <img src={logo.src} alt="" className={`${styles.logo} ${logo.mark ? styles.mark : ""}`} /> : null}
         <h2 className={styles.name}>{runtime.display_name}</h2>
         {runtime.plan ? <span className={styles.plan}>{runtime.plan}</span> : null}
         {runtime.refreshing ? <span className={styles.plan}>Reading…</span> : null}

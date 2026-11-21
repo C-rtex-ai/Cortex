@@ -61,6 +61,18 @@
   font-size: 11px;
 }
 
+.logo {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  align-self: center;
+  object-fit: contain;
+}
+
+.mark {
+  filter: var(--logo-filter);
+}
+
 .name {
   margin: 0;
   font-size: 13px;

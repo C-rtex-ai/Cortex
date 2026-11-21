@@ -88,6 +88,10 @@ describe("the CLI usage page", () => {
     const page = within(screen.getByRole("list", { name: "CLI usage" }));
     const cards = page.getAllByRole("listitem").filter((item) => item.querySelector("h2"));
     expect(cards.map((card) => card.querySelector("h2")?.textContent)).toEqual(["Antigravity", "Claude Code"]);
+    expect(cards.map((card) => card.querySelector("img")?.getAttribute("src"))).toEqual([
+      expect.stringContaining("antigravity.svg"),
+      expect.stringContaining("claude.svg"),
+    ]);
     expect(within(cards[0]).getByText("18% left")).toBeTruthy();
     expect(within(cards[1]).getByText("Weekly")).toBeTruthy();
     expect(within(cards[1]).getByText("76% left")).toBeTruthy();
