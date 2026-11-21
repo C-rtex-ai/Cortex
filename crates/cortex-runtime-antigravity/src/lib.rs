@@ -65,10 +65,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
     ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
     RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
-    TurnOutcome, TurnUsage, capability_missing, turn_in_progress, yolo_requested,
+    TurnOutcome, TurnUsage, turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -208,9 +208,10 @@ impl AgentRuntime for AntigravityRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
-        // A terminal session is agy's own TUI (ADR 0052).
+        // A terminal session is agy's own TUI, and an Orchestrator reaches\n        // Cortex through its MCP server, from a folder of its own (ADR 0052).
         RuntimeCapabilities {
             interactive_terminal: true,
+            orchestrator_role: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -267,26 +268,35 @@ impl AgentRuntime for AntigravityRuntime {
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
-        // It cannot keep a session to the Cortex tools (ADR 0035), so it does
-        // not host an Orchestrator.
-        if request.role == AgentRole::Orchestrator {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                ORCHESTRATOR_ROLE,
-                correlation_id,
-            ));
-        }
+        let orchestrator = request.role == AgentRole::Orchestrator;
         if request.interaction == InteractionMode::Terminal {
+            if orchestrator {
+                // The TUI is the CLI's own interface, with all its tools.
+                return Err(orchestrator_in_terminal(correlation_id));
+            }
             return self.start_terminal(request, events, correlation_id);
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
+        let (working_dir, settings, folder) = if orchestrator {
+            let folder = SessionFolder::create(
+                &request.session_id,
+                &orchestrator_files(&request.environment, correlation_id)?,
+                correlation_id,
+            )?;
+            let settings = orchestrator_settings(folder.path());
+            (folder.path().to_path_buf(), settings, Some(folder))
+        } else {
+            (request.working_dir, PERMISSION_SETTINGS.to_owned(), None)
+        };
         let shared = Arc::new(Shared {
             events,
             processes: Arc::clone(&self.processes),
             launch: Launch {
                 executable,
-                working_dir: request.working_dir,
+                working_dir,
+                settings,
+                folder,
                 model_args,
                 environment: request.environment,
                 owner: ProcessOwner {
@@ -344,6 +354,130 @@ impl AntigravityRuntime {
             correlation_id,
         )
     }
+}
+
+/// What agy calls the Cortex MCP server in an Orchestrator's folder.
+const CORTEX_SERVER: &str = "cortex";
+
+/// The files that make a folder an Orchestrator's (ADR 0035, ADR 0052): the
+/// Cortex MCP server, the only one in the folder's config, and the charter as
+/// the folder's always-on rules. agy reads MCP servers from files only and
+/// expands no variable in them, so the session's credential is written in
+/// this one file, in a folder only the session uses and removes.
+fn orchestrator_files(
+    environment: &[EnvVar],
+    correlation_id: &CorrelationId,
+) -> Result<Vec<(&'static str, String)>, CortexError> {
+    let variable = |name: &str| {
+        environment
+            .iter()
+            .find(|variable| variable.name == name)
+            .map(|variable| variable.value.expose().to_owned())
+            .ok_or_else(|| {
+                start_failed(
+                    format!("The Orchestrator's session has no {name}"),
+                    "Turn the Cortex MCP server on in Settings, then start the agent again.",
+                    correlation_id,
+                )
+            })
+    };
+    let servers = json!({
+        "mcpServers": {
+            CORTEX_SERVER: {
+                "serverUrl": variable("CORTEX_MCP_URL")?,
+                "headers": {"Authorization": format!("Bearer {}", variable("CORTEX_MCP_TOKEN")?)},
+            }
+        }
+    });
+    Ok(vec![
+        (".agents/mcp_config.json", servers.to_string()),
+        ("AGENTS.md", ORCHESTRATOR_CHARTER.to_owned()),
+    ])
+}
+
+/// An Orchestrator's `--settings`, for the session only: its folder is
+/// trusted (so agy reads the folder's config), the Cortex tools run without a
+/// review, and every built-in action is denied (deny wins over allow); what
+/// is left needs a review, which a headless run cannot give.
+fn orchestrator_settings(folder: &Path) -> String {
+    json!({
+        "toolPermission": "request-review",
+        "trustedWorkspaces": [folder.to_string_lossy()],
+        "permissions": {
+            "allow": [format!("mcp({CORTEX_SERVER}/*)")],
+            "deny": [
+                "read_file(*)",
+                "write_file(*)",
+                "command(*)",
+                "read_url(*)",
+                "execute_url(*)",
+                "download_url(*)",
+            ],
+        },
+    })
+    .to_string()
+}
+
+/// The folder an Orchestrator's turns run in (ADR 0052): Cortex's own, one per
+/// session, under the user's temporary folder, holding only what makes the
+/// session an Orchestrator's. It goes with the session.
+struct SessionFolder(PathBuf);
+
+impl SessionFolder {
+    fn create(
+        session_id: &cortex_domain::ids::SessionId,
+        files: &[(&str, String)],
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        let folder = Self(
+            std::env::temp_dir()
+                .join("cortex-orchestrators")
+                .join(session_id.as_str()),
+        );
+        // What a crash left behind holds the credential of an ended session.
+        let _ = std::fs::remove_dir_all(&folder.0);
+        for (name, content) in files {
+            let path = folder.0.join(name);
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, content))
+                .map_err(|error| {
+                    start_failed(
+                        format!("Cortex could not write the Orchestrator's {name}: {error}"),
+                        RESTART_REMEDIATION,
+                        correlation_id,
+                    )
+                })?;
+        }
+        Ok(folder)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Removes the folder and what it holds; the session is over.
+    fn remove(&self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Drop for SessionFolder {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn orchestrator_in_terminal(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        "An orchestrator runs in the structured mode only",
+        correlation_id,
+    )
+    .with_remediation(
+        "A terminal session is the CLI's own interface, with every tool; use the structured mode.",
+    )
 }
 
 /// What a terminal session says when agy does not start.
@@ -611,6 +745,10 @@ fn clip(line: &str) -> String {
 struct Launch {
     executable: PathBuf,
     working_dir: PathBuf,
+    /// The session's `--settings`: the rules of a worker or an Orchestrator.
+    settings: String,
+    /// An Orchestrator's own folder, removed with the session.
+    folder: Option<SessionFolder>,
     model_args: Vec<String>,
     environment: Vec<EnvVar>,
     owner: ProcessOwner,
@@ -646,7 +784,7 @@ impl Launch {
         .map(str::to_owned)
         .to_vec();
         args.extend(self.model_args.iter().cloned());
-        args.extend(["--settings".to_owned(), PERMISSION_SETTINGS.to_owned()]);
+        args.extend(["--settings".to_owned(), self.settings.clone()]);
         if let Some(conversation_id) = conversation_id {
             args.extend(["--conversation".to_owned(), conversation_id.to_owned()]);
         }
@@ -1348,6 +1486,9 @@ impl RuntimeSession for AntigravitySession {
         // Also a turn whose process exited on its own just before: its
         // `TurnEnded` may still be on its way, and `Exited` comes after it.
         shared.wait_reported(last_run);
+        if let Some(folder) = &shared.launch.folder {
+            folder.remove();
+        }
         shared.events.on_event(RuntimeEvent::Exited(exit));
         *stopped = Some(exit);
         Ok(exit)
@@ -1359,6 +1500,9 @@ impl Drop for AntigravitySession {
     fn drop(&mut self) {
         let run = lock(&self.shared.state).run.take();
         drop(run);
+        if let Some(folder) = &self.shared.launch.folder {
+            folder.remove();
+        }
     }
 }
 

@@ -34,7 +34,7 @@ Decisão: um processo por turno, `--mode ask`. Sem o Permission System (V2) o ag
 - **Cancelar e fechar:** `interrupt` e `stop` encerram a árvore do processo do turno pelo `ProcessPort`.
 - **Uso e custo:** do `usage` do `result`. Entrada = `inputTokens + cacheReadTokens + cacheWriteTokens` (no segundo turno, 205 + 14848: o `inputTokens` não inclui o cache), saída = `outputTokens`. O Cursor não informa custo, então o custo é indisponível e a tela diz "cost unavailable" (ADR 0047).
 - **Monitor:** bloco sem limites (`NoLimitsUsage`, ADR 0048).
-- **Fora:** modo terminal, `send_in`, skills e papel de Orquestrador não são declarados. Revisão 2026-11-21: o modo terminal entrou no ADR 0052.
+- **Fora:** modo terminal, `send_in`, skills e papel de Orquestrador não são declarados. Revisão 2026-11-21: o modo terminal e o papel de Orquestrador entraram no ADR 0052.
 
 ## Observado e fora do controle do Cortex
 

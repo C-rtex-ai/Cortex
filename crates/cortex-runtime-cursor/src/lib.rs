@@ -60,17 +60,17 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE, ProcessStrategy,
+    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER, ProcessStrategy,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
     RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, TurnUsage,
-    capability_missing, turn_in_progress, yolo_requested,
+    turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     EnvironmentLocator, ExecutableLocator, KnownFolder, RuntimeSetup, in_known_folder, strip_ansi,
 };
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{RuntimeActivity, ToolDetail, ToolKind};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const RUNTIME_ID: &str = "cursor";
 /// The Node.js each version of the CLI ships, and the CLI's script beside it.
@@ -212,9 +212,10 @@ impl AgentRuntime for CursorRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
-        // A terminal session is Cursor Agent's own TUI (ADR 0052).
+        // A terminal session is Cursor Agent's own TUI, and an Orchestrator\n        // reaches Cortex through its MCP server, from a folder of its own\n        // (ADR 0052).
         RuntimeCapabilities {
             interactive_terminal: true,
+            orchestrator_role: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -261,28 +262,39 @@ impl AgentRuntime for CursorRuntime {
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
-        // It cannot keep a session to the Cortex tools (ADR 0035), so it does
-        // not host an Orchestrator.
-        if request.role == AgentRole::Orchestrator {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                ORCHESTRATOR_ROLE,
-                correlation_id,
-            ));
-        }
+        let orchestrator = request.role == AgentRole::Orchestrator;
         if request.interaction == InteractionMode::Terminal {
+            if orchestrator {
+                // The TUI is the CLI's own interface, with all its tools.
+                return Err(orchestrator_in_terminal(correlation_id));
+            }
             return self.start_terminal(request, events, correlation_id);
         }
-        let model_args = model_arguments(&request.config, correlation_id)?;
+        let mut model_args = model_arguments(&request.config, correlation_id)?;
         let install = self.resolve(correlation_id)?;
         let script = script_argument(&install, correlation_id)?;
+        let (working_dir, folder) = if orchestrator {
+            let folder = SessionFolder::create(
+                &request.session_id,
+                &orchestrator_files(&request.environment, correlation_id)?,
+                correlation_id,
+            )?;
+            // The folder's MCP server loads without a question (print mode
+            // has nobody to answer it).
+            model_args.push("--approve-mcps".to_owned());
+            (folder.path().to_path_buf(), Some(folder))
+        } else {
+            (request.working_dir, None)
+        };
         let shared = Arc::new(Shared {
             events,
             processes: Arc::clone(&self.processes),
             launch: Launch {
                 node: install.node,
                 script,
-                working_dir: request.working_dir,
+                working_dir,
+                ask_mode: folder.is_none(),
+                folder,
                 model_args,
                 environment: request.environment,
                 owner: ProcessOwner {
@@ -344,6 +356,137 @@ impl CursorRuntime {
             correlation_id,
         )
     }
+}
+
+/// What Cursor calls the Cortex MCP server: its tools are `cortex:<tool>`.
+const CORTEX_SERVER: &str = "cortex";
+
+/// The files that make a folder an Orchestrator's (ADR 0035, ADR 0052): the
+/// Cortex MCP server (Cursor expands `${env:…}`, so the credential stays in
+/// the environment the Core gives the process), permissions that allow the
+/// Cortex tools and deny reading, writing, the shell, the web and the
+/// person's own MCP servers (deny wins over allow), and the charter as the
+/// folder's `AGENTS.md`.
+fn orchestrator_files(
+    environment: &[EnvVar],
+    correlation_id: &CorrelationId,
+) -> Result<Vec<(&'static str, String)>, CortexError> {
+    for name in ["CORTEX_MCP_URL", "CORTEX_MCP_TOKEN"] {
+        if !environment.iter().any(|variable| variable.name == name) {
+            return Err(start_failed(
+                format!("The Orchestrator's session has no {name}"),
+                "Turn the Cortex MCP server on in Settings, then start the agent again.",
+                correlation_id,
+            ));
+        }
+    }
+    let servers = json!({
+        "mcpServers": {
+            CORTEX_SERVER: {
+                "url": "${env:CORTEX_MCP_URL}",
+                "headers": {"Authorization": "Bearer ${env:CORTEX_MCP_TOKEN}"},
+            }
+        }
+    });
+    let mut deny: Vec<String> = ["Read(**)", "Write(**)", "Shell(*)", "WebFetch(*)"]
+        .map(str::to_owned)
+        .to_vec();
+    deny.extend(
+        own_mcp_servers()
+            .into_iter()
+            .map(|name| format!("Mcp({name}:*)")),
+    );
+    let permissions = json!({
+        "permissions": {"allow": [format!("Mcp({CORTEX_SERVER}:*)")], "deny": deny}
+    });
+    Ok(vec![
+        (".cursor/mcp.json", servers.to_string()),
+        (".cursor/cli.json", permissions.to_string()),
+        ("AGENTS.md", ORCHESTRATOR_CHARTER.to_owned()),
+    ])
+}
+
+/// The MCP servers of the person's own Cursor configuration
+/// (`~/.cursor/mcp.json`), which also load in an Orchestrator's folder.
+fn own_mcp_servers() -> Vec<String> {
+    let Some(file) = std::env::home_dir().map(|home| home.join(".cursor").join("mcp.json")) else {
+        return Vec::new();
+    };
+    fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|config| {
+            config["mcpServers"].as_object().map(|servers| {
+                servers
+                    .keys()
+                    .filter(|name| *name != CORTEX_SERVER)
+                    .cloned()
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The folder an Orchestrator's turns run in (ADR 0052): Cortex's own, one per
+/// session, under the user's temporary folder, holding only what makes the
+/// session an Orchestrator's. It goes with the session.
+struct SessionFolder(PathBuf);
+
+impl SessionFolder {
+    fn create(
+        session_id: &cortex_domain::ids::SessionId,
+        files: &[(&str, String)],
+        correlation_id: &CorrelationId,
+    ) -> Result<Self, CortexError> {
+        let folder = Self(
+            std::env::temp_dir()
+                .join("cortex-orchestrators")
+                .join(session_id.as_str()),
+        );
+        // What a crash left behind belongs to an ended session.
+        folder.remove();
+        for (name, content) in files {
+            let path = folder.0.join(name);
+            path.parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&path, content))
+                .map_err(|error| {
+                    start_failed(
+                        format!("Cortex could not write the Orchestrator's {name}: {error}"),
+                        RESTART_REMEDIATION,
+                        correlation_id,
+                    )
+                })?;
+        }
+        Ok(folder)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Removes the folder and what it holds; the session is over.
+    fn remove(&self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Drop for SessionFolder {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn orchestrator_in_terminal(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        "An orchestrator runs in the structured mode only",
+        correlation_id,
+    )
+    .with_remediation(
+        "A terminal session is the CLI's own interface, with every tool; use the structured mode.",
+    )
 }
 
 /// What a terminal session says when Cursor Agent does not start.
@@ -609,6 +752,12 @@ struct Launch {
     /// The CLI's script, the first argument of every process.
     script: String,
     working_dir: PathBuf,
+    /// An Orchestrator's own folder, removed with the session.
+    folder: Option<SessionFolder>,
+    /// Workers run in ask mode (read-only). An Orchestrator does not: ask mode
+    /// keeps its model from the Cortex tools that change something, such as
+    /// create_agent; its folder's permissions deny what ask mode would.
+    ask_mode: bool,
     model_args: Vec<String>,
     environment: Vec<EnvVar>,
     owner: ProcessOwner,
@@ -636,17 +785,11 @@ impl Launch {
     /// stdin.
     fn turn_arguments(&self, session_id: Option<&str>) -> Vec<String> {
         let mut args = vec![self.script.clone()];
-        args.extend(
-            [
-                "-p",
-                "--trust",
-                "--mode",
-                "ask",
-                "--output-format",
-                "stream-json",
-            ]
-            .map(str::to_owned),
-        );
+        args.extend(["-p", "--trust"].map(str::to_owned));
+        if self.ask_mode {
+            args.extend(["--mode".to_owned(), "ask".to_owned()]);
+        }
+        args.extend(["--output-format".to_owned(), "stream-json".to_owned()]);
         args.extend(self.model_args.iter().cloned());
         if let Some(session_id) = session_id {
             args.extend(["--resume".to_owned(), session_id.to_owned()]);
@@ -1286,6 +1429,9 @@ impl RuntimeSession for CursorSession {
         // Also a turn whose process exited on its own just before: its
         // `TurnEnded` may still be on its way, and `Exited` comes after it.
         shared.wait_reported(last_run);
+        if let Some(folder) = &shared.launch.folder {
+            folder.remove();
+        }
         shared.events.on_event(RuntimeEvent::Exited(exit));
         *stopped = Some(exit);
         Ok(exit)
@@ -1297,6 +1443,9 @@ impl Drop for CursorSession {
     fn drop(&mut self) {
         let run = lock(&self.shared.state).run.take();
         drop(run);
+        if let Some(folder) = &self.shared.launch.folder {
+            folder.remove();
+        }
     }
 }
 

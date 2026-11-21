@@ -434,7 +434,8 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_streaming_and_its_setup() {
             "interactive_terminal",
             "interrupt",
             "streaming",
-            "turn_completion"
+            "turn_completion",
+            "orchestrator_role"
         ]
     );
     let identity = fixture.runtime.identity();
@@ -683,6 +684,131 @@ fn a_result_that_did_not_succeed_fails_the_turn_and_stderr_passes_without_colour
             }
         }))
     );
+}
+
+/// An Orchestrator's request: its own session id (its folder is named after
+/// it, and tests run at once) and the MCP variables the Core gives it.
+fn orchestrator_request(fixture: &Fixture, session: &str) -> RuntimeStartRequest {
+    let mut request = fixture.request(&[]);
+    request.session_id = SessionId::from_string(session);
+    request.role = AgentRole::Orchestrator;
+    for (name, value) in [
+        ("CORTEX_MCP_URL", "http://127.0.0.1:4555/mcp"),
+        ("CORTEX_MCP_TOKEN", "session-secret"),
+    ] {
+        request.environment.push(EnvVar {
+            name: name.to_owned(),
+            value: cortex_domain::secret::Secret::new(value.to_owned()),
+        });
+    }
+    request
+}
+
+#[test]
+fn an_orchestrator_runs_in_a_folder_of_its_own_with_only_the_cortex_server() {
+    let fixture = Fixture::new();
+    let session = fixture
+        .runtime
+        .start(
+            orchestrator_request(&fixture, "agy-orchestrator-test"),
+            fixture.sink.clone(),
+            &cid(),
+        )
+        .unwrap();
+    let probe = fixture.processes.last();
+    probe.line(VERSION);
+    probe.end(ProcessState::Exited, 0);
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+
+    let turn = fixture.turn(session.as_ref(), "plan it");
+
+    let folder = std::env::temp_dir()
+        .join("cortex-orchestrators")
+        .join("agy-orchestrator-test");
+    assert_eq!(turn.spec.working_dir, folder, "not the Project's folder");
+    let servers: Value =
+        serde_json::from_slice(&fs::read(folder.join(".agents/mcp_config.json")).unwrap()).unwrap();
+    assert_eq!(
+        servers,
+        json!({"mcpServers": {"cortex": {
+            "serverUrl": "http://127.0.0.1:4555/mcp",
+            "headers": {"Authorization": "Bearer session-secret"},
+        }}})
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("AGENTS.md")).unwrap(),
+        ORCHESTRATOR_CHARTER
+    );
+    let at = turn
+        .spec
+        .args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .unwrap();
+    let settings: Value = serde_json::from_str(&turn.spec.args[at + 1]).unwrap();
+    assert_eq!(settings["permissions"]["allow"], json!(["mcp(cortex/*)"]));
+    assert!(
+        settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("read_file(*)"))
+    );
+    assert_eq!(
+        settings["trustedWorkspaces"],
+        json!([folder.to_string_lossy()])
+    );
+    assert!(
+        !turn
+            .spec
+            .args
+            .iter()
+            .any(|arg| arg.contains("session-secret")),
+        "the credential is not on the command line"
+    );
+
+    turn.end(ProcessState::Exited, 0);
+    session.stop(&cid()).unwrap();
+    drop(session);
+    assert!(!folder.exists(), "the folder goes with the session");
+}
+
+#[test]
+fn an_orchestrator_without_the_cortex_server_is_refused() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.session_id = SessionId::from_string("agy-orchestrator-no-mcp");
+    request.role = AgentRole::Orchestrator;
+
+    let error = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .err()
+        .expect("no MCP variables");
+
+    assert_eq!(error.code(), "runtime.start_failed");
+    assert!(fixture.processes.launched().is_empty());
+    assert!(
+        !std::env::temp_dir()
+            .join("cortex-orchestrators")
+            .join("agy-orchestrator-no-mcp")
+            .exists()
+    );
+}
+
+#[test]
+fn an_orchestrator_has_no_terminal() {
+    let fixture = Fixture::new();
+    let mut request = orchestrator_request(&fixture, "agy-orchestrator-terminal");
+    request.interaction = InteractionMode::Terminal;
+
+    let error = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .err()
+        .expect("structured only");
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.console.launches().is_empty());
 }
 
 #[test]

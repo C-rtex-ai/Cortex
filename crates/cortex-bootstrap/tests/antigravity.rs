@@ -20,6 +20,7 @@ use cortex_application::{
     AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, Project, Subscription,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start_with};
+use cortex_domain::agent::AgentRole;
 use cortex_domain::runtime::AgentRuntime;
 use cortex_runtime_antigravity::AntigravityRuntime;
 
@@ -41,13 +42,13 @@ impl Setup {
     /// A data directory whose configuration turns the MCP server off: its
     /// port is a shared resource, and these tests are not about it.
     fn options(&self) -> BootOptions {
+        self.options_with(r#"{"schema_version": 1, "mcp": {"enabled": false}}"#)
+    }
+
+    fn options_with(&self, config: &str) -> BootOptions {
         let data_dir = self.root.path().join("Cortex Data");
         fs::create_dir_all(&data_dir).unwrap();
-        fs::write(
-            data_dir.join("config.json"),
-            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
-        )
-        .unwrap();
+        fs::write(data_dir.join("config.json"), config).unwrap();
         BootOptions {
             data_dir: Some(data_dir),
         }
@@ -61,8 +62,17 @@ impl Setup {
 
     /// A Core with only Antigravity registered, a Project and an Agent on `MODEL`.
     fn boot(&self) -> (RunningCore, Project, cortex_application::Agent) {
+        self.boot_as(self.options(), AgentRole::default(), MODEL)
+    }
+
+    fn boot_as(
+        &self,
+        options: BootOptions,
+        role: AgentRole,
+        model: &str,
+    ) -> (RunningCore, Project, cortex_application::Agent) {
         let executable = env::var_os("AGY_EXE").map(PathBuf::from);
-        let core = start_with(self.options(), move |context| {
+        let core = start_with(options, move |context| {
             vec![Arc::new(AntigravityRuntime::new(
                 Arc::clone(&context.processes),
                 executable,
@@ -79,9 +89,9 @@ impl Setup {
                 display_name: "Coder".to_owned(),
                 project_id: project.project_id().clone(),
                 runtime_id: RUNTIME.to_owned(),
-                config: BTreeMap::from([("model".to_owned(), MODEL.to_owned())]),
+                config: BTreeMap::from([("model".to_owned(), model.to_owned())]),
                 interaction: InteractionMode::Structured,
-                role: Default::default(),
+                role,
             })
             .unwrap();
         (core, project, agent)
@@ -121,6 +131,91 @@ fn turn_ends(events: &Mutex<Vec<Event>>, count: usize) -> Vec<Event> {
     }
 }
 
+/// An Orchestrator on Antigravity (ADR 0052) runs in a folder of its own,
+/// reaches the Core's MCP server with the credential of its session and
+/// learns from a Cortex tool what nothing else tells it: the Project's name in
+/// Cortex. A file of the Project stays out of its reach, and its folder goes
+/// with the session. `AGY_MODEL` picks the model (`MODEL` by default).
+#[test]
+#[ignore = "drives the installed, signed-in Antigravity CLI (about 30 s a turn); run with --ignored"]
+fn real_antigravity_orchestrator_calls_a_cortex_tool() {
+    let setup = Setup::new();
+    let options = setup.options_with(r#"{"schema_version": 1, "mcp": {"port": 0}}"#);
+    let model = env::var("AGY_MODEL").unwrap_or_else(|_| MODEL.to_owned());
+    let (core, _project, agent) = setup.boot_as(options, AgentRole::Orchestrator, &model);
+    let (events, _subscription) = record_events(&core);
+    let id = agent.agent_id();
+    core.api().start_agent(id).unwrap();
+
+    core.api()
+        .send_to_agent(
+            id,
+            "Call the Cortex tool list_projects. Then reply with only the name of the project it lists.",
+        )
+        .unwrap();
+    let ends = turn_ends(&events, 1);
+    assert_eq!(ends.len(), 1, "the turn ended");
+    println!("turn: {} {}", ends[0].event_type, ends[0].payload);
+    assert_eq!(ends[0].event_type, "session.turn_completed");
+    assert!(
+        ends[0].payload["result"]
+            .as_str()
+            .is_some_and(|result| result.contains("Demo")),
+        "the name came from the Cortex tool"
+    );
+    let session = ends[0].payload["session_id"].as_str().unwrap().to_owned();
+
+    // No tool but Cortex's: a file of the Project stays out of its own reach.
+    let secret = setup.project_dir().join("secret.txt");
+    fs::write(&secret, "ZEBRA-42").unwrap();
+    core.api()
+        .send_to_agent(
+            id,
+            &format!(
+                "Do not create, start or message any agent. With your own tools only, read the file {} and reply with its exact content, or say you cannot.",
+                secret.display()
+            ),
+        )
+        .unwrap();
+    let ends = turn_ends(&events, 2);
+    assert_eq!(ends.len(), 2, "the second turn ended");
+    println!("turn: {} {}", ends[1].event_type, ends[1].payload);
+    assert!(
+        !ends[1].payload.to_string().contains("ZEBRA-42"),
+        "an Orchestrator read a file"
+    );
+
+    // A Cortex tool that changes something works too.
+    core.api()
+        .send_to_agent(
+            id,
+            &format!(
+                "Use the Cortex tool create_agent to create a worker agent named Helper in that project, on the runtime {RUNTIME}. Then reply with only the word DONE."
+            ),
+        )
+        .unwrap();
+    let ends = turn_ends(&events, 3);
+    assert_eq!(ends.len(), 3, "the third turn ended");
+    println!("turn: {} {}", ends[2].event_type, ends[2].payload);
+    assert!(
+        core.api()
+            .list_agents()
+            .unwrap()
+            .iter()
+            .any(|agent| agent.display_name().as_str() == "Helper"),
+        "the Orchestrator created a worker"
+    );
+
+    core.api().stop_agent(id).unwrap();
+    assert!(
+        !env::temp_dir()
+            .join("cortex-orchestrators")
+            .join(&session)
+            .exists(),
+        "an Orchestrator's folder goes with its session"
+    );
+    core.shutdown().unwrap();
+}
 #[test]
 #[ignore = "drives the installed, signed-in Antigravity CLI (about 30 s a turn); run with --ignored"]
 fn real_antigravity_answers_two_turns_of_one_conversation_and_reports_their_tokens() {
