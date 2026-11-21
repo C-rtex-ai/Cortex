@@ -18,7 +18,7 @@ use cortex_domain::agent_manager::{
 };
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::feed::{FeedEntry, FeedSender};
-use cortex_domain::ids::{AgentId, CorrelationId, SessionId};
+use cortex_domain::ids::{AgentId, CorrelationId, RuntimeId, SessionId};
 use cortex_domain::lifecycle::AgentState;
 use cortex_domain::output::OutputSlice;
 use cortex_domain::ports::{LogLevel, LogPort, LogRecord, TranscriptStore};
@@ -43,6 +43,7 @@ use crate::credentials::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use crate::feed::keep;
 use crate::terminal::ensure_terminal_capable;
 use crate::threads::on_a_thread_or_here;
+use crate::usage::UsageMonitor;
 use crate::{Access, CortexApi};
 
 const MODULE: &str = "application.runtime";
@@ -648,6 +649,8 @@ impl CortexApi {
             transcripts: Arc::clone(&self.transcripts),
             // The secrets known now, this session's credential included.
             redactor: self.redactor(),
+            runtime_id: agent.runtime_id().clone(),
+            usage: Arc::clone(&self.usage),
         });
         let mut started: Option<Arc<dyn RuntimeSession>> = None;
         let opened = (|| {
@@ -850,6 +853,9 @@ struct SessionEvents {
     /// Keeps the console's lines for after a restart (QA-002), redacted.
     transcripts: Arc<dyn TranscriptStore>,
     redactor: Redactor,
+    runtime_id: RuntimeId,
+    /// Sums what the turns used, per runtime (ADR 0047).
+    usage: Arc<UsageMonitor>,
 }
 
 impl RuntimeEventSink for SessionEvents {
@@ -886,6 +892,9 @@ impl RuntimeEventSink for SessionEvents {
             RuntimeEvent::Heartbeat => {
                 self.sessions
                     .record_heartbeat(&self.agent_id, &self.session_id);
+            }
+            RuntimeEvent::Usage(used) => {
+                self.usage.record_turn(self.runtime_id.as_str(), &used);
             }
             RuntimeEvent::TurnEnded(outcome) => {
                 // Before the turn is counted out: that wakes the Orchestrator,

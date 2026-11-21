@@ -33,6 +33,7 @@ function runtime(id: string, name: string, overrides: Partial<RuntimeUsageDto> =
     reason: null,
     hint: null,
     command: null,
+    agents: null,
     ...overrides,
   };
 }
@@ -117,6 +118,25 @@ describe("the usage monitor in the topbar", () => {
 
     expect(await navigator.clipboard.readText()).toBe('powershell -NoProfile -File "C:\\Cortex\\usage\\bridge.ps1"');
     expect(claude.getByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it("shows what Cortex's agents used on a CLI, even while its limits are unavailable", async () => {
+    const core = new FakeCore();
+    threeClis(core);
+    core.usage.runtimes[0].agents = {
+      since: new Date().toISOString(),
+      turns: 1,
+      input_tokens: 59_652,
+      output_tokens: 4,
+      cost_usd: 0.0119,
+    };
+    const { user } = await renderApp(core);
+    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
+
+    const claude = within(screen.getByRole("region", { name: "Claude Code" }));
+    expect(claude.getByText("Unavailable")).toBeTruthy();
+    expect(claude.getByText(/^Cortex agents since .+: 59\.7k in · 4 out · \$0\.01 at list price$/)).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Codex" })).queryByText(/Cortex agents/)).toBeNull();
   });
 
   it("marks an old reading stale, in words, with its age", async () => {

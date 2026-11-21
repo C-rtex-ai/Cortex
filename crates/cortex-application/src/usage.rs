@@ -12,13 +12,19 @@
 //! number is no longer true and is dropped) and marked stale when it is older
 //! than the source says it stays fresh. A failed read keeps the previous
 //! reading, with the reason beside it, and never invents a new one.
+//!
+//! Beside the CLIs' own numbers it sums, per runtime and in memory, what the
+//! turns of Cortex's agents used since it started, as their adapters report
+//! it at each turn's end (ADR 0047).
 
+use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::ports::{ClockPort, IdPort, LogLevel, LogPort, LogRecord};
+use cortex_domain::runtime::TurnUsage;
 use cortex_domain::time::Timestamp;
 use cortex_domain::usage::{UsageReading, UsageSource, UsageUnavailable};
 
@@ -45,6 +51,22 @@ pub struct RuntimeUsage {
     /// Whether a read of this CLI is running now.
     pub refreshing: bool,
     pub state: UsageState,
+    /// What Cortex's agents on this runtime used; `None` before their first
+    /// turn.
+    pub agents: Option<AgentsUsage>,
+}
+
+/// What the turns of Cortex's agents on one runtime used since the monitor
+/// started: the sum of what the adapter reported at each turn's end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentsUsage {
+    pub since: Timestamp,
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// `None` once a turn came without its cost: a sum that misses one would
+    /// look whole.
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +150,9 @@ pub struct UsageMonitor {
     /// Starts the threads of the reads; tests replace it with one the OS
     /// refuses.
     spawn: Spawn,
+    started_at: Timestamp,
+    /// What Cortex's agents used, by runtime id.
+    agents: Mutex<HashMap<String, AgentsUsage>>,
 }
 
 impl UsageMonitor {
@@ -152,11 +177,44 @@ impl UsageMonitor {
             sources,
             state: Mutex::new(state),
             settled: Condvar::new(),
+            started_at: clock.now(),
             clock,
             ids,
             log,
             spawn,
+            agents: Mutex::default(),
         })
+    }
+
+    /// Adds what a turn of a Cortex agent on `runtime_id` used.
+    pub fn record_turn(&self, runtime_id: &str, used: &TurnUsage) {
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let sum = agents
+            .entry(runtime_id.to_owned())
+            .or_insert_with(|| AgentsUsage {
+                since: self.started_at,
+                turns: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: Some(0.0),
+            });
+        sum.turns += 1;
+        sum.input_tokens = sum.input_tokens.saturating_add(used.input_tokens);
+        sum.output_tokens = sum.output_tokens.saturating_add(used.output_tokens);
+        sum.cost_usd = sum
+            .cost_usd
+            .zip(used.cost_usd)
+            .map(|(sum, cost)| sum + cost);
+    }
+
+    /// What Cortex's agents on `runtime_id` used since the monitor started;
+    /// `None` before their first turn.
+    pub fn agents_usage(&self, runtime_id: &str) -> Option<AgentsUsage> {
+        self.agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(runtime_id)
+            .cloned()
     }
 
     /// What is known now; reads again, in the background, each source whose
@@ -215,6 +273,7 @@ impl UsageMonitor {
                     display_name: source.display_name().to_owned(),
                     refreshing: state.refreshing,
                     state: state.state(now, source.fresh_for()),
+                    agents: self.agents_usage(source.runtime_id()),
                 })
                 .collect(),
         }

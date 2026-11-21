@@ -447,7 +447,8 @@ fn boot(
     let collaboration_files =
         CollaborationFiles::new(Arc::clone(&filesystem), dirs.data_dir(), command_dir());
     // The Usage Monitor (ADR 0042) is no use case of the Core: it reads the
-    // CLIs of the registered runtimes and knows no Agent or Session.
+    // CLIs of the registered runtimes and knows no Agent or Session. The Core
+    // hands it what each turn used (ADR 0047).
     let usage = usage_monitor(
         &usage_runtimes,
         &commands,
@@ -496,6 +497,7 @@ fn boot(
         // The same runner reads the working tree, the history and the remotes (session 06, ADR 0041).
         local_repository: project_scanner,
         github_links: Arc::new(repositories::FileGitHubLinks::new(storage.clone())),
+        usage: Arc::clone(&usage),
         project_context: Arc::new(FileProjectContext::new(
             storage.clone(),
             dirs.data_dir().join("project-context"),

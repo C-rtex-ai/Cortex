@@ -1289,7 +1289,7 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_to
 #[test]
 fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it() {
     let end = |line: &str| match translate(line) {
-        Translated::Turn(end) => end,
+        Translated::Turn(end, _) => end,
         other => panic!("a result is a turn end: {other:?}"),
     };
     let failed = |reason: &str, aborted: bool| TurnEnd::Failed {
@@ -1401,6 +1401,77 @@ fn a_turn_ends_after_its_output_completed_with_the_final_text() {
             RuntimeEvent::TurnEnded(completed(Some("Working. Done."))),
         ]
     );
+}
+
+/// The `Usage` events of `events`, in order.
+fn usages(events: &[RuntimeEvent]) -> Vec<TurnUsage> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::Usage(usage) => Some(usage.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_result_reports_what_its_turn_spent_out_of_the_totals_of_the_process() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    // As Claude Code 2.1.329 writes them: `modelUsage` and `total_cost_usd`
+    // add up every turn of the process, so a turn's share is the difference.
+    for line in [
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"OK","total_cost_usd":0.011645,"usage":{"input_tokens":2,"cache_creation_input_tokens":58214,"cache_read_input_tokens":0,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":4,"cacheReadInputTokens":0,"cacheCreationInputTokens":58214,"costUSD":0.011645}}}"#,
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.015471,"usage":{"input_tokens":2,"cache_creation_input_tokens":17051,"cache_read_input_tokens":41366,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":4,"outputTokens":8,"cacheReadInputTokens":41366,"cacheCreationInputTokens":75265,"costUSD":0.015471}}}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    let events = fixture.sink.events();
+    let spent = usages(&events);
+    assert_eq!(spent.len(), 2, "one usage per turn: {events:?}");
+    assert_eq!((spent[0].input_tokens, spent[0].output_tokens), (58_216, 4));
+    assert_eq!(spent[0].cost_usd, Some(0.011645));
+    assert_eq!((spent[1].input_tokens, spent[1].output_tokens), (58_419, 4));
+    assert!(
+        (spent[1].cost_usd.unwrap() - 0.003_826).abs() < 1e-9,
+        "{spent:?}"
+    );
+    for (index, event) in events.iter().enumerate() {
+        if matches!(event, RuntimeEvent::TurnEnded(_)) {
+            assert!(
+                matches!(events[index - 1], RuntimeEvent::Usage(_)),
+                "a turn's usage comes just before its end, a failed one's too: {events:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_result_without_its_cost_reports_the_tokens_alone_and_one_without_totals_nothing() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    for line in [
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"A","modelUsage":{"m":{"inputTokens":10,"outputTokens":2,"cacheReadInputTokens":5,"cacheCreationInputTokens":0}}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"B"}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    let events = fixture.sink.events();
+    assert_eq!(
+        usages(&events),
+        [TurnUsage {
+            input_tokens: 15,
+            output_tokens: 2,
+            cost_usd: None
+        }]
+    );
+    assert_eq!(turn_ends(&events).len(), 2);
 }
 
 #[test]

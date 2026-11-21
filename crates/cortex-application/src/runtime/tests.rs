@@ -1220,6 +1220,31 @@ fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready() {
 }
 
 #[test]
+fn what_a_turn_used_is_added_to_the_usage_of_its_runtime() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let used = cortex_domain::runtime::TurnUsage {
+        input_tokens: 120,
+        output_tokens: 7,
+        cost_usd: Some(0.002),
+    };
+
+    latest_session(&fixture, TURN_RUNTIME).emit_usage(used.clone());
+    latest_session(&fixture, TURN_RUNTIME).emit_usage(used);
+
+    let sum = fixture
+        .usage
+        .agents_usage(TURN_RUNTIME)
+        .expect("the turns were counted");
+    assert_eq!(
+        (sum.turns, sum.input_tokens, sum.output_tokens, sum.cost_usd),
+        (2, 240, 14, Some(0.004))
+    );
+    assert_eq!(fixture.usage.agents_usage(RUNTIME), None);
+}
+
+#[test]
 fn interrupting_ends_the_running_turn_and_keeps_the_session() {
     let fixture = Fixture::new();
     let agent = fixture.agent_on(TURN_RUNTIME);

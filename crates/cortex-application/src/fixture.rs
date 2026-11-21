@@ -45,6 +45,7 @@ use serde_json::Value;
 
 use crate::{
     ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig, Project,
+    UsageMonitor,
 };
 
 /// The structured-only runtime registered in the fixture.
@@ -458,6 +459,8 @@ pub(crate) struct Fixture {
     /// The project folders' Git repositories and the GitHub links (session 06).
     pub(crate) local_repository: Arc<FakeLocalRepository>,
     pub(crate) github_links: Arc<InMemoryGitHubLinks>,
+    /// The Usage Monitor, with no CLI to read: it only sums the turns.
+    pub(crate) usage: Arc<UsageMonitor>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -809,6 +812,7 @@ impl Fixture {
         let project_context = Arc::new(InMemoryProjectContext::default());
         let local_repository = Arc::new(FakeLocalRepository::default());
         let github_links = Arc::new(InMemoryGitHubLinks::default());
+        let usage = UsageMonitor::new(Vec::new(), clock.clone(), ids.clone(), log.clone());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -869,6 +873,7 @@ impl Fixture {
             project_context: project_context.clone(),
             local_repository: local_repository.clone(),
             github_links: github_links.clone(),
+            usage: usage.clone(),
         });
         Self {
             api,
@@ -905,6 +910,7 @@ impl Fixture {
             local_repository,
             github_links,
             filesystem,
+            usage,
         }
     }
 }

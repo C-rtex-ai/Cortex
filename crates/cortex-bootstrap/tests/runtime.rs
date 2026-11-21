@@ -625,6 +625,22 @@ fn real_claude_code_completes_a_turn_and_reports_its_result() {
         AgentState::Ready,
         "the session goes on after the turn"
     );
+    // What the turn used reached the Usage Monitor (ADR 0047).
+    let agents = core
+        .usage()
+        .snapshot()
+        .runtimes
+        .into_iter()
+        .find(|runtime| runtime.runtime_id == "claude-code")
+        .and_then(|runtime| runtime.agents)
+        .expect("the turn's usage is in Claude Code's entry");
+    println!("Claude Code agents: {agents:?}");
+    assert_eq!(agents.turns, 1);
+    assert!(
+        agents.input_tokens > 0 && agents.output_tokens > 0,
+        "{agents:?}"
+    );
+    assert!(agents.cost_usd.is_some_and(|cost| cost > 0.0), "{agents:?}");
 
     let stopped = core.api().stop_agent(id).unwrap();
     assert_eq!(stopped.state(), AgentState::Stopped);

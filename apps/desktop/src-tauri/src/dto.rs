@@ -24,6 +24,9 @@ use cortex_application::{
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
 use cortex_application::{
+    AgentsUsage, RuntimeUsage, Timestamp, UsageConsumption, UsageSnapshot, UsageState, UsageWindow,
+};
+use cortex_application::{
     ApprovalView, CollaborationView, Conversation, DecidedBy, DelegationView, LocalTokenStatus,
     Message, MessageSender, Participant, SettingsView, TerminalPrompt,
 };
@@ -35,9 +38,6 @@ use cortex_application::{
     InstructionView, MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
     MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, ProjectInsights, Repository, RootAccess, Skipped,
     StackFinding, display_path,
-};
-use cortex_application::{
-    RuntimeUsage, Timestamp, UsageConsumption, UsageSnapshot, UsageState, UsageWindow,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -2659,6 +2659,9 @@ pub struct RuntimeUsageDto {
     pub reason: Option<String>,
     pub hint: Option<String>,
     pub command: Option<String>,
+    /// What Cortex's agents on this runtime used since the Core started
+    /// (ADR 0047); `null` before their first turn.
+    pub agents: Option<AgentsUsageDto>,
 }
 
 impl From<&RuntimeUsage> for RuntimeUsageDto {
@@ -2677,6 +2680,7 @@ impl From<&RuntimeUsage> for RuntimeUsageDto {
             reason: None,
             hint: None,
             command: None,
+            agents: runtime.agents.as_ref().map(AgentsUsageDto::from),
         };
         match &runtime.state {
             UsageState::Checking => {}
@@ -2733,6 +2737,30 @@ pub struct UsageConsumptionDto {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentsUsageDto {
+    /// When the sum started (RFC 3339).
+    pub since: String,
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// At list price, as the CLI computes it; `null` when a turn came without
+    /// its cost.
+    pub cost_usd: Option<f64>,
+}
+
+impl From<&AgentsUsage> for AgentsUsageDto {
+    fn from(agents: &AgentsUsage) -> Self {
+        Self {
+            since: agents.since.to_rfc3339(),
+            turns: agents.turns,
+            input_tokens: agents.input_tokens,
+            output_tokens: agents.output_tokens,
+            cost_usd: agents.cost_usd,
+        }
+    }
 }
 
 impl From<&UsageConsumption> for UsageConsumptionDto {
@@ -3330,6 +3358,7 @@ mod usage_tests {
                         stale: true,
                         note: Some("No network".to_owned()),
                     },
+                    agents: None,
                 },
                 RuntimeUsage {
                     runtime_id: "claude-code".to_owned(),
@@ -3340,12 +3369,20 @@ mod usage_tests {
                             .with_hint("Set the status line")
                             .with_command("powershell -File x.ps1"),
                     ),
+                    agents: Some(AgentsUsage {
+                        since: Timestamp::from_unix_millis(250),
+                        turns: 2,
+                        input_tokens: 116_635,
+                        output_tokens: 8,
+                        cost_usd: Some(0.015_471),
+                    }),
                 },
                 RuntimeUsage {
                     runtime_id: "opencode".to_owned(),
                     display_name: "OpenCode".to_owned(),
                     refreshing: true,
                     state: UsageState::Checking,
+                    agents: None,
                 },
             ],
         };
@@ -3374,9 +3411,21 @@ mod usage_tests {
                 "reason": null,
                 "hint": null,
                 "command": null,
+                "agents": null,
             })
         );
         let claude = &value["runtimes"][1];
+        assert_eq!(
+            claude["agents"],
+            json!({
+                "since": "1970-01-01T00:00:00.250Z",
+                "turns": 2,
+                "input_tokens": 116_635,
+                "output_tokens": 8,
+                "cost_usd": 0.015_471,
+            }),
+            "the turns of the agents show even while the CLI's limits are unavailable"
+        );
         assert_eq!(claude["status"], "unavailable");
         assert_eq!(claude["reason"], "Not connected");
         assert_eq!(claude["command"], "powershell -File x.ps1");

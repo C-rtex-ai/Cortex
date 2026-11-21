@@ -2,6 +2,7 @@
 
 - **Status:** proposto; implementado, **não compilado nem testado em Rust** (ver "Verificação").
 - **Data:** 2026-11-17
+- **Revisão 2026-11-21 (ADR 0047):** o monitor também soma o que os turnos dos agents do Cortex usaram, como os adaptadores informam. Os limites continuam vindo só das interfaces das CLIs.
 - **Contexto:** a topbar deve mostrar quanto resta de cada CLI de agente (Claude Code, Codex, OpenCode): limites de sessão, cota semanal e horário de reset. Os dados têm de vir de interfaces oficiais ou de mecanismos locais das CLIs, sem API paga, sem estimar, sem duplicar autenticação e sem expor credencial. Quando a CLI não informa, a tela diz `Unavailable`.
   - Fora deste ADR: alertas, histórico de uso, uso por agente ou por tarefa, e qualquer decisão do orquestrador baseada em cota.
 

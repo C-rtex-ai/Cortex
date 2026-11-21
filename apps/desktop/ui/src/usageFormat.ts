@@ -1,4 +1,4 @@
-import type { RuntimeUsageDto, UsageWindowDto } from "./api/types";
+import type { AgentsUsageDto, RuntimeUsageDto, UsageWindowDto } from "./api/types";
 
 /**
  * What is left of a window, as a person reads it. Rounded down: the monitor never shows more than the CLI said is left,
@@ -61,6 +61,14 @@ export function formatTokens(tokens: number): string {
 
 export function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
+}
+
+/** `Cortex agents since 10:32: 117k in · 8 out · $0.02 at list price`; a cost the CLI did not give is said, not guessed. */
+export function formatAgents(agents: AgentsUsageDto, now: number): string {
+  const since = Date.parse(agents.since);
+  const sameDay = new Date(since).toDateString() === new Date(now).toDateString();
+  const cost = agents.cost_usd !== null ? `${formatCost(agents.cost_usd)} at list price` : "cost unavailable";
+  return `Cortex agents since ${(sameDay ? CLOCK : DAY_AND_CLOCK).format(since)}: ${formatTokens(agents.input_tokens)} in · ${formatTokens(agents.output_tokens)} out · ${cost}`;
 }
 
 export interface UsageSummary {

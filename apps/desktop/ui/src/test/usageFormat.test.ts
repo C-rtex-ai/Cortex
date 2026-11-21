@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeUsageDto, UsageWindowDto } from "../api/types";
 import {
   formatAge,
+  formatAgents,
   formatCost,
   formatDuration,
   formatRemaining,
@@ -31,6 +32,7 @@ function runtime(overrides: Partial<RuntimeUsageDto>): RuntimeUsageDto {
     reason: null,
     hint: null,
     command: null,
+    agents: null,
     ...overrides,
   };
 }
@@ -74,6 +76,19 @@ describe("usage formatting", () => {
     expect(formatAge("2026-11-17T09:00:00Z", now)).toBe("3h ago");
     expect(formatAge("2026-11-17T12:05:00Z", now)).toBe("just now");
     expect(formatAge(null, now)).toBeNull();
+  });
+
+  it("sums what Cortex's agents used since the Core started, and says when the cost is unknown", () => {
+    const now = new Date(2026, 10, 21, 15, 0).getTime();
+    const agents = {
+      since: new Date(2026, 10, 21, 10, 32).toISOString(),
+      turns: 2,
+      input_tokens: 116_635,
+      output_tokens: 8,
+      cost_usd: 0.015_471,
+    };
+    expect(formatAgents(agents, now)).toMatch(/^Cortex agents since .+: 117k in · 8 out · \$0\.02 at list price$/);
+    expect(formatAgents({ ...agents, cost_usd: null }, now)).toMatch(/: 117k in · 8 out · cost unavailable$/);
   });
 
   it("shortens tokens and keeps the cents", () => {

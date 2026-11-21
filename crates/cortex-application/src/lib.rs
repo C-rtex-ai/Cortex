@@ -204,7 +204,7 @@ pub use snapshots::{RestoredProject, SnapshotView};
 pub use cortex_domain::usage::{
     UsageConsumption, UsageReading, UsageSource, UsageUnavailable, UsageWindow,
 };
-pub use usage::{RuntimeUsage, UsageMonitor, UsageSnapshot, UsageState};
+pub use usage::{AgentsUsage, RuntimeUsage, UsageMonitor, UsageSnapshot, UsageState};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
@@ -304,6 +304,8 @@ pub struct ApiDependencies {
     pub local_repository: Arc<dyn LocalRepositoryPort>,
     /// The GitHub repository and branch each project follows.
     pub github_links: Arc<dyn GitHubLinkRepository>,
+    /// Sums what the turns of the Agents used, per runtime (ADR 0047).
+    pub usage: Arc<UsageMonitor>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -400,6 +402,8 @@ pub struct CortexApi {
     project_context: Arc<dyn ProjectContextRepository>,
     local_repository: Arc<dyn LocalRepositoryPort>,
     github_links: Arc<dyn GitHubLinkRepository>,
+    /// Sums what the turns of the Agents used (ADR 0047).
+    usage: Arc<UsageMonitor>,
     /// Keeps the collaboration engine woken by what it reacts to.
     _collaboration_wake: Subscription,
     /// Delivers the outcomes of delegations and wakes idle Agents while the
@@ -593,6 +597,7 @@ impl CortexApi {
             project_context: deps.project_context,
             local_repository: deps.local_repository,
             github_links: deps.github_links,
+            usage: deps.usage,
             _collaboration_wake: collaboration_wake,
             collaborators,
         }

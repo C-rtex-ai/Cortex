@@ -447,3 +447,70 @@ fn a_clock_that_went_back_reads_again() {
 
     assert_eq!(source.reads(), 2);
 }
+
+fn turn(input_tokens: u64, output_tokens: u64, cost_usd: Option<f64>) -> TurnUsage {
+    TurnUsage {
+        input_tokens,
+        output_tokens,
+        cost_usd,
+    }
+}
+
+#[test]
+fn the_turns_of_cortex_agents_add_up_per_runtime_since_the_monitor_started() {
+    let claude = Scripted::new("claude-code", Vec::new());
+    let codex = Scripted::new("codex", Vec::new());
+    let rig = rig(vec![claude, codex]);
+    rig.clock.advance(60_000);
+
+    rig.monitor
+        .record_turn("claude-code", &turn(58_216, 4, Some(0.011_645)));
+    rig.monitor
+        .record_turn("claude-code", &turn(58_419, 4, Some(0.003_826)));
+    rig.monitor.record_turn("opencode", &turn(1, 1, None));
+
+    let snapshot = rig.settled();
+    assert_eq!(
+        snapshot.runtimes.len(),
+        2,
+        "a runtime without a source is not listed"
+    );
+    let agents = snapshot.runtimes[0]
+        .agents
+        .as_ref()
+        .expect("claude-code's turns");
+    assert_eq!(
+        (
+            agents.since,
+            agents.turns,
+            agents.input_tokens,
+            agents.output_tokens
+        ),
+        (at(START_MS), 2, 116_635, 8),
+        "since the monitor started, not since the first turn"
+    );
+    assert!(
+        (agents.cost_usd.unwrap() - 0.015_471).abs() < 1e-9,
+        "{agents:?}"
+    );
+    assert_eq!(snapshot.runtimes[1].agents, None, "no turn on codex yet");
+    assert_eq!(
+        rig.monitor.agents_usage("opencode").map(|sum| sum.turns),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_turn_without_its_cost_leaves_the_sum_of_the_cost_unknown_and_counts_its_tokens() {
+    let rig = rig(Vec::new());
+
+    rig.monitor.record_turn("cursor", &turn(10, 2, Some(0.5)));
+    rig.monitor.record_turn("cursor", &turn(5, 1, None));
+    rig.monitor.record_turn("cursor", &turn(5, 1, Some(0.5)));
+
+    let sum = rig.monitor.agents_usage("cursor").unwrap();
+    assert_eq!(
+        (sum.turns, sum.input_tokens, sum.output_tokens, sum.cost_usd),
+        (3, 20, 4, None)
+    );
+}

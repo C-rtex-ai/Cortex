@@ -1847,6 +1847,11 @@ impl FakeRuntimeSession {
         self.report(RuntimeEvent::Activity(activity));
     }
 
+    /// What the ending turn used, as an adapter that counts it reports.
+    pub fn emit_usage(&self, usage: crate::runtime::TurnUsage) {
+        self.report(RuntimeEvent::Usage(usage));
+    }
+
     /// The turn is alive: a beat of a runtime that declares `heartbeat`.
     pub fn emit_heartbeat(&self) {
         self.report(RuntimeEvent::Heartbeat);

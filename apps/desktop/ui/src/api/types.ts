@@ -881,6 +881,17 @@ export interface UsageConsumptionDto {
   cost_usd: number | null;
 }
 
+/** What Cortex's agents on a runtime used since the Core started (ADR 0047), as the adapter reported each turn. */
+export interface AgentsUsageDto {
+  /** RFC 3339: when the sum started. */
+  since: string;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  /** At list price, as the CLI computes it; `null` when a turn came without its cost. */
+  cost_usd: number | null;
+}
+
 /**
  * One CLI's usage (ADR 0042). `checking`: nothing read yet. `available`: what the CLI reported, `windows` being empty
  * when it reports no limits at all. `unavailable`: no real data, with the reason; nothing is ever estimated.
@@ -904,6 +915,8 @@ export interface RuntimeUsageDto {
   reason: string | null;
   hint: string | null;
   command: string | null;
+  /** `null` before the first turn of an agent on this runtime. */
+  agents: AgentsUsageDto | null;
 }
 
 /** What `usage_snapshot` answers: the CLIs in the order the topbar shows them. */

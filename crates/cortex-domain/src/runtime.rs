@@ -587,8 +587,21 @@ impl TurnFailureKind {
     }
 }
 
+/// What one turn used, as the runtime counts it (ADR 0047). Never estimated:
+/// a number the runtime does not give is not filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnUsage {
+    /// Tokens the model read, cached or not.
+    pub input_tokens: u64,
+    /// Tokens the model wrote, reasoning included.
+    pub output_tokens: u64,
+    /// What the runtime says the turn cost, in US dollars; `None` when it
+    /// does not say.
+    pub cost_usd: Option<f64>,
+}
+
 /// What a session reports to the Core, normalized by the adapter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeEvent {
     /// Text the runtime produced for the user, read from `stream`.
     Output { stream: OutputStream, text: String },
@@ -610,6 +623,9 @@ pub enum RuntimeEvent {
     /// The runtime no longer waits for the answer to `request_id` (the turn
     /// was interrupted, for one).
     PermissionWithdrawn { request_id: String },
+    /// What the turn that is ending used; once, just before its `TurnEnded`,
+    /// and only from a runtime that counts it (ADR 0047).
+    Usage(TurnUsage),
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
     /// The terminal of a terminal session shows a question the CLI asks

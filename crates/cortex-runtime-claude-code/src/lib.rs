@@ -91,7 +91,7 @@ use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner,
 use cortex_domain::runtime::{
     ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
-    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, TurnUsage,
     yolo_requested,
 };
 use cortex_domain::setup::{
@@ -565,7 +565,7 @@ fn json_line(value: &Value) -> Vec<u8> {
 }
 
 /// What one stdout line means to Cortex.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Translated {
     /// The answer to the initialize request: ready.
     Ready,
@@ -586,8 +586,8 @@ enum Translated {
     /// What the content of an `assistant` or `user` message reported, in the
     /// order of its blocks: text for the user and tool activity.
     Content(Vec<Block>),
-    /// A turn ended.
-    Turn(TurnEnd),
+    /// A turn ended, with what the process spent so far when the CLI says.
+    Turn(TurnEnd, Option<Spent>),
     /// Not used by Cortex yet.
     Nothing,
     /// Not protocol JSON: kept as it is, so nothing is lost silently.
@@ -601,6 +601,38 @@ enum Block {
     Text(String),
     /// A tool call, its result or the plan, as the CLI wrote it.
     Activity(RuntimeActivity),
+}
+
+/// What the session's process spent so far, as a `result` counts it:
+/// `modelUsage` and `total_cost_usd` add up every turn of the process
+/// (checked on 2.1.329), so a turn's share is the difference to the last.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Spent {
+    /// Tokens read, cached or not.
+    input_tokens: u64,
+    output_tokens: u64,
+    /// At list price (`costBasis: "list"`), as the CLI computes it.
+    cost_usd: Option<f64>,
+}
+
+/// The totals of a `result`; `None` without `modelUsage`.
+fn spent(message: &Value) -> Option<Spent> {
+    let models = message["modelUsage"].as_object()?;
+    let count = |field: &str| -> u64 {
+        models
+            .values()
+            .filter_map(|model| model[field].as_u64())
+            .sum()
+    };
+    Some(Spent {
+        input_tokens: count("inputTokens")
+            + count("cacheReadInputTokens")
+            + count("cacheCreationInputTokens"),
+        output_tokens: count("outputTokens"),
+        cost_usd: message["total_cost_usd"]
+            .as_f64()
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+    })
 }
 
 /// How a `result` message ended a turn.
@@ -691,7 +723,7 @@ fn translate(line: &str) -> Translated {
                 || message["subtype"]
                     .as_str()
                     .is_some_and(|subtype| subtype != "success");
-            Translated::Turn(if failed {
+            let end = if failed {
                 let reason = message["result"]
                     .as_str()
                     .filter(|result| !result.trim().is_empty())
@@ -703,7 +735,8 @@ fn translate(line: &str) -> Translated {
                 }
             } else {
                 TurnEnd::Completed(message["result"].as_str().map(str::to_owned))
-            })
+            };
+            Translated::Turn(end, spent(&message))
         }
         _ => Translated::Nothing,
     }
@@ -882,6 +915,8 @@ struct Protocol {
     asked: Mutex<BTreeMap<String, Value>>,
     /// The runtime's, shared by its sessions.
     cli_version: Arc<Mutex<Option<String>>>,
+    /// What the process spent up to the last turn that said so.
+    spent: Mutex<Spent>,
 }
 
 impl Protocol {
@@ -896,6 +931,7 @@ impl Protocol {
             answered: Condvar::new(),
             asked: Mutex::default(),
             cli_version,
+            spent: Mutex::default(),
         }
     }
 
@@ -910,9 +946,10 @@ impl Protocol {
         turns.running = turns.running.saturating_sub(1);
     }
 
-    /// A turn ended: reports it after its output. A failure is an interrupt's
-    /// doing when the CLI says so, or when one was sent while the turn ran.
-    fn turn_ended(&self, stream: OutputStream, end: TurnEnd) {
+    /// A turn ended: reports it after its output, and what it spent just
+    /// before. A failure is an interrupt's doing when the CLI says so, or
+    /// when one was sent while the turn ran.
+    fn turn_ended(&self, stream: OutputStream, end: TurnEnd, spent: Option<Spent>) {
         let interrupted = {
             let mut turns = lock(&self.turns);
             turns.running = turns.running.saturating_sub(1);
@@ -941,7 +978,40 @@ impl Protocol {
                 TurnOutcome::Failed { cause }
             }
         };
+        if let Some(now) = spent {
+            let usage = self.turn_usage(now);
+            self.events.on_event(RuntimeEvent::Usage(usage));
+        }
         self.events.on_event(RuntimeEvent::TurnEnded(outcome));
+    }
+
+    /// The share of the totals `now` that is the turn's own.
+    fn turn_usage(&self, now: Spent) -> TurnUsage {
+        let mut last = lock(&self.spent);
+        let cost_shrank = now
+            .cost_usd
+            .zip(last.cost_usd)
+            .is_some_and(|(now, last)| now < last);
+        // The totals only grow in a process: smaller ones started over.
+        let before = if now.input_tokens < last.input_tokens
+            || now.output_tokens < last.output_tokens
+            || cost_shrank
+        {
+            Spent::default()
+        } else {
+            *last
+        };
+        *last = now;
+        TurnUsage {
+            input_tokens: now.input_tokens - before.input_tokens,
+            output_tokens: now.output_tokens - before.output_tokens,
+            // After a turn that gave no cost, this turn's share is unknown.
+            cost_usd: match (now.cost_usd, before.cost_usd) {
+                (Some(now), Some(before)) => Some(now - before),
+                (Some(now), None) if before == Spent::default() => Some(now),
+                _ => None,
+            },
+        }
     }
 
     /// Numbers and registers a control request about to be written. `None`
@@ -1081,7 +1151,7 @@ impl ProcessObserver for Protocol {
                     }
                 }
             }
-            Translated::Turn(end) => self.turn_ended(stream, end),
+            Translated::Turn(end, spent) => self.turn_ended(stream, end, spent),
             Translated::Nothing => {}
             Translated::Unparsed => self.output(stream, line.to_owned()),
         }

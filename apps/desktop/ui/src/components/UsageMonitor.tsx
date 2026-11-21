@@ -2,7 +2,15 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import type { RuntimeUsageDto } from "../api/types";
 import { useOptionalUsage } from "../state/UsageProvider";
-import { formatAge, formatCost, formatRemaining, formatReset, formatTokens, summarize } from "../usageFormat";
+import {
+  formatAge,
+  formatAgents,
+  formatCost,
+  formatRemaining,
+  formatReset,
+  formatTokens,
+  summarize,
+} from "../usageFormat";
 import { Button } from "./Button";
 import styles from "./UsageMonitor.module.css";
 
@@ -164,6 +172,8 @@ function RuntimeBlock({ runtime }: { runtime: RuntimeUsageDto }) {
           {runtime.note ? <p className={styles.reason}>The latest read failed: {runtime.note}</p> : null}
         </>
       ) : null}
+
+      {runtime.agents ? <p className={styles.consumption}>{formatAgents(runtime.agents, now)}</p> : null}
     </section>
   );
 }
