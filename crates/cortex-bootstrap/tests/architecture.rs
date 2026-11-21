@@ -23,6 +23,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("cortex-runtime-opencode", &["cortex-domain"]),
     ("cortex-runtime-kilo", &["cortex-domain"]),
     ("cortex-runtime-cursor", &["cortex-domain"]),
+    ("cortex-runtime-antigravity", &["cortex-domain"]),
     (
         "cortex-bootstrap",
         &[
@@ -34,6 +35,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cortex-runtime-opencode",
             "cortex-runtime-kilo",
             "cortex-runtime-cursor",
+            "cortex-runtime-antigravity",
             "cortex-mcp",
         ],
     ),
@@ -134,6 +136,7 @@ const CLI_STRINGS: &[&str] = &[
     "opencode.cmd",
     "kilo.exe",
     "kilo.cmd",
+    "agy.exe",
     // Subcommands and flags.
     "--input-format",
     "--output-format",

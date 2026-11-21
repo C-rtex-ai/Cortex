@@ -15,6 +15,7 @@ cortex-runtime-claude-code.workspace = true
 cortex-runtime-codex.workspace = true
 cortex-runtime-kilo.workspace = true
 cortex-runtime-cursor.workspace = true
+cortex-runtime-antigravity.workspace = true
 cortex-runtime-opencode.workspace = true
 cortex-mcp.workspace = true
 

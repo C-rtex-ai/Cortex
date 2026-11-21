@@ -78,6 +78,7 @@ use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
 use cortex_infrastructure::worktrees::GitWorkspaces;
 use cortex_mcp::{McpListener, McpServer};
+use cortex_runtime_antigravity::AntigravityRuntime;
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
 use cortex_runtime_cursor::CursorRuntime;
@@ -189,6 +190,13 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
         Arc::new(
             CursorRuntime::new(processes(), executable(cortex_runtime_cursor::RUNTIME_ID))
                 .with_locator(locator()),
+        ),
+        Arc::new(
+            AntigravityRuntime::new(
+                processes(),
+                executable(cortex_runtime_antigravity::RUNTIME_ID),
+            )
+            .with_locator(locator()),
         ),
     ]
 }
@@ -637,11 +645,12 @@ fn usage_monitor(
     if let Some(opencode) = runtime(cortex_runtime_opencode::RUNTIME_ID) {
         sources.push(Arc::new(OpenCodeUsage::new(opencode, Arc::clone(commands))));
     }
-    // Kilo and Cursor report no plan limits Cortex can read: their entries
-    // hold the turns of their agents (ADR 0048, 0049).
+    // Kilo, Cursor and Antigravity report no plan limits Cortex can read:
+    // their entries hold the turns of their agents (ADR 0048, 0049, 0050).
     for runtime_id in [
         cortex_runtime_kilo::RUNTIME_ID,
         cortex_runtime_cursor::RUNTIME_ID,
+        cortex_runtime_antigravity::RUNTIME_ID,
     ] {
         if let Some(found) = runtime(runtime_id) {
             sources.push(Arc::new(NoLimitsUsage::new(

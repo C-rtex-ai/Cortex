@@ -1687,6 +1687,7 @@ mod tests {
             Some(json!({
                 "schema_version": 1,
                 "runtimes": {
+                    "antigravity": {"executable": missing("agy.exe")},
                     "claude-code": {"executable": missing("claude.exe")},
                     "codex": {"executable": missing("codex.exe")},
                     "cursor": {"executable": missing("node.exe")},
@@ -1741,6 +1742,13 @@ mod tests {
             rows,
             [
                 (
+                    "antigravity",
+                    "unavailable",
+                    "vendor_installer",
+                    "agy",
+                    false
+                ),
+                (
                     "claude-code",
                     "unavailable",
                     "winget",
@@ -1765,24 +1773,34 @@ mod tests {
                 ),
             ]
         );
+        // The order is the runtime ids': pick the rows by id.
+        let row = |id: &str| {
+            json["runtimes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["runtime_id"] == id)
+                .unwrap()
+                .clone()
+        };
         assert_eq!(
-            json["runtimes"][0]["install"]["source"],
+            row("claude-code")["install"]["source"],
             "winget package Anthropic.ClaudeCode"
         );
         assert!(
-            json["runtimes"][0]["message"]
+            row("claude-code")["message"]
                 .as_str()
                 .unwrap()
                 .contains("does not exist")
         );
         assert!(
-            json["runtimes"][0]["remediation"]
+            row("claude-code")["remediation"]
                 .as_str()
                 .unwrap()
                 .contains("Fix or remove `runtimes.claude-code.executable`")
         );
-        assert_eq!(json["runtimes"][2]["sign_in_required"], false);
-        assert!(json["runtimes"][0]["task"].is_null());
+        assert_eq!(row("opencode")["sign_in_required"], false);
+        assert!(row("claude-code")["task"].is_null());
 
         block_on(finish_runtime_setup(harness.state())).unwrap();
         assert!(!block_on(runtime_setup(harness.state())).unwrap().first_run);
@@ -1820,6 +1838,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                ("antigravity", "Antigravity"),
                 ("claude-code", "Claude Code"),
                 ("codex", "Codex"),
                 ("cursor", "Cursor"),
@@ -1827,15 +1846,25 @@ mod tests {
                 ("opencode", "OpenCode")
             ]
         );
+        // The order is the runtime ids': pick the entries by id.
+        let entry = |id: &str| {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["runtime_id"] == id)
+                .unwrap()
+                .clone()
+        };
         assert_eq!(
-            json[0]["model_hint"],
+            entry("claude-code")["model_hint"],
             "Model name or alias passed to Claude Code, e.g. sonnet"
         );
         assert!(
-            ["unknown", "available", "unavailable"].contains(&json[0]["health"].as_str().unwrap())
+            ["unknown", "available", "unavailable"]
+                .contains(&entry("claude-code")["health"].as_str().unwrap())
         );
         assert!(
-            json[1]["capabilities"]
+            entry("codex")["capabilities"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!("interrupt"))
@@ -2836,7 +2865,7 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// Every runtime Cortex ships but Kilo and Cursor (ADR 0048, 0049) declares the interactive
+    /// Every runtime Cortex ships but Kilo, Cursor and Antigravity (ADR 0048 to 0050) declares the interactive
     /// terminal (ADR 0006), so the host offers the mode for each, at creation
     /// and on update. The
     /// Core's refusal on a runtime without one is tested in the application

@@ -419,6 +419,7 @@ dependencies = [
  "cortex-domain",
  "cortex-infrastructure",
  "cortex-mcp",
+ "cortex-runtime-antigravity",
  "cortex-runtime-claude-code",
  "cortex-runtime-codex",
  "cortex-runtime-cursor",
@@ -482,6 +483,15 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+]
+
+[[package]]
+name = "cortex-runtime-antigravity"
+version = "0.2.0"
+dependencies = [
+ "cortex-domain",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
