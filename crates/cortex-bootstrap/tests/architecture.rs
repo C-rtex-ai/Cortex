@@ -21,6 +21,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("cortex-runtime-claude-code", &["cortex-domain"]),
     ("cortex-runtime-codex", &["cortex-domain"]),
     ("cortex-runtime-opencode", &["cortex-domain"]),
+    ("cortex-runtime-kilo", &["cortex-domain"]),
     (
         "cortex-bootstrap",
         &[
@@ -30,6 +31,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cortex-runtime-claude-code",
             "cortex-runtime-codex",
             "cortex-runtime-opencode",
+            "cortex-runtime-kilo",
             "cortex-mcp",
         ],
     ),
@@ -128,6 +130,8 @@ const CLI_STRINGS: &[&str] = &[
     "codex.exe",
     "opencode.exe",
     "opencode.cmd",
+    "kilo.exe",
+    "kilo.cmd",
     // Subcommands and flags.
     "--input-format",
     "--output-format",
@@ -162,6 +166,7 @@ const CLI_STRINGS: &[&str] = &[
     "stopReason",
     // CLI configuration.
     "OPENCODE_PERMISSION",
+    "KILO_CONFIG_CONTENT",
 ];
 
 /// The production sources outside the adapters, relative to the repository

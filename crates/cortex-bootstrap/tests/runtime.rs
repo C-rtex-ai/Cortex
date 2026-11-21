@@ -245,6 +245,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
     let runtimes: serde_json::Map<String, serde_json::Value> = [
         ("claude-code", "claude.exe"),
         ("codex", "codex.exe"),
+        ("kilo", "kilo.exe"),
         ("opencode", "opencode.exe"),
     ]
     .into_iter()
@@ -265,7 +266,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
         .into_iter()
         .map(|view| view.runtime_id)
         .collect();
-    assert_eq!(listed, ["claude-code", "codex", "opencode"]);
+    assert_eq!(listed, ["claude-code", "codex", "kilo", "opencode"]);
     let deadline = Instant::now() + Duration::from_secs(20);
     let views = loop {
         let views = core.api().list_runtimes().unwrap();
@@ -291,7 +292,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
         .api()
         .create_project("Demo", &setup.project_dir())
         .unwrap();
-    for runtime_id in ["codex", "opencode"] {
+    for runtime_id in ["codex", "kilo", "opencode"] {
         let agent = create_agent(&core, &project, runtime_id, &[]);
         let error = core.api().start_agent(agent.agent_id()).unwrap_err();
         assert_eq!(error.code(), "runtime.not_installed", "{runtime_id}");

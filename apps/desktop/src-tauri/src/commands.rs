@@ -1689,6 +1689,7 @@ mod tests {
                 "runtimes": {
                     "claude-code": {"executable": missing("claude.exe")},
                     "codex": {"executable": missing("codex.exe")},
+                    "kilo": {"executable": missing("kilo.exe")},
                     "opencode": {"executable": missing("opencode.exe")}
                 }
             }))
@@ -1751,6 +1752,7 @@ mod tests {
                     "codex login",
                     false
                 ),
+                ("kilo", "unavailable", "npm", "kilo auth login", false),
                 (
                     "opencode",
                     "unavailable",
@@ -1817,6 +1819,7 @@ mod tests {
             [
                 ("claude-code", "Claude Code"),
                 ("codex", "Codex"),
+                ("kilo", "Kilo"),
                 ("opencode", "OpenCode")
             ]
         );
@@ -2829,8 +2832,9 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// Every runtime Cortex ships declares the interactive terminal (ADR 0006),
-    /// so the host offers the mode for each, at creation and on update. The
+    /// Every runtime Cortex ships but Kilo (ADR 0048) declares the interactive
+    /// terminal (ADR 0006), so the host offers the mode for each, at creation
+    /// and on update. The
     /// Core's refusal on a runtime without one is tested in the application
     /// crate, where a runtime without the capability can be registered.
     #[test]
