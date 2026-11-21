@@ -1,0 +1,141 @@
+.area {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 18px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.intro,
+.message,
+.error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.error {
+  margin-bottom: 12px;
+  color: var(--failure);
+}
+
+.list,
+.windows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list {
+  display: grid;
+  gap: 8px;
+  max-width: 840px;
+}
+
+.card {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.head,
+.windowHead {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.rank {
+  width: 24px;
+  flex: none;
+  color: var(--text-disabled);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plan {
+  color: var(--text-disabled);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 18px;
+  margin: 9px 0 0 33px;
+}
+
+.window {
+  display: grid;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.windowHead {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.windowHead strong {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.track {
+  height: 4px;
+  background: var(--border);
+}
+
+.track span {
+  display: block;
+  height: 100%;
+  background: var(--healthy);
+}
+
+.reset,
+.note,
+.consumption {
+  margin: 5px 0 0 33px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.reset {
+  color: var(--text-disabled);
+  font-family: var(--font-mono);
+}
+
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 7px 0 0 33px;
+}
+
+.command code {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 11px;
+  user-select: all;
+}

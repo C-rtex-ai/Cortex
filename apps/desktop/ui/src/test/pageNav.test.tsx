@@ -15,7 +15,7 @@ function renderNav(id: AreaId, page: PageId, counts: { pendingAuthorizations?: n
 
 describe("Pages of an area", () => {
   it.each([
-    ["workspace", ["Agents", "Tasks", "Projects"]],
+    ["workspace", ["Agents", "CLI usage", "Tasks", "Projects"]],
     ["control", ["Approvals", "Permissions"]],
     ["extensions", ["MCP", "Skills", "Hooks", "Behaviours"]],
     ["settings", ["General", "Runtimes", "Models", "Account", "Apps"]],

@@ -5,15 +5,16 @@
 //! interactive session, and offers them nowhere else: a read through the
 //! stream of a model request would spend the quota it measures, and the OAuth
 //! usage endpoint is not Cortex's to call with Claude Code's token. So Cortex
-//! writes a bridge script beside the snapshot, shows the command to set as the
-//! status line, and reads the file the script keeps.
+//! installs a bridge script and connects it to the status line, then reads the
+//! file the script keeps.
 //!
 //! The snapshot is true of the moment it was written: it is shown with that
 //! time, marked stale when it is old, and a window of it that started over is
 //! dropped. Without a snapshot the usage is unavailable and the reason
-//! carries the command that connects the bridge. Cortex never changes Claude
-//! Code's settings itself.
+//! carries the command that connects the bridge. Cortex installs the bridge in
+//! Claude Code's status-line setting and preserves any command it replaces.
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,9 +75,33 @@ impl ClaudeCodeUsage {
 
     /// What to set as the `statusLine` command of Claude Code.
     fn bridge_command(&self) -> String {
-        format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            self.dir.join(BRIDGE_FILE).display()
+        let script = self.dir.join(BRIDGE_FILE);
+        let path = script.to_string_lossy().replace('\\', "/");
+        if path.contains(' ') {
+            format!(
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& '{}'\"",
+                path
+            )
+        } else {
+            format!(
+                "powershell -NoProfile -ExecutionPolicy Bypass -File {}",
+                path
+            )
+        }
+    }
+
+    pub fn configure_status_line(
+        &self,
+        settings_path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        super::statusline_settings::configure(
+            self.filesystem.as_ref(),
+            settings_path,
+            &self.bridge_command(),
+            &self.dir.join("claude-statusline-original.json"),
+            None,
+            correlation_id,
         )
     }
 
@@ -85,10 +110,7 @@ impl ClaudeCodeUsage {
             "usage.bridge_missing",
             "Claude Code gives its plan limits only to its status line, and Cortex has not received any yet",
         )
-        .with_hint(
-            "Set this command as the statusLine of Claude Code (settings.json, or /statusline). The limits appear after the next message of an interactive session.",
-        )
-        .with_command(self.bridge_command())
+        .with_hint("Cortex configures the status line automatically. Limits appear after Claude Code sends its next status update.")
     }
 }
 
@@ -162,8 +184,11 @@ fn parse_snapshot(bytes: &[u8], now: Timestamp) -> Result<UsageReading, UsageUna
     }
     let reading = UsageReading {
         windows,
+        amounts: Vec::new(),
         plan: None,
         consumption: None,
+        balance_usd: None,
+        policy: None,
         // A snapshot a few seconds ahead of this clock is the same moment.
         observed_at: observed_at.min(now),
     };
@@ -294,16 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn without_a_snapshot_the_reason_carries_the_command_that_connects_the_bridge() {
+    fn without_a_snapshot_the_reason_says_the_bridge_is_configured_automatically() {
         let source = source(Arc::new(FakeFilesystem::default()));
 
         let error = source.read(now(), &cid()).unwrap_err();
 
         assert_eq!(error.code, "usage.bridge_missing");
-        let command = error.command.unwrap();
-        assert!(command.starts_with("powershell -NoProfile"), "{command}");
-        assert!(command.contains(BRIDGE_FILE), "{command}");
-        assert!(error.hint.unwrap().contains("statusLine"));
+        assert!(error.command.is_none());
+        assert!(error.hint.unwrap().contains("automatically"));
     }
 
     #[test]
@@ -351,6 +374,36 @@ mod tests {
         assert!(
             BRIDGE_SCRIPT.is_ascii(),
             "PowerShell 5.1 reads a file without a BOM as ANSI"
+        );
+    }
+
+    #[test]
+    fn bridge_command_formats_with_forward_slashes_and_no_outer_quotes() {
+        let filesystem = Arc::new(FakeFilesystem::default());
+        let usage = ClaudeCodeUsage::new(
+            "claude-code",
+            filesystem,
+            PathBuf::from(r"C:\Users\artur\AppData\Local\Cortex\usage"),
+        );
+        let cmd = usage.bridge_command();
+        assert_eq!(
+            cmd,
+            "powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/artur/AppData/Local/Cortex/usage/claude_statusline_bridge.ps1"
+        );
+    }
+
+    #[test]
+    fn bridge_command_with_spaces_uses_command_flag() {
+        let filesystem = Arc::new(FakeFilesystem::default());
+        let usage = ClaudeCodeUsage::new(
+            "claude-code",
+            filesystem,
+            PathBuf::from(r"C:\Users\John Doe\usage"),
+        );
+        let cmd = usage.bridge_command();
+        assert_eq!(
+            cmd,
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& 'C:/Users/John Doe/usage/claude_statusline_bridge.ps1'\""
         );
     }
 }

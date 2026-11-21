@@ -46,6 +46,10 @@
 //! puts in `PATH` or in npm's default global folder. A configured path that is
 //! not an `.exe` is refused: a launcher script needs a shell (Plan §47.5).
 
+mod usage;
+
+pub use usage::KiloUsage;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};

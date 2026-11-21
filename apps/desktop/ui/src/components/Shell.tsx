@@ -61,6 +61,7 @@ import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
 import { CliTour } from "./CliTour";
 import { Tour } from "./Tour";
+import { UsageView } from "./UsageView";
 import { recall, remember } from "../windowMemory";
 import styles from "./Shell.module.css";
 
@@ -337,6 +338,13 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 </Button>
               </Header>
               <TaskTable />
+            </>
+          ) : page === "workspace/usage" ? (
+            <>
+              <Header title="CLI usage" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
+                {null}
+              </Header>
+              <UsageView />
             </>
           ) : page === "control/approvals" ? (
             <>

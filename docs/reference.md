@@ -872,11 +872,12 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 | New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
 | Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
 
-### Usage indicator (sidebar footer)
+### Usage indicator (sidebar footer) and CLI usage page
 
 | Action | Effect |
 | --- | --- |
-| Usage (one indicator per CLI) | What is left of each agent CLI's plan limits, as the CLI reports it (ADR 0042): `Claude Code`, `Codex`, `OpenCode` with a meter and the tightest window (`5h 76%`). A CLI that reports nothing says `Unavailable`; an old reading says `stale`. Click for every window, its reset, the plan, the consumption OpenCode counts, the reason and a command to copy when a CLI has no data, and Refresh. `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
+| Usage (one indicator per CLI) | What is left of each agent CLI's plan limits (ADR 0042, ADR 0051): Claude Code, Codex, OpenCode, Kilo, Antigravity and Cursor, with a meter and the tightest window (`5h 76%`). A CLI that reports nothing says `Unavailable`; an old reading says `stale`. Click for every window, its reset, the plan, the consumption, the reason and a command to copy when a CLI has no data, and Refresh. `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
+| CLI usage (Workspace) | One card per CLI, the most spent first: every window with what is left and its reset, the plan, the consumption, Kilo's gateway balance, and the reason when a CLI has no data. A window labeled `(est.)` is Cortex's estimate, with its basis below it: OpenCode's `Today (est.)` (today's requests against the 100 a day documented for a free model) and Kilo's `1h (est.)` (the last hour's requests to free models against the 200 an hour per IP Kilo documents) |
 
 ### Agents screen and agent cards
 

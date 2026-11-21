@@ -68,7 +68,7 @@ export function UsageMonitor({ stacked = false }: { stacked?: boolean }) {
             <RuntimeBlock key={runtime.runtime_id} runtime={runtime} />
           ))}
           <div className={styles.footer}>
-            <span className={styles.caption}>As each CLI reports it. Nothing is estimated.</span>
+            <span className={styles.caption}>As each CLI reports it. A window marked (est.) is Cortex's estimate.</span>
             <Button size="sm" disabled={monitor.refreshing} onClick={() => void monitor.refresh()}>
               {monitor.refreshing ? "Refreshing…" : "Refresh"}
             </Button>

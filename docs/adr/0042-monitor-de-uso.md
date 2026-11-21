@@ -3,7 +3,8 @@
 - **Status:** proposto; implementado, **não compilado nem testado em Rust** (ver "Verificação").
 - **Data:** 2026-11-17
 - **Revisão 2026-11-21 (ADR 0047):** o monitor também soma o que os turnos dos agents do Cortex usaram, como os adaptadores informam. Os limites continuam vindo só das interfaces das CLIs.
-- **Contexto:** a topbar deve mostrar quanto resta de cada CLI de agente (Claude Code, Codex, OpenCode): limites de sessão, cota semanal e horário de reset. Os dados têm de vir de interfaces oficiais ou de mecanismos locais das CLIs, sem API paga, sem estimar, sem duplicar autenticação e sem expor credencial. Quando a CLI não informa, a tela diz `Unavailable`.
+- **Revisão 2026-11-21 (ADR 0051):** entram Cursor, Kilo e Antigravity. O indicador por CLI continua no rodapé da barra lateral (ADR 0044, seção 7) e a página Workspace > CLI usage mostra os detalhes. OpenCode e Kilo ganham uma janela estimada, sempre rotulada `(est.)`.
+- **Contexto:** o Cortex mostra quanto resta de cada CLI de agente: limites de sessão, cota semanal ou mensal e horário de reset. Os dados vêm de interfaces das CLIs ou do serviço de uso que a própria CLI usa, sem API paga. A única estimativa é a janela `(est.)` do ADR 0051. Quando a CLI não informa, a tela diz `Unavailable`.
   - Fora deste ADR: alertas, histórico de uso, uso por agente ou por tarefa, e qualquer decisão do orquestrador baseada em cota.
 
 ## Diagnóstico (conferido nesta máquina em 2026-11-17)
@@ -21,8 +22,11 @@
 `UsageSource` (porta do domínio) lê uma CLI e devolve `UsageReading` ou `UsageUnavailable` (código, motivo, dica e comando para copiar). Um percentual fora de 0–100 ou um reset que não é data (milissegundos no lugar de segundos) é **descartado**, nunca ajustado. O que sobra de uma leitura quando uma janela já recomeçou (`resets_at` passou) também é descartado: o número deixou de ser verdade.
 
 - **Codex:** inicia `codex app-server` por uma leitura, envia `initialize`, `initialized` e `account/rateLimits/read` de uma vez, e encerra a árvore de processos assim que a resposta chega. O Cortex **não abre `auth.json`**. Sem login ChatGPT o servidor recusa e o Cortex mostra o motivo e `codex login`.
-- **Claude Code:** só o status line informa. O Cortex grava `claude_statusline_bridge.ps1` em `<dados>/usage/` e mostra, no motivo `Unavailable`, o comando para colocar em `statusLine` (ele mesmo **não altera** as configurações do Claude Code). O script guarda **somente** `rate_limits` e a hora em `claude-statusline.json`, sem rede e sem imprimir nada. O número mostra a hora em que foi escrito, fica `stale` depois de 10 minutos e perde a janela que já recomeçou.
-- **OpenCode:** limites ficam `Unavailable`; o consumo real (tokens de entrada e saída/raciocínio e custo dos últimos 7 dias) vem de `opencode stats --json --days 7 --standalone`. `--standalone` evita o serviço em segundo plano, que sobreviveria ao comando.
+- **Claude Code:** só o status line informa. No início, o Cortex instala uma ponte que guarda **somente** `rate_limits` e a hora em `claude-statusline.json`, sem rede e sem imprimir nada, e configura o `statusLine` preservando o comando anterior. O número mostra a hora em que foi escrito, fica `stale` depois de 10 minutos e perde a janela que já recomeçou.
+- **Cursor:** não há API pública de cota na CLI; o próprio Cursor Agent usa `DashboardService/GetCurrentPeriodUsage`. O leitor consulta esse serviço com o `accessToken` já guardado em `%APPDATA%\Cursor\auth.json`, após consultar o status da CLI. O token fica em memória apenas para a requisição HTTPS, sem ser gravado nem logado pelo Cortex. O retorno real fornece os percentuais, janela e reset; como a rota é interna, uma mudança do Cursor pode exigir ajuste.
+- **Kilo:** `kilo profile --json` informa o saldo real do gateway. Os modelos gratuitos têm o limite documentado de 200 requisições por hora por IP, que nenhuma API devolve: a janela `1h (est.)` conta as requisições da última hora no histórico local (`kilo db`, ADR 0051).
+- **Antigravity:** no início, o Cortex instala a ponte de status line documentada, configura o `statusLine` preservando o comando anterior, e grava apenas as cotas que a própria CLI envia (cada bucket com o seu nome, ADR 0051).
+- **OpenCode:** `opencode --standalone api get /api/experimental/usage/limits` lê cotas Go e orçamentos de workspace quando existentes; `opencode stats --json --days 7 --standalone` informa o consumo local (tokens e custo). Sem plano Go, a janela `Today (est.)` compara as requisições de hoje com as 100 por dia documentadas para um modelo gratuito (ADR 0051).
 
 ### 2. Rejeitadas
 
@@ -45,10 +49,13 @@ O monitor não é caso de uso do `CortexApi`: não depende da fase do Core, de A
 
 ## Interface
 
-Topbar (Header de toda tela): um botão com um indicador por CLI — nome, medidor do que resta na janela mais apertada e o número (`5h 76%`, arredondado **para baixo**), `Unavailable` ou `Checking…`, e `stale` quando antigo. O medidor só fica na cor de falha abaixo de 15%, e o número diz o mesmo. O clique abre cada janela com o que resta e o reset, o plano, o consumo, o motivo e o comando copiável, e o botão Refresh. Sem CLI registrada, ou fora do provider, não mostra nada.
+Rodapé da barra lateral (ADR 0044, seção 7): um botão com um indicador por CLI — nome, medidor do que resta na janela mais apertada e o número (`5h 76%`, arredondado **para baixo**), `Unavailable` ou `Checking…`, e `stale` quando antigo. O medidor só fica na cor de falha abaixo de 15%, e o número diz o mesmo. O clique abre cada janela com o que resta e o reset, o plano, o consumo, o motivo e o comando copiável, e o botão Refresh.
+
+Workspace > CLI usage: um card por CLI, primeiro as que têm janelas, da mais gasta para a menos gasta. Cada card reúne todas as janelas da CLI, o saldo e o consumo quando a CLI os fornece, a base de uma estimativa e o motivo quando não há leitura. A tela não espera pelas CLIs e mantém leituras antigas marcadas como `stale`.
 
 ## Verificação
 
-- **Feito e verificado:** domínio (7 testes), UI (18 testes novos + suíte inteira: só `agentCardResize` falha, já registrada como quebrada), protocolo do Codex e script da ponte executados de verdade (Node e PowerShell), saída do `opencode stats --json` e do `rate_limit_event` conferidos.
+- **Verificação histórica:** domínio (7 testes), UI (18 testes novos + suíte inteira: só `agentCardResize` falha, já registrada como quebrada), protocolo do Codex, script da ponte, saída do `opencode stats --json` e `rate_limit_event`.
 - **Escrito, não compilado:** `cortex-application` (monitor + 12 testes), `cortex-infrastructure` (3 leitores + teste de `stdin` em `commands.rs`), `cortex-bootstrap` e o desktop (DTO, comandos). O Kaspersky bloqueou o `build-script-build.exe` do `generic-array` (falso positivo heurístico, como o do ADR 0009) e nenhum crate que depende de `sha2` compila até a pessoa restaurar o arquivo ou excluir `target\` do antivírus.
 - **Pendente de confirmação real:** a unidade de `unifiedWindows.utilization` do `rate_limit_event` (0,43 = 43%?) não foi usada; o Cortex lê só `rate_limits.*.used_percentage` do status line, que a documentação define como 0–100. Um snapshot do status line de uma sessão interativa real ainda não foi observado.
+- **Verificação 2026-11-21 (ADR 0051):** `crates/cortex-bootstrap/tests/usage_real.rs` leu as seis CLIs reais pela montagem de produção, sem chamada de modelo, e cada uma mostrou ao menos uma janela.

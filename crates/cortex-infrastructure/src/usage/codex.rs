@@ -20,7 +20,7 @@ use cortex_domain::usage::{
 };
 use serde_json::{Value, json};
 
-use super::{clip, command_for};
+use cortex_domain::usage::{clip, command_for};
 
 /// The `id` of the usage request; the server's other messages are ignored.
 const USAGE_REQUEST_ID: u64 = 2;
@@ -176,8 +176,11 @@ fn parse_rate_limits(answer: &Value, now: Timestamp) -> Result<UsageReading, Usa
     }
     Ok(UsageReading {
         windows,
+        amounts: Vec::new(),
         plan: snapshot["planType"].as_str().map(str::to_owned),
         consumption: None,
+        balance_usd: None,
+        policy: None,
         observed_at: now,
     })
 }

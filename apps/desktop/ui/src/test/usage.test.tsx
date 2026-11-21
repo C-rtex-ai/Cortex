@@ -25,8 +25,11 @@ function runtime(id: string, name: string, overrides: Partial<RuntimeUsageDto> =
     refreshing: false,
     status: "available",
     windows: [],
+    amounts: [],
     plan: null,
     consumption: null,
+    balance_usd: null,
+    policy: null,
     observed_at: new Date().toISOString(),
     stale: false,
     note: null,
@@ -213,6 +216,83 @@ describe("the usage monitor in the topbar", () => {
     await user.click(trigger);
     await user.click(screen.getByRole("heading", { name: "Agents" }));
     expect(screen.queryByRole("region", { name: "Agent CLI usage" })).toBeNull();
+  });
+});
+
+describe("the CLI usage page", () => {
+  it("lists the CLIs from the most spent window, each window with what is left", async () => {
+    const core = new FakeCore();
+    core.usage = {
+      runtimes: [
+        runtime("claude-code", "Claude Code", {
+          windows: [window("5h", 24, HOUR), window("Weekly", 68, 4 * 24 * HOUR)],
+        }),
+        runtime("antigravity", "Antigravity", {
+          windows: [window("3p-5h", 82, HOUR), window("gemini-weekly", 32, 5 * 24 * HOUR)],
+        }),
+      ],
+    };
+    const { user } = await renderApp(core);
+
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    const page = within(screen.getByRole("list", { name: "CLI usage" }));
+    const cards = page.getAllByRole("listitem").filter((item) => item.querySelector("h2"));
+    expect(cards.map((card) => card.querySelector("h2")?.textContent)).toEqual(["Antigravity", "Claude Code"]);
+    expect(within(cards[0]).getByText("18% left")).toBeTruthy();
+    expect(within(cards[1]).getByText("Weekly")).toBeTruthy();
+    expect(within(cards[1]).getByText("76% left")).toBeTruthy();
+    expect(within(cards[1]).getByText("32% left")).toBeTruthy();
+  });
+
+  it("shows an estimate as a window of its own, with its basis, the balance and no rank of a CLI without data", async () => {
+    const core = new FakeCore();
+    core.usage = {
+      runtimes: [
+        runtime("claude-code", "Claude Code", {
+          status: "unavailable",
+          observed_at: null,
+          reason: "No usage snapshot yet",
+        }),
+        runtime("kilo", "Kilo", {
+          windows: [{ ...window("1h (est.)", 20, null), duration_minutes: 60 }],
+          balance_usd: 12.5,
+          policy: "Estimated: this computer's requests to Kilo's free models in the last hour.",
+        }),
+      ],
+    };
+    const { user } = await renderApp(core);
+
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    const kilo = within(screen.getByRole("heading", { name: "Kilo" }).closest("li") as HTMLElement);
+    expect(kilo.getByText("1h (est.)")).toBeTruthy();
+    expect(kilo.getByText("80% left")).toBeTruthy();
+    expect(kilo.getByText("Gateway balance: $12.50")).toBeTruthy();
+    expect(kilo.getByText(/^Estimated: this computer's requests/)).toBeTruthy();
+    const claude = within(screen.getByRole("heading", { name: "Claude Code" }).closest("li") as HTMLElement);
+    expect(claude.getByText("No usage snapshot yet")).toBeTruthy();
+    expect(claude.queryByText(/\d+%/)).toBeNull();
+  });
+
+  it("marks an old reading and reads again on Refresh", async () => {
+    const core = new FakeCore();
+    core.usage = {
+      runtimes: [
+        runtime("antigravity", "Antigravity", {
+          stale: true,
+          observed_at: new Date(Date.now() - 3 * HOUR).toISOString(),
+          windows: [window("3p-5h", 50, HOUR)],
+        }),
+      ],
+    };
+    const { user } = await renderApp(core);
+
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+    expect(screen.getByText(/Last reported 3h ago/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(core.callsTo("refreshUsage")).toHaveLength(1);
   });
 });
 

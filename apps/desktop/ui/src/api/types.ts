@@ -894,7 +894,8 @@ export interface AgentsUsageDto {
 
 /**
  * One CLI's usage (ADR 0042). `checking`: nothing read yet. `available`: what the CLI reported, `windows` being empty
- * when it reports no limits at all. `unavailable`: no real data, with the reason; nothing is ever estimated.
+ * when it reports no limits at all. `unavailable`: no real data, with the reason. Provider quotas are never estimated;
+ * the Kilo agent-request estimate is a separate count derived from completed Cortex agent turns.
  */
 export interface RuntimeUsageDto {
   runtime_id: string;
@@ -903,8 +904,14 @@ export interface RuntimeUsageDto {
   refreshing: boolean;
   status: "checking" | "available" | "unavailable";
   windows: UsageWindowDto[];
+  /** Exact remaining amount reported when its percentage denominator is unavailable. */
+  amounts: UsageAmountDto[];
   plan: string | null;
   consumption: UsageConsumptionDto | null;
+  /** Remaining Kilo Gateway credit balance, in USD. */
+  balance_usd: number | null;
+  /** Official account policy, distinct from the account's measured usage. */
+  policy: string | null;
   /** RFC 3339: when what is shown was true. */
   observed_at: string | null;
   /** Older than the CLI keeps its readings fresh. */
@@ -919,9 +926,15 @@ export interface RuntimeUsageDto {
   agents: AgentsUsageDto | null;
 }
 
-/** What `usage_snapshot` answers: the CLIs in the order the topbar shows them. */
+/** What `usage_snapshot` answers: all registered CLI readers. */
 export interface UsageDto {
   runtimes: RuntimeUsageDto[];
+}
+
+export interface UsageAmountDto {
+  label: string;
+  remaining: number;
+  resets_at: string | null;
 }
 
 /** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */

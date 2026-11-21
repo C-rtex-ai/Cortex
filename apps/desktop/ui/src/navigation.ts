@@ -8,6 +8,7 @@ export type AreaId = "workspace" | "activity" | "control" | "extensions" | "sett
 
 export type PageId =
   | "workspace/agents"
+  | "workspace/usage"
   | "workspace/tasks"
   | "workspace/projects"
   | "activity/processes"
@@ -32,7 +33,7 @@ export interface AreaSpec {
 }
 
 export const AREAS = [
-  { id: "workspace", label: "Workspace", pages: ["workspace/agents", "workspace/tasks", "workspace/projects"] },
+  { id: "workspace", label: "Workspace", pages: ["workspace/agents", "workspace/usage", "workspace/tasks", "workspace/projects"] },
   { id: "activity", label: "Activity", pages: ["activity/processes", "activity/events"] },
   { id: "control", label: "Control", pages: ["control/approvals", "control/permissions"] },
   {
@@ -50,6 +51,7 @@ export const AREAS = [
 /** The name of each page: the same names the screens had, so messages, the guide and the docs stay true. */
 export const PAGE_LABELS: Record<PageId, string> = {
   "workspace/agents": "Agents",
+  "workspace/usage": "CLI usage",
   "workspace/tasks": "Tasks",
   "workspace/projects": "Projects",
   "activity/processes": "Processes",

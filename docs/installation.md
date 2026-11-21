@@ -180,7 +180,9 @@ Logs are one JSON object per line (`ts`, `level`, `module`, `event`, `correlatio
 
 ## Agent CLI prerequisites and authentication
 
-Cortex never reads or stores the credentials of an agent CLI and never signs one in. Each CLI must be authenticated for the Windows user that runs Cortex. The adapters were verified against Claude Code 2.1.295, codex-cli 0.160.0, OpenCode 1.18.33 and OpenCode 2.0.31; the setup commands against Claude Code 2.1.301, codex-cli 0.162.1, OpenCode 1.19.0 and OpenCode 2.0.31.
+Cortex never signs in to an agent CLI. Each CLI must already be authenticated for the Windows user that runs Cortex. The adapters were verified against Claude Code 2.1.295, codex-cli 0.160.0, OpenCode 1.18.33 and OpenCode 2.0.31; the setup commands against Claude Code 2.1.301, codex-cli 0.162.1, OpenCode 1.19.0 and OpenCode 2.0.31.
+
+The Usage Monitor reads each CLI through its own interface and makes no model request. Cursor's reader takes the access token Cursor Agent keeps in `%APPDATA%\Cursor\auth.json`, in memory, only to ask the usage service Cursor Agent itself uses; it never stores or logs it. At start, Cortex points the `statusLine` of Claude Code (`~/.claude/settings.json`) and of Antigravity (`~/.gemini/antigravity-cli/settings.json`) to its bridge scripts in `<data>/usage/`, keeping any earlier command (it still runs, and its output is shown). A settings file that is not valid JSON is left unchanged, a CLI that never ran here gets no settings, and an attached status line is not rewritten.
 
 "`PATH`" below is Cortex's own `PATH` followed by the machine's and the user's `PATH` as the registry holds them at each lookup (see [Environment variables](#environment-variables)).
 

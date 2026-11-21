@@ -202,7 +202,7 @@ pub use setup::{
 pub use skills::{AgentSkills, SkillDecision, SkillView, SkillsView};
 pub use snapshots::{RestoredProject, SnapshotView};
 pub use cortex_domain::usage::{
-    UsageConsumption, UsageReading, UsageSource, UsageUnavailable, UsageWindow,
+    UsageAmount, UsageConsumption, UsageReading, UsageSource, UsageUnavailable, UsageWindow,
 };
 pub use usage::{AgentsUsage, RuntimeUsage, UsageMonitor, UsageSnapshot, UsageState};
 

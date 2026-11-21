@@ -23,8 +23,11 @@ fn at(millis: i64) -> Timestamp {
 fn reading(observed_at: i64, used: f64, resets_at: Option<Timestamp>) -> UsageReading {
     UsageReading {
         windows: vec![UsageWindow::new(used, Some(300), resets_at).unwrap()],
+        amounts: Vec::new(),
         plan: None,
         consumption: None,
+        balance_usd: None,
+        policy: None,
         observed_at: at(observed_at),
     }
 }

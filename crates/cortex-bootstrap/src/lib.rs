@@ -72,7 +72,7 @@ use cortex_infrastructure::storage::FileStorage;
 use cortex_infrastructure::avatar::HttpAvatars;
 use cortex_infrastructure::supabase_auth::SupabaseAuth;
 use cortex_infrastructure::transcripts::FileTranscripts;
-use cortex_infrastructure::usage::{ClaudeCodeUsage, CodexUsage, NoLimitsUsage, OpenCodeUsage};
+use cortex_infrastructure::usage::{AntigravityUsage, ClaudeCodeUsage, CodexUsage, CursorUsage};
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
@@ -82,8 +82,8 @@ use cortex_runtime_antigravity::AntigravityRuntime;
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
 use cortex_runtime_cursor::CursorRuntime;
-use cortex_runtime_kilo::KiloRuntime;
-use cortex_runtime_opencode::OpenCodeRuntime;
+use cortex_runtime_kilo::{KiloRuntime, KiloUsage};
+use cortex_runtime_opencode::{OpenCodeRuntime, OpenCodeUsage};
 
 const MODULE: &str = "bootstrap";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -472,6 +472,7 @@ fn boot(
         &commands,
         &filesystem,
         dirs.data_dir().join(USAGE_DIR),
+        user_home.as_deref(),
         (&clock, &ids, &log),
     );
     let api = CortexApi::new(ApiDependencies {
@@ -604,15 +605,15 @@ fn boot(
 /// directory.
 const USAGE_DIR: &str = "usage";
 
-/// The Usage Monitor over the CLIs `runtimes` registered, in the order the
-/// topbar shows them: Claude Code, Codex, OpenCode. A runtime that is not
-/// registered has no entry. The bridge script of Claude Code is written here;
-/// if that fails the usage still reads, and says it has no snapshot.
+/// The Usage Monitor over the CLIs registered in `runtimes`. A runtime that
+/// is not registered has no entry. Status-line bridges are installed here;
+/// when one fails, that CLI reports why its snapshot is unavailable.
 fn usage_monitor(
     runtimes: &[Arc<dyn AgentRuntime>],
     commands: &Arc<dyn CommandPort>,
     filesystem: &Arc<dyn FilesystemPort>,
     dir: PathBuf,
+    user_home: Option<&Path>,
     (clock, ids, log): (&Arc<dyn ClockPort>, &Arc<dyn IdPort>, &Arc<dyn LogPort>),
 ) -> Arc<UsageMonitor> {
     let runtime = |runtime_id: &str| {
@@ -624,7 +625,7 @@ fn usage_monitor(
     let mut sources: Vec<Arc<dyn UsageSource>> = Vec::new();
     let claude_id = cortex_runtime_claude_code::RUNTIME_ID;
     if runtime(claude_id).is_some() {
-        let claude = ClaudeCodeUsage::new(claude_id, Arc::clone(filesystem), dir);
+        let claude = ClaudeCodeUsage::new(claude_id, Arc::clone(filesystem), dir.clone());
         let correlation_id = CorrelationId::generate(ids.as_ref());
         if let Err(error) = claude.install_bridge(&correlation_id) {
             log.log(
@@ -637,6 +638,21 @@ fn usage_monitor(
                 .field("message", error.message()),
             );
         }
+        if let Some(home) = user_home {
+            if let Err(error) =
+                claude.configure_status_line(&home.join(".claude/settings.json"), &correlation_id)
+            {
+                log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        MODULE,
+                        "usage.bridge_settings_not_written",
+                        &correlation_id,
+                    )
+                    .field("message", error.message()),
+                );
+            }
+        }
         sources.push(Arc::new(claude));
     }
     if let Some(codex) = runtime(cortex_runtime_codex::RUNTIME_ID) {
@@ -645,19 +661,52 @@ fn usage_monitor(
     if let Some(opencode) = runtime(cortex_runtime_opencode::RUNTIME_ID) {
         sources.push(Arc::new(OpenCodeUsage::new(opencode, Arc::clone(commands))));
     }
-    // Kilo, Cursor and Antigravity report no plan limits Cortex can read:
-    // their entries hold the turns of their agents (ADR 0048, 0049, 0050).
-    for runtime_id in [
-        cortex_runtime_kilo::RUNTIME_ID,
-        cortex_runtime_cursor::RUNTIME_ID,
-        cortex_runtime_antigravity::RUNTIME_ID,
-    ] {
-        if let Some(found) = runtime(runtime_id) {
-            sources.push(Arc::new(NoLimitsUsage::new(
-                runtime_id,
-                found.identity().display_name,
-            )));
+    if let Some(kilo) = runtime(cortex_runtime_kilo::RUNTIME_ID) {
+        sources.push(Arc::new(KiloUsage::new(kilo, Arc::clone(commands))));
+    }
+    if runtime(cortex_runtime_antigravity::RUNTIME_ID).is_some() {
+        let antigravity = AntigravityUsage::new(
+            cortex_runtime_antigravity::RUNTIME_ID,
+            Arc::clone(filesystem),
+            dir,
+        );
+        let correlation_id = CorrelationId::generate(ids.as_ref());
+        if let Err(error) = antigravity.install_bridge(&correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "usage.bridge_not_written",
+                    &correlation_id,
+                )
+                .field("message", error.message()),
+            );
         }
+        if let Some(home) = user_home {
+            if let Err(error) = antigravity.configure_status_line(
+                &home.join(".gemini/antigravity-cli/settings.json"),
+                &correlation_id,
+            ) {
+                log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        MODULE,
+                        "usage.bridge_settings_not_written",
+                        &correlation_id,
+                    )
+                    .field("message", error.message()),
+                );
+            }
+        }
+        sources.push(Arc::new(antigravity));
+    }
+    if let Some(cursor) = runtime(cortex_runtime_cursor::RUNTIME_ID) {
+        sources.push(Arc::new(CursorUsage::new(
+            cursor,
+            Arc::clone(commands),
+            Arc::clone(filesystem),
+            user_home,
+        )));
     }
     UsageMonitor::new(sources, Arc::clone(clock), Arc::clone(ids), Arc::clone(log))
 }

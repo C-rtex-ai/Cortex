@@ -24,7 +24,8 @@ use cortex_application::{
     RoutingExclusion, RoutingRule, Sourced, TaskType,
 };
 use cortex_application::{
-    AgentsUsage, RuntimeUsage, Timestamp, UsageConsumption, UsageSnapshot, UsageState, UsageWindow,
+    AgentsUsage, RuntimeUsage, Timestamp, UsageAmount, UsageConsumption, UsageSnapshot, UsageState,
+    UsageWindow,
 };
 use cortex_application::{
     ApprovalView, CollaborationView, Conversation, DecidedBy, DelegationView, LocalTokenStatus,
@@ -2644,11 +2645,13 @@ pub struct RuntimeUsageDto {
     pub refreshing: bool,
     /// `checking` (nothing read yet), `available` or `unavailable`.
     pub status: &'static str,
-    /// The limits the CLI reports; empty when it reports none (`available`
-    /// then holds only `consumption`).
+    /// Percentage limits the CLI reports; empty when it gives no denominator.
     pub windows: Vec<UsageWindowDto>,
+    pub amounts: Vec<UsageAmountDto>,
     pub plan: Option<String>,
     pub consumption: Option<UsageConsumptionDto>,
+    pub balance_usd: Option<f64>,
+    pub policy: Option<String>,
     /// When what is shown was true (RFC 3339).
     pub observed_at: Option<String>,
     /// Older than the CLI keeps its readings fresh.
@@ -2672,8 +2675,11 @@ impl From<&RuntimeUsage> for RuntimeUsageDto {
             refreshing: runtime.refreshing,
             status: "checking",
             windows: Vec::new(),
+            amounts: Vec::new(),
             plan: None,
             consumption: None,
+            balance_usd: None,
+            policy: None,
             observed_at: None,
             stale: false,
             note: None,
@@ -2691,8 +2697,11 @@ impl From<&RuntimeUsage> for RuntimeUsageDto {
             } => {
                 dto.status = "available";
                 dto.windows = reading.windows.iter().map(UsageWindowDto::from).collect();
+                dto.amounts = reading.amounts.iter().map(UsageAmountDto::from).collect();
                 dto.plan = reading.plan.clone();
                 dto.consumption = reading.consumption.as_ref().map(UsageConsumptionDto::from);
+                dto.balance_usd = reading.balance_usd;
+                dto.policy = reading.policy.clone();
                 dto.observed_at = Some(reading.observed_at.to_rfc3339());
                 dto.stale = *stale;
                 dto.note = note.clone();
@@ -2705,6 +2714,23 @@ impl From<&RuntimeUsage> for RuntimeUsageDto {
             }
         }
         dto
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageAmountDto {
+    pub label: String,
+    pub remaining: f64,
+    pub resets_at: Option<String>,
+}
+
+impl From<&UsageAmount> for UsageAmountDto {
+    fn from(amount: &UsageAmount) -> Self {
+        Self {
+            label: amount.label().to_owned(),
+            remaining: amount.remaining(),
+            resets_at: amount.resets_at().map(Timestamp::to_rfc3339),
+        }
     }
 }
 
@@ -3343,8 +3369,11 @@ mod usage_tests {
                 UsageWindow::new(23.5, Some(300), Some(Timestamp::from_unix_millis(1_000)))
                     .unwrap(),
             ],
+            amounts: Vec::new(),
             plan: Some("plus".to_owned()),
             consumption: None,
+            balance_usd: None,
+            policy: None,
             observed_at: Timestamp::from_unix_millis(500),
         };
         let snapshot = UsageSnapshot {
@@ -3403,8 +3432,11 @@ mod usage_tests {
                     "remaining_percent": 76.5,
                     "resets_at": "1970-01-01T00:00:01.000Z",
                 }],
+                "amounts": [],
                 "plan": "plus",
                 "consumption": null,
+                "balance_usd": null,
+                "policy": null,
                 "observed_at": "1970-01-01T00:00:00.500Z",
                 "stale": true,
                 "note": "No network",

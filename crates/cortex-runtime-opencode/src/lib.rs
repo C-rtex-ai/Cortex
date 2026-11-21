@@ -82,6 +82,10 @@
 //! `node_modules\opencode-ai\bin\opencode.exe` next to that shim, or OpenCode
 //! 2's `node_modules\@opencode\cli\bin\opencode.exe`.
 
+mod usage;
+
+pub use usage::OpenCodeUsage;
+
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
