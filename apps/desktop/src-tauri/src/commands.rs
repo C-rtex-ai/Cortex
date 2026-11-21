@@ -1689,6 +1689,7 @@ mod tests {
                 "runtimes": {
                     "claude-code": {"executable": missing("claude.exe")},
                     "codex": {"executable": missing("codex.exe")},
+                    "cursor": {"executable": missing("node.exe")},
                     "kilo": {"executable": missing("kilo.exe")},
                     "opencode": {"executable": missing("opencode.exe")}
                 }
@@ -1729,8 +1730,9 @@ mod tests {
                 (
                     item["runtime_id"].as_str().unwrap(),
                     item["status"].as_str().unwrap(),
-                    item["install"]["method"].as_str().unwrap(),
-                    item["sign_in_command"].as_str().unwrap(),
+                    // Cursor declares no setup (ADR 0049): no install, no sign-in check.
+                    item["install"]["method"].as_str().unwrap_or("-"),
+                    item["sign_in_command"].as_str().unwrap_or("-"),
                     item["can_install"].as_bool().unwrap(),
                 )
             })
@@ -1752,6 +1754,7 @@ mod tests {
                     "codex login",
                     false
                 ),
+                ("cursor", "not_installed", "-", "-", false),
                 ("kilo", "unavailable", "npm", "kilo auth login", false),
                 (
                     "opencode",
@@ -1819,6 +1822,7 @@ mod tests {
             [
                 ("claude-code", "Claude Code"),
                 ("codex", "Codex"),
+                ("cursor", "Cursor"),
                 ("kilo", "Kilo"),
                 ("opencode", "OpenCode")
             ]
@@ -2832,7 +2836,7 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// Every runtime Cortex ships but Kilo (ADR 0048) declares the interactive
+    /// Every runtime Cortex ships but Kilo and Cursor (ADR 0048, 0049) declares the interactive
     /// terminal (ADR 0006), so the host offers the mode for each, at creation
     /// and on update. The
     /// Core's refusal on a runtime without one is tested in the application

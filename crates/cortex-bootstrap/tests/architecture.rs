@@ -22,6 +22,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("cortex-runtime-codex", &["cortex-domain"]),
     ("cortex-runtime-opencode", &["cortex-domain"]),
     ("cortex-runtime-kilo", &["cortex-domain"]),
+    ("cortex-runtime-cursor", &["cortex-domain"]),
     (
         "cortex-bootstrap",
         &[
@@ -32,6 +33,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cortex-runtime-codex",
             "cortex-runtime-opencode",
             "cortex-runtime-kilo",
+            "cortex-runtime-cursor",
             "cortex-mcp",
         ],
     ),
@@ -145,6 +147,7 @@ const CLI_STRINGS: &[&str] = &[
     "--json",
     "--cd",
     "--cwd",
+    "--trust",
     "\"exec\"",
     "\"acp\"",
     "login status",

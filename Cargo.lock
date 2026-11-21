@@ -421,6 +421,7 @@ dependencies = [
  "cortex-mcp",
  "cortex-runtime-claude-code",
  "cortex-runtime-codex",
+ "cortex-runtime-cursor",
  "cortex-runtime-kilo",
  "cortex-runtime-opencode",
  "serde_json",
@@ -494,6 +495,15 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-codex"
+version = "0.2.0"
+dependencies = [
+ "cortex-domain",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "cortex-runtime-cursor"
 version = "0.2.0"
 dependencies = [
  "cortex-domain",
