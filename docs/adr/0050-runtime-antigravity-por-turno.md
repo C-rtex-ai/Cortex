@@ -30,7 +30,7 @@ Funcionou `--settings '{"toolPermission":"request-review","permissions":{"deny":
 - **Uso:** o `usage` do `result` é cumulativo na conversa, mesmo em processo novo: o 2º turno trouxe 43658 tokens de entrada, 21739 do 1º mais os seus, e `num_turns: 2`. A parte do turno é a diferença para o `result` anterior da mesma conversa. Entrada = `input_tokens + cache_read_tokens`, saída = `output_tokens + thinking_tokens`. Custo: o `agy` não informa; a tela diz "cost unavailable".
 - **Cancelar e fechar:** `interrupt` e `stop` encerram a árvore do processo do turno pelo `ProcessPort`.
 - **Monitor:** bloco sem limites (`NoLimitsUsage`, ADR 0048). Há uma cota semanal no plano, mas nenhuma interface a informa.
-- **Fora:** modo terminal, `send_in`, skills e papel de Orquestrador não são declarados.
+- **Fora:** modo terminal, `send_in`, skills e papel de Orquestrador não são declarados. Revisão 2026-11-21: o modo terminal entrou no ADR 0052.
 
 ## Custo do modo por turno
 

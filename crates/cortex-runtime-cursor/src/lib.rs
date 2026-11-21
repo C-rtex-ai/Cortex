@@ -63,11 +63,12 @@ use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE, ProcessStrategy,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
     RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, TurnUsage,
-    capability_missing, turn_in_progress,
+    capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     EnvironmentLocator, ExecutableLocator, KnownFolder, RuntimeSetup, in_known_folder, strip_ansi,
 };
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::Value;
 
@@ -211,7 +212,9 @@ impl AgentRuntime for CursorRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
+        // A terminal session is Cursor Agent's own TUI (ADR 0052).
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -268,24 +271,11 @@ impl AgentRuntime for CursorRuntime {
             ));
         }
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
         let install = self.resolve(correlation_id)?;
-        let Some(script) = install.script.to_str().map(str::to_owned) else {
-            return Err(start_failed(
-                format!(
-                    "The Cursor Agent folder {} is not valid Unicode, which the CLI's script needs",
-                    install.script.display()
-                ),
-                PATH_REMEDIATION,
-                correlation_id,
-            ));
-        };
+        let script = script_argument(&install, correlation_id)?;
         let shared = Arc::new(Shared {
             events,
             processes: Arc::clone(&self.processes),
@@ -310,6 +300,73 @@ impl AgentRuntime for CursorRuntime {
         shared.start_probe(correlation_id)?;
         Ok(Box::new(CursorSession { shared }))
     }
+}
+
+impl CursorRuntime {
+    /// Cursor Agent's own TUI in a console (ADR 0052): `node index.js --trust
+    /// [--model <m>] [--force]` in the Project root, readiness being the first
+    /// byte it draws (the shared `cortex_domain::terminal_session`). The
+    /// person answers the TUI's questions; YOLO adds `--force`, which runs
+    /// what is not explicitly denied.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let model_args = model_arguments(&request.config, correlation_id)?;
+        let install = self.resolve(correlation_id)?;
+        let mut args = vec![
+            script_argument(&install, correlation_id)?,
+            "--trust".to_owned(),
+        ];
+        args.extend(model_args);
+        if yolo_requested(&request.environment) {
+            args.push("--force".to_owned());
+        }
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable: install.node,
+                args,
+                working_dir: request.working_dir,
+                environment: request.environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
+    }
+}
+
+/// What a terminal session says when Cursor Agent does not start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "Cursor",
+    remediation: CHECK_REMEDIATION,
+};
+
+/// The CLI's script as `node.exe` takes it, or why it cannot.
+fn script_argument(
+    install: &Install,
+    correlation_id: &CorrelationId,
+) -> Result<String, CortexError> {
+    install.script.to_str().map(str::to_owned).ok_or_else(|| {
+        start_failed(
+            format!(
+                "The Cursor Agent folder {} is not valid Unicode, which the CLI's script needs",
+                install.script.display()
+            ),
+            PATH_REMEDIATION,
+            correlation_id,
+        )
+    })
 }
 
 /// The flags of the Agent's config: only `model` is understood.

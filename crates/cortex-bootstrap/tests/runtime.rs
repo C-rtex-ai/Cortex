@@ -580,6 +580,36 @@ fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
     });
 }
 
+/// Kilo's TUI (ADR 0052): it draws its logo in block characters and no word
+/// of plain text that survives the console's cursor moves.
+#[test]
+#[ignore = "starts the installed Kilo CLI interactively (nothing is typed); run with --ignored"]
+fn real_kilo_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("kilo", |bytes| {
+        String::from_utf8_lossy(bytes).contains('█')
+    });
+}
+
+/// Cursor Agent's TUI (ADR 0052), started with `--trust`, so no trust
+/// question waits in a new Project folder.
+#[test]
+#[ignore = "starts the installed Cursor Agent CLI interactively (nothing is typed); run with --ignored"]
+fn real_cursor_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("cursor", |bytes| {
+        String::from_utf8_lossy(bytes).contains("Cursor Agent")
+    });
+}
+
+/// Antigravity's TUI (ADR 0052): in a new Project folder it asks whether to
+/// trust it, which stays unanswered.
+#[test]
+#[ignore = "starts the installed Antigravity CLI interactively (nothing is typed); run with --ignored"]
+fn real_antigravity_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("antigravity", |bytes| {
+        String::from_utf8_lossy(bytes).contains("Antigravity")
+    });
+}
+
 /// OpenCode's TUI (ADR 0006): OpenCode 2 is started with `--standalone`, so
 /// its server is inside the tree Cortex ends, not the shared background
 /// service. It paints the whole screen, so a kilobyte of drawing is the sign.

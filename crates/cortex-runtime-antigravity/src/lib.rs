@@ -68,12 +68,13 @@ use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
     ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
     RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
-    TurnOutcome, TurnUsage, capability_missing, turn_in_progress,
+    TurnOutcome, TurnUsage, capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup, SignIn, SignInProbe, find_in_dirs, in_known_folder, strip_ansi,
 };
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::{Value, json};
 
@@ -87,6 +88,9 @@ const INSTALLER_URL: &str = "https://antigravity.google/cli/install.ps1";
 /// web, MCP) is soft-denied, since headless mode cannot ask.
 const PERMISSION_SETTINGS: &str =
     r#"{"toolPermission":"request-review","permissions":{"deny":["write_file(*)"]}}"#;
+/// For a terminal session only: the person reviews each tool in the TUI,
+/// whatever the person's own settings say (`always-proceed`, for example).
+const TERMINAL_SETTINGS: &str = r#"{"toolPermission":"request-review"}"#;
 /// The `status` of a `result` that ended the turn well.
 const SUCCESS_STATUS: &str = "SUCCESS";
 /// How agy says a run has no sign-in (its documented headless error).
@@ -204,7 +208,9 @@ impl AgentRuntime for AntigravityRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
+        // A terminal session is agy's own TUI (ADR 0052).
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -271,11 +277,7 @@ impl AgentRuntime for AntigravityRuntime {
             ));
         }
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
@@ -303,6 +305,52 @@ impl AgentRuntime for AntigravityRuntime {
         Ok(Box::new(AntigravitySession { shared }))
     }
 }
+
+impl AntigravityRuntime {
+    /// agy's own TUI in a console (ADR 0052): `agy [--model <m>] --settings
+    /// <review>` in the Project root, readiness being the first byte it draws
+    /// (the shared `cortex_domain::terminal_session`). The settings, for this
+    /// session only, make agy ask the person before each tool; YOLO replaces
+    /// them with `--dangerously-skip-permissions`.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let mut args = model_arguments(&request.config, correlation_id)?;
+        if yolo_requested(&request.environment) {
+            args.push("--dangerously-skip-permissions".to_owned());
+        } else {
+            args.extend(["--settings".to_owned(), TERMINAL_SETTINGS.to_owned()]);
+        }
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable: self.resolve_executable(correlation_id)?,
+                args,
+                working_dir: request.working_dir,
+                environment: request.environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
+    }
+}
+
+/// What a terminal session says when agy does not start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "Antigravity",
+    remediation: CHECK_REMEDIATION,
+};
 
 /// The flags of the Agent's config: only `model` is understood.
 fn model_arguments(

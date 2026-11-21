@@ -11,6 +11,7 @@ use cortex_domain::testing::{FixedLocator, SequentialIds};
 use serde_json::json;
 
 use super::*;
+use cortex_domain::testing::{FakeExit, FakeProcessPort};
 
 /// A session id as Cursor Agent 2026.10.22 writes it.
 const SESSION: &str = "54b3514b-e6c4-4b5f-ae6a-40d908e145e5";
@@ -30,11 +31,19 @@ struct FakeProcesses {
     turns: Mutex<TurnScript>,
     /// The version check succeeds.
     answers: AtomicBool,
+    /// Where a process launched in a pseudoconsole goes: one that draws, takes
+    /// input, resizes and ends like a CLI in a console.
+    console: FakeProcessPort,
 }
 
 impl FakeProcesses {
     fn new(scripted: bool) -> Self {
         Self {
+            console: {
+                let console = FakeProcessPort::new();
+                console.set_exit(FakeExit::Hang);
+                console
+            },
             launched: Mutex::default(),
             scripted,
             turns: Mutex::new(TurnScript::Complete),
@@ -158,8 +167,11 @@ impl ProcessPort for FakeProcesses {
         &self,
         spec: ProcessSpec,
         observer: Arc<dyn ProcessObserver>,
-        _correlation_id: &CorrelationId,
+        correlation_id: &CorrelationId,
     ) -> Result<Box<dyn ProcessHandle>, CortexError> {
+        if matches!(spec.io, ProcessIo::PseudoConsole(_)) {
+            return self.console.spawn(spec, observer, correlation_id);
+        }
         let probe = spec.args.get(1).map(String::as_str) == Some("--version");
         let process = Arc::new(FakeProcess {
             script: (self.scripted && !probe).then(|| *lock(&self.turns)),
@@ -397,7 +409,12 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming_and_no_setup()
     assert_eq!(capabilities.process_strategy, ProcessStrategy::PerTurn);
     assert_eq!(
         capabilities.declared(),
-        ["interrupt", "streaming", "turn_completion"]
+        [
+            "interactive_terminal",
+            "interrupt",
+            "streaming",
+            "turn_completion"
+        ]
     );
     let identity = fixture.runtime.identity();
     assert_eq!(identity.runtime_id.as_str(), "cursor");
@@ -601,19 +618,50 @@ fn an_error_result_fails_the_turn_with_what_cursor_said_and_stderr_passes_withou
 }
 
 #[test]
-fn a_terminal_session_is_refused() {
+fn a_terminal_session_runs_the_tui_in_a_console_in_the_trusted_project() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[("model", "auto")]);
+    request.interaction = InteractionMode::Terminal;
+
+    fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+
+    let spec = fixture
+        .processes
+        .console
+        .launches()
+        .pop()
+        .expect("a console process");
+    assert!(fixture.processes.launched().is_empty(), "no version check");
+    assert_eq!(spec.io, ProcessIo::PseudoConsole(TerminalSize::default()));
+    assert_eq!(
+        spec.args,
+        [fixture.script.as_str(), "--trust", "--model", "auto"]
+    );
+    assert_eq!(spec.working_dir, fixture.dir.path());
+}
+
+#[test]
+fn yolo_starts_the_terminal_with_force() {
     let fixture = Fixture::new();
     let mut request = fixture.request(&[]);
     request.interaction = InteractionMode::Terminal;
+    request.environment.push(EnvVar {
+        name: cortex_domain::runtime::YOLO_ENV.to_owned(),
+        value: cortex_domain::secret::Secret::new("1".to_owned()),
+    });
 
-    let error = fixture
+    fixture
         .runtime
         .start(request, fixture.sink.clone(), &cid())
-        .err()
-        .expect("no terminal mode");
+        .unwrap();
 
-    assert_eq!(error.code(), "runtime.capability_missing");
-    assert!(fixture.processes.launched().is_empty());
+    assert_eq!(
+        fixture.processes.console.launches().pop().unwrap().args,
+        [fixture.script.as_str(), "--trust", "--force"]
+    );
 }
 
 #[test]
@@ -731,7 +779,15 @@ impl RuntimeContractHarness for CursorHarness {
     }
 
     fn live_processes(&self) -> usize {
-        self.fixture.processes.live()
+        self.fixture.processes.live() + self.fixture.processes.console.alive()
+    }
+
+    fn console_size(&self) -> TerminalSize {
+        self.fixture
+            .processes
+            .console
+            .console_size()
+            .expect("a terminal session was started")
     }
 
     fn fail_next_start(&self) {
@@ -742,7 +798,12 @@ impl RuntimeContractHarness for CursorHarness {
     }
 
     fn crash_latest_session(&self) {
-        self.fixture.processes.last().end(ProcessState::Crashed, 1);
+        let processes = &self.fixture.processes;
+        if processes.console.alive() > 0 {
+            processes.console.crash_latest(1);
+        } else {
+            processes.last().end(ProcessState::Crashed, 1);
+        }
     }
 
     fn set_turns(&self, script: TurnScript) {

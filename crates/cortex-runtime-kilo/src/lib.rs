@@ -67,13 +67,14 @@ use cortex_domain::runtime::{
     AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
     ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
     RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
-    TurnOutcome, TurnUsage, capability_missing, turn_in_progress,
+    TurnOutcome, TurnUsage, capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
     RuntimeSetup, SignIn, SignInProbe, in_known_folder, strip_ansi,
 };
+use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 use cortex_domain::work::{RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::{Map, Value, json};
 
@@ -226,7 +227,9 @@ impl AgentRuntime for KiloRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
+        // A terminal session is Kilo's own TUI (ADR 0052).
         RuntimeCapabilities {
+            interactive_terminal: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -292,27 +295,10 @@ impl AgentRuntime for KiloRuntime {
             ));
         }
         if request.interaction == InteractionMode::Terminal {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                "interactive_terminal",
-                correlation_id,
-            ));
+            return self.start_terminal(request, events, correlation_id);
         }
         let model_args = model_arguments(&request.config, correlation_id)?;
-        let inherited = std::env::var(CONFIG_VARIABLE).ok();
-        let Some(config) = permission_config(inherited.as_deref()) else {
-            return Err(CortexError::new(
-                "runtime.invalid_config",
-                ErrorCategory::User,
-                format!(
-                    "{CONFIG_VARIABLE} in Cortex's environment is not a JSON object, so it cannot carry the rules that keep Kilo from changing files"
-                ),
-                correlation_id,
-            )
-            .with_remediation(format!(
-                "Remove {CONFIG_VARIABLE} from Cortex's environment, or make it a JSON object, then start the agent again."
-            )));
-        };
+        let config = session_config(correlation_id)?;
         let executable = self.resolve_executable(correlation_id)?;
         let mut environment = request.environment;
         environment.push(EnvVar {
@@ -342,6 +328,75 @@ impl AgentRuntime for KiloRuntime {
         shared.start_probe(correlation_id)?;
         Ok(Box::new(KiloSession { shared }))
     }
+}
+
+impl KiloRuntime {
+    /// Kilo's own TUI in a console (ADR 0052): `kilo [--model <m>] [--auto]`
+    /// in the Project root, readiness being the first byte it draws (the
+    /// shared `cortex_domain::terminal_session`). The same rules as a turn
+    /// make edits, commands and web fetches ask, here the person in the TUI;
+    /// YOLO adds `--auto`, which approves what the rules do not deny.
+    fn start_terminal(
+        &self,
+        request: RuntimeStartRequest,
+        events: Arc<dyn RuntimeEventSink>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Box<dyn RuntimeSession>, CortexError> {
+        let mut args = model_arguments(&request.config, correlation_id)?;
+        if yolo_requested(&request.environment) {
+            args.push("--auto".to_owned());
+        }
+        let config = session_config(correlation_id)?;
+        let executable = self.resolve_executable(correlation_id)?;
+        let mut environment = request.environment;
+        environment.push(EnvVar {
+            name: CONFIG_VARIABLE.to_owned(),
+            value: Secret::new(config),
+        });
+        start_terminal_session(
+            self.processes.as_ref(),
+            TERMINAL_CLI,
+            ProcessSpec {
+                executable,
+                args,
+                working_dir: request.working_dir,
+                environment,
+                owner: ProcessOwner {
+                    session_id: request.session_id,
+                    agent_id: request.agent_id,
+                },
+                options: Default::default(),
+                io: ProcessIo::Pipes,
+            },
+            request.terminal_size,
+            events,
+            correlation_id,
+        )
+    }
+}
+
+/// What a terminal session says when Kilo does not start.
+const TERMINAL_CLI: TerminalCli = TerminalCli {
+    name: "Kilo",
+    remediation: CHECK_REMEDIATION,
+};
+
+/// `KILO_CONFIG_CONTENT` for a session, from Cortex's own one with the
+/// adapter's rules over it, or why it cannot carry them.
+fn session_config(correlation_id: &CorrelationId) -> Result<String, CortexError> {
+    permission_config(std::env::var(CONFIG_VARIABLE).ok().as_deref()).ok_or_else(|| {
+        CortexError::new(
+            "runtime.invalid_config",
+            ErrorCategory::User,
+            format!(
+                "{CONFIG_VARIABLE} in Cortex's environment is not a JSON object, so it cannot carry the rules that keep Kilo from changing files"
+            ),
+            correlation_id,
+        )
+        .with_remediation(format!(
+            "Remove {CONFIG_VARIABLE} from Cortex's environment, or make it a JSON object, then start the agent again."
+        ))
+    })
 }
 
 /// The flags of the Agent's config: only `model` is understood.
