@@ -63,161 +63,10 @@ function threeClis(core: FakeCore) {
   };
 }
 
-function indicator(id: string) {
-  return within(screen.getByTestId(`usage-${id}`));
+/** The card of a CLI on the CLI usage page. */
+function card(name: string) {
+  return within(screen.getByRole("heading", { name }).closest("li") as HTMLElement);
 }
-
-describe("the usage monitor in the topbar", () => {
-  it("shows what each CLI reported and Unavailable where it reported nothing", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    await renderApp(core);
-
-    await screen.findByTestId("usage-codex");
-    expect(indicator("codex").getByText("Weekly 58%")).toBeTruthy();
-    expect(indicator("claude-code").getByText("Unavailable")).toBeTruthy();
-    // No limits to report is no number: the consumption is in the details only.
-    expect(indicator("opencode").getByText("Unavailable")).toBeTruthy();
-    // An unavailable CLI never carries a number.
-    expect(screen.getByTestId("usage-claude-code").textContent).not.toMatch(/\d/);
-    expect(screen.getByTestId("usage-opencode").textContent).not.toMatch(/\d/);
-  });
-
-  it("opens every window with what is left and when it starts over", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    const { user } = await renderApp(core);
-
-    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
-
-    const panel = within(screen.getByRole("region", { name: "Agent CLI usage" }));
-    const codex = within(panel.getByRole("region", { name: "Codex" }));
-    expect(codex.getByText("plus")).toBeTruthy();
-    expect(codex.getByText("5h")).toBeTruthy();
-    expect(codex.getByText("76% left")).toBeTruthy();
-    expect(codex.getByText(/^resets in 2h 1[34]m · /)).toBeTruthy();
-    expect(codex.getByText("Weekly")).toBeTruthy();
-    expect(codex.getByText("58% left")).toBeTruthy();
-    expect(codex.getByText(/^resets in 3d · /)).toBeTruthy();
-
-    const opencode = within(panel.getByRole("region", { name: "OpenCode" }));
-    expect(opencode.getByText("This CLI reports no plan limits.")).toBeTruthy();
-    expect(opencode.getByText("Last 7 days: 110k in · 10.6k out · $0.08")).toBeTruthy();
-    expect(opencode.queryByText(/% left/)).toBeNull();
-  });
-
-  it("says why a CLI is unavailable and offers the command to connect it", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    const { user } = await renderApp(core);
-    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
-
-    const claude = within(screen.getByRole("region", { name: "Claude Code" }));
-    expect(claude.getByText("Unavailable")).toBeTruthy();
-    expect(claude.getByText(/only to its status line/)).toBeTruthy();
-    expect(claude.queryByText(/% left/)).toBeNull();
-
-    await user.click(claude.getByRole("button", { name: "Copy" }));
-
-    expect(await navigator.clipboard.readText()).toBe('powershell -NoProfile -File "C:\\Cortex\\usage\\bridge.ps1"');
-    expect(claude.getByRole("button", { name: "Copied" })).toBeTruthy();
-  });
-
-  it("shows what Cortex's agents used on a CLI, even while its limits are unavailable", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    core.usage.runtimes[0].agents = {
-      since: new Date().toISOString(),
-      turns: 1,
-      input_tokens: 59_652,
-      output_tokens: 4,
-      cost_usd: 0.0119,
-    };
-    const { user } = await renderApp(core);
-    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
-
-    const claude = within(screen.getByRole("region", { name: "Claude Code" }));
-    expect(claude.getByText("Unavailable")).toBeTruthy();
-    expect(claude.getByText(/^Cortex agents since .+: 59\.7k in · 4 out · \$0\.01 at list price$/)).toBeTruthy();
-    expect(within(screen.getByRole("region", { name: "Codex" })).queryByText(/Cortex agents/)).toBeNull();
-  });
-
-  it("marks an old reading stale, in words, with its age", async () => {
-    const core = new FakeCore();
-    core.usage = {
-      runtimes: [
-        runtime("claude-code", "Claude Code", {
-          stale: true,
-          observed_at: new Date(Date.now() - 3 * HOUR).toISOString(),
-          windows: [window("5h", 50, HOUR)],
-        }),
-      ],
-    };
-    const { user } = await renderApp(core);
-
-    expect((await screen.findByTestId("usage-claude-code")).textContent).toContain("5h 50% stale");
-    await user.click(screen.getByRole("button", { name: "Agent CLI usage" }));
-
-    expect(screen.getByText("Last reported 3h ago. It may have changed since.")).toBeTruthy();
-  });
-
-  it("keeps the earlier numbers and says why the latest read failed", async () => {
-    const core = new FakeCore();
-    core.usage = {
-      runtimes: [runtime("codex", "Codex", { windows: [window("5h", 20, HOUR)], note: "Codex did not answer in time" })],
-    };
-    const { user } = await renderApp(core);
-    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
-
-    expect(screen.getByText("80% left")).toBeTruthy();
-    expect(screen.getByText("The latest read failed: Codex did not answer in time")).toBeTruthy();
-  });
-
-  it("shows nothing without a CLI to show, or when the host has no monitor", async () => {
-    const empty = new FakeCore();
-    await renderApp(empty);
-    await vi.waitFor(() => expect(empty.callsTo("usageSnapshot").length).toBeGreaterThan(0));
-    expect(screen.queryByRole("button", { name: "Agent CLI usage" })).toBeNull();
-
-    const failing = new FakeCore();
-    failing.usageProblem = { code: "core.unavailable", message: "The Core did not start" };
-    threeClis(failing);
-    document.body.replaceChildren();
-    await renderApp(failing);
-    await vi.waitFor(() => expect(failing.callsTo("usageSnapshot").length).toBeGreaterThan(0));
-    expect(screen.queryByRole("button", { name: "Agent CLI usage" })).toBeNull();
-  });
-
-  it("reads again on Refresh, and the button waits for the answer", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    const { user } = await renderApp(core);
-    await user.click(await screen.findByRole("button", { name: "Agent CLI usage" }));
-    expect(core.callsTo("refreshUsage")).toHaveLength(0);
-
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-
-    expect(core.callsTo("refreshUsage")).toHaveLength(1);
-    expect(await screen.findByRole("button", { name: "Refresh" })).toBeTruthy();
-  });
-
-  it("closes on Escape and on a click outside, giving the focus back", async () => {
-    const core = new FakeCore();
-    threeClis(core);
-    const { user } = await renderApp(core);
-    const trigger = await screen.findByRole("button", { name: "Agent CLI usage" });
-
-    await user.click(trigger);
-    expect(screen.getByRole("region", { name: "Agent CLI usage" })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("region", { name: "Agent CLI usage" })).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-
-    await user.click(trigger);
-    await user.click(screen.getByRole("heading", { name: "Agents" }));
-    expect(screen.queryByRole("region", { name: "Agent CLI usage" })).toBeNull();
-  });
-});
 
 describe("the CLI usage page", () => {
   it("lists the CLIs from the most spent window, each window with what is left", async () => {
@@ -293,6 +142,51 @@ describe("the CLI usage page", () => {
 
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     expect(core.callsTo("refreshUsage")).toHaveLength(1);
+  });
+
+  it("says why a CLI is unavailable and offers the command to connect it", async () => {
+    const core = new FakeCore();
+    threeClis(core);
+    const { user } = await renderApp(core);
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    const claude = card("Claude Code");
+    expect(claude.getByText(/only to its status line/)).toBeTruthy();
+    expect(claude.queryByText(/% left/)).toBeNull();
+
+    await user.click(claude.getByRole("button", { name: "Copy" }));
+
+    expect(await navigator.clipboard.readText()).toBe('powershell -NoProfile -File "C:\\Cortex\\usage\\bridge.ps1"');
+    expect(claude.getByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it("shows what Cortex's agents used on a CLI, even while its limits are unavailable", async () => {
+    const core = new FakeCore();
+    threeClis(core);
+    core.usage.runtimes[0].agents = {
+      since: new Date().toISOString(),
+      turns: 1,
+      input_tokens: 59_652,
+      output_tokens: 4,
+      cost_usd: 0.0119,
+    };
+    const { user } = await renderApp(core);
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    expect(card("Claude Code").getByText(/^Cortex agents since .+: 59\.7k in · 4 out · \$0\.01 at list price$/)).toBeTruthy();
+    expect(card("Codex").queryByText(/Cortex agents/)).toBeNull();
+  });
+
+  it("keeps the earlier numbers and says why the latest read failed", async () => {
+    const core = new FakeCore();
+    core.usage = {
+      runtimes: [runtime("codex", "Codex", { windows: [window("5h", 20, HOUR)], note: "Codex did not answer in time" })],
+    };
+    const { user } = await renderApp(core);
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    expect(screen.getByText("80% left")).toBeTruthy();
+    expect(screen.getByText("The latest read failed: Codex did not answer in time")).toBeTruthy();
   });
 });
 

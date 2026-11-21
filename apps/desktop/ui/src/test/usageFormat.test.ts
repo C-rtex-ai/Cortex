@@ -1,44 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { RuntimeUsageDto, UsageWindowDto } from "../api/types";
-import {
-  formatAge,
-  formatAgents,
-  formatCost,
-  formatDuration,
-  formatRemaining,
-  formatReset,
-  formatTokens,
-  summarize,
-  tightestWindow,
-} from "../usageFormat";
-
-function window(label: string, remaining: number): UsageWindowDto {
-  return { label, duration_minutes: null, used_percent: 100 - remaining, remaining_percent: remaining, resets_at: null };
-}
-
-function runtime(overrides: Partial<RuntimeUsageDto>): RuntimeUsageDto {
-  return {
-    runtime_id: "codex",
-    display_name: "Codex",
-    refreshing: false,
-    status: "available",
-    windows: [],
-    amounts: [],
-    plan: null,
-    consumption: null,
-    balance_usd: null,
-    policy: null,
-    observed_at: null,
-    stale: false,
-    note: null,
-    reason: null,
-    hint: null,
-    command: null,
-    agents: null,
-    ...overrides,
-  };
-}
+import { formatAge, formatAgents, formatCost, formatDuration, formatRemaining, formatReset, formatTokens } from "../usageFormat";
 
 describe("usage formatting", () => {
   it("rounds what is left down, never up", () => {
@@ -47,11 +9,6 @@ describe("usage formatting", () => {
     expect(formatRemaining(100)).toBe("100%");
     expect(formatRemaining(0.4)).toBe("<1%");
     expect(formatRemaining(0)).toBe("0%");
-  });
-
-  it("picks the window with the least left", () => {
-    expect(tightestWindow([window("5h", 76), window("Weekly", 12), window("Monthly", 40)])?.label).toBe("Weekly");
-    expect(tightestWindow([])).toBeNull();
   });
 
   it("writes a duration in its two largest units", () => {
@@ -102,22 +59,5 @@ describe("usage formatting", () => {
     expect(formatTokens(1_100_000)).toBe("1.1M");
     expect(formatCost(0.0774)).toBe("$0.08");
     expect(formatCost(0)).toBe("$0.00");
-  });
-
-  it("summarizes only what the CLI reported", () => {
-    expect(summarize(runtime({ status: "checking" })).text).toBe("Checking…");
-    expect(summarize(runtime({ status: "unavailable", reason: "x" }))).toMatchObject({ text: "Unavailable", remaining: null });
-    // A CLI that reports no limits has nothing to show, whatever else it counted.
-    expect(summarize(runtime({ windows: [] })).text).toBe("Unavailable");
-
-    const ok = summarize(runtime({ windows: [window("5h", 76.5), window("Weekly", 58.8)] }));
-    expect(ok).toMatchObject({ text: "Weekly 58%", remaining: 58.8, low: false, stale: false });
-
-    const low = summarize(runtime({ windows: [window("5h", 9)] }));
-    expect(low).toMatchObject({ text: "5h 9%", low: true });
-
-    const stale = summarize(runtime({ windows: [window("5h", 50)], stale: true }));
-    expect(stale.text).toBe("5h 50% stale");
-    expect(stale.stale).toBe(true);
   });
 });

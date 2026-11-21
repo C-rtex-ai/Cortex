@@ -3,7 +3,6 @@ import logoUrl from "../assets/logo.png";
 import { AREAS, areaOf, pendingLabel, type AreaId, type PageId } from "../navigation";
 import { AccountMenu } from "./AccountMenu";
 import styles from "./Sidebar.module.css";
-import { UsageMonitor } from "./UsageMonitor";
 
 const ICONS: Record<Exclude<AreaId, "settings">, string> = {
   workspace: "M8 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM3 13.5c0-3 2-4.5 5-4.5s5 1.5 5 4.5",
@@ -220,10 +219,6 @@ export function Sidebar({
                 {core.data_dir_display ?? "—"}
               </span>
             )}
-          </div>
-          {/* What is left of each agent CLI: global, not of a page (ADR 0044, section 7). */}
-          <div className={styles.usage}>
-            <UsageMonitor stacked />
           </div>
           <AccountMenu name={accountName ?? null} onOpenSettings={() => onNavigate("settings/account")} />
         </div>

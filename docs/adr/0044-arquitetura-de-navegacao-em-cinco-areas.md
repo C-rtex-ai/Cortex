@@ -145,7 +145,7 @@ persistido. As faixas usam `@media (max-width)`; nada mede a janela por JavaScri
 **Cabeçalho (40 px, também barra de título):** título e contagem à esquerda (truncam com reticências, `min-width: 0`); à direita, as
 ações da página e, por último, o botão do Console, todos com `flex-shrink: 0`. A ação principal fica imediatamente à esquerda do
 botão do Console, e nunca à direita dele. O indicador de uso (`UsageMonitor`) sai do cabeçalho: é global, não da página; vai para o
-bloco do workspace no rodapé da barra principal. O botão principal deixa de ser cortado em qualquer largura ≥ 760.
+bloco do workspace no rodapé da barra principal (revisão 2026-11-21, ADR 0051: o indicador saiu; o uso fica na página Workspace > CLI usage). O botão principal deixa de ser cortado em qualquer largura ≥ 760.
 
 ### 8. Páginas sem acesso, sem dados e com erro
 

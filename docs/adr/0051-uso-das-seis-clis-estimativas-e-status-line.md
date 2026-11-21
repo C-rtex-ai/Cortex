@@ -28,7 +28,7 @@ O ADR 0042 dizia que o Cortex nunca abre arquivo de credencial. O Cursor Agent n
 
 ## Interface
 
-- A outra IA tirou o indicador da barra lateral e criou a página Workspace > CLI usage, em português e com estimativas calculadas no frontend a partir dos turnos dos agents do Cortex (o uso da pessoa fora do Cortex não contava). O indicador voltou (ADR 0044, seção 7); a página ficou, em inglês e sem conta própria: mostra as janelas, o saldo e a base da estimativa que o Core manda.
+- A outra IA tirou o indicador da barra lateral e criou a página Workspace > CLI usage, em português e com estimativas calculadas no frontend a partir dos turnos dos agents do Cortex (o uso da pessoa fora do Cortex não contava). A página ficou, em inglês e sem conta própria: mostra as janelas, o saldo e a base da estimativa que o Core manda. Perguntada, a pessoa escolheu só a página: o indicador da barra lateral (`UsageMonitor`) e o resumo que só ele usava (`summarize`) saíram.
 - Removidos por falta de uso: `RuntimeUsage.balance_usd/policy` (o DTO lê da leitura), `UsageMonitor::refresh_runtimes` (a primeira leitura da UI já lê tudo) e `NoLimitsUsage`.
 
 ## Verificação

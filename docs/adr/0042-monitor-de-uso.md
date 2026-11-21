@@ -3,7 +3,7 @@
 - **Status:** proposto; implementado, **não compilado nem testado em Rust** (ver "Verificação").
 - **Data:** 2026-11-17
 - **Revisão 2026-11-21 (ADR 0047):** o monitor também soma o que os turnos dos agents do Cortex usaram, como os adaptadores informam. Os limites continuam vindo só das interfaces das CLIs.
-- **Revisão 2026-11-21 (ADR 0051):** entram Cursor, Kilo e Antigravity. O indicador por CLI continua no rodapé da barra lateral (ADR 0044, seção 7) e a página Workspace > CLI usage mostra os detalhes. OpenCode e Kilo ganham uma janela estimada, sempre rotulada `(est.)`.
+- **Revisão 2026-11-21 (ADR 0051):** entram Cursor, Kilo e Antigravity. Por escolha da pessoa, o uso fica só na página Workspace > CLI usage: o indicador do rodapé da barra lateral saiu. OpenCode e Kilo ganham uma janela estimada, sempre rotulada `(est.)`.
 - **Contexto:** o Cortex mostra quanto resta de cada CLI de agente: limites de sessão, cota semanal ou mensal e horário de reset. Os dados vêm de interfaces das CLIs ou do serviço de uso que a própria CLI usa, sem API paga. A única estimativa é a janela `(est.)` do ADR 0051. Quando a CLI não informa, a tela diz `Unavailable`.
   - Fora deste ADR: alertas, histórico de uso, uso por agente ou por tarefa, e qualquer decisão do orquestrador baseada em cota.
 
@@ -49,9 +49,7 @@ O monitor não é caso de uso do `CortexApi`: não depende da fase do Core, de A
 
 ## Interface
 
-Rodapé da barra lateral (ADR 0044, seção 7): um botão com um indicador por CLI — nome, medidor do que resta na janela mais apertada e o número (`5h 76%`, arredondado **para baixo**), `Unavailable` ou `Checking…`, e `stale` quando antigo. O medidor só fica na cor de falha abaixo de 15%, e o número diz o mesmo. O clique abre cada janela com o que resta e o reset, o plano, o consumo, o motivo e o comando copiável, e o botão Refresh.
-
-Workspace > CLI usage: um card por CLI, primeiro as que têm janelas, da mais gasta para a menos gasta. Cada card reúne todas as janelas da CLI, o saldo e o consumo quando a CLI os fornece, a base de uma estimativa e o motivo quando não há leitura. A tela não espera pelas CLIs e mantém leituras antigas marcadas como `stale`.
+Workspace > CLI usage (até 2026-11-21 havia também um indicador por CLI no rodapé da barra lateral): um card por CLI, primeiro as que têm janelas, da mais gasta para a menos gasta. Cada card reúne todas as janelas da CLI, o saldo e o consumo quando a CLI os fornece, a base de uma estimativa e o motivo quando não há leitura. A tela não espera pelas CLIs e mantém leituras antigas marcadas como `stale`.
 
 ## Verificação
 

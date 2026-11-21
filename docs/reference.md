@@ -858,8 +858,8 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 | A page of the area | Opens that page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
 | Badges | Control counts the permission requests and the tasks held by a check that wait for you (also on Approvals); Extensions counts the pending MCP authorization requests (also on MCP). Opening a page decides nothing |
 | Reload of the window | Comes back to the same page (kept for the window only). A workspace switch opens on Workspace › Agents |
-| Narrow window (under 900 px) | The main sidebar becomes a rail of icons; names are in the tooltips. The workspace path and the usage indicator are hidden |
-| Footer | Restore, Settings, Feedback; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), the usage indicator, and the account |
+| Narrow window (under 900 px) | The main sidebar becomes a rail of icons; names are in the tooltips. The workspace path is hidden |
+| Footer | Restore, Settings, Feedback; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), and the account |
 | Account menu | Opens a menu: Sign in, Manage account (opens Settings › Account), Switch account and Sign out (asks to confirm) when signed in. Escape closes it |
 | Settings › Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. GitHub repositories are a separate, optional authorization: signing in with GitHub gives no repository access. "Connect GitHub repositories" first shows what it asks (one read-only permission: the names and branches of the repositories you choose; nothing is written, no code is read, nothing is cloned), then a code to enter at GitHub (Cancel to stop). Connected, it shows the GitHub login, "Choose repositories on GitHub" and Disconnect, which forgets the authorization here after a confirmation and offers a button to revoke it at GitHub (checkouts, projects and links are untouched). Expired: "Reconnect". A build without a GitHub App answers `github.not_configured`. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
 
@@ -872,12 +872,11 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 | New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
 | Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
 
-### Usage indicator (sidebar footer) and CLI usage page
+### CLI usage page
 
 | Action | Effect |
 | --- | --- |
-| Usage (one indicator per CLI) | What is left of each agent CLI's plan limits (ADR 0042, ADR 0051): Claude Code, Codex, OpenCode, Kilo, Antigravity and Cursor, with a meter and the tightest window (`5h 76%`). A CLI that reports nothing says `Unavailable`; an old reading says `stale`. Click for every window, its reset, the plan, the consumption, the reason and a command to copy when a CLI has no data, and Refresh. `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
-| CLI usage (Workspace) | One card per CLI, the most spent first: every window with what is left and its reset, the plan, the consumption, Kilo's gateway balance, and the reason when a CLI has no data. A window labeled `(est.)` is Cortex's estimate, with its basis below it: OpenCode's `Today (est.)` (today's requests against the 100 a day documented for a free model) and Kilo's `1h (est.)` (the last hour's requests to free models against the 200 an hour per IP Kilo documents) |
+| CLI usage (Workspace) | One card per CLI, the most spent first: every window with what is left and its reset, the plan, the consumption, Kilo's gateway balance, and the reason when a CLI has no data. A window labeled `(est.)` is Cortex's estimate, with its basis below it: OpenCode's `Today (est.)` (today's requests against the 100 a day documented for a free model) and Kilo's `1h (est.)` (the last hour's requests to free models against the 200 an hour per IP Kilo documents). Claude Code, Codex, OpenCode, Kilo, Antigravity and Cursor (ADR 0042, ADR 0051); a CLI that reports nothing says why, with a command to copy when there is one, and an old reading says when it was reported. Refresh reads again: `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
 
 ### Agents screen and agent cards
 

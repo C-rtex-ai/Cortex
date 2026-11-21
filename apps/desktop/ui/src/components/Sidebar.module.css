@@ -249,7 +249,7 @@
 
 /*
  * A narrow window (ADR 0044, section 7): a 56px rail of icons. The names stay in the accessibility tree and in the
- * tooltips; the workspace path and the usage indicator wait for a wider window.
+ * tooltips; the workspace path waits for a wider window.
  */
 @media (max-width: 899px) {
   .sidebar {
@@ -296,8 +296,7 @@
     justify-content: center;
   }
 
-  .workspaceHead,
-  .usage {
+  .workspaceHead {
     display: none;
   }
 
