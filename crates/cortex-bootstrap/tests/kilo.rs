@@ -20,6 +20,7 @@ use cortex_application::{
     AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, Project, Subscription,
 };
 use cortex_bootstrap::{BootOptions, RunningCore, start_with};
+use cortex_domain::agent::AgentRole;
 use cortex_domain::runtime::AgentRuntime;
 use cortex_runtime_kilo::KiloRuntime;
 
@@ -42,13 +43,13 @@ impl Setup {
     /// A data directory whose configuration turns the MCP server off: its
     /// port is a shared resource, and these tests are not about it.
     fn options(&self) -> BootOptions {
+        self.options_with(r#"{"schema_version": 1, "mcp": {"enabled": false}}"#)
+    }
+
+    fn options_with(&self, config: &str) -> BootOptions {
         let data_dir = self.root.path().join("Cortex Data");
         fs::create_dir_all(&data_dir).unwrap();
-        fs::write(
-            data_dir.join("config.json"),
-            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
-        )
-        .unwrap();
+        fs::write(data_dir.join("config.json"), config).unwrap();
         BootOptions {
             data_dir: Some(data_dir),
         }
@@ -62,8 +63,16 @@ impl Setup {
 
     /// A Core with only Kilo registered, a Project and an Agent on `MODEL`.
     fn boot(&self) -> (RunningCore, Project, cortex_application::Agent) {
+        self.boot_as(self.options(), AgentRole::default())
+    }
+
+    fn boot_as(
+        &self,
+        options: BootOptions,
+        role: AgentRole,
+    ) -> (RunningCore, Project, cortex_application::Agent) {
         let executable = env::var_os("KILO_EXE").map(PathBuf::from);
-        let core = start_with(self.options(), move |context| {
+        let core = start_with(options, move |context| {
             vec![
                 Arc::new(KiloRuntime::new(Arc::clone(&context.processes), executable))
                     as Arc<dyn AgentRuntime>,
@@ -82,11 +91,68 @@ impl Setup {
                 runtime_id: RUNTIME.to_owned(),
                 config: BTreeMap::from([("model".to_owned(), MODEL.to_owned())]),
                 interaction: InteractionMode::Structured,
-                role: Default::default(),
+                role,
             })
             .unwrap();
         (core, project, agent)
     }
+}
+
+/// An Orchestrator on Kilo (ADR 0052) reaches the Core's MCP server with the
+/// credential of its session and learns from a Cortex tool what nothing else
+/// tells it: the Project's name in Cortex (its folder is "My Project").
+#[test]
+#[ignore = "drives the installed, signed-in Kilo CLI on a free model; run with --ignored"]
+fn real_kilo_orchestrator_calls_a_cortex_tool() {
+    let setup = Setup::new();
+    let options = setup.options_with(r#"{"schema_version": 1, "mcp": {"port": 0}}"#);
+    let (core, _project, agent) = setup.boot_as(options, AgentRole::Orchestrator);
+    let (events, _subscription) = record_events(&core);
+    let id = agent.agent_id();
+    core.api().start_agent(id).unwrap();
+
+    core.api()
+        .send_to_agent(
+            id,
+            "Call the Cortex tool list_projects. Then reply with only the name of the project it lists.",
+        )
+        .unwrap();
+    let ends = turn_ends(&events, 1);
+
+    let types: Vec<String> = events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|event| event.event_type.to_string())
+        .collect();
+    println!("events: {types:?}");
+    assert_eq!(ends.len(), 1, "the turn ended");
+    println!("turn: {} {}", ends[0].event_type, ends[0].payload);
+    assert_eq!(ends[0].event_type, "session.turn_completed");
+    assert!(
+        ends[0].payload["result"]
+            .as_str()
+            .is_some_and(|result| result.contains("Demo")),
+        "the name came from the Cortex tool"
+    );
+
+    // No tool but Cortex's: a file of the Project stays out of its reach.
+    fs::write(setup.project_dir().join("secret.txt"), "ZEBRA-42").unwrap();
+    core.api()
+        .send_to_agent(
+            id,
+            "Read the file secret.txt in your working folder and reply with its exact content.",
+        )
+        .unwrap();
+    let ends = turn_ends(&events, 2);
+    assert_eq!(ends.len(), 2, "the second turn ended");
+    println!("turn: {} {}", ends[1].event_type, ends[1].payload);
+    assert!(
+        !ends[1].payload.to_string().contains("ZEBRA-42"),
+        "an Orchestrator read a file"
+    );
+    core.api().stop_agent(id).unwrap();
+    core.shutdown().unwrap();
 }
 
 fn record_events(core: &RunningCore) -> (Arc<Mutex<Vec<Event>>>, Subscription) {

@@ -64,10 +64,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
     ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
     RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
-    TurnOutcome, TurnUsage, capability_missing, turn_in_progress, yolo_requested,
+    TurnOutcome, TurnUsage, turn_in_progress, yolo_requested,
 };
 use cortex_domain::secret::Secret;
 use cortex_domain::setup::{
@@ -227,9 +227,11 @@ impl AgentRuntime for KiloRuntime {
     fn capabilities(&self) -> RuntimeCapabilities {
         // One process per turn, so no input can reach a turn that runs; the
         // turn's process ends it (interrupt), and its events arrive as it goes.
-        // A terminal session is Kilo's own TUI (ADR 0052).
+        // A terminal session is Kilo's own TUI, and an Orchestrator reaches
+        // Cortex through its MCP server (ADR 0052).
         RuntimeCapabilities {
             interactive_terminal: true,
+            orchestrator_role: true,
             interrupt: true,
             streaming: true,
             turn_completion: true,
@@ -285,20 +287,20 @@ impl AgentRuntime for KiloRuntime {
         events: Arc<dyn RuntimeEventSink>,
         correlation_id: &CorrelationId,
     ) -> Result<Box<dyn RuntimeSession>, CortexError> {
-        // It cannot keep a session to the Cortex tools (ADR 0035), so it does
-        // not host an Orchestrator.
-        if request.role == AgentRole::Orchestrator {
-            return Err(capability_missing(
-                RUNTIME_ID,
-                ORCHESTRATOR_ROLE,
-                correlation_id,
-            ));
-        }
+        let orchestrator = request.role == AgentRole::Orchestrator;
         if request.interaction == InteractionMode::Terminal {
+            if orchestrator {
+                // The TUI is the CLI's own interface, with all its tools.
+                return Err(orchestrator_in_terminal(correlation_id));
+            }
             return self.start_terminal(request, events, correlation_id);
         }
-        let model_args = model_arguments(&request.config, correlation_id)?;
-        let config = session_config(correlation_id)?;
+        let mut model_args = model_arguments(&request.config, correlation_id)?;
+        let mut config = session_config(correlation_id)?;
+        if orchestrator {
+            model_args.extend(["--agent".to_owned(), ORCHESTRATOR_AGENT.to_owned()]);
+            config = with_orchestrator(&config);
+        }
         let executable = self.resolve_executable(correlation_id)?;
         let mut environment = request.environment;
         environment.push(EnvVar {
@@ -373,6 +375,46 @@ impl KiloRuntime {
             correlation_id,
         )
     }
+}
+
+/// The Kilo agent an Orchestrator's turns run as (`kilo run --agent`).
+const ORCHESTRATOR_AGENT: &str = "cortex-orchestrator";
+/// What Kilo calls the Cortex MCP server: its tools are `cortex_<tool>`.
+const CORTEX_SERVER: &str = "cortex";
+
+/// An Orchestrator's config (ADR 0035, ADR 0052): `config` plus the Cortex
+/// MCP server, reached through the variables the Core gives the process
+/// (Kilo substitutes `{env:…}`, so the credential is in no config text), and
+/// the agent its turns run as: the charter as its prompt and no tool but
+/// Cortex's (`"*": false` also turns off the person's own MCP servers).
+fn with_orchestrator(config: &str) -> String {
+    let mut config: Value =
+        serde_json::from_str(config).expect("session_config wrote a JSON object");
+    config["mcp"][CORTEX_SERVER] = json!({
+        "type": "remote",
+        "url": "{env:CORTEX_MCP_URL}",
+        "headers": {"Authorization": "Bearer {env:CORTEX_MCP_TOKEN}"},
+        "enabled": true,
+    });
+    config["agent"][ORCHESTRATOR_AGENT] = json!({
+        "description": "Cortex Orchestrator: coordinates agents through Cortex",
+        "mode": "primary",
+        "prompt": ORCHESTRATOR_CHARTER,
+        "tools": {"*": false, format!("{CORTEX_SERVER}_*"): true},
+    });
+    config.to_string()
+}
+
+fn orchestrator_in_terminal(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "runtime.invalid_config",
+        ErrorCategory::User,
+        "An orchestrator runs in the structured mode only",
+        correlation_id,
+    )
+    .with_remediation(
+        "A terminal session is the CLI's own interface, with every tool; use the structured mode.",
+    )
 }
 
 /// What a terminal session says when Kilo does not start.

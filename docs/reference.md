@@ -923,7 +923,7 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Project | Pick an existing project or "New project…" (shown only if a project exists) |
 | Project name, Folder path | Required for a new project. The folder is typed, not picked, and must be an absolute path to an existing directory |
 | Runtime | Read-only: Claude Code |
-| Set orchestrator role | Checkbox, off by default. Available for a runtime that declares `orchestrator_role` (Claude Code); it forces Structured and disables the Interaction field. Only sent when it is checked |
+| Set orchestrator role | Checkbox, off by default. Available for a runtime that declares `orchestrator_role` (Claude Code, Kilo); it forces Structured and disables the Interaction field. Only sent when it is checked |
 | Interaction | Structured (console and Send) or Terminal (the CLI's own interface in the card) |
 | Model | Optional; passed to Claude Code as `--model` |
 | Create agent | Creates the project if new, then the agent in `CREATED`, and selects it. A failure is shown in the dialog |

@@ -409,7 +409,8 @@ fn declares_a_per_turn_runtime_with_turns_interrupt_and_streaming() {
             "interactive_terminal",
             "interrupt",
             "streaming",
-            "turn_completion"
+            "turn_completion",
+            "orchestrator_role"
         ]
     );
     let identity = fixture.runtime.identity();
@@ -706,6 +707,63 @@ fn a_terminal_session_runs_the_tui_in_a_console_with_the_rules_that_make_it_ask(
         .find(|variable| variable.name == CONFIG_VARIABLE)
         .expect("the rules reach the TUI");
     assert!(config.value.expose().contains(r#""edit":"ask""#));
+}
+
+#[test]
+fn an_orchestrator_runs_as_the_cortex_agent_with_no_tool_but_cortex() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.role = AgentRole::Orchestrator;
+    let session = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .unwrap();
+    let probe = fixture.processes.last();
+    probe.line("7.8.32");
+    probe.end(ProcessState::Exited, 0);
+    session.wait_ready(Duration::from_secs(5), &cid()).unwrap();
+
+    let turn = fixture.turn(session.as_ref(), "plan it");
+
+    assert_eq!(
+        turn.spec.args,
+        ["run", "--format", "json", "--agent", "cortex-orchestrator"]
+    );
+    let config = turn
+        .spec
+        .environment
+        .iter()
+        .find(|variable| variable.name == CONFIG_VARIABLE)
+        .expect("the config reaches the turn");
+    let config: Value = serde_json::from_str(config.value.expose()).unwrap();
+    let server = &config["mcp"]["cortex"];
+    assert_eq!(server["type"], "remote");
+    assert_eq!(server["url"], "{env:CORTEX_MCP_URL}");
+    assert_eq!(
+        server["headers"]["Authorization"], "Bearer {env:CORTEX_MCP_TOKEN}",
+        "the credential stays in the environment"
+    );
+    let agent = &config["agent"]["cortex-orchestrator"];
+    assert_eq!(agent["prompt"], ORCHESTRATOR_CHARTER);
+    assert_eq!(agent["tools"], json!({"*": false, "cortex_*": true}));
+}
+
+#[test]
+fn an_orchestrator_has_no_terminal() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(&[]);
+    request.role = AgentRole::Orchestrator;
+    request.interaction = InteractionMode::Terminal;
+
+    let error = fixture
+        .runtime
+        .start(request, fixture.sink.clone(), &cid())
+        .err()
+        .expect("structured only");
+
+    assert_eq!(error.code(), "runtime.invalid_config");
+    assert!(fixture.processes.launched().is_empty());
+    assert!(fixture.processes.console.launches().is_empty());
 }
 
 #[test]

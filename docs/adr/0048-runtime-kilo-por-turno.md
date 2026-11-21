@@ -22,7 +22,7 @@
 - **Cancelar e fechar:** um turno é um processo. `interrupt` e `stop` encerram a árvore desse processo pelo `ProcessPort`. Entre turnos não há processo, e não sobra processo nem daemon (`kilo daemon status`: not running).
 - **Permissões:** o Kilo lê config inline de `KILO_CONFIG_CONTENT`, não de `OPENCODE_CONFIG_CONTENT`. O adaptador junta a esse JSON `{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}`, a política do OpenCode. Sem `--auto`, `kilo run` rejeita sozinho tudo o que perguntaria: numa escrita, o arquivo não foi criado e o turno falhou com `run ended with an auto-rejected permission`. As regras específicas venceram a regra `"*": {"*": "allow"}` da config global da pessoa. O adaptador nunca passa `--auto`. Um `KILO_CONFIG_CONTENT` do ambiente do Cortex que não seja um objeto JSON impede o início, porque não poderia levar as regras.
 - **Uso e custo:** a soma dos `step_finish` do turno. Entrada = `input + cache.read + cache.write`, saída = `output + reasoning`, custo = soma de `cost`. Se algum passo vier sem custo, o custo do turno fica desconhecido. Vai em `RuntimeEvent::Usage` antes do `TurnEnded` (ADR 0047). Nos modelos grátis o custo é `0`.
-- **Fora:** modo terminal, `send_in` (worktree), skills e papel de Orquestrador não são declarados. Revisão 2026-11-21: o modo terminal entrou no ADR 0052.
+- **Fora:** modo terminal, `send_in` (worktree), skills e papel de Orquestrador não são declarados. Revisão 2026-11-21: o modo terminal e o papel de Orquestrador entraram no ADR 0052.
 
 ## Monitor
 

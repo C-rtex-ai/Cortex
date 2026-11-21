@@ -150,7 +150,7 @@ its output continuously and a waiter observes the exit. Runtimes inherit Cortex'
 enforced in four independent places, none of them a prompt: the permission policy (`CallerKind::Orchestrator`), the
 Core's answer to every tool request of its session (`orchestrator_answer`: Cortex tools allowed, everything else denied
 at once, outside Automatic Decisions and the user), the runtime adapter (`orchestrator_role` capability; Claude Code
-starts it with `--tools ""` and `--strict-mcp-config`), and the dispatcher, which never offers it a Task. The start is
+starts it with `--tools ""` and `--strict-mcp-config`, Kilo as an inline agent with no tool but Cortex's, ADR 0052), and the dispatcher, which never offers it a Task. The start is
 refused (`runtime.capability_missing`, `agent.orchestrator_needs_structured`, `mcp.disabled`) instead of running it as a
 Worker. Only Claude Code declares the capability today.
 
