@@ -169,13 +169,19 @@ impl CortexApi {
         self.create_objective_as(&CallContext::DESKTOP, request)
     }
 
-    /// `create_objective` for `context`, a write action.
+    /// `create_objective` for `context`, a write action. An Orchestrator plans
+    /// in its own project only (ADR 0055); another reads as not found.
     pub fn create_objective_as(
         &self,
         context: &CallContext,
         request: CreateObjectiveRequest,
     ) -> Result<ObjectiveView, CortexError> {
         self.run_use_case_as(context, Action::CreateObjective, |correlation_id| {
+            if context.is_orchestrator()
+                && self.read_scope(context, correlation_id)?.as_ref() != Some(&request.project_id)
+            {
+                return Err(project_not_found(&request.project_id, correlation_id));
+            }
             self.create_objective_in(context, request, correlation_id)
         })
     }

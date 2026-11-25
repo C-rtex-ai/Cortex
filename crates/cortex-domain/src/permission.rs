@@ -291,14 +291,16 @@ pub trait PermissionCheck: Send + Sync {
 /// another would bypass the Message Bus (S9). A hook may read and do what its
 /// typed actions need (`send_to_agent`, `create_objective`), never a control
 /// action nor `create_agent` (TODO 11.4): it grants nothing on its own. An
-/// Orchestrator (ADR 0035) may read, create and reconfigure Agents, start
-/// them and use the Message Bus: the capabilities of coordinating, and no
-/// action that stops, interrupts, feeds, plans for or removes anything.
+/// Orchestrator (ADR 0035) may read, plan work as an Objective of Tasks
+/// (ADR 0055), create and reconfigure Agents, start them and use the Message
+/// Bus: the capabilities of coordinating, and no action that stops,
+/// interrupts, feeds, spends a planner turn or decides what a person decides.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BasicPermissions;
 
 /// What an Orchestrator may do besides reading.
-const ORCHESTRATOR_ACTIONS: [Action; 5] = [
+const ORCHESTRATOR_ACTIONS: [Action; 6] = [
+    Action::CreateObjective,
     Action::CreateAgent,
     Action::UpdateAgent,
     Action::StartAgent,
@@ -507,11 +509,13 @@ mod tests {
         );
     }
 
-    /// ADR 0035: the Orchestrator's power is exactly reading, creating and
-    /// reconfiguring Agents, starting them and the Message Bus.
+    /// ADR 0035 and ADR 0055: the Orchestrator's power is exactly reading,
+    /// planning an Objective of Tasks, creating and reconfiguring Agents,
+    /// starting them and the Message Bus.
     #[test]
     fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else() {
         let allowed_writes = [
+            Action::CreateObjective,
             Action::CreateAgent,
             Action::UpdateAgent,
             Action::StartAgent,
@@ -538,7 +542,6 @@ mod tests {
             Action::StopAgent,
             Action::InterruptAgent,
             Action::SendToAgent,
-            Action::CreateObjective,
             Action::CancelTask,
             Action::CancelObjective,
             Action::ApproveTask,

@@ -56,3 +56,16 @@ Nenhum agente de implementação recebe trabalho antes de o plano estar validado
 - Aplicação: `proposals/tests.rs` (+6: pesquisa antes do planner e guardada, pesquisa sem resultado vira lacunas, falha de planejamento/plano inválido sem trabalho a agente, conflito de arquivo nunca simultâneo e contexto por agente, replan com histórico, relatório de falha e task que nunca rodou). Mutação: sem `files → paths` na aprovação, o teste de conflito falha.
 - Infra: `planner.rs` (+1: pacote antes do objetivo).
 - MCP/bootstrap: catálogo, anotações, schema e `docs/reference.md` (teste de drift); `tasks_mcp.rs` chama `get_objective_report` e prova que um agent não pode `propose_replan`.
+
+## Revisão de 2026-11-25: o agent Orchestrator planeja antes de criar workers
+
+**Achado no teste real** (workspace `Videos-virais`, 19:07): o agent Orchestrator (ADR 0035) recebeu uma tarefa no chat e chamou `create_agent` três vezes e `start_agent` três vezes, tentou `create_objective` (`permission.denied`) e `send_to_agent` (`permission.denied`), e passou a entregar o trabalho por `post_message`. Nenhum plano nem task existiu. A causa era o Core, não o modelo: o papel podia criar e iniciar agents mas não criar tasks, e o texto do papel (`ORCHESTRATOR_CHARTER`) mandava "crie o worker se nenhum serve, inicie e mande o pedido por `post_message`".
+
+**Decisões (pedido explícito do usuário: plano e tasks antes de agents):**
+1. `create_objective` entra nas ações do Orchestrator (`ORCHESTRATOR_ACTIONS`), só no próprio projeto (outro projeto é `project.not_found`). Revê o ADR 0035, que deixava o papel sem criar tasks. Continuam negados: `plan_objective`, `propose_objective`, `propose_replan` (turno de planner) e `approve_proposal` (decisão da pessoa). O Orchestrator é ele mesmo o planejador; o Core valida o plano pelas regras de `create_objective` (chaves, dependências, ciclo, `paths` como lease).
+2. **Garantia no Core:** `create_agent` de um Orchestrator é recusado com `orchestrator.plan_first` enquanto nenhuma task do projeto estiver `CREATED` ou `READY`. Um worker só nasce para uma task que espera; um modelo que ignore as instruções não consegue inverter a ordem.
+3. O texto do papel passa a pedir: entender → `create_objective` com descrição completa, critérios de aceitação, `depends_on` só por necessidade e `paths` → só então criar e iniciar workers para tasks que nenhum agent existente pode pegar, nunca mais que as tasks que podem rodar juntas → nunca mandar o trabalho por `post_message` (a task é o trabalho) → acompanhar com `list_tasks`/`get_objective_report`. O dispatcher entrega cada task pronta a um worker ocioso.
+
+**Limites:** `post_message` continua permitido (perguntar a um worker sobre a task); entregar trabalho por mensagem é proibido só pelo texto do papel, não pelo Core. O número de workers não é limitado pelo Core além do `plan_first`.
+
+**Evidência:** `permission.rs` (a lista exata de ações do Orchestrator), `agent.rs` (`plan_first` antes do plano, objetivo em outro projeto recusado, criação depois do plano), `bootstrap/tests/orchestrator.rs` (pelo MCP: `create_agent` recusado antes de `create_objective`, aceito depois; `propose_objective`/`propose_replan` negados).

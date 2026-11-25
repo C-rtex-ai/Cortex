@@ -6,6 +6,7 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::name::DisplayName;
 use cortex_domain::runtime::{AgentRuntime, ORCHESTRATOR_ROLE, capability_missing};
+use cortex_domain::task::TaskState;
 
 use cortex_domain::permission::Action;
 
@@ -61,6 +62,26 @@ impl CortexApi {
                 if self.read_scope(context, correlation_id)?.as_ref() != Some(&request.project_id) {
                     // Another project reads as not found (SEC-001).
                     return Err(project_not_found(&request.project_id, correlation_id));
+                }
+                // Plan first (ADR 0055): a worker exists for a Task that waits.
+                let waits = self.orchestrator.list(correlation_id)?.iter().any(|objective| {
+                    objective.project_id() == &request.project_id
+                        && objective.tasks().iter().any(|task| {
+                            matches!(task.status(), TaskState::Created | TaskState::Ready)
+                        })
+                });
+                if !waits {
+                    return Err(CortexError::new(
+                        "orchestrator.plan_first",
+                        ErrorCategory::User,
+                        "An orchestrator creates a worker only for a task that waits, and no task \
+                         of this project waits",
+                        correlation_id,
+                    )
+                    .with_remediation(
+                        "Plan the work first: create_objective with its tasks, then create a \
+                         worker only for the tasks no existing agent can take.",
+                    ));
                 }
             }
             let display_name =
@@ -879,6 +900,48 @@ mod tests {
         let conductor = fixture.orchestrator();
         let context = fixture.caller_of(&conductor);
         let project_id = conductor.project_id().clone();
+        // No worker before a plan (ADR 0055): nothing waits yet.
+        let early = fixture
+            .api
+            .create_agent_as(&context, valid_request("Builder", &project_id))
+            .unwrap_err();
+        assert_eq!(early.code(), "orchestrator.plan_first");
+        // The Orchestrator plans the work as tasks of its own project.
+        let task = crate::orchestration::CreateTaskRequest {
+            key: "build".to_owned(),
+            title: "Build it".to_owned(),
+            description: "Build the page.".to_owned(),
+            task_type: None,
+            priority: None,
+            depends_on: Vec::new(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            outputs: Vec::new(),
+            paths: vec!["src/page.rs".to_owned()],
+            timeout_secs: None,
+            max_retries: None,
+            model: None,
+        };
+        let plan = |project_id: &ProjectId| crate::orchestration::CreateObjectiveRequest {
+            project_id: project_id.clone(),
+            title: "Page".to_owned(),
+            tasks: vec![task.clone()],
+        };
+        let other = fixture.api.create_project("Other", &fixture.root).unwrap();
+        assert_eq!(
+            fixture
+                .api
+                .create_objective_as(&context, plan(other.project_id()))
+                .unwrap_err()
+                .code(),
+            "project.not_found",
+            "another project reads as absent"
+        );
+        let planned = fixture
+            .api
+            .create_objective_as(&context, plan(&project_id))
+            .unwrap();
+        assert_eq!(planned.tasks.len(), 1);
 
         let created = fixture
             .api
