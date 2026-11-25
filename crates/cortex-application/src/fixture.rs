@@ -295,6 +295,7 @@ impl ProcessHandle for FaultyHandle {
 pub(crate) struct FakePlanner {
     outcome: Mutex<Option<Result<String, &'static str>>>,
     goals: Mutex<Vec<String>>,
+    contexts: Mutex<Vec<String>>,
     stopped: AtomicBool,
 }
 
@@ -315,12 +316,21 @@ impl FakePlanner {
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+
+    /// The contexts `propose_in_context` got with each goal, oldest first.
+    pub(crate) fn contexts(&self) -> Vec<String> {
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl PlannerPort for FakePlanner {
-    fn propose(
+    fn propose_in_context(
         &self,
         goal: &str,
+        context: &str,
         _project: &Project,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
@@ -328,6 +338,10 @@ impl PlannerPort for FakePlanner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(goal.to_owned());
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(context.to_owned());
         let outcome = self
             .outcome
             .lock()

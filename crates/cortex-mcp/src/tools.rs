@@ -11,13 +11,15 @@ use cortex_application::{
     DEFAULT_MESSAGE_TTL_SECONDS, DelegateRequest, DelegationId, DelegationView, Estimate,
     Execution, ExecutionId, FailureClass, Inbox, InteractionMode, KNOWN_REQUIREMENTS,
     MAX_DEDUPE_KEY_CHARS, MAX_DELEGATION_INSTRUCTION_BYTES, MAX_DELEGATION_TITLE_CHARS,
-    MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_OUTPUTS_PER_TASK,
-    MAX_PATHS_PER_TASK, MAX_REASON_CHARS, MAX_RETRIES, MAX_TASKS_PER_OBJECTIVE, Message, MessageId,
+    MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_NOTES, MAX_OUTPUTS_PER_TASK,
+    MAX_PATHS_PER_TASK, MAX_PLAN_NOTE_CHARS, MAX_REASON_CHARS, MAX_RETRIES, MAX_STRATEGY_CHARS,
+    MAX_TASKS_PER_OBJECTIVE, Message, MessageId,
     MessageKind, MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
     Participant, PausePolicy, Peers, PlanInput, PostMessageRequest, Posted, Project, ProjectId,
     Proposal, ProposalFilter, ProposalId, ProposalSource, ProposalState, ReadMessagesRequest,
     RoutingExclusion, RuntimeView, SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource,
-    SkillState, SkillsView, TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority, TaskType,
+    SkillState, SkillsView, SpecInput, TIMEOUT_SECS_RANGE, Task, TaskId, TaskInput, TaskPriority,
+    TaskType,
     TaskView, UpdateAgentRequest, with_rfc3339_timestamps,
 };
 use serde::Deserialize;
@@ -218,9 +220,15 @@ pub(crate) fn catalog() -> Value {
              pending proposal, for a person to review. Like plan_objective it is one turn of \
              Claude Code in the project (up to 5 minutes) that may read it but not change it \
              and cannot call these tools. The plan is data: no task exists and nothing runs \
-             until the user calls approve_proposal. Returns the proposal, already checked by the \
-             rules of create_objective; each task has an estimate (small, medium or large) that \
-             only informs the reviewer. Only the user can propose.",
+             until the user calls approve_proposal. Before the planner runs, Cortex gathers a \
+             context package (repository state, stack, approved instruction files, files whose \
+             path matches the goal, work already open in the project, and what it could not \
+             learn) and gives it to the planner as data; the proposal keeps it as `context`. \
+             Returns the proposal, already checked by the rules of create_objective, with the \
+             planner's spec, strategy, decisions and risks, each task's files and acceptance \
+             criteria, and `graph`: the waves of tasks, how many can run at once, the critical \
+             path and the tasks that would write the same file. Each task has an estimate \
+             (small, medium or large) that only informs the reviewer. Only the user can propose.",
             schema(
                 json!({
                     "project_id": id_schema("Project the objective is for (see list_projects)."),
@@ -268,6 +276,28 @@ pub(crate) fn catalog() -> Value {
                         "description": "The tasks, in the order you want them listed.",
                         "items": proposed_task_schema(),
                     },
+                    "spec": schema(
+                        json!({
+                            "objective": { "type": "string", "description": "The goal, as understood." },
+                            "requirements": notes_schema("What the work must deliver."),
+                            "constraints": notes_schema("What the work must respect; every task's agent reads them."),
+                            "done_criteria": notes_schema("How to tell the objective is done."),
+                            "complexity": {
+                                "type": "string",
+                                "enum": Estimate::ALL.map(Estimate::as_str),
+                                "description": "Size of the whole objective, as a guess.",
+                            },
+                            "ambiguities": notes_schema("What the request leaves open."),
+                        }),
+                        &[],
+                    ),
+                    "strategy": {
+                        "type": "string",
+                        "maxLength": MAX_STRATEGY_CHARS,
+                        "description": "How the work will be done.",
+                    },
+                    "decisions": notes_schema("Technical decisions every task's agent must follow."),
+                    "risks": notes_schema("What could go wrong."),
                 }),
                 &["proposal_id", "title", "tasks"],
             ),
@@ -277,8 +307,10 @@ pub(crate) fn catalog() -> Value {
             "approve_proposal",
             "Approve a pending proposal: the one step that turns a plan into work. It creates \
              the objective with exactly the plan's tasks through the rules of create_objective \
-             (no agent, path, model, timeout or retry count comes from the planner), and the \
-             tasks without dependencies become READY. Approving a proposal that was already \
+             (no agent, model, timeout or retry count comes from the planner; each task's files \
+             become its paths, so tasks writing the same file take turns, and its acceptance \
+             criteria and the plan's constraints and decisions are added to its description), \
+             and the tasks without dependencies become READY. Approving a proposal that was already \
              approved, edited or rejected is a state conflict and creates nothing. Returns the \
              proposal and the objective. Only the user can approve.",
             schema(
@@ -303,6 +335,41 @@ pub(crate) fn catalog() -> Value {
                 &["proposal_id"],
             ),
             Hints::Write,
+        ),
+        tool(
+            "propose_replan",
+            "Ask Cortex's planner for the work that continues an objective after its tasks ran: \
+             it gets the original goal, a fresh context package and the objective's report (each \
+             task's state, attempts, cause and result), with your note. The answer is a pending \
+             proposal that names the objective in `replans`; approving it creates a new \
+             objective and leaves this one and its history as they are. Refused while a task of \
+             the objective runs. Takes up to 5 minutes. Only the user can replan.",
+            schema(
+                json!({
+                    "objective_id": id_schema("The objective to continue (see list_tasks)."),
+                    "note": {
+                        "type": "string",
+                        "maxLength": MAX_REASON_CHARS,
+                        "description": "What should change, for the planner.",
+                    },
+                }),
+                &["objective_id"],
+            ),
+            Hints::Write,
+        ),
+        tool(
+            "get_objective_report",
+            "The validation report of an objective: its verdict (passed, in_progress, \
+             needs_decision, failed or cancelled), each task's state, attempts, evidence of \
+             completion, cause and the start of its result, the plan's acceptance and done \
+             criteria when it came from a proposal, and the issues a person should look at. \
+             Computed when asked; criteria are listed for the verification command and the \
+             person to check, not judged by Cortex.",
+            schema(
+                json!({ "objective_id": id_schema("The objective (see list_tasks).") }),
+                &["objective_id"],
+            ),
+            Hints::Read,
         ),
         tool(
             "list_tasks",
@@ -734,9 +801,26 @@ fn proposed_task_schema() -> Value {
                 "enum": Estimate::ALL.map(Estimate::as_str),
                 "description": "Size of the task, as a guess. It informs the reviewer and nothing else: it is not kept by the task.",
             },
+            "files": {
+                "type": "array",
+                "maxItems": MAX_PATHS_PER_TASK,
+                "items": { "type": "string" },
+                "description": "Project files the task is expected to change, relative with '/'. They become the task's paths: another task writing them waits.",
+            },
+            "acceptance": notes_schema("What must be true when the task is done; added to its description."),
         }),
         &["key", "title"],
     )
+}
+
+/// A list of one-line notes of a plan (ADR 0055).
+fn notes_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": MAX_NOTES,
+        "items": { "type": "string", "maxLength": MAX_PLAN_NOTE_CHARS },
+        "description": description,
+    })
 }
 
 /// One task of `create_objective`.
@@ -1006,6 +1090,21 @@ struct EditProposalArguments {
     proposal_id: Id,
     title: String,
     tasks: Vec<TaskInput>,
+    #[serde(default)]
+    spec: Option<SpecInput>,
+    #[serde(default)]
+    strategy: String,
+    #[serde(default)]
+    decisions: Vec<String>,
+    #[serde(default)]
+    risks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplanArguments {
+    objective_id: Id,
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1273,6 +1372,10 @@ pub(crate) fn call(
                     PlanInput {
                         title: input.title,
                         tasks: input.tasks,
+                        spec: input.spec,
+                        strategy: input.strategy,
+                        decisions: input.decisions,
+                        risks: input.risks,
                     },
                 )
                 .map_err(Failure::core)?;
@@ -1299,6 +1402,22 @@ pub(crate) fn call(
                 Ok(json!({ "proposal": proposal_dto(&rejected) }))
             })
         }
+        "propose_replan" => parse::<ReplanArguments>(name, arguments).and_then(|input| {
+            let proposal = api
+                .propose_replan_as(
+                    context,
+                    &ObjectiveId::from_string(input.objective_id.0),
+                    input.note.as_deref(),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "proposal": proposal_dto(&proposal) }))
+        }),
+        "get_objective_report" => parse::<ObjectiveArguments>(name, arguments).and_then(|input| {
+            let report = api
+                .objective_report_as(context, &ObjectiveId::from_string(input.objective_id.0))
+                .map_err(Failure::core)?;
+            Ok(json!({ "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
+        }),
         "list_tasks" => parse::<NoArguments>(name, arguments).and_then(|_| {
             let objectives = api.list_objectives_as(context).map_err(Failure::core)?;
             Ok(json!({ "objectives": objectives.iter().map(objective).collect::<Vec<_>>() }))
@@ -1740,6 +1859,10 @@ fn proposal_dto(proposal: &Proposal) -> Value {
         "created_at": proposal.created_at().to_rfc3339(),
         "plan": {
             "title": proposal.plan().title(),
+            "spec": proposal.plan().spec(),
+            "strategy": proposal.plan().strategy(),
+            "decisions": proposal.plan().decisions(),
+            "risks": proposal.plan().risks(),
             "tasks": proposal.plan().tasks().iter().map(|task| json!({
                 "key": task.key,
                 "title": task.title,
@@ -1749,8 +1872,13 @@ fn proposal_dto(proposal: &Proposal) -> Value {
                 "depends_on": task.depends_on,
                 "requirements": task.requirements,
                 "estimate": task.estimate.map(Estimate::as_str),
+                "files": task.files,
+                "acceptance": task.acceptance,
             })).collect::<Vec<_>>(),
         },
+        "graph": proposal.plan().graph(),
+        "context": proposal.context(),
+        "replans": proposal.replans().map(ObjectiveId::as_str),
         "resolution": proposal.resolution().map(|resolution| json!({
             "at": resolution.at.to_rfc3339(),
             "by": resolution.by,
@@ -2055,6 +2183,8 @@ mod tests {
                 "edit_proposal",
                 "approve_proposal",
                 "reject_proposal",
+                "propose_replan",
+                "get_objective_report",
                 "list_tasks",
                 "get_task_status",
                 "cancel_task",
@@ -2197,6 +2327,7 @@ mod tests {
             "list_skills",
             "read_messages",
             "list_proposals",
+            "get_objective_report",
             "list_peers",
             "get_delegation",
         ] {
@@ -2216,6 +2347,7 @@ mod tests {
             "edit_proposal",
             "approve_proposal",
             "reject_proposal",
+            "propose_replan",
             "delegate_task",
         ] {
             assert_eq!(
@@ -2457,9 +2589,11 @@ mod tests {
         assert_eq!(
             offered,
             [
+                "acceptance",
                 "depends_on",
                 "description",
                 "estimate",
+                "files",
                 "key",
                 "priority",
                 "requirements",

@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 35 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 37 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -117,11 +117,11 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation` | read | allowed |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation` | read | allowed |
 | `post_message`, `ack_message`, `delegate_task` | write | allowed |
 | `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_agent` and `update_agent` are allowed to an orchestrator session) |
 | `start_agent` | control | denied (allowed to an orchestrator session) |
-| `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
+| `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `propose_replan`, `approve_proposal` | control | denied |
 
 ### list_projects
 
@@ -317,6 +317,8 @@ Annotations: not read-only, not destructive.
 
 Ask Cortex's planner to split a goal into 1 to 10 tasks and keep its answer as a pending **proposal** for a person to review. The planner is the one of `plan_objective`: one turn of Claude Code, started in the project's root, that may read the project but not change it and gets no credential for these tools. The plan is data. No task exists, nothing is `READY` and nothing runs until the user calls `approve_proposal`. The plan is checked by every rule of `create_objective` before it is stored.
 
+Before the planner runs, Cortex gathers a **context package** (ADR 0055) and gives it to the planner as data, framed as such: the repository state, the stack with its evidence, the instruction files the user included for agents, up to 40 files whose path shares a word with the goal, the tasks of the project that have not ended (with the paths they write), and the gaps: what it could not learn. Gathering never fails a proposal: what cannot be read becomes a gap. The proposal keeps the package as `context`. The planner is asked to understand the goal, research from the package, decide a strategy and only then split the work, and answers with a `spec` (objective, requirements, constraints, done criteria, complexity, ambiguities), a `strategy`, `decisions`, `risks` and, for each task, the `files` it will change and its `acceptance` criteria; every one of these is optional, so a plan of the older shape is still accepted.
+
 Annotations: not read-only, not destructive.
 
 | Parameter | Type | Required | Constraints |
@@ -324,7 +326,7 @@ Annotations: not read-only, not destructive.
 | `project_id` | string | yes | 1 to 128 characters. Project the objective is for (see `list_projects`); `project.not_found` otherwise |
 | `goal` | string | yes | What the objective must achieve. Trimmed, 1 to 20,000 characters, at least one visible, no control characters other than line breaks and tabs |
 
-**Returns** `{ "proposal": Proposal }`, `pending`, revision 1, with the runtime (and the model, when known) that wrote it as its `source`. The planner may choose only the fields of `plan` below. An answer with any other field (an agent, `paths`, `outputs`, `timeout_secs`, `model`, permissions or commands), with the requirement `workspace_isolation`, with text around the JSON object or of more than 256 KiB fails with `planner.invalid_plan`; one that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`); a task `estimate` that is not `small`, `medium` or `large` fails with `validation.invalid_proposal`. The same `planner.*` and `runtime.not_installed` errors as `plan_objective`. At most 20 proposals may wait at once (`proposal.too_many_pending`, kind `state_conflict`). Only the user can propose. The call spends one turn of Claude Code each time.
+**Returns** `{ "proposal": Proposal }`, `pending`, revision 1, with the runtime (and the model, when known) that wrote it as its `source`. The planner may choose only the fields of `plan` below. An answer with any other field (an agent, `paths`, `outputs`, `timeout_secs`, `model`, permissions or commands), with a list of more than 12 notes or a note longer than 500 characters or of more than one line (`validation.invalid_proposal`), with a file outside the project (`validation.invalid_objective`), with the requirement `workspace_isolation`, with text around the JSON object or of more than 256 KiB fails with `planner.invalid_plan`; one that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`); a task `estimate` that is not `small`, `medium` or `large` fails with `validation.invalid_proposal`. The same `planner.*` and `runtime.not_installed` errors as `plan_objective`. At most 20 proposals may wait at once (`proposal.too_many_pending`, kind `state_conflict`). Only the user can propose. The call spends one turn of Claude Code each time.
 
 ### list_proposals
 
@@ -358,6 +360,18 @@ Annotations: not read-only, not destructive.
 | `depends_on` | array | no | Property of each task. Keys of the tasks of this plan that must `COMPLETE` first |
 | `requirements` | array | no | Property of each task. Capabilities the runtime of the agent must declare (see `list_runtimes`) |
 | `estimate` | string | no | Property of each task. `small`, `medium` or `large`: a guess that informs the reviewer and nothing else; the task does not keep it |
+| `files` | array | no | Property of each task. At most 8 project paths the task is expected to change, relative with `/`, checked like `paths` of `create_objective`. On approval they become the task's `paths`: another task writing them waits |
+| `acceptance` | array | no | Property of each task. What must be true when the task is done: at most 12 lines of 1 to 500 characters, added to its description on approval |
+| `spec` | object | no | The planner's reading of the goal. Its properties are below |
+| `objective` | string | no | Property of `spec`. The goal in the planner's words; at most 4,000 characters |
+| `requirements` | array | no | Property of `spec`. What the work must deliver; at most 12 lines of 1 to 500 characters |
+| `constraints` | array | no | Property of `spec`. What the work must respect; same limits. Every task's description repeats them on approval |
+| `done_criteria` | array | no | Property of `spec`. How to tell the objective is done; same limits. The report lists them |
+| `complexity` | string | no | Property of `spec`. `small`, `medium` or `large` |
+| `ambiguities` | array | no | Property of `spec`. What the request leaves open; same limits |
+| `strategy` | string | no | How the work will be done; at most 4,000 characters |
+| `decisions` | array | no | Technical decisions every task must follow; at most 12 lines of 1 to 500 characters. Every task's description repeats them on approval |
+| `risks` | array | no | What could go wrong; same limits. The report lists them |
 
 Each task also has a required `title`, a short title, like the objective's.
 
@@ -365,7 +379,7 @@ Each task also has a required `title`, a short title, like the objective's.
 
 ### approve_proposal
 
-Approve a pending proposal. It is the one step that turns a plan into work: it creates the objective with exactly the plan's tasks through the rules of `create_objective`, so the tasks without dependencies become `READY` now and not before. No agent, path, model, timeout or retry count comes from the planner (the retry behaviors apply as in `create_objective`), and the estimate is dropped. The proposal and the objective are decided under one lock, so approving twice creates one objective. Only the user can approve; agents and hooks are denied.
+Approve a pending proposal. It is the one step that turns a plan into work: it creates the objective with exactly the plan's tasks through the rules of `create_objective`, so the tasks without dependencies become `READY` now and not before. No agent, model, timeout or retry count comes from the planner (the retry behaviors apply as in `create_objective`), and the estimate is dropped. Each task's `files` become its `paths`, the lease of ADR 0027, so two tasks that could run at once and write the same file take turns; the lease only makes one wait and grants nothing. Each task's description gets its acceptance criteria, its files and the plan's constraints and decisions after it, so its agent receives the part of the plan that binds it and nothing else. The proposal and the objective are decided under one lock, so approving twice creates one objective. Only the user can approve; agents and hooks are denied.
 
 Annotations: not read-only, not destructive.
 
@@ -387,6 +401,31 @@ Annotations: not read-only, not destructive.
 | `reason` | string | no | Why it was rejected; trimmed, at most 500 characters, no control characters. Kept with the decision |
 
 **Returns** `{ "proposal": Proposal }`, `rejected`, with `resolution.by`, `resolution.at` and `resolution.reason`. The same errors as `approve_proposal` for a proposal that was already decided.
+
+### propose_replan
+
+Ask the planner for the work that continues an objective after its tasks ran (ADR 0055). The planner gets the original goal, a fresh context package and the objective's report (each task's state, attempts, cause and result, the issues, the done criteria) with your note, and is asked to plan only what is still missing or must be redone. The answer is stored like `propose_objective`'s, as a pending proposal whose `replans` names the objective. Approving it creates a new objective; the replanned one and its proposal stay as they are, so the history is kept. No agent can change a plan by itself: only the user proposes and approves. Only the user can replan.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. The objective to continue (see `list_tasks`); `objective.not_found` otherwise |
+| `note` | string | no | What should change, for the planner. Trimmed, at most 500 characters, no control characters (`validation.invalid_proposal`) |
+
+**Returns** `{ "proposal": Proposal }`. While a task of the objective is `RUNNING` it fails with `proposal.objective_running`: wait for it to end or pause the objective first. The same `planner.*`, validation and `proposal.too_many_pending` errors as `propose_objective`. The call spends one turn of Claude Code each time.
+
+### get_objective_report
+
+The validation report of an objective (ADR 0055), computed when asked from the objective and the proposal that created it. Cortex lists the acceptance and done criteria for the project's verification command and the person to check; it does not judge text.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. The objective (see `list_tasks`); `objective.not_found` otherwise, also for an objective of another project when an agent asks |
+
+**Returns** `{ "report": { "objective_id", "title", "status", "verdict", "proposal_id", "replans", "done_criteria", "risks", "tasks": [{ "task_id", "key", "title", "state", "attempts", "evidence", "acceptance", "cause", "result" }], "issues" } }`. `verdict` is `passed` (every task completed with evidence), `in_progress`, `needs_decision` (a task is `BLOCKED`), `failed` or `cancelled`. `evidence` is `verification` or `human_approval`; `result` is the first 600 characters of the task's result. `issues` has one line per failed, blocked or cancelled task and per task that never ran because the objective ended. Keys whose value is absent (`proposal_id`, `replans`, `key`, `evidence`, `cause`, `result`, empty lists) are left out.
 
 ### list_tasks
 
@@ -823,8 +862,11 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `state` | string | `pending`, `approved`, `rejected` or `superseded` |
 | `source` | object | `{ "kind": "planner", "runtime": string or null, "model": string or null }` or `{ "kind": "operator" }` |
 | `created_at` | string | When this revision was stored |
-| `plan` | object | `{ "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate" }] }`; `estimate` is `small`, `medium`, `large` or `null`. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
+| `plan` | object | `{ "title", "spec", "strategy", "decisions", "risks", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate", "files", "acceptance" }] }`; `estimate` is `small`, `medium`, `large` or `null`; `spec` is `null` or `{ "objective", "requirements", "constraints", "done_criteria", "complexity", "ambiguities" }` (empty lists and an absent complexity left out); `strategy` is `""` and the lists are empty when the planner gave none. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
 | `resolution` | object or null | Once decided: `{ "at", "by", "reason", "objective_id", "replaced_by" }`. `by` is the caller (`user`, or `client:<id>` for an OAuth client); `reason` only for a rejection; `objective_id` only for an approval; `replaced_by` only for a superseded revision |
+| `graph` | object | `{ "waves", "max_parallel", "critical_path", "conflicts" }`, computed from the plan: `waves` are the task keys by the earliest round they can start in, `max_parallel` how many can run at once with the file leases counted (more agents than this only wait), `critical_path` the longest chain of dependencies, `conflicts` the pairs `{ "first", "second", "path" }` of tasks that could run together and expect to change the same file |
+| `context` | object or null | The context package the planner was given: `{ "repository", "stack", "instructions", "relevant_files", "files_seen", "open_work": [{ "objective_id", "objective", "task", "state", "paths" }], "gaps", "previous" }` (empty lists and `previous` left out). `previous` is the report of the replanned objective, as text. `null` for a proposal stored before ADR 0055. Edits keep it |
+| `replans` | string or null | The objective this plan continues (`propose_replan`) |
 
 ## Interface actions
 

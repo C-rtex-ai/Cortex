@@ -490,6 +490,20 @@ pub trait PlannerPort: Send + Sync {
         goal: &str,
         project: &Project,
         correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.propose_in_context(goal, "", project, correlation_id)
+    }
+
+    /// `propose` with `context`, the rendered
+    /// [`crate::planning::ContextPackage`] Cortex gathered first (ADR 0055);
+    /// empty when there is none. The context is data for the planner, never
+    /// part of its instruction.
+    fn propose_in_context(
+        &self,
+        goal: &str,
+        context: &str,
+        project: &Project,
+        correlation_id: &CorrelationId,
     ) -> Result<String, CortexError>;
 
     /// Where its answers come from, recorded with each proposal (ADR 0031).

@@ -800,3 +800,354 @@ fn a_proposal_survives_in_the_store_across_a_restart_of_the_api() {
         "core.not_ready"
     );
 }
+
+// ------------------------------------------------- research-first (ADR 0055) --
+
+/// Two Tasks with no order between them that expect to change the same file.
+const CONFLICTING: &str = r#"{
+  "title": "Login",
+  "spec": {"objective": "Users sign in.", "done_criteria": ["the login test passes"],
+           "complexity": "small"},
+  "strategy": "Form and route side by side.",
+  "decisions": ["reuse the session cookie"],
+  "risks": ["the router is shared"],
+  "tasks": [
+    {"key": "form", "title": "Add the form", "description": "A login form.",
+     "files": ["src/router.ts", "src/login.tsx"], "acceptance": ["the form posts"]},
+    {"key": "route", "title": "Add the route", "description": "A /login route.",
+     "files": ["src/router.ts"], "acceptance": ["/login answers"]}
+  ]
+}"#;
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn manual_task(key: &str, depends_on: &[&str], paths: &[&str]) -> CreateTaskRequest {
+    CreateTaskRequest {
+        key: key.to_owned(),
+        title: format!("Task {key}"),
+        description: format!("Do {key}."),
+        task_type: None,
+        priority: None,
+        depends_on: depends_on.iter().map(|key| (*key).to_owned()).collect(),
+        assigned_agent_id: None,
+        requirements: Vec::new(),
+        outputs: Vec::new(),
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        timeout_secs: None,
+        max_retries: Some(0),
+        model: None,
+    }
+}
+
+#[test]
+fn the_planner_gets_what_cortex_learned_about_the_project_and_the_proposal_keeps_it() {
+    use cortex_domain::project_context::{Confidence, ProjectScan, StackFinding, StackKind};
+    let fixture = Fixture::new();
+    let root = fixture.project().root_path().to_path_buf();
+    fixture.project_scanner.set_scan(
+        root.clone(),
+        ProjectScan {
+            stack: vec![StackFinding {
+                name: "TypeScript".to_owned(),
+                kind: StackKind::Language,
+                confidence: Confidence::High,
+                evidence: vec!["tsconfig.json".to_owned()],
+                more_evidence: 0,
+            }],
+            ..ProjectScan::default()
+        },
+    );
+    fixture
+        .project_scanner
+        .set_files(root, &["README.md", "src/login.tsx", "src/billing.ts"]);
+    // Work already open in the project: the planner must know it.
+    fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project_id(&fixture),
+            title: "Billing".to_owned(),
+            tasks: vec![manual_task("invoices", &[], &["src/billing.ts"])],
+        })
+        .unwrap();
+    fixture.planner.answer(Ok(PLAN));
+
+    let proposal = fixture
+        .api
+        .propose_objective(&project_id(&fixture), "Add a login page.")
+        .unwrap();
+
+    assert_eq!(fixture.project_scanner.scans(), 1, "research ran first");
+    let context = proposal.context().expect("the package is kept");
+    assert_eq!(context.relevant_files, ["src/login.tsx"]);
+    assert_eq!(context.open_work.len(), 1);
+    assert_eq!(context.open_work[0].paths, ["src/billing.ts"]);
+    let given = &fixture.planner.contexts()[0];
+    assert_eq!(
+        given,
+        &context.render(),
+        "the planner read exactly the kept package"
+    );
+    assert!(given.contains("TypeScript (language, high confidence): tsconfig.json"));
+    assert!(given.contains("\"Billing\" / \"Task invoices\" (READY), writes src/billing.ts"));
+    assert_eq!(fixture.planner.goals(), ["Add a login page."]);
+    // Stored and read back with the package.
+    assert_eq!(
+        stored(&fixture).get(proposal.proposal_id()),
+        Some(&proposal)
+    );
+}
+
+#[test]
+fn research_that_learns_nothing_is_a_list_of_gaps_and_planning_goes_on() {
+    let fixture = Fixture::new();
+
+    let proposal = proposed(&fixture);
+
+    let gaps = &proposal.context().unwrap().gaps;
+    assert!(
+        gaps.iter().any(|gap| gap.contains("stack is unknown"))
+            && gaps
+                .iter()
+                .any(|gap| gap.contains("files could not be listed")),
+        "{gaps:?}"
+    );
+    assert!(fixture.planner.contexts()[0].contains("Gaps (Cortex could not learn these"));
+    assert_eq!(proposal.state(), ProposalState::Pending);
+}
+
+#[test]
+fn no_agent_gets_work_from_a_planning_that_failed_or_a_plan_that_is_not_valid() {
+    let fixture = Fixture::new();
+    let session = holding_session(&fixture);
+    let cyclic = r#"{"title":"Loop","tasks":[
+        {"key":"a","title":"A","depends_on":["b"]},{"key":"b","title":"B","depends_on":["a"]}]}"#;
+    let outside = r#"{"title":"X","tasks":[{"key":"a","title":"A","files":["../out"]}]}"#;
+
+    for (answer, code) in [
+        (Err("planner.timed_out"), "planner.timed_out"),
+        (Err("planner.failed"), "planner.failed"),
+        (Ok(cyclic), "task.dependency_cycle"),
+        (Ok(outside), "validation.invalid_objective"),
+    ] {
+        fixture.planner.answer(answer);
+        let error = fixture
+            .api
+            .propose_objective(&project_id(&fixture), "Add a login page.")
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+
+    assert!(stored(&fixture).proposals().is_empty());
+    nothing_runs(&fixture);
+    thread::sleep(Duration::from_millis(100));
+    assert!(session.inputs().is_empty(), "no agent was given anything");
+}
+
+#[test]
+fn approval_gives_each_task_its_context_and_tasks_sharing_a_file_never_run_together() {
+    let fixture = Fixture::new();
+    // Two idle Agents: the plan could run both Tasks at once.
+    let first = holding_session(&fixture);
+    let second = {
+        let agent = fixture.agent_on(TURN_RUNTIME);
+        fixture.api.start_agent(agent.agent_id()).unwrap();
+        fixture.runtimes.fake(TURN_RUNTIME).sessions().remove(1)
+    };
+    fixture.planner.answer(Ok(CONFLICTING));
+    let proposal = fixture
+        .api
+        .propose_objective(&project_id(&fixture), "Add a login page.")
+        .unwrap();
+
+    let graph = proposal.plan().graph();
+    assert_eq!(graph.waves.len(), 1);
+    assert_eq!(graph.conflicts.len(), 1);
+    assert_eq!(graph.conflicts[0].path, "src/router.ts");
+    assert_eq!(
+        graph.max_parallel, 1,
+        "the shared file makes them take turns"
+    );
+    // Nothing ran while it waited for a person.
+    thread::sleep(Duration::from_millis(100));
+    assert!(first.inputs().is_empty() && second.inputs().is_empty());
+
+    let approved = fixture
+        .api
+        .approve_proposal(proposal.proposal_id())
+        .unwrap();
+
+    let tasks = &approved.objective.tasks;
+    assert_eq!(tasks[0].task.paths(), ["src/router.ts", "src/login.tsx"]);
+    assert!(
+        tasks[0]
+            .task
+            .description()
+            .contains("Acceptance criteria:\n- the form posts")
+    );
+    assert!(
+        tasks[1]
+            .task
+            .description()
+            .contains("Decisions of the plan:\n- reuse the session cookie")
+    );
+    wait_until("one task started", || {
+        !first.inputs().is_empty() || !second.inputs().is_empty()
+    });
+    thread::sleep(Duration::from_millis(150));
+    let states: Vec<TaskState> = tasks
+        .iter()
+        .map(|view| {
+            fixture
+                .api
+                .get_task(view.task.task_id())
+                .unwrap()
+                .task
+                .status()
+        })
+        .collect();
+    assert_eq!(
+        states
+            .iter()
+            .filter(|state| **state == TaskState::Running)
+            .count(),
+        1,
+        "{states:?}"
+    );
+    let input = first
+        .inputs()
+        .into_iter()
+        .chain(second.inputs())
+        .next()
+        .unwrap();
+    assert!(input.contains("Acceptance criteria:"), "{input}");
+    // The plan cannot be changed under a running task.
+    let objective_id = approved.objective.objective.objective_id().clone();
+    assert_eq!(
+        fixture
+            .api
+            .propose_replan(&objective_id, None)
+            .unwrap_err()
+            .code(),
+        "proposal.objective_running"
+    );
+}
+
+#[test]
+fn a_replan_continues_an_ended_objective_from_its_report_and_keeps_the_history() {
+    use cortex_domain::planning::Verdict;
+    let fixture = Fixture::new();
+    fixture.planner.answer(Ok(CONFLICTING));
+    let first = fixture
+        .api
+        .propose_objective(&project_id(&fixture), "Add a login page.")
+        .unwrap();
+    let approved = fixture.api.approve_proposal(first.proposal_id()).unwrap();
+    let objective_id = approved.objective.objective.objective_id().clone();
+    // No Agent took it; a person cancels it.
+    fixture.api.cancel_objective(&objective_id).unwrap();
+    let report = fixture.api.objective_report(&objective_id).unwrap();
+    assert_eq!(report.verdict, Verdict::Cancelled);
+    assert_eq!(report.proposal_id.as_ref(), Some(first.proposal_id()));
+    assert_eq!(report.done_criteria, ["the login test passes"]);
+    assert_eq!(report.tasks[0].key.as_deref(), Some("form"));
+    assert_eq!(report.tasks[0].acceptance, ["the form posts"]);
+    assert_eq!(report.issues.len(), 2, "{:?}", report.issues);
+    fixture.planner.answer(Ok(PLAN));
+
+    let replan = fixture
+        .api
+        .propose_replan(&objective_id, Some("Do the route first."))
+        .unwrap();
+
+    assert_eq!(replan.replans(), Some(&objective_id));
+    assert_eq!(replan.goal(), "Add a login page.");
+    let given = &fixture.planner.contexts()[1];
+    assert!(
+        given.contains("Previous objective this plan continues:"),
+        "{given}"
+    );
+    assert!(
+        given.contains("task form \"Add the form\": CANCELLED"),
+        "{given}"
+    );
+    assert!(given.contains("Note from the person who asked for this replan: Do the route first."));
+    assert!(fixture.planner.goals()[1].contains("This is a replan"));
+    let fact = events(&fixture, event_types::PROPOSAL_CREATED)
+        .pop()
+        .unwrap();
+    assert_eq!(fact.payload["replans"], objective_id.as_str());
+
+    let continued = fixture.api.approve_proposal(replan.proposal_id()).unwrap();
+
+    let new_id = continued.objective.objective.objective_id().clone();
+    assert_ne!(new_id, objective_id);
+    // The history stays: the first Objective and its approval are untouched.
+    assert_eq!(
+        fixture.api.objective_report(&objective_id).unwrap().verdict,
+        Verdict::Cancelled
+    );
+    assert_eq!(
+        stored(&fixture).get(first.proposal_id()).unwrap().state(),
+        ProposalState::Approved
+    );
+    assert_eq!(
+        fixture.api.objective_report(&new_id).unwrap().replans,
+        Some(objective_id)
+    );
+}
+
+#[test]
+fn the_report_names_the_failure_and_the_task_it_kept_from_running() {
+    use cortex_domain::planning::Verdict;
+    let fixture = Fixture::new();
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Fail("compile error".to_owned()));
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let created = fixture
+        .api
+        .create_objective(CreateObjectiveRequest {
+            project_id: project_id(&fixture),
+            title: "Ship it".to_owned(),
+            tasks: vec![manual_task("a", &[], &[]), manual_task("b", &["a"], &[])],
+        })
+        .unwrap();
+    let objective_id = created.objective.objective_id().clone();
+    wait_until("the objective failed", || {
+        fixture.api.objective_report(&objective_id).unwrap().verdict == Verdict::Failed
+    });
+
+    let report = fixture.api.objective_report(&objective_id).unwrap();
+
+    assert!(report.proposal_id.is_none(), "created by hand");
+    assert_eq!(report.tasks[0].state, "FAILED");
+    assert_eq!(report.tasks[0].attempts, 1);
+    assert_eq!(report.tasks[1].attempts, 0);
+    assert_eq!(report.issues.len(), 2, "{:?}", report.issues);
+    assert!(
+        report.issues[0].starts_with("task \"Task a\" failed after 1 attempt(s)"),
+        "{:?}",
+        report.issues
+    );
+    assert!(
+        report.issues[1].contains("task.dependency_failed"),
+        "{:?}",
+        report.issues
+    );
+    assert_eq!(
+        fixture
+            .api
+            .objective_report(&ObjectiveId::from_string("ghost"))
+            .unwrap_err()
+            .code(),
+        "objective.not_found"
+    );
+}

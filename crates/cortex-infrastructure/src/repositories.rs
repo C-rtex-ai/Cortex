@@ -2855,6 +2855,8 @@ line two"
                     runtime: Some("claude-code".to_owned()),
                     model: None,
                 },
+                context: None,
+                replans: None,
             },
             Timestamp::from_unix_millis(5),
             &cid(),

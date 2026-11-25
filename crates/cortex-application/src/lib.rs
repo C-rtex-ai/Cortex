@@ -142,9 +142,13 @@ pub use cortex_domain::project_context::{
     MAX_INSTRUCTION_TOTAL_BYTES, MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, Repository, RepositoryState,
     RootAccess, SkipReason, Skipped, StackFinding, StackKind, WorkingTree, display_path,
 };
+pub use cortex_domain::planning::{
+    ContextPackage, FileConflict, ObjectiveReport, OpenWork, TaskGraph, TaskReport, Verdict,
+};
 pub use cortex_domain::proposal::{
-    Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
-    ProposedTask, Resolution, Source as ProposalSource, TaskInput,
+    Estimate, MAX_NOTES, MAX_PLAN_BYTES, MAX_PLAN_NOTE_CHARS, MAX_REASON_CHARS, MAX_STRATEGY_CHARS,
+    Plan, PlanInput, Proposal, ProposalState, ProposedTask, Resolution, Source as ProposalSource,
+    SpecInput, TaskInput, TaskSpec,
 };
 pub use cortex_domain::routing::{
     Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,

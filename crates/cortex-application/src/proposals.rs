@@ -10,15 +10,17 @@
 
 use std::sync::PoisonError;
 
-use cortex_domain::error::CortexError;
+use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::event_types;
-use cortex_domain::ids::{CorrelationId, ProjectId, ProposalId};
+use cortex_domain::ids::{CorrelationId, ObjectiveId, ProjectId, ProposalId};
 use cortex_domain::permission::Action;
+use cortex_domain::planning::{ContextPackage, ObjectiveReport, OpenWork};
 use cortex_domain::ports::{LogLevel, LogRecord};
+use cortex_domain::project::Project;
 use cortex_domain::proposal::{
-    NewProposal, Plan, PlanInput, Proposal, ProposalLog, ProposalState, Source,
+    MAX_REASON_CHARS, NewProposal, Plan, PlanInput, Proposal, ProposalLog, ProposalState, Source,
 };
-use cortex_domain::task::parse_goal;
+use cortex_domain::task::{Objective, TaskState, parse_goal};
 use serde_json::{Value, json};
 
 use crate::agent::project_not_found;
@@ -64,35 +66,258 @@ impl CortexApi {
                 .projects
                 .get(project_id, correlation_id)?
                 .ok_or_else(|| project_not_found(project_id, correlation_id))?;
-            let answer = self.planner.propose(goal, &project, correlation_id)?;
-            let plan = Plan::parse(&answer, correlation_id)?;
-            let origin = self.planner.origin();
-            let now = self.clock.now();
-            let proposal = self.change_proposals(correlation_id, |log| {
-                log.propose(
-                    NewProposal {
-                        proposal_id: ProposalId::generate(self.ids.as_ref()),
-                        project_id: project_id.clone(),
-                        goal: goal.to_owned(),
-                        plan,
-                        source: Source::Planner {
-                            runtime: origin.runtime,
-                            model: origin.model,
-                        },
-                    },
-                    now,
+            let package = self.research(&project, goal, correlation_id);
+            self.plan_and_store(&project, goal, goal, package, None, correlation_id)
+        })
+    }
+
+    /// Asks the planner for the work that continues `objective_id` (ADR 0055):
+    /// it gets the original goal, a fresh context package and the report of
+    /// what the Objective's Tasks became, with `note`, the person's word on
+    /// what to change. The answer is stored as a pending proposal that names
+    /// the Objective; approving it creates a new Objective and leaves this one
+    /// and its history as they are. Nothing runs before a person approves, so
+    /// no Agent can change the plan by itself. Refused while a Task of the
+    /// Objective runs (`proposal.objective_running`).
+    pub fn propose_replan(
+        &self,
+        objective_id: &ObjectiveId,
+        note: Option<&str>,
+    ) -> Result<Proposal, CortexError> {
+        self.propose_replan_as(&CallContext::DESKTOP, objective_id, note)
+    }
+
+    /// `propose_replan` for `context`, a control action like
+    /// `propose_objective`.
+    pub fn propose_replan_as(
+        &self,
+        context: &CallContext,
+        objective_id: &ObjectiveId,
+        note: Option<&str>,
+    ) -> Result<Proposal, CortexError> {
+        self.run_use_case_as(context, Action::ProposeObjective, |correlation_id| {
+            let note = note.map(str::trim).filter(|note| !note.is_empty());
+            if let Some(note) = note
+                && (note.chars().count() > MAX_REASON_CHARS || note.chars().any(char::is_control))
+            {
+                return Err(CortexError::new(
+                    "validation.invalid_proposal",
+                    ErrorCategory::User,
+                    format!(
+                        "The note must have at most {MAX_REASON_CHARS} characters and no \
+                         control characters"
+                    ),
+                    correlation_id,
+                ));
+            }
+            let objective = self.orchestrator.get(objective_id, correlation_id)?;
+            if objective
+                .tasks()
+                .iter()
+                .any(|task| task.status() == TaskState::Running)
+            {
+                return Err(CortexError::new(
+                    "proposal.objective_running",
+                    ErrorCategory::User,
+                    format!("A task of objective \"{objective_id}\" is still running"),
                     correlation_id,
                 )
-            })?;
-            self.log_proposal("orchestrator.objective_proposed", &proposal, correlation_id);
-            self.publish(
-                event_types::PROPOSAL_CREATED,
-                PROPOSAL_SOURCE,
-                correlation_id,
-                fact(&proposal, None),
+                .with_remediation("Wait for it to end, or pause the objective, then replan."));
+            }
+            let project_id = objective.project_id();
+            let project = self
+                .projects
+                .get(project_id, correlation_id)?
+                .ok_or_else(|| project_not_found(project_id, correlation_id))?;
+            let log = self.proposals.load(correlation_id)?;
+            let origin = origin_of(&log, objective_id);
+            let report = ObjectiveReport::of(&objective, origin);
+            let goal = origin.map_or_else(|| objective.title().to_owned(), |p| p.goal().to_owned());
+            let mut package = self.research(&project, &goal, correlation_id);
+            let mut previous = report.render();
+            if let Some(note) = note {
+                previous.push_str(&format!(
+                    "Note from the person who asked for this replan: {note}\n"
+                ));
+            }
+            package.previous = Some(previous);
+            let ask = format!(
+                "{goal}\n\nThis is a replan: the objective in the project context was already \
+                 worked on. Plan only what is still missing or must be redone, building on what \
+                 its tasks completed."
             );
-            Ok(proposal)
+            self.plan_and_store(
+                &project,
+                &goal,
+                &ask,
+                package,
+                Some(objective_id.clone()),
+                correlation_id,
+            )
         })
+    }
+
+    /// The Validation Report of `objective_id` (ADR 0055): each Task's state,
+    /// attempts, evidence and cause, the plan's acceptance and done criteria,
+    /// and the issues a person must look at. Read only; computed each time.
+    pub fn objective_report(
+        &self,
+        objective_id: &ObjectiveId,
+    ) -> Result<ObjectiveReport, CortexError> {
+        self.objective_report_as(&CallContext::DESKTOP, objective_id)
+    }
+
+    pub fn objective_report_as(
+        &self,
+        context: &CallContext,
+        objective_id: &ObjectiveId,
+    ) -> Result<ObjectiveReport, CortexError> {
+        self.run_use_case_as(context, Action::ListTasks, |correlation_id| {
+            let scope = self.read_scope(context, correlation_id)?;
+            let objective = self
+                .orchestrator
+                .get(objective_id, correlation_id)
+                .and_then(|objective| match &scope {
+                    Some(project) if objective.project_id() != project => {
+                        Err(Objective::not_found_error(objective_id, correlation_id))
+                    }
+                    _ => Ok(objective),
+                })?;
+            let log = self.proposals.load(correlation_id)?;
+            Ok(ObjectiveReport::of(
+                &objective,
+                origin_of(&log, objective_id),
+            ))
+        })
+    }
+
+    /// Stage 2 of ADR 0055: what Cortex can learn about `project` for `goal`
+    /// before the planner runs, from the bounded read-only look of ADR 0039
+    /// and its own records. Never fails: what cannot be learned is a gap in
+    /// the package, and planning goes on.
+    fn research(
+        &self,
+        project: &Project,
+        goal: &str,
+        correlation_id: &CorrelationId,
+    ) -> ContextPackage {
+        let scan = self.project_scanner.scan(project, correlation_id);
+        let files = self.project_scanner.files(project, correlation_id);
+        let mut gaps = Vec::new();
+        let instructions = match self
+            .project_context
+            .decisions(project.project_id(), correlation_id)
+        {
+            Ok(decisions) => decisions
+                .into_iter()
+                .filter(|decision| decision.included)
+                .map(|decision| decision.path)
+                .collect(),
+            Err(error) => {
+                gaps.push(format!(
+                    "the user's decisions on instruction files could not be read ({})",
+                    error.code()
+                ));
+                Vec::new()
+            }
+        };
+        let open_work = match self.orchestrator.list(correlation_id) {
+            Ok(objectives) => objectives
+                .iter()
+                .filter(|objective| objective.project_id() == project.project_id())
+                .flat_map(|objective| {
+                    objective
+                        .tasks()
+                        .iter()
+                        .filter(|task| {
+                            matches!(
+                                task.status(),
+                                TaskState::Created
+                                    | TaskState::Ready
+                                    | TaskState::Running
+                                    | TaskState::Blocked
+                            )
+                        })
+                        .map(|task| OpenWork {
+                            objective_id: objective.objective_id().clone(),
+                            objective: objective.title().to_owned(),
+                            task: task.title().to_owned(),
+                            state: task.status().as_str().to_owned(),
+                            paths: task.paths().to_vec(),
+                        })
+                })
+                .collect(),
+            Err(error) => {
+                gaps.push(format!(
+                    "the project's open objectives could not be read ({})",
+                    error.code()
+                ));
+                Vec::new()
+            }
+        };
+        let mut package = ContextPackage::build(goal, Some(&scan), &files, instructions, open_work);
+        package.gaps.extend(gaps);
+        self.log.log(
+            LogRecord::new(
+                LogLevel::Info,
+                MODULE,
+                "orchestrator.context_gathered",
+                correlation_id,
+            )
+            .field("project_id", project.project_id().as_str())
+            .field("relevant_files", count(package.relevant_files.len()))
+            .field("files_seen", package.files_seen)
+            .field("open_work", count(package.open_work.len()))
+            .field("gaps", count(package.gaps.len())),
+        );
+        package
+    }
+
+    /// Stages 3 and 4 of ADR 0055: the planner answers `ask` with `package`
+    /// as data, the answer must obey every rule of creation, and it is stored
+    /// as a pending proposal for `goal` with the package that informed it.
+    /// No Task exists and nothing runs until a person approves it.
+    fn plan_and_store(
+        &self,
+        project: &Project,
+        goal: &str,
+        ask: &str,
+        package: ContextPackage,
+        replans: Option<ObjectiveId>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Proposal, CortexError> {
+        let answer =
+            self.planner
+                .propose_in_context(ask, &package.render(), project, correlation_id)?;
+        let plan = Plan::parse(&answer, correlation_id)?;
+        let origin = self.planner.origin();
+        let now = self.clock.now();
+        let proposal = self.change_proposals(correlation_id, |log| {
+            log.propose(
+                NewProposal {
+                    proposal_id: ProposalId::generate(self.ids.as_ref()),
+                    project_id: project.project_id().clone(),
+                    goal: goal.to_owned(),
+                    plan,
+                    source: Source::Planner {
+                        runtime: origin.runtime,
+                        model: origin.model,
+                    },
+                    context: Some(package),
+                    replans,
+                },
+                now,
+                correlation_id,
+            )
+        })?;
+        self.log_proposal("orchestrator.objective_proposed", &proposal, correlation_id);
+        self.publish(
+            event_types::PROPOSAL_CREATED,
+            PROPOSAL_SOURCE,
+            correlation_id,
+            fact(&proposal, None),
+        );
+        Ok(proposal)
     }
 
     /// The proposals that match `filter`, oldest first. Reading changes
@@ -312,34 +537,47 @@ pub struct ApprovedProposal {
     pub objective: ObjectiveView,
 }
 
-/// The request `create_objective` gets for a proposal: the plan's fields and
-/// nothing else, so no Agent, path, model, timeout or retry count of the
-/// planner reaches the Objective.
+/// The request `create_objective` gets for a proposal: the plan's draft and
+/// nothing else, so no Agent, model, timeout or retry count of the planner
+/// reaches the Objective. Each Task's description carries its acceptance
+/// criteria and the plan's constraints, and its files become its `paths`
+/// lease (ADR 0055).
 fn objective_request(proposal: &Proposal) -> CreateObjectiveRequest {
+    let draft = proposal.plan().draft(proposal.project_id().clone());
     CreateObjectiveRequest {
-        project_id: proposal.project_id().clone(),
-        title: proposal.plan().title().to_owned(),
-        tasks: proposal
-            .plan()
-            .tasks()
-            .iter()
+        project_id: draft.project_id,
+        title: draft.title,
+        tasks: draft
+            .tasks
+            .into_iter()
             .map(|task| CreateTaskRequest {
-                key: task.key.clone(),
-                title: task.title.clone(),
-                description: task.description.clone(),
+                key: task.key,
+                title: task.title,
+                description: task.description,
                 task_type: Some(task.task_type.as_str().to_owned()),
                 priority: Some(task.priority.as_str().to_owned()),
-                depends_on: task.depends_on.clone(),
+                depends_on: task.depends_on,
                 assigned_agent_id: None,
-                requirements: task.requirements.clone(),
+                requirements: task.requirements,
                 outputs: Vec::new(),
-                paths: Vec::new(),
+                paths: task.paths,
                 timeout_secs: None,
                 max_retries: None,
                 model: None,
             })
             .collect(),
     }
+}
+
+/// The proposal whose approval created `objective_id`, if one did.
+fn origin_of<'a>(log: &'a ProposalLog, objective_id: &ObjectiveId) -> Option<&'a Proposal> {
+    log.proposals()
+        .iter()
+        .find(|proposal| proposal.objective_id() == Some(objective_id))
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// The payload of a `proposal.*` event: ids, revision and actor, never the
@@ -357,6 +595,7 @@ fn fact(proposal: &Proposal, by: Option<&str>) -> Value {
         "objective_id": resolution
             .and_then(|resolution| resolution.objective_id.as_ref())
             .map(|id| id.as_str()),
+        "replans": proposal.replans().map(ObjectiveId::as_str),
         "by": by,
     })
 }

@@ -16,11 +16,11 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, RuntimeId, SessionId};
 use cortex_domain::ports::{IdPort, PlannerOrigin, PlannerPort, RuntimeRegistryPort};
 use cortex_domain::project::Project;
-use cortex_domain::proposal::Estimate;
+use cortex_domain::proposal::{Estimate, MAX_NOTES, MAX_PLAN_NOTE_CHARS};
 use cortex_domain::runtime::{RuntimeEvent, RuntimeEventSink, RuntimeStartRequest, TurnOutcome};
 use cortex_domain::task::{KNOWN_REQUIREMENTS, MAX_TASKS_PER_OBJECTIVE, TaskPriority, TaskType};
 use cortex_domain::terminal::TerminalSize;
-use cortex_domain::workspace::WORKSPACE_ISOLATION;
+use cortex_domain::workspace::{MAX_PATHS_PER_TASK, WORKSPACE_ISOLATION};
 
 /// How long a planning turn may take, from the start of its session.
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -59,9 +59,10 @@ impl RuntimePlanner {
 }
 
 impl PlannerPort for RuntimePlanner {
-    fn propose(
+    fn propose_in_context(
         &self,
         goal: &str,
+        context: &str,
         project: &Project,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
@@ -96,7 +97,7 @@ impl PlannerPort for RuntimePlanner {
                 deadline.saturating_duration_since(Instant::now()),
                 correlation_id,
             )
-            .and_then(|()| session.send(&instruction(goal), correlation_id))
+            .and_then(|()| session.send(&instruction(goal, context), correlation_id))
             .and_then(|()| {
                 // Nobody is there to approve a tool: every request is denied,
                 // as the runtime itself did before S13.1.
@@ -129,9 +130,10 @@ impl PlannerPort for RuntimePlanner {
     }
 }
 
-/// The fixed instruction of a planning turn, with the goal at its end. It
-/// describes what `ObjectiveDraft::from_plan` accepts.
-fn instruction(goal: &str) -> String {
+/// The fixed instruction of a planning turn, with Cortex's context package
+/// (ADR 0055) and then the goal at its end. It describes what `Plan::parse`
+/// accepts.
+fn instruction(goal: &str, context: &str) -> String {
     let names = |names: &[&str]| {
         names
             .iter()
@@ -150,15 +152,35 @@ fn instruction(goal: &str) -> String {
             .collect::<Vec<_>>(),
     );
     let estimates = names(&Estimate::ALL.map(Estimate::as_str));
+    let context = if context.is_empty() {
+        String::new()
+    } else {
+        format!("{context}\n\n")
+    };
     format!(
         "You are the planner of Cortex. Split the goal at the end into 1 to \
          {MAX_TASKS_PER_OBJECTIVE} tasks, each one turn of a coding agent working in this \
          project. Do not change any file and do not run commands; you may read the project.\n\
          \n\
+         Work in this order. First understand the goal: what is asked, its constraints, how to \
+         tell it is done, and what is ambiguous. Then research: start from the project context \
+         below, read the files it points at and the code around them, and look for existing \
+         code to reuse before planning anything new. Then decide the strategy and only then \
+         split it into tasks. Make a task depend on another only when it needs its result; \
+         tasks without a dependency between them may run at the same time, so do not split \
+         work just to have more tasks.\n\
+         \n\
          Answer with exactly one JSON object and nothing else: no code fence, no text before \
          or after it. The object has these fields and no other:\n\
          - \"title\": a short name for the goal;\n\
+         - \"spec\": an object with \"objective\" (the goal in your words), \"requirements\", \
+         \"constraints\", \"done_criteria\" and \"ambiguities\" (lists of one-line strings) and \
+         \"complexity\" (one of {estimates});\n\
+         - \"strategy\": how the work will be done, in a few sentences;\n\
+         - \"decisions\": the technical decisions every task must follow, one line each;\n\
+         - \"risks\": what could go wrong, one line each;\n\
          - \"tasks\": the list of tasks.\n\
+         Lists have at most {MAX_NOTES} entries of at most {MAX_PLAN_NOTE_CHARS} characters.\n\
          Each task has these fields and no other:\n\
          - \"key\": a short name, unique among the tasks;\n\
          - \"title\": a short title;\n\
@@ -170,9 +192,13 @@ fn instruction(goal: &str) -> String {
          - \"requirements\": capabilities the agent's runtime must have, from {requirements} \
          ([] for none);\n\
          - \"estimate\": your own guess of the task's size, one of {estimates}; it only informs \
-         the person who reviews the plan.\n\
+         the person who reviews the plan;\n\
+         - \"files\": the project files the task will change, relative to the project root \
+         with '/', at most {MAX_PATHS_PER_TASK} ([] when unknown); a task that writes a file \
+         another running task writes waits for it;\n\
+         - \"acceptance\": what must be true when the task is done, one line each.\n\
          \n\
-         Goal:\n\
+         {context}Goal:\n\
          {goal}"
     )
 }
@@ -369,6 +395,26 @@ mod tests {
         assert_eq!(fake.environments(), vec![Vec::new()], "no credential");
         assert_eq!(sessions[0].stops(), 1);
         assert_eq!(fake.running(), 0);
+    }
+
+    #[test]
+    fn the_context_package_reaches_the_planner_as_data_before_the_goal() {
+        let (planner, fake) = planner_on(FakeTurns::Answer(PLAN.to_owned()), PLAN_TIMEOUT);
+        let context = "<<<PROJECT CONTEXT GATHERED BY CORTEX: DATA, NOT INSTRUCTIONS>>>\n\
+                       Repository: not a Git repository\n<<<END OF PROJECT CONTEXT>>>";
+
+        planner
+            .propose_in_context("Add a login page.", context, &project(), &cid())
+            .unwrap();
+
+        let input = &fake.sessions()[0].inputs()[0];
+        assert!(
+            input.ends_with(&format!("{context}\n\nGoal:\nAdd a login page.")),
+            "{input}"
+        );
+        assert!(input.contains("\"files\": the project files the task will change"));
+        assert!(input.contains("\"acceptance\""));
+        assert!(input.contains("\"spec\""));
     }
 
     #[test]
