@@ -387,7 +387,7 @@ Annotations: not read-only, not destructive.
 | --- | --- | --- | --- |
 | `proposal_id` | string | yes | 1 to 128 characters. The pending proposal to approve (see `list_proposals`) |
 
-**Returns** `{ "proposal": Proposal, "objective": Objective }`, the proposal `approved` with its `resolution.objective_id`. A proposal that was edited fails with `proposal.superseded`; one already approved (the error names its objective) or rejected, with `proposal.already_decided`. If creating the objective fails, the proposal stays `pending`. If the objective was created and the approval could not be written, the error's remediation names the objective: reject the proposal instead of approving it again.
+**Returns** `{ "proposal": Proposal, "objective": Objective }`, the proposal `approved` with its `resolution.objective_id`. A proposal that was edited fails with `proposal.superseded`; one already approved (the error names its objective) or rejected, with `proposal.already_decided`. If creating the objective fails, the proposal stays `pending`. If the objective was created and the approval could not be written, the error's remediation names the objective: reject the proposal instead of approving it again. Approving a replan (a proposal with `replans`) first cancels the tasks of the replanned objective that have not ended, with the proposal named in their cause, so no step runs in both objectives; its completed tasks keep their results and evidence. It fails with `proposal.objective_running` while a task of the replanned objective runs, and with `proposal.already_replanned` when another replan of it was approved (the error names the continuation); neither creates anything.
 
 ### reject_proposal
 
@@ -404,7 +404,7 @@ Annotations: not read-only, not destructive.
 
 ### propose_replan
 
-Ask the planner for the work that continues an objective after its tasks ran (ADR 0055). The planner gets the original goal, a fresh context package and the objective's report (each task's state, attempts, cause and result, the issues, the done criteria) with your note, and is asked to plan only what is still missing or must be redone. The answer is stored like `propose_objective`'s, as a pending proposal whose `replans` names the objective. Approving it creates a new objective; the replanned one and its proposal stay as they are, so the history is kept. No agent can change a plan by itself: only the user proposes and approves. Only the user can replan.
+Ask the planner for the work that continues an objective after its tasks ran (ADR 0055). The planner gets the original goal, a fresh context package and the objective's report (each task's state, attempts, cause and result, the issues, the done criteria) with your note, and is asked to plan only what is still missing or must be redone. The answer is stored like `propose_objective`'s, as a pending proposal whose `replans` names the objective. Approving it cancels the replanned objective's tasks that have not ended and creates a new objective; the completed tasks, the executions and the proposals stay as they are, so the history is kept (see `approve_proposal`). No agent can change a plan by itself: only the user proposes and approves. Only the user can replan.
 
 Annotations: not read-only, not destructive.
 
@@ -413,7 +413,7 @@ Annotations: not read-only, not destructive.
 | `objective_id` | string | yes | 1 to 128 characters. The objective to continue (see `list_tasks`); `objective.not_found` otherwise |
 | `note` | string | no | What should change, for the planner. Trimmed, at most 500 characters, no control characters (`validation.invalid_proposal`) |
 
-**Returns** `{ "proposal": Proposal }`. While a task of the objective is `RUNNING` it fails with `proposal.objective_running`: wait for it to end or pause the objective first. The same `planner.*`, validation and `proposal.too_many_pending` errors as `propose_objective`. The call spends one turn of Claude Code each time.
+**Returns** `{ "proposal": Proposal }`. While a task of the objective is `RUNNING` it fails with `proposal.objective_running`: wait for it to end or pause the objective first. An objective that an approved replan already continues fails with `proposal.already_replanned`: replan the continuation instead. The same `planner.*`, validation and `proposal.too_many_pending` errors as `propose_objective`. The call spends one turn of Claude Code each time.
 
 ### get_objective_report
 
@@ -425,7 +425,7 @@ Annotations: read-only, not destructive.
 | --- | --- | --- | --- |
 | `objective_id` | string | yes | 1 to 128 characters. The objective (see `list_tasks`); `objective.not_found` otherwise, also for an objective of another project when an agent asks |
 
-**Returns** `{ "report": { "objective_id", "title", "status", "verdict", "proposal_id", "replans", "done_criteria", "risks", "tasks": [{ "task_id", "key", "title", "state", "attempts", "evidence", "acceptance", "cause", "result" }], "issues" } }`. `verdict` is `passed` (every task completed with evidence), `in_progress`, `needs_decision` (a task is `BLOCKED`), `failed` or `cancelled`. `evidence` is `verification` or `human_approval`; `result` is the first 600 characters of the task's result. `issues` has one line per failed, blocked or cancelled task and per task that never ran because the objective ended. Keys whose value is absent (`proposal_id`, `replans`, `key`, `evidence`, `cause`, `result`, empty lists) are left out.
+**Returns** `{ "report": { "objective_id", "title", "status", "verdict", "proposal_id", "replans", "continued_by", "done_criteria", "risks", "tasks": [{ "task_id", "key", "title", "state", "attempts", "evidence", "acceptance", "cause", "result" }], "issues" } }`. `verdict` is `passed` (every task completed with evidence), `in_progress`, `needs_decision` (a task is `BLOCKED`), `failed` or `cancelled`. `evidence` is `verification` or `human_approval`; `result` is the first 600 characters of the task's result. `issues` has one line per failed, blocked or cancelled task and per task that never ran because the objective ended. `continued_by` is the objective an approved replan created from this one. Keys whose value is absent (`proposal_id`, `replans`, `continued_by`, `key`, `evidence`, `cause`, `result`, empty lists) are left out.
 
 ### list_tasks
 

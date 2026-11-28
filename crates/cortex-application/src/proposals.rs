@@ -24,7 +24,7 @@ use cortex_domain::task::{Objective, TaskState, parse_goal};
 use serde_json::{Value, json};
 
 use crate::agent::project_not_found;
-use crate::orchestration::{CreateObjectiveRequest, CreateTaskRequest, ObjectiveView};
+use crate::orchestration::{CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, approver_of};
 use crate::{CallContext, CortexApi};
 
 /// Source of the `proposal.*` events.
@@ -75,10 +75,12 @@ impl CortexApi {
     /// it gets the original goal, a fresh context package and the report of
     /// what the Objective's Tasks became, with `note`, the person's word on
     /// what to change. The answer is stored as a pending proposal that names
-    /// the Objective; approving it creates a new Objective and leaves this one
-    /// and its history as they are. Nothing runs before a person approves, so
-    /// no Agent can change the plan by itself. Refused while a Task of the
-    /// Objective runs (`proposal.objective_running`).
+    /// the Objective; approving it cancels this one's open Tasks and creates a
+    /// new Objective, keeping its completed Tasks and history (WIT-54).
+    /// Nothing runs before a person approves, so no Agent can change the plan
+    /// by itself. Refused while a Task of the Objective runs
+    /// (`proposal.objective_running`) and once an approved replan continues
+    /// it (`proposal.already_replanned`).
     pub fn propose_replan(
         &self,
         objective_id: &ObjectiveId,
@@ -111,18 +113,8 @@ impl CortexApi {
                 ));
             }
             let objective = self.orchestrator.get(objective_id, correlation_id)?;
-            if objective
-                .tasks()
-                .iter()
-                .any(|task| task.status() == TaskState::Running)
-            {
-                return Err(CortexError::new(
-                    "proposal.objective_running",
-                    ErrorCategory::User,
-                    format!("A task of objective \"{objective_id}\" is still running"),
-                    correlation_id,
-                )
-                .with_remediation("Wait for it to end, or pause the objective, then replan."));
+            if runs_a_task(&objective) {
+                return Err(objective_running(objective_id, correlation_id));
             }
             let project_id = objective.project_id();
             let project = self
@@ -130,6 +122,13 @@ impl CortexApi {
                 .get(project_id, correlation_id)?
                 .ok_or_else(|| project_not_found(project_id, correlation_id))?;
             let log = self.proposals.load(correlation_id)?;
+            if let Some(continuation) = continuation_of(&log, objective_id) {
+                return Err(already_replanned(
+                    objective_id,
+                    continuation,
+                    correlation_id,
+                ));
+            }
             let origin = origin_of(&log, objective_id);
             let report = ObjectiveReport::of(&objective, origin);
             let goal = origin.map_or_else(|| objective.title().to_owned(), |p| p.goal().to_owned());
@@ -184,10 +183,11 @@ impl CortexApi {
                     _ => Ok(objective),
                 })?;
             let log = self.proposals.load(correlation_id)?;
-            Ok(ObjectiveReport::of(
-                &objective,
-                origin_of(&log, objective_id),
-            ))
+            let mut report = ObjectiveReport::of(&objective, origin_of(&log, objective_id));
+            report.continued_by = continuation_of(&log, objective_id)
+                .and_then(Proposal::objective_id)
+                .cloned();
+            Ok(report)
         })
     }
 
@@ -440,7 +440,8 @@ impl CortexApi {
     /// become `READY` only now. The proposal is decided under the same lock,
     /// so approving twice, or approving one that was edited or rejected, is
     /// refused and creates no second Objective. If creation fails, the
-    /// proposal stays pending.
+    /// proposal stays pending. A replan first supersedes the Objective it
+    /// continues (see `supersede`).
     pub fn approve_proposal(
         &self,
         proposal_id: &ProposalId,
@@ -461,7 +462,11 @@ impl CortexApi {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let mut log = self.proposals.load(correlation_id)?;
-                let request = objective_request(log.pending_proposal(proposal_id, correlation_id)?);
+                let pending = log.pending_proposal(proposal_id, correlation_id)?;
+                let request = objective_request(pending);
+                if let Some(previous) = pending.replans().cloned() {
+                    self.supersede(context, &log, &previous, proposal_id, correlation_id)?;
+                }
                 let objective = self.create_objective_in(context, request, correlation_id)?;
                 let objective_id = objective.objective.objective_id().clone();
                 let proposal = log.approve(
@@ -496,6 +501,52 @@ impl CortexApi {
                 objective,
             })
         })
+    }
+
+    /// Before the continuation of a replan exists (WIT-54), the replanned
+    /// Objective `previous` gives up the work it has not done, so the same
+    /// step never runs in both: its open Tasks are cancelled with the
+    /// proposal named in their cause, and its completed Tasks keep their
+    /// results and evidence. Refused when another approved replan already
+    /// continues it (`proposal.already_replanned`) or while one of its Tasks
+    /// runs (`proposal.objective_running`), so no running turn is cut.
+    ///
+    /// shortcut: this runs before the continuation is created, so a creation
+    /// that fails leaves `previous` cancelled and the proposal pending; a
+    /// second approval retries the creation. Cancelling after creation would
+    /// instead leave both Objectives open on a failure.
+    fn supersede(
+        &self,
+        context: &CallContext,
+        log: &ProposalLog,
+        previous: &ObjectiveId,
+        proposal_id: &ProposalId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if let Some(continuation) = continuation_of(log, previous) {
+            return Err(already_replanned(previous, continuation, correlation_id));
+        }
+        if runs_a_task(&self.orchestrator.get(previous, correlation_id)?) {
+            return Err(objective_running(previous, correlation_id));
+        }
+        let cancellation = self.orchestrator.cancel_objective(
+            previous,
+            &format!(
+                "replanned: proposal \"{proposal_id}\" continues this work in a new objective"
+            ),
+            Some(&approver_of(context)),
+            correlation_id,
+        )?;
+        // A Task the dispatcher started after the check above.
+        for attempt in &cancellation.interrupted {
+            self.end_cancelled_attempt(
+                &attempt.agent_id,
+                &attempt.execution_id,
+                "task replanned",
+                correlation_id,
+            );
+        }
+        Ok(())
     }
 
     /// Runs `change` on the stored log under the proposals' lock and writes
@@ -574,6 +625,48 @@ fn origin_of<'a>(log: &'a ProposalLog, objective_id: &ObjectiveId) -> Option<&'a
     log.proposals()
         .iter()
         .find(|proposal| proposal.objective_id() == Some(objective_id))
+}
+
+/// The approved replan that continues `objective_id`, if one does: there is
+/// at most one, since approving a second is refused.
+fn continuation_of<'a>(log: &'a ProposalLog, objective_id: &ObjectiveId) -> Option<&'a Proposal> {
+    log.proposals().iter().find(|proposal| {
+        proposal.state() == ProposalState::Approved && proposal.replans() == Some(objective_id)
+    })
+}
+
+fn runs_a_task(objective: &Objective) -> bool {
+    objective
+        .tasks()
+        .iter()
+        .any(|task| task.status() == TaskState::Running)
+}
+
+fn objective_running(objective_id: &ObjectiveId, correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "proposal.objective_running",
+        ErrorCategory::User,
+        format!("A task of objective \"{objective_id}\" is still running"),
+        correlation_id,
+    )
+    .with_remediation("Wait for it to end, or pause the objective, then replan.")
+}
+
+fn already_replanned(
+    objective_id: &ObjectiveId,
+    continuation: &Proposal,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    let by = continuation.objective_id().map_or_else(String::new, |id| {
+        format!(": objective \"{id}\" continues it")
+    });
+    CortexError::new(
+        "proposal.already_replanned",
+        ErrorCategory::User,
+        format!("Objective \"{objective_id}\" was already replanned{by}"),
+        correlation_id,
+    )
+    .with_remediation("Replan the continuation objective instead.")
 }
 
 fn count(n: usize) -> u32 {

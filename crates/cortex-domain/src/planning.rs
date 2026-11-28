@@ -483,6 +483,11 @@ pub struct ObjectiveReport {
     pub proposal_id: Option<ProposalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replans: Option<ObjectiveId>,
+    /// The continuation Objective an approved replan created from this one;
+    /// its open Tasks were cancelled then. Filled by the caller, which holds
+    /// the proposals: [`Self::of`] leaves it empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continued_by: Option<ObjectiveId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub done_criteria: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -582,6 +587,7 @@ impl ObjectiveReport {
             verdict,
             proposal_id: proposal.map(|proposal| proposal.proposal_id().clone()),
             replans: proposal.and_then(|proposal| proposal.replans().cloned()),
+            continued_by: None,
             done_criteria: proposal
                 .and_then(|proposal| proposal.plan().spec())
                 .map(|spec| spec.done_criteria.clone())

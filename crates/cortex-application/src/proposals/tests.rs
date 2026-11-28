@@ -1151,3 +1151,213 @@ fn the_report_names_the_failure_and_the_task_it_kept_from_running() {
         "objective.not_found"
     );
 }
+
+// ------------------------------------------- replan supersedes (WIT-54) --
+
+const REPLAN: &str = r#"{
+  "title": "Login, continued",
+  "tasks": [
+    {"key": "fix", "title": "Fix and test the page", "type": "test",
+     "description": "Make the login tests pass."}
+  ]
+}"#;
+
+fn state_of(fixture: &Fixture, view: &crate::orchestration::TaskView) -> TaskState {
+    fixture
+        .api
+        .get_task(view.task.task_id())
+        .unwrap()
+        .task
+        .status()
+}
+
+/// How many of the turns `session` received carry `text`.
+fn sent(session: &FakeRuntimeSession, text: &str) -> usize {
+    session
+        .inputs()
+        .iter()
+        .filter(|input| input.contains(text))
+        .count()
+}
+
+#[test]
+fn a_partial_failure_is_replanned_and_the_completed_step_never_runs_again() {
+    use cortex_domain::planning::Verdict;
+    let fixture = Fixture::new();
+    let session = holding_session(&fixture);
+    let approved = fixture
+        .api
+        .approve_proposal(proposed(&fixture).proposal_id())
+        .unwrap();
+    let objective_id = approved.objective.objective.objective_id().clone();
+    // The page completes on the project's verification; the tests' turn fails.
+    wait_until("the page was sent", || session.inputs().len() == 1);
+    session.set_turns(FakeTurns::Fail("compile error".to_owned()));
+    session.complete_turn("page done");
+    // The default policy retries once, after its backoff, then gives up.
+    wait_until("the first attempt failed", || {
+        let report = fixture.api.objective_report(&objective_id).unwrap();
+        report.tasks[1].attempts == 1 && report.tasks[1].state == "READY"
+    });
+    assert_eq!(
+        fixture.api.objective_report(&objective_id).unwrap().verdict,
+        Verdict::InProgress
+    );
+    fixture.clock.advance(5_000);
+    fixture.api.dispatcher.wake();
+    wait_until("the objective failed", || {
+        fixture.api.objective_report(&objective_id).unwrap().verdict == Verdict::Failed
+    });
+
+    let report = fixture.api.objective_report(&objective_id).unwrap();
+    assert_eq!(report.tasks[0].state, "COMPLETED");
+    assert_eq!(report.tasks[0].attempts, 1);
+    assert_eq!(report.tasks[0].evidence, Some("verification"));
+    assert_eq!(report.tasks[1].state, "FAILED");
+    assert_eq!(report.tasks[1].attempts, 2);
+    assert_eq!(
+        report.tasks[1].cause.as_ref().unwrap().code,
+        "task.retries_exhausted"
+    );
+    assert!(report.tasks[1].evidence.is_none());
+    assert!(
+        report.issues[0].starts_with("task \"Test the page\" failed after 2 attempt(s)"),
+        "{:?}",
+        report.issues
+    );
+    assert!(report.continued_by.is_none());
+
+    session.set_turns(FakeTurns::Hold);
+    fixture.planner.answer(Ok(REPLAN));
+    let replan = fixture
+        .api
+        .propose_replan(&objective_id, Some("Fix what broke the tests."))
+        .unwrap();
+    assert!(
+        fixture.planner.contexts()[1].contains("task page \"Add the page\": COMPLETED"),
+        "the planner knows what is kept"
+    );
+    let continued = fixture.api.approve_proposal(replan.proposal_id()).unwrap();
+    let new_id = continued.objective.objective.objective_id().clone();
+
+    wait_until("the continuation was sent", || session.inputs().len() == 4);
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(session.inputs().len(), 4, "{:?}", session.inputs());
+    assert_eq!(sent(&session, "A login form."), 1, "the page ran once");
+    assert_eq!(sent(&session, "Make the login tests pass."), 1);
+    // The valid result stays where it was proven, and the chain is readable.
+    let before = fixture.api.objective_report(&objective_id).unwrap();
+    assert_eq!(before.verdict, Verdict::Failed);
+    assert_eq!(before.tasks[0].evidence, Some("verification"));
+    assert_eq!(before.tasks[0].result.as_deref(), Some("page done"));
+    assert_eq!(before.continued_by.as_ref(), Some(&new_id));
+    assert_eq!(
+        fixture.api.objective_report(&new_id).unwrap().replans,
+        Some(objective_id.clone())
+    );
+    assert_eq!(
+        fixture
+            .api
+            .propose_replan(&objective_id, None)
+            .unwrap_err()
+            .code(),
+        "proposal.already_replanned"
+    );
+}
+
+#[test]
+fn approving_a_replan_of_an_open_objective_cancels_its_remaining_work_so_nothing_runs_twice() {
+    let fixture = Fixture::new();
+    let approved = fixture
+        .api
+        .approve_proposal(proposed(&fixture).proposal_id())
+        .unwrap();
+    let objective_id = approved.objective.objective.objective_id().clone();
+    let old = approved.objective.tasks.clone();
+    // Nothing runs yet: two replans may be proposed.
+    fixture.planner.answer(Ok(PLAN));
+    let first = fixture.api.propose_replan(&objective_id, None).unwrap();
+    fixture.planner.answer(Ok(PLAN));
+    let second = fixture.api.propose_replan(&objective_id, None).unwrap();
+    let session = holding_session(&fixture);
+    wait_until("the old page runs", || session.inputs().len() == 1);
+
+    // A running turn is never cut by an approval.
+    assert_eq!(
+        fixture
+            .api
+            .approve_proposal(first.proposal_id())
+            .unwrap_err()
+            .code(),
+        "proposal.objective_running"
+    );
+    assert_eq!(fixture.api.list_objectives().unwrap().len(), 1);
+
+    // Paused, the old Objective would start its tests again on a resume.
+    fixture
+        .api
+        .pause_objective(&objective_id, cortex_domain::flow::PausePolicy::Drain, None)
+        .unwrap();
+    session.complete_turn("page done");
+    wait_until("the old page completed", || {
+        state_of(&fixture, &old[0]) == TaskState::Completed
+    });
+    assert_eq!(state_of(&fixture, &old[1]), TaskState::Ready);
+
+    let continued = fixture.api.approve_proposal(first.proposal_id()).unwrap();
+
+    assert_eq!(state_of(&fixture, &old[0]), TaskState::Completed, "kept");
+    assert_eq!(state_of(&fixture, &old[1]), TaskState::Cancelled);
+    let cause = fixture
+        .api
+        .get_task(old[1].task.task_id())
+        .unwrap()
+        .task
+        .cause()
+        .cloned()
+        .unwrap();
+    assert!(
+        cause.message.contains(first.proposal_id().as_str()),
+        "{cause:?}"
+    );
+    wait_until("the continuation's page was sent", || {
+        session.inputs().len() == 2
+    });
+    session.complete_turn("page again");
+    wait_until("the continuation's tests were sent", || {
+        session.inputs().len() == 3
+    });
+    thread::sleep(Duration::from_millis(150));
+    let new_tasks = &continued.objective.tasks;
+    assert_eq!(state_of(&fixture, &new_tasks[1]), TaskState::Running);
+    assert_eq!(
+        state_of(&fixture, &old[1]),
+        TaskState::Cancelled,
+        "never ran"
+    );
+    assert_eq!(session.inputs().len(), 3, "{:?}", session.inputs());
+
+    // One continuation only: the second replan is refused and creates nothing.
+    assert_eq!(
+        fixture
+            .api
+            .approve_proposal(second.proposal_id())
+            .unwrap_err()
+            .code(),
+        "proposal.already_replanned"
+    );
+    assert_eq!(fixture.api.list_objectives().unwrap().len(), 2);
+    assert_eq!(
+        stored(&fixture).get(second.proposal_id()).unwrap().state(),
+        ProposalState::Pending
+    );
+    assert_eq!(
+        fixture
+            .api
+            .objective_report(&objective_id)
+            .unwrap()
+            .continued_by
+            .as_ref(),
+        Some(continued.objective.objective.objective_id())
+    );
+}
