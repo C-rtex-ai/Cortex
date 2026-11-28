@@ -34,6 +34,8 @@ fn draft(id: &str, from: Sender, to: &str) -> Draft {
         },
         reader: AgentId::from_string(to),
         kind: MessageKind::Status,
+        topic: Topic::Chat,
+        task_id: None,
         action: None,
         body: format!("body of {id}"),
         reply_to: None,
@@ -548,4 +550,60 @@ fn the_notice_counts_the_waiting_messages_and_carries_no_body() {
     assert!(one.contains("read_messages") && one.contains("ack_message"));
     assert!(!one.contains("body of"));
     assert!(inbox_notice(2).unwrap().starts_with("[Cortex] 2 messages "));
+}
+
+#[test]
+fn a_topic_must_fit_the_kind_and_travels_with_the_task_it_names() {
+    let mut log = MessageLog::default();
+    let mut help = draft("help", agent("a"), "b");
+    help.topic = Topic::Help;
+    assert_eq!(
+        code(post(&mut log, help.clone(), 0)),
+        "message.invalid_topic"
+    );
+    help.kind = MessageKind::Request;
+    help.task_id = Some(TaskId::from_string("t1"));
+    let stored = sent(&mut log, help, 0);
+    assert_eq!(stored.topic(), Topic::Help);
+    assert_eq!(stored.task_id().map(TaskId::as_str), Some("t1"));
+
+    let mut result = draft("result", agent("b"), "a");
+    result.topic = Topic::Result;
+    result.kind = MessageKind::Request;
+    assert_eq!(
+        code(post(&mut log, result.clone(), 1)),
+        "message.invalid_topic",
+        "a result never asks"
+    );
+    result.kind = MessageKind::Status;
+    sent(&mut log, result, 1);
+
+    for topic in [Topic::Finding, Topic::Decision, Topic::Blocker] {
+        for kind in MessageKind::ALL {
+            assert!(topic.fits(kind), "{} as {}", topic.as_str(), kind.as_str());
+        }
+    }
+    assert_eq!(
+        log.messages().len(),
+        2,
+        "refused topics store nothing; the clarification check runs like help's"
+    );
+    assert!(!Topic::Clarification.fits(MessageKind::Status));
+    for topic in Topic::ALL {
+        assert_eq!(Topic::parse(topic.as_str()), Some(topic));
+    }
+}
+
+#[test]
+fn a_message_stored_before_topics_reads_as_chat_and_a_chat_record_keeps_its_old_shape() {
+    let mut log = MessageLog::default();
+    let chat = sent(&mut log, draft("m1", agent("a"), "b"), 0);
+    let record = serde_json::to_value(&chat).unwrap();
+    assert!(record.get("topic").is_none() && record.get("task_id").is_none());
+    let back: Message = serde_json::from_value(record).unwrap();
+    assert_eq!(back.topic(), Topic::Chat);
+    assert_eq!(back.task_id(), None);
+
+    let coordinator = serde_json::to_value(Recipient::Coordinator).unwrap();
+    assert_eq!(coordinator, serde_json::json!({"kind": "coordinator"}));
 }

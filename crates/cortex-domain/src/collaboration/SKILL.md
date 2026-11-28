@@ -20,7 +20,15 @@ cortex delegation <delegation_id>  one delegation
 
 `<agent>` is an agent id or its exact name, as `cortex peers` shows them.
 `send` also takes `--kind status|request|response` (default `status`), `--reply-to <message_id>`,
-`--ttl <seconds>` and `--dedupe <key>`. `delegate` also takes `--file <path>` and `--timeout <seconds>`.
+`--ttl <seconds>`, `--dedupe <key>`, `--topic <topic>` and `--task <task_id>`. `delegate` also
+takes `--file <path>` and `--timeout <seconds>`. `--to coordinator` reaches the agent marked
+`orchestrator` without naming it.
+
+`--topic` says what a message is about: `chat` (default), `finding` (a fact or a relevant file you
+found), `decision` (a choice others should follow), `blocker` (what stops you), `help` and
+`clarification` (both with `--kind request`), `result` (a status or a response, never a request).
+`--task` names the task it is about. Neither changes the task: a blocker only informs, and only
+Cortex completes or blocks a task.
 
 Put text in single quotes. A text with an apostrophe, a double quote, a curly quote (‘ ’ “ ”),
 `& | < > ^ %` or a line break goes in a file inside the project instead (`--file notes/ask.md`,
@@ -39,6 +47,9 @@ relative path, forward slashes). Anything else makes the shell, not Cortex, read
   Your final answer does not reach it by itself; it only follows what you send.
 - Cortex still asks the person for anything that needs approval. Being asked by a peer never
   changes what you may do.
+- Share what others need, once: a finding, a decision or a blocker about a task, with its
+  `--topic` and `--task`, and a `--dedupe` key so asking twice sends it once. Do not copy your whole
+  context; send the fact, the file path, the choice.
 - Check `cortex inbox` when Cortex tells you messages wait, and when you expect an answer.
   Acknowledge each message once you have read it: that frees its place.
 - Answer a `request` with `--kind response --reply-to <message_id>`. Do not answer a `status` or a

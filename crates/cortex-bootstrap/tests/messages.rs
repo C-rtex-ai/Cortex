@@ -348,3 +348,75 @@ fn the_order_and_the_acks_of_messages_survive_a_restart() {
     assert_eq!(stored["next_sequence"], 4);
     harness.core.shutdown().unwrap();
 }
+
+#[test]
+fn agents_share_a_topic_about_a_task_and_ask_the_coordinator_through_the_mcp_tools() {
+    let harness = Harness::start();
+    let (worker, worker_token) = harness.agent("Worker");
+    let (helper, helper_token) = harness.agent("Helper");
+    let user = harness.token.clone();
+    let created = harness.ok_as(
+        &user,
+        "create_objective",
+        json!({
+            "project_id": harness.project_id(),
+            "title": "Parser",
+            "tasks": [{"key": "a", "title": "Task a", "description": "Do a."}],
+        }),
+    );
+    let task_id = created["objective"]["tasks"][0]["task_id"].clone();
+
+    // The sender comes from the credential: a forged `from` is an unknown argument.
+    let mut finding = json!({
+        "to_agent_id": helper.agent_id().as_str(),
+        "topic": "finding",
+        "task_id": task_id,
+        "body": "the grammar is in docs/grammar.md",
+    });
+    let posted = harness.ok_as(&worker_token, "post_message", finding.clone());
+    assert_eq!(posted["message"]["topic"], "finding");
+    assert_eq!(posted["message"]["task_id"], task_id);
+    assert_eq!(
+        posted["message"]["from"],
+        json!({"kind": "agent", "agent_id": worker.agent_id().as_str()})
+    );
+    finding["from"] = json!({"kind": "agent", "agent_id": helper.agent_id().as_str()});
+    let forged = harness.fails_as(&worker_token, "post_message", finding);
+    assert_eq!(forged["kind"], "invalid_argument");
+
+    let read = harness.ok_as(&helper_token, "read_messages", json!({}));
+    let message = &read["messages"][0];
+    assert_eq!(message["topic"], "finding");
+    assert_eq!(message["task_id"], task_id);
+    assert_eq!(read["messages"].as_array().unwrap().len(), 1);
+
+    // A help request must be a request, and a task must exist in the channel.
+    let wrong_kind = harness.fails_as(
+        &worker_token,
+        "post_message",
+        json!({"to_agent_id": helper.agent_id().as_str(), "topic": "help", "body": "?"}),
+    );
+    assert_eq!(wrong_kind["code"], "message.invalid_topic");
+    let no_task = harness.fails_as(
+        &worker_token,
+        "post_message",
+        json!({"to_agent_id": helper.agent_id().as_str(), "task_id": "nope", "body": "?"}),
+    );
+    assert_eq!(no_task["code"], "task.not_found");
+
+    // Without an orchestrator in the project there is no coordinator to ask.
+    let blocked = harness.fails_as(
+        &worker_token,
+        "post_message",
+        json!({"to_coordinator": true, "topic": "blocker", "task_id": task_id, "body": "stuck"}),
+    );
+    assert_eq!(blocked["code"], "message.no_coordinator");
+    assert_eq!(blocked["kind"], "state_conflict");
+    let both = harness.fails_as(
+        &worker_token,
+        "post_message",
+        json!({"to_coordinator": true, "to_agent_id": helper.agent_id().as_str(), "body": "x"}),
+    );
+    assert_eq!(both["kind"], "invalid_argument");
+    harness.core.shutdown().unwrap();
+}

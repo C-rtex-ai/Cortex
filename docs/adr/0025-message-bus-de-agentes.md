@@ -1,6 +1,6 @@
 # ADR 0025 — Message Bus de agentes
 
-- **Status:** aceito e implementado (sessão 09 da sprint `Planning/sprint-orquestracao/`, decisões do usuário de 2026-10-23).
+- **Status:** aceito e implementado (sessão 09 da sprint `Planning/sprint-orquestracao/`, decisões do usuário de 2026-10-23); revisado em 2026-11-28 (WIT-55: tópico, Task e coordenador).
 - **Data:** 2026-10-23
 - **Contexto:** agentes não tinham como falar entre si. O que existia (passo 1 do prompt):
   - **Event Bus** (`EventBusPort`, `InMemoryEventBus`): fatos síncronos para qualquer interessado, sem destinatário, sem estado, sem resposta. Um subscriber que falha ou entra em pânico é registrado e não atinge os outros nem o publicador. Continua assim: eventos são fatos, não RPC (I22).
@@ -132,3 +132,56 @@ Uma mensagem vencida deixa de contar nos tetos no mesmo instante, mesmo antes de
 ## Handoff
 
 Próxima sessão (10): encaminhar saídas e artefatos pelas dependências do DAG. O bus desta sessão serve para conversa entre agentes. O resultado de uma Task para as dependentes deve sair do resultado tipado da Execution, e não de mensagens.
+
+## Revisão (2026-11-28): tópico, Task e coordenador (WIT-55)
+
+Sessão 3 da sprint CORE EVOLUTION ("Colaboração: comunicação entre agentes"). A inspeção mostrou que quase tudo o que o prompt pedia já existia: este barramento (envio, ordem, TTL, ack, dedupe, recusas observáveis), a colaboração nativa do ADR 0037 (comando `cortex`, delegação rastreada com proteção contra laço, despertar com teto) e o grupo principal (WIT-47). Ficaram três lacunas, fechadas aqui com as opções recomendadas que o usuário aceitou.
+
+### 1. `topic`: o que a mensagem traz
+
+- Campo novo `topic`: `chat` (padrão), `finding`, `decision`, `blocker`, `help`, `clarification`, `result` (`Topic` em `cortex-domain/src/message.rs`).
+- **Regra com `kind`** (no `MessageLog::post`): `help` e `clarification` são `request`; `result` nunca é `request`. Fora disso, `message.invalid_topic`.
+- **Conversa, conteúdo, operação e estado ficam separados:** `chat` é conversa; `finding`, `decision`, `blocker`, `help`, `clarification` e `result` são o que um agente compartilha; os avisos do Cortex continuam `Sender::Core`; mudanças de estado continuam só nos eventos e nos registros do Core.
+- **Um tópico não muda nada.** Decisão do usuário: um `blocker` só informa, nunca bloqueia a Task; um `result` não a completa. O coordenador ou a pessoa agem pelas ferramentas de sempre (I24).
+
+### 2. `task_id`: a Task de que a mensagem trata
+
+- Opcional. A Application confere (`check_task_in`) que a Task é do projeto do canal e, num canal de Objective, desse Objective.
+- Uma Task de outro projeto é `task.not_found`, igual a uma que não existe: o canal não revela Tasks de fora.
+- Nomear a Task não dá permissão nem muda a Task.
+
+### 3. Destinatário `coordinator`
+
+- `Recipient::Coordinator`: quem lê é o Agent com papel Orchestrator (ADR 0035) do projeto do canal, resolvido no envio (decisão do usuário).
+- Vale nos dois canais do projeto: o coordenador pertence ao projeto, mesmo sem ter rodado uma Execution do Objective.
+- **Recusas:** nenhum Orchestrator no projeto é `message.no_coordinator`, com a remediação de endereçar um Agent ou postar no grupo; mais de um é `message.coordinator_ambiguous`, e o remetente nomeia o que quer pelo id.
+
+### Registro e compatibilidade
+
+- `topic` (omitido quando `chat`) e `task_id` (omitido quando ausente) são opcionais no `messages.json`. Um registro antigo é lido como `chat` sem Task, e uma mensagem `chat` é gravada como antes. O `schema_version` continua 1.
+- Um binário anterior não lê uma mensagem endereçada a `coordinator`.
+- Os fatos `message.sent` e `message.rejected` passam a levar `topic` e `task_id`, nunca o corpo: é o que a UI da Sessão 4 usa para separar conversa, descobertas e bloqueios.
+
+### Superfícies
+
+- **MCP `post_message`:** `to_coordinator`, `topic` e `task_id`. O objeto `Message` ganhou `topic`, `task_id` e `to: { "coordinator": true }` (`docs/reference.md`).
+- **Comando `cortex send`:** `--to coordinator`, `--topic`, `--task`; `cortex inbox` mostra o tópico e a Task no cabeçalho de cada mensagem.
+- **Skill de colaboração:** ensina os tópicos e diz para compartilhar o fato, não o contexto inteiro, com `--dedupe` para não repetir.
+
+### Evidência
+
+- **Domínio** (2 testes): regra tópico × tipo e a Task levada junto; registro antigo lido como `chat`, forma antiga mantida, `Recipient::Coordinator` serializado.
+- **Application** (3 testes):
+  - Dois agentes trocam `finding`, `help` (com dedupe), `blocker` e `result` sobre uma Task em execução. A repetição não grava nem publica nada. A Task continua `RUNNING`. Os fatos levam `topic` e `task_id` e nenhum corpo.
+  - Task de outro projeto, inexistente ou de outro Objective é recusada, e um `result` como `request` também. Cada recusa vira `message.rejected`.
+  - Coordenador: nenhum, um (lê e é o leitor), dois (ambíguo).
+- **Comando `cortex`** (2 testes novos, 2 estendidos): parse de `--topic`/`--task`/`coordinator`, tópico inválido, envio ao coordenador sem consulta de pares, cabeçalho do inbox.
+- Resultados das suítes no relatório da sessão (WIT-55).
+
+### Limites
+
+- **Um coordenador por projeto.** Com dois, o remetente precisa do id.
+- **O coordenador não lê pelo filtro do Objective.** Ele não pertence ao canal do Objective para leitura filtrada e lê sua caixa sem filtro.
+- **Nenhuma UI nova** (Sessão 4).
+- **Grupo principal sem tópico.** O grupo (WIT-47) não ganhou tópico nem Task.
+- **Nenhuma execução com CLI real** nesta revisão.

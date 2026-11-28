@@ -146,6 +146,8 @@ fn request(fixture: &Fixture, to: &Agent, kind: MessageKind, body: &str) -> Post
             agent_id: to.agent_id().clone(),
         },
         kind,
+        topic: Default::default(),
+        task_id: None,
         action: None,
         body: body.to_owned(),
         reply_to: None,

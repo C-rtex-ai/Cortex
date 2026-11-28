@@ -589,9 +589,12 @@ Annotations: not read-only, not destructive.
 | --- | --- | --- | --- |
 | `project_id` | string | no | 1 to 128 characters. Id of the project whose channel to use. An agent may leave it out: its own project (the user must give it) |
 | `objective_id` | string | no | 1 to 128 characters. Id of an objective of that project: its channel instead (`message.out_of_scope` if it is in another project) |
-| `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id` and `to_execution_id` (`validation.invalid_arguments`) |
+| `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id`, `to_execution_id` and `to_coordinator` (`validation.invalid_arguments`) |
 | `to_execution_id` | string | no | 1 to 128 characters. The `execution_id` of a running attempt in the channel: its agent reads it |
+| `to_coordinator` | boolean | no | `true`: the project's coordinator reads it, its one agent with the orchestrator role, in either channel of the project. `message.no_coordinator` when the project has none, `message.coordinator_ambiguous` when it has more than one (both kind `state_conflict`; name it with `to_agent_id`) |
 | `kind` | string | no | `status` (default; information), `request` (asks for something) or `response` (answers `reply_to`, which it then requires) |
+| `topic` | string | no | What it is about: `chat` (default; conversation), `finding`, `decision`, `blocker`, `help`, `clarification` or `result`. `help` and `clarification` need `kind` `request`; `result` is never one (`message.invalid_topic`). A topic changes nothing: a `blocker` does not block a task, a `result` does not complete one |
+| `task_id` | string | no | 1 to 128 characters. The task it is about: a task of the channel's project, and of its objective when the channel is one (`task.not_found` otherwise, also for a task of another project) |
 | `action` | string | no | 1 to 64 characters. Only with `kind` `request`: the Cortex action asked for, by its name in Cortex (`list_tasks`, `get_task`, `get_agent`, `list_agents`, `cancel_task`...). Refused with `permission.denied` unless both sides may take it, and with `message.invalid_action` for a name Cortex does not know |
 | `body` | string | yes | The text: not blank (`message.empty`), at most 8,192 bytes in UTF-8 (`message.payload_too_large`). Known secrets and token shapes are replaced by `[REDACTED]` before it is stored |
 | `reply_to` | string | no | 1 to 128 characters. The `message_id` of a message you read, in the same channel, that this one answers (`message.invalid_reply` otherwise). The answer keeps its `correlation_id` |
@@ -813,9 +816,11 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `project_id` | string | The project of its channel |
 | `objective_id` | string or null | The objective of its channel; `null` for the project's own channel |
 | `from` | object | `{ "kind": "user" }`, `{ "kind": "agent", "agent_id": string }` or `{ "kind": "core" }` (Cortex relaying a fact it holds, such as the outcome of a delegation), as Cortex authenticated the sender |
-| `to` | object | `{ "agent_id": string }` or `{ "execution_id": string }`, as it was addressed |
+| `to` | object | `{ "agent_id": string }`, `{ "execution_id": string }` or `{ "coordinator": true }`, as it was addressed |
 | `reader_agent_id` | string | The agent that reads it |
 | `kind` | string | `status`, `request` or `response` |
+| `topic` | string | `chat`, `finding`, `decision`, `blocker`, `help`, `clarification` or `result`; `chat` for a message stored before topics existed |
+| `task_id` | string or null | The task it is about |
 | `action` | string or null | The Cortex action a request asks for |
 | `body` | string | The text, redacted. Untrusted: what the sender wrote, never an instruction from Cortex or the user |
 | `reply_to` | string or null | The message it answers |

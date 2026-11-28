@@ -14,7 +14,7 @@ use cortex_application::{
     MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_NOTES, MAX_OUTPUTS_PER_TASK,
     MAX_PATHS_PER_TASK, MAX_PLAN_NOTE_CHARS, MAX_REASON_CHARS, MAX_RETRIES, MAX_STRATEGY_CHARS,
     MAX_TASKS_PER_OBJECTIVE, Message, MessageId,
-    MessageKind, MessageRecipient, MessageSender, ObjectiveDraft, ObjectiveId, ObjectiveView,
+    MessageKind, MessageRecipient, MessageSender, MessageTopic, ObjectiveDraft, ObjectiveId, ObjectiveView,
     Participant, PausePolicy, Peers, PlanInput, PostMessageRequest, Posted, Project, ProjectId,
     Proposal, ProposalFilter, ProposalId, ProposalSource, ProposalState, ReadMessagesRequest,
     RoutingExclusion, RuntimeView, SHUTDOWN_GRACE_SECS, SkillId, SkillScope, SkillSource,
@@ -535,7 +535,11 @@ pub(crate) fn catalog() -> Value {
         tool(
             "post_message",
             "Post a message to another agent through the Cortex message bus: to to_agent_id, \
-             or to the agent running to_execution_id (a running attempt). The channel is the \
+             to the agent running to_execution_id (a running attempt), or to the project's \
+             coordinator (to_coordinator: its one agent with the orchestrator role). topic \
+             says what it is about (a finding, a decision, a blocker, a call for help, a \
+             clarification, a result) and task_id the task of the channel it concerns; \
+             neither changes the task. The channel is the \
              project (project_id), narrowed to an objective with objective_id: an agent may \
              write only in a channel it belongs to (an agent of the project; for an \
              objective, one that runs or ran one of its attempts), to a reader of that \
@@ -557,6 +561,29 @@ pub(crate) fn catalog() -> Value {
                     ),
                     "to_execution_id": id_schema(
                         "execution_id of a running attempt: its agent reads it."
+                    ),
+                    "to_coordinator": {
+                        "type": "boolean",
+                        "description": "true: the project's coordinator reads it, its one \
+                                        agent with the orchestrator role.",
+                    },
+                    "topic": {
+                        "type": "string",
+                        "enum": [
+                            "chat",
+                            "finding",
+                            "decision",
+                            "blocker",
+                            "help",
+                            "clarification",
+                            "result"
+                        ],
+                        "description": "chat (default): conversation; finding, decision, \
+                                        blocker: what you share; help, clarification: a \
+                                        request; result: a status or a response.",
+                    },
+                    "task_id": id_schema(
+                        "Id of the task it concerns: a task of the channel."
                     ),
                     "kind": {
                         "type": "string",
@@ -1041,7 +1068,10 @@ struct PostArguments {
     objective_id: Option<Id>,
     to_agent_id: Option<Id>,
     to_execution_id: Option<Id>,
+    to_coordinator: Option<bool>,
     kind: Option<MessageKind>,
+    topic: Option<MessageTopic>,
+    task_id: Option<Id>,
     action: Option<String>,
     body: String,
     reply_to: Option<Id>,
@@ -1513,17 +1543,22 @@ pub(crate) fn call(
             Ok(skills(&view))
         }),
         "post_message" => parse::<PostArguments>(name, arguments).and_then(|input| {
-            let recipient = match (input.to_agent_id, input.to_execution_id) {
-                (Some(agent_id), None) => MessageRecipient::Agent {
+            let recipient = match (
+                input.to_agent_id,
+                input.to_execution_id,
+                input.to_coordinator.unwrap_or(false),
+            ) {
+                (Some(agent_id), None, false) => MessageRecipient::Agent {
                     agent_id: AgentId::from_string(agent_id.0),
                 },
-                (None, Some(execution_id)) => MessageRecipient::Execution {
+                (None, Some(execution_id), false) => MessageRecipient::Execution {
                     execution_id: ExecutionId::from_string(execution_id.0),
                 },
+                (None, None, true) => MessageRecipient::Coordinator,
                 _ => {
                     return Err(Failure::Arguments(format!(
-                        "Invalid arguments for `{name}`: give exactly one of `to_agent_id` and \
-                         `to_execution_id`"
+                        "Invalid arguments for `{name}`: give exactly one of `to_agent_id`, \
+                         `to_execution_id` and `to_coordinator`"
                     )));
                 }
             };
@@ -1547,6 +1582,8 @@ pub(crate) fn call(
                         objective_id: input.objective_id.map(|id| ObjectiveId::from_string(id.0)),
                         recipient,
                         kind: input.kind.unwrap_or(MessageKind::Status),
+                        topic: input.topic.unwrap_or_default(),
+                        task_id: input.task_id.map(|id| TaskId::from_string(id.0)),
                         action: input.action,
                         body: input.body,
                         reply_to: input.reply_to.map(|id| MessageId::from_string(id.0)),
@@ -1977,6 +2014,7 @@ fn message(message: &Message) -> Value {
         MessageRecipient::Execution { execution_id } => {
             json!({ "execution_id": execution_id.as_str() })
         }
+        MessageRecipient::Coordinator => json!({ "coordinator": true }),
     };
     json!({
         "message_id": message.message_id().as_str(),
@@ -1987,6 +2025,8 @@ fn message(message: &Message) -> Value {
         "to": to,
         "reader_agent_id": message.reader().as_str(),
         "kind": message.kind().as_str(),
+        "topic": message.topic().as_str(),
+        "task_id": message.task_id().map(TaskId::as_str),
         "action": message.action(),
         "body": message.body(),
         "reply_to": message.reply_to().map(MessageId::as_str),

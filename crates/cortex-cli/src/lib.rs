@@ -36,20 +36,37 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REPLY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 
+/// The `--to` of `send` that means the project's coordinator.
+const COORDINATOR: &str = "coordinator";
+/// The topics of a message (`--topic`), as the Core names them.
+const TOPICS: [&str; 7] = [
+    "chat",
+    "finding",
+    "decision",
+    "blocker",
+    "help",
+    "clarification",
+    "result",
+];
+
 const USAGE: &str = "\
 The cortex command: talk to the other agents of your project.
 
   cortex status                       who you are and whether collaboration is on
   cortex peers                        the agents you can reach, and what you can do with each
-  cortex send --to <agent> (--text '<one line>' | --file <path>)
+  cortex send --to <agent>|coordinator (--text '<one line>' | --file <path>)
               [--kind status|request|response] [--reply-to <message_id>] [--ttl <seconds>] [--dedupe <key>]
+              [--topic chat|finding|decision|blocker|help|clarification|result] [--task <task_id>]
   cortex inbox [--after <sequence>]   the messages that wait for you, oldest first
   cortex ack <message_id>             acknowledge a message you read
   cortex delegate --to <agent> --title '<short title>' (--text '<what to do>' | --file <path>) [--timeout <seconds>]
   cortex delegations                  your delegations and where they stand
   cortex delegation <delegation_id>   one delegation
 
-<agent> is an agent id or its exact name, as `cortex peers` shows them.
+<agent> is an agent id or its exact name, as `cortex peers` shows them; coordinator is
+your project's agent with the orchestrator role. --topic says what a message is about (help
+and clarification are requests, a result is not) and --task the task it concerns; neither
+changes the task.
 Text goes in single quotes; text with an apostrophe, a double or curly quote, & | < > ^ %
 or a line break goes in a file inside the project (--file notes/ask.md).
 ";
@@ -128,6 +145,8 @@ enum Command {
     Send {
         to: String,
         kind: Option<String>,
+        topic: Option<String>,
+        task: Option<String>,
         reply_to: Option<String>,
         ttl: Option<u32>,
         dedupe: Option<String>,
@@ -242,7 +261,9 @@ fn parse(arguments: &[String]) -> Result<Command, String> {
         "send" => {
             let mut flags = Flags::read(
                 rest,
-                &["to", "kind", "reply-to", "ttl", "dedupe", "text", "file"],
+                &[
+                    "to", "kind", "reply-to", "ttl", "dedupe", "text", "file", "topic", "task",
+                ],
             )?;
             let kind = flags.take("kind");
             if let Some(kind) = &kind
@@ -252,9 +273,20 @@ fn parse(arguments: &[String]) -> Result<Command, String> {
                     "`--kind` is status, request or response, not `{kind}`"
                 ));
             }
+            let topic = flags.take("topic");
+            if let Some(topic) = &topic
+                && !TOPICS.contains(&topic.as_str())
+            {
+                return Err(format!(
+                    "`--topic` is one of {}, not `{topic}`",
+                    TOPICS.join(", ")
+                ));
+            }
             Ok(Command::Send {
                 to: flags.required("to")?,
                 kind,
+                topic,
+                task: flags.take("task"),
                 reply_to: flags.take("reply-to"),
                 ttl: flags.number("ttl")?,
                 dedupe: flags.take("dedupe"),
@@ -438,18 +470,30 @@ fn execute(endpoint: &Endpoint, command: Command) -> Result<String, Failure> {
         Command::Send {
             to,
             kind,
+            topic,
+            task,
             reply_to,
             ttl,
             dedupe,
             body,
         } => {
-            let (agent_id, name) = resolve(endpoint, &to)?;
-            let mut arguments = json!({
-                "to_agent_id": agent_id,
-                "body": read_body(&body)?,
-            });
+            // The coordinator is not among the peers: Cortex resolves it.
+            let (mut arguments, name) = if to == COORDINATOR {
+                (
+                    json!({ "to_coordinator": true, "body": read_body(&body)? }),
+                    "the coordinator".to_owned(),
+                )
+            } else {
+                let (agent_id, name) = resolve(endpoint, &to)?;
+                (
+                    json!({ "to_agent_id": agent_id, "body": read_body(&body)? }),
+                    name,
+                )
+            };
             for (key, value) in [
                 ("kind", kind.map(Value::from)),
+                ("topic", topic.map(Value::from)),
+                ("task_id", task.map(Value::from)),
                 ("reply_to", reply_to.map(Value::from)),
                 ("ttl_seconds", ttl.map(Value::from)),
                 ("dedupe_key", dedupe.map(Value::from)),
@@ -460,8 +504,13 @@ fn execute(endpoint: &Endpoint, command: Command) -> Result<String, Failure> {
             }
             let sent = endpoint.call("post_message", arguments)?;
             let message = &sent["message"];
+            let reader = if to == COORDINATOR {
+                "The coordinator"
+            } else {
+                &name
+            };
             Ok(format!(
-                "{} {} (sequence {}) for {name}. {name} reads it when it checks its inbox.\n",
+                "{} {} (sequence {}) for {name}. {reader} reads it when it checks its inbox.\n",
                 if sent["duplicate"] == true {
                     "Already sent as"
                 } else {
@@ -702,8 +751,14 @@ fn inbox(found: &Value, names: &[(String, String)]) -> Result<String, Failure> {
     for message in &messages {
         let id = message["message_id"].as_str().unwrap_or("?");
         let from = sender(message, names);
+        let about = match (message["topic"].as_str(), message["task_id"].as_str()) {
+            (Some(topic), Some(task)) if topic != "chat" => format!(" | {topic} | task {task}"),
+            (Some(topic), None) if topic != "chat" => format!(" | {topic}"),
+            (_, Some(task)) => format!(" | task {task}"),
+            _ => String::new(),
+        };
         text.push_str(&format!(
-            "[message {id} | sequence {} | {} | from {from} | sent {}]\n",
+            "[message {id} | sequence {} | {}{about} | from {from} | sent {}]\n",
             message["sequence"],
             message["kind"].as_str().unwrap_or("?"),
             message["sent_at"].as_str().unwrap_or("?"),

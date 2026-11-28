@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{
-    AgentId, CorrelationId, ExecutionId, MessageId, ObjectiveId, ProjectId, SessionId,
+    AgentId, CorrelationId, ExecutionId, MessageId, ObjectiveId, ProjectId, SessionId, TaskId,
 };
 use crate::permission::Action;
 use crate::redaction::Redactor;
@@ -78,6 +78,10 @@ pub enum Recipient {
     Execution {
         execution_id: ExecutionId,
     },
+    /// The project's coordinator reads it: its one Agent with the
+    /// Orchestrator role (ADR 0035), resolved by the Application when it is
+    /// sent (WIT-55).
+    Coordinator,
 }
 
 /// Who sent a message, as the Core authenticated it; never read from the
@@ -152,6 +156,74 @@ impl MessageKind {
     }
 }
 
+/// What a message is about, so a reader (and the person following along)
+/// tells conversation apart from the facts, decisions, blockers and results
+/// agents share (WIT-55). Typed by its sender and checked against `kind`; like
+/// the body it grants nothing: a `blocker` never changes a Task, a `result`
+/// never completes one. The Core's own notices and events stay apart from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// Conversation; the topic of every message stored before topics existed.
+    #[default]
+    Chat,
+    /// Something the sender found out: a fact, a relevant file.
+    Finding,
+    /// A choice the sender made that others should follow.
+    Decision,
+    /// What keeps the sender from going on.
+    Blocker,
+    /// Asks the reader to help (a request).
+    Help,
+    /// Asks the reader what something means (a request).
+    Clarification,
+    /// What the sender delivers (a status or a response).
+    Result,
+}
+
+impl Topic {
+    pub const ALL: [Self; 7] = [
+        Self::Chat,
+        Self::Finding,
+        Self::Decision,
+        Self::Blocker,
+        Self::Help,
+        Self::Clarification,
+        Self::Result,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Finding => "finding",
+            Self::Decision => "decision",
+            Self::Blocker => "blocker",
+            Self::Help => "help",
+            Self::Clarification => "clarification",
+            Self::Result => "result",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|topic| topic.as_str() == raw)
+    }
+
+    /// For `skip_serializing_if`: a chat message's record carries no `topic`.
+    pub fn is_chat(&self) -> bool {
+        *self == Self::Chat
+    }
+
+    /// Whether a message of `kind` may carry this topic: asking for help or a
+    /// clarification is a request; a result is never one.
+    fn fits(self, kind: MessageKind) -> bool {
+        match self {
+            Self::Help | Self::Clarification => kind == MessageKind::Request,
+            Self::Result => kind != MessageKind::Request,
+            Self::Chat | Self::Finding | Self::Decision | Self::Blocker => true,
+        }
+    }
+}
+
 /// ```text
 /// PENDING ─► ACKED
 ///    └─────► EXPIRED   (its TTL passed first)
@@ -185,6 +257,11 @@ pub struct Message {
     /// The Agent that reads it: the recipient, or the one of its Execution.
     reader: AgentId,
     kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Topic::is_chat")]
+    topic: Topic,
+    /// The Task it is about, checked to be of the channel when it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<TaskId>,
     /// The Core action a request asks for (`Action::as_str`), allowed to both
     /// sides when it was sent. Asking grants nothing: the reader can only do
     /// it through its own tools, under its own permissions.
@@ -238,6 +315,14 @@ impl Message {
         self.action.as_deref()
     }
 
+    pub fn topic(&self) -> Topic {
+        self.topic
+    }
+
+    pub fn task_id(&self) -> Option<&TaskId> {
+        self.task_id.as_ref()
+    }
+
     pub fn body(&self) -> &str {
         &self.body
     }
@@ -286,6 +371,9 @@ pub struct Draft {
     pub recipient: Recipient,
     pub reader: AgentId,
     pub kind: MessageKind,
+    pub topic: Topic,
+    /// Checked by the Application to be a Task of the channel.
+    pub task_id: Option<TaskId>,
     pub action: Option<Action>,
     /// As sent: checked, then redacted.
     pub body: String,
@@ -423,6 +511,20 @@ impl MessageLog {
                 correlation_id,
             ));
         }
+        if !draft.topic.fits(draft.kind) {
+            return Err(invalid(
+                "message.invalid_topic",
+                format!(
+                    "A {} may not have the topic {}",
+                    draft.kind.as_str(),
+                    draft.topic.as_str()
+                ),
+                correlation_id,
+            )
+            .with_remediation(
+                "Help and clarification are requests; a result is a status or a response.",
+            ));
+        }
         let correlation_id = self.reply_correlation(&draft, correlation_id)?;
         let waiting_for_reader = self
             .messages
@@ -470,6 +572,8 @@ impl MessageLog {
             recipient: draft.recipient,
             reader: draft.reader,
             kind: draft.kind,
+            topic: draft.topic,
+            task_id: draft.task_id,
             action: draft.action.map(|action| action.as_str().to_owned()),
             body: redactor.redact(&draft.body),
             correlation_id,

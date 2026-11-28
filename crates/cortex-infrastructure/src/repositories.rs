@@ -2717,6 +2717,8 @@ line two"
                 },
                 reader: AgentId::from_string("b"),
                 kind: MessageKind::Status,
+                topic: Default::default(),
+                task_id: None,
                 action: None,
                 body: format!("body of {id}"),
                 reply_to: None,

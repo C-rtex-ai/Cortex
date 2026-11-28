@@ -127,7 +127,7 @@ pub use cortex_domain::message::{
     Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
     MAX_BODY_BYTES as MAX_MESSAGE_BODY_BYTES, MAX_DEDUPE_KEY_CHARS,
     MAX_TTL_SECONDS as MAX_MESSAGE_TTL_SECONDS, Message, MessageKind, MessageState, Posted,
-    Recipient as MessageRecipient, Sender as MessageSender,
+    Recipient as MessageRecipient, Sender as MessageSender, Topic as MessageTopic,
 };
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
 pub use cortex_domain::oauth::ClientAuthMethod;
