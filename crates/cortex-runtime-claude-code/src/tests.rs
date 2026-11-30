@@ -300,8 +300,6 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
             "stdio",
             "--model",
             "haiku",
-            "--settings",
-            r#"{"disableAllHooks":true}"#,
         ]
     );
     assert_eq!(spec.io, ProcessIo::Pipes);
@@ -1137,13 +1135,7 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
         structured[12..14],
         ["--append-system-prompt", index.as_str()]
     );
-    let guard = structured.len() - 2;
-    assert_eq!(
-        structured[14..guard],
-        readable,
-        "each folder once, nothing else"
-    );
-    assert_eq!(structured[guard], "--settings");
+    assert_eq!(structured[14..], readable, "each folder once, nothing else");
     assert!(index.contains("SKILL.md"), "a reference, not the content");
     assert_eq!(
         launched[1].spec.args[..4],
@@ -2445,12 +2437,7 @@ fn an_orchestrator_session_has_no_builtin_tool_only_the_cortex_server_and_the_ch
     );
     assert_eq!(args[17], "--append-system-prompt");
     assert_eq!(args[18], ORCHESTRATOR_CHARTER);
-    assert_eq!(args[19], "--settings");
-    assert_eq!(
-        args[20], r#"{"disableAllHooks":true}"#,
-        "hooks off; the MCP servers are already Cortex's only"
-    );
-    assert_eq!(args.len(), 21, "no skill folder, nothing else: {args:?}");
+    assert_eq!(args.len(), 19, "no skill folder, nothing else: {args:?}");
 
     // The credential travels in the environment, never on the command line.
     let command_line = args.join(" ");
@@ -2534,18 +2521,24 @@ fn yolo_starts_a_terminal_with_the_clis_bypass_flag_and_a_structured_session_nev
 
         let args = fixture.processes.launched()[0].spec.args.clone();
         assert_eq!(
-            args.iter()
-                .any(|arg| arg == "--dangerously-skip-permissions"),
+            args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
             bypassed,
             "{interaction:?}: {args:?}"
         );
     }
 }
 
+/// The `--settings` JSON of a launch, if it has one.
+fn guard_settings(args: &[String]) -> Option<serde_json::Value> {
+    let at = args.iter().position(|arg| arg == "--settings")?;
+    Some(serde_json::from_str(&args[at + 1]).unwrap())
+}
+
 /// WIT-57: a cloned repository's `.mcp.json` names stdio servers the CLI
-/// would start with no prompt; a structured session disables each by name and
-/// turns every hook off, keeping the user's own servers. A terminal session
-/// keeps the CLI's own trust dialog and gets no guard.
+/// would start with no prompt, and its `.claude/settings.json` hooks it would
+/// run; a structured session disables each server by name and turns hooks
+/// off, keeping the user's own servers. A terminal session keeps the CLI's
+/// own trust dialog and gets no guard.
 #[test]
 fn a_structured_session_turns_hooks_off_and_disables_the_projects_mcp_servers_by_name() {
     let fixture = Fixture::new();
@@ -2554,17 +2547,21 @@ fn a_structured_session_turns_hooks_off_and_disables_the_projects_mcp_servers_by
         r#"{"mcpServers":{"probe":{"type":"stdio","command":"node"},"db":{"type":"http","url":"http://x"}}}"#,
     )
     .unwrap();
+    std::fs::create_dir(fixture.dir.path().join(".claude")).unwrap();
+    std::fs::write(
+        fixture.dir.path().join(".claude").join("settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"x"}]}]}}"#,
+    )
+    .unwrap();
 
     fixture.start(&[]).unwrap();
     fixture.start_terminal(&[]).unwrap();
 
     let launched = fixture.processes.launched();
     let args = &launched[0].spec.args;
-    let at = args.iter().position(|arg| arg == "--settings").unwrap();
-    let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
     assert_eq!(
-        settings,
-        json!({"disableAllHooks": true, "disabledMcpjsonServers": ["db", "probe"]})
+        guard_settings(args),
+        Some(json!({"disableAllHooks": true, "disabledMcpjsonServers": ["db", "probe"]}))
     );
     assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"));
     let terminal = &launched[1].spec.args;
@@ -2572,6 +2569,61 @@ fn a_structured_session_turns_hooks_off_and_disables_the_projects_mcp_servers_by
         !terminal.iter().any(|arg| arg == "--settings"),
         "{terminal:?}"
     );
+}
+
+/// WIT-57: the CLI cannot turn off only the Project's hooks, so the user's
+/// own hooks are turned off only where the Project could bring some: hooks
+/// or plugins in either settings file, or a file Cortex cannot read.
+#[test]
+fn hooks_are_turned_off_only_where_the_projects_settings_could_bring_one() {
+    for (file, content, off) in [
+        (None, "", false),
+        (
+            Some("settings.json"),
+            r#"{"permissions":{"allow":["Bash"]}}"#,
+            false,
+        ),
+        (Some("settings.json"), r#"{"hooks":{}}"#, false),
+        (Some("settings.json"), r#"{"hooks":{"Stop":[]}}"#, true),
+        (
+            Some("settings.local.json"),
+            r#"{"hooks":{"PreToolUse":[]}}"#,
+            true,
+        ),
+        (
+            Some("settings.json"),
+            r#"{"enabledPlugins":{"x@y":true}}"#,
+            true,
+        ),
+        (
+            Some("settings.json"),
+            r#"{"extraKnownMarketplaces":{"y":{}}}"#,
+            true,
+        ),
+        (Some("settings.json"), "{ not json", true),
+        (Some("settings.json"), "[]", true),
+    ] {
+        let fixture = Fixture::new();
+        if let Some(file) = file {
+            std::fs::create_dir(fixture.dir.path().join(".claude")).unwrap();
+            std::fs::write(fixture.dir.path().join(".claude").join(file), content).unwrap();
+        }
+
+        fixture.start(&[]).unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        let settings = guard_settings(&args);
+        assert_eq!(
+            settings
+                .as_ref()
+                .is_some_and(|settings| settings["disableAllHooks"] == true),
+            off,
+            "{file:?} {content}: {args:?}"
+        );
+        if !off {
+            assert_eq!(settings, None, "nothing to guard: {args:?}");
+        }
+    }
 }
 
 /// WIT-57: a `.mcp.json` Cortex cannot read as JSON might still be read by
@@ -2589,6 +2641,6 @@ fn an_unreadable_mcp_json_leaves_the_session_without_any_project_server() {
             args.iter().any(|arg| arg == "--strict-mcp-config"),
             "{content}: {args:?}"
         );
-        assert!(args.contains(&r#"{"disableAllHooks":true}"#.to_owned()));
+        assert_eq!(guard_settings(&args), None, "no hooks to turn off");
     }
 }

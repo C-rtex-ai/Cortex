@@ -77,8 +77,10 @@
 //! byte, input, resize, stop) is the shared `cortex_domain::terminal_session`.
 //!
 //! Repository guard (WIT-57, ADR 0056), last on a structured session's line:
-//! `--settings {"disableAllHooks":true,"disabledMcpjsonServers":[...]}`, and
-//! `--strict-mcp-config` when the Project's `.mcp.json` cannot be read.
+//! `--settings` with `"disableAllHooks":true` when the Project's
+//! `.claude/settings*.json` declares hooks or plugins, and
+//! `"disabledMcpjsonServers":[...]` with the names of its `.mcp.json`;
+//! `--strict-mcp-config` when that `.mcp.json` cannot be read.
 //! Verified against 2.1.332 in a folder the CLI does not trust: it ignores
 //! the folder's `permissions.allow`, but still runs the hooks of its
 //! `.claude/settings.json` and starts the stdio servers of its `.mcp.json`,
@@ -423,16 +425,20 @@ fn arguments(
 }
 
 /// The flags that keep the Project's own files from running a command when a
-/// structured session starts (see the module notes): every hook off, and each
-/// stdio or remote server of the Project's `.mcp.json` disabled by name, so
-/// the user's own servers and `CLAUDE.md` stay. A `.mcp.json` that exists but
-/// cannot be read as JSON leaves only the servers Cortex passes. An
-/// Orchestrator already has only Cortex's server.
+/// structured session starts (see the module notes): every hook off when the
+/// Project's settings could bring one, and each server of the Project's
+/// `.mcp.json` disabled by name, so the user's own servers and `CLAUDE.md`
+/// stay. A `.mcp.json` that exists but cannot be read as JSON leaves only the
+/// servers Cortex passes. An Orchestrator already has only Cortex's server.
+/// Nothing at all when the Project has neither.
 ///
-/// shortcut: only `<working_dir>/.mcp.json` is read; if the CLI ever reads
-/// one from a parent folder, name those servers too.
+/// shortcut: only `<working_dir>/.mcp.json` and `<working_dir>/.claude` are
+/// read; if the CLI ever reads them from a parent folder, read those too.
 fn repository_guard_arguments(working_dir: &Path, orchestrator: bool) -> Vec<String> {
-    let mut settings = json!({"disableAllHooks": true});
+    let mut settings = serde_json::Map::new();
+    if project_may_bring_hooks(working_dir) {
+        settings.insert("disableAllHooks".to_owned(), Value::Bool(true));
+    }
     let mut strict = false;
     if !orchestrator {
         match fs::read_to_string(working_dir.join(".mcp.json")) {
@@ -443,7 +449,7 @@ fn repository_guard_arguments(working_dir: &Path, orchestrator: bool) -> Vec<Str
                     None => {}
                     Some(Value::Object(servers)) => {
                         let names: Vec<&String> = servers.keys().collect();
-                        settings["disabledMcpjsonServers"] = json!(names);
+                        settings.insert("disabledMcpjsonServers".to_owned(), json!(names));
                     }
                     Some(_) => strict = true,
                 },
@@ -451,11 +457,48 @@ fn repository_guard_arguments(working_dir: &Path, orchestrator: bool) -> Vec<Str
             },
         }
     }
-    let mut args = vec!["--settings".to_owned(), settings.to_string()];
+    let mut args = Vec::new();
+    if !settings.is_empty() {
+        args.extend(["--settings".to_owned(), Value::Object(settings).to_string()]);
+    }
     if strict {
         args.push("--strict-mcp-config".to_owned());
     }
     args
+}
+
+/// Whether the Project's `.claude/settings.json` or `settings.local.json`
+/// declares hooks, or plugins (which bring hooks of their own). The CLI
+/// cannot turn off only the Project's hooks (`disableAllHooks` turns off the
+/// user's too), so the user keeps theirs wherever the Project declares none.
+/// A file that exists but cannot be read as a JSON object counts as one that
+/// does: the CLI might read it.
+fn project_may_bring_hooks(working_dir: &Path) -> bool {
+    ["settings.json", "settings.local.json"].iter().any(|name| {
+        match fs::read_to_string(working_dir.join(".claude").join(name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(settings)) => {
+                    ["hooks", "enabledPlugins", "extraKnownMarketplaces"]
+                        .iter()
+                        .any(|key| settings.get(*key).is_some_and(|value| !is_empty(value)))
+                }
+                _ => true,
+            },
+        }
+    })
+}
+
+/// `null`, `{}`, `[]` or `""`.
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
 }
 
 /// What the CLI calls the Cortex MCP server in an Orchestrator's session: its

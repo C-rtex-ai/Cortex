@@ -49,9 +49,16 @@ Claude Code 2.1.332, com as flags da sessão estruturada do adapter, rodando sem
 | `--settings {"disableAllHooks":true,"enableAllProjectMcpServers":false}` | — | não | **sim** | — |
 | `--settings {"disableAllHooks":true,"disabledMcpjsonServers":[nomes]}` | sim | não | não | carregado |
 
-Decisão do usuário (2026-11-30): a última linha. Ao iniciar uma sessão estruturada, o adapter lê `<pasta>/.mcp.json` e desabilita cada servidor pelo nome. Um `.mcp.json` que o Cortex não consegue ler como JSON, ou cujo `mcpServers` não é um objeto, faz a sessão usar `--strict-mcp-config`, que só aceita os servidores passados pelo Cortex. Em todas as sessões estruturadas, Worker ou Orchestrator, todos os hooks ficam desligados. A sessão de terminal mantém o diálogo de confiança da própria CLI e não recebe a proteção. `real_claude_code_*` (start, turno) e `real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back` passaram com as flags novas.
+Decisão do usuário (2026-11-30): a última linha, com os hooks desligados só quando o projeto pode trazer algum. A CLI não sabe desligar só os hooks do projeto: `disableAllHooks` desliga também os do usuário, e `allowManagedHooksOnly` só vale em política gerenciada.
 
-Custo aceito: nas sessões estruturadas, os Workers perdem os hooks, tanto os do projeto quanto os globais do usuário, e os servidores do `.mcp.json` do projeto. Os servidores MCP globais do usuário e o `CLAUDE.md` continuam.
+- Ao iniciar uma sessão estruturada, de Worker ou de Orchestrator, o adapter lê `<pasta>/.claude/settings.json` e `settings.local.json`. Ele passa `"disableAllHooks":true` quando algum dos dois declara `hooks`, `enabledPlugins` ou `extraKnownMarketplaces`, já que plugins trazem hooks próprios. Também passa quando algum deles existe mas não pode ser lido como um objeto JSON.
+- O adapter também lê `<pasta>/.mcp.json` e desabilita cada servidor dele pelo nome (`disabledMcpjsonServers`). Se o `.mcp.json` não pode ser lido como JSON, ou se o `mcpServers` dele não é um objeto, a sessão recebe `--strict-mcp-config`, que só aceita os servidores passados pelo Cortex.
+- Quando não há nada a proteger, a linha de comando fica igual à de antes.
+- A sessão de terminal mantém o diálogo de confiança da própria CLI e não recebe essa proteção.
+
+Com as flags novas passaram `real_claude_code_*` (start e um turno) e `real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back`.
+
+Custo aceito: num projeto que declara hooks ou plugins, os Workers do modo estruturado perdem todos os hooks, inclusive os globais do usuário. Em qualquer projeto, os servidores do `.mcp.json` do projeto ficam desligados. Os servidores MCP globais do usuário e o `CLAUDE.md` continuam.
 
 ## Superfícies
 
