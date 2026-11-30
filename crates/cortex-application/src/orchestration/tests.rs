@@ -1289,7 +1289,17 @@ fn an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project() {
             .iter()
             .all(|event| &event.agent_id != stranger.agent_id())
     );
+    // WIT-57: the list of projects is scoped the same way.
+    let projects = fixture.api.list_projects_as(&caller).unwrap();
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project.project_id())
+            .collect::<Vec<_>>(),
+        [reader.project_id()]
+    );
 
+    assert_eq!(fixture.api.list_projects().unwrap().len(), 2);
     assert_eq!(fixture.api.list_agents().unwrap().len(), 2);
     assert_eq!(fixture.api.list_objectives().unwrap().len(), 2);
     assert!(fixture.api.get_task(&task_id(&theirs, 0)).is_ok());

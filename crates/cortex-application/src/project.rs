@@ -84,9 +84,16 @@ impl CortexApi {
         self.list_projects_as(&CallContext::DESKTOP)
     }
 
+    /// An Agent sees its own project only (WIT-57, as SEC-001 does for the
+    /// other reads): another project's name and folder are not its business.
     pub fn list_projects_as(&self, context: &CallContext) -> Result<Vec<Project>, CortexError> {
         self.run_use_case_as(context, Action::ListProjects, |correlation_id| {
-            self.projects.list(correlation_id)
+            let scope = self.read_scope(context, correlation_id)?;
+            let mut projects = self.projects.list(correlation_id)?;
+            if let Some(project) = scope {
+                projects.retain(|candidate| candidate.project_id() == &project);
+            }
+            Ok(projects)
         })
     }
 }

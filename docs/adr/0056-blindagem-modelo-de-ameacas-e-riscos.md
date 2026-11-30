@@ -1,0 +1,53 @@
+# ADR 0056 — Blindagem: modelo de ameaças dos caminhos de execução e correções
+
+- **Status:** aceito (WIT-57, CORE EVOLUTION sessão 5)
+- **Data:** 2026-11-30
+- **Contexto:** o Cortex coordena CLIs de programação que leem e alteram arquivos e executam comandos com os privilégios do usuário no sistema operacional. Auditorias anteriores já fecharam SEC-001 (leitura de um Agent restrita ao próprio projeto), SEC-002 (token do usuário opt-in e selado com DPAPI), SEC-003 (registro OAuth) e a recusa de `.cmd`/`.bat` no ConPTY. Esta sessão revisou só os caminhos críticos: execução, aprovações, mensagens, arquivos, credenciais e MCP. Não é auditoria completa da base.
+
+## O que o Cortex não faz (para não ser alegado)
+
+- **Não há sandbox do Cortex.** Cada CLI roda com os privilégios do usuário. O Job Object (ADR 0019) controla o tempo de vida da árvore de processos, não o acesso. O isolamento que existe é o da própria CLI: Codex estruturado em `--sandbox read-only`, prompts de permissão do Claude Code repassados à fila de aprovações (ADR 0030), política `ask` de OpenCode/Kilo.
+- **A classificação de risco não bloqueia nada sozinha.** Ela decide se uma ferramenta pode ser liberada sem clique quando Decisões Automáticas está ligado. O controle é a pessoa que decide na fila. YOLO (ADR 0043) libera tudo de propósito, só na memória.
+- Worktrees (ADR 0027) separam alterações entre Tasks; não impedem uma CLI de ler fora deles.
+
+## Ativos e limites de confiança
+
+| Limite | Lado não confiável | Controle no Core |
+| --- | --- | --- |
+| Webview ↔ Core (IPC Tauri) | conteúdo renderizado (saída de agents, Markdown) | CSP `default-src 'self'` (sem script inline), capabilities mínimas (eventos, janela, `dialog:open`) |
+| MCP local `127.0.0.1` ↔ clientes | qualquer processo local ou página web | só loopback, `Host` e `Origin` (DNS rebinding), bearer, token do usuário desligado por padrão e selado (SEC-002), limites de corpo, conexões e tempo de cabeçalho |
+| Sessão de Agent ↔ Core | o modelo, influenciável por arquivos, web e mensagens | credencial por Session, política `BasicPermissions` por papel, escopo de projeto (SEC-001), Orchestrator só cria Workers no próprio projeto |
+| CLI ↔ sistema operacional | chamadas de ferramenta do modelo | `assess_reading` classifica, a fila de aprovações decide; sem `cmd.exe` no spawn; config do Agent validada por adapter (só `model`) |
+| Agent ↔ Agent | corpo de mensagens | remetente vem da credencial, canal checado, ação pedida julgada para os dois lados, corpo redigido e tratado como dado |
+| Túnel público opcional (ADR 0010) | internet | OAuth com PKCE, `Host` do `public_url` |
+
+Ativos: arquivos do usuário fora do projeto; credenciais (token do usuário, tokens de Session, OAuth, GitHub, código beta, logins das CLIs, `.env` dos projetos); a capacidade de executar comandos; o estado do Cortex; a atenção do usuário na fila.
+
+## Riscos (impacto / probabilidade) e decisão
+
+| # | Risco | Caminho | I / P | Decisão |
+| --- | --- | --- | --- | --- |
+| R1 | Com Decisões Automáticas, `Edit`/`Write` dentro do projeto era `low` e liberado sem clique também em `.git/hooks`, `.git/config` (`core.fsmonitor`), `.claude/settings*.json`, `.mcp.json`, `.codex/`, `.cursor/`, `.vscode/tasks.json`, `.husky/`, `.github/workflows/`. Um Agent sob prompt injection grava ali um comando que roda depois sem aprovação: no próximo start da CLI, no próximo `git` do usuário ou no CI. | `cortex-domain/src/approval.rs` `assess_reading` | alto / médio | **Corrigido.** Edição nesses caminhos é `high` com `approval.protected_path`, sempre decidida pela pessoa. Leitura continua `low`. |
+| R2 | Leitura automática de `.env`, chaves (`.pem`, `.key`, `.pfx`, `id_*`), `.npmrc`, `credentials.json`, `client_secret*.json` dentro do projeto enviava o segredo ao provedor do modelo sem ninguém ver. | idem | médio / médio | **Corrigido.** `uncertain` com `approval.secret_file`: espera a pessoa. `.env.example`/`.sample`/`.template`/`.dist` seguem `low`. |
+| R3 | `list_projects` mostrava a qualquer Agent o nome e a pasta absoluta de todos os projetos. | `cortex-application/src/project.rs` | baixo / alto | **Corrigido.** Um Agent vê só o próprio projeto, como as outras leituras (SEC-001). Revê o ponto do ADR 0008 que mantinha `list_projects` aberto. |
+| R4 | A sessão estruturada do Claude Code carrega o `.claude/settings.json` do próprio repositório. Um repositório clonado de terceiros pode pré-autorizar `Bash` ou declarar hooks, e os prompts nunca chegam ao Cortex. | `cortex-runtime-claude-code` `arguments()` | alto / baixo | **Documentado, não alterado.** `--setting-sources user` existe (visto em `claude --help`, 2026-11-30), mas ignora também as configurações legítimas do projeto, e o efeito em regras e hooks não foi verificado com a CLI real. Próximo passo. R1 impede que um Agent crie esse arquivo sem clique. |
+| R5 | Link simbólico ou junction dentro do projeto apontando para fora: `assess` compara caminhos como escritos. | `approval.rs` (`shortcut` já registrado) | médio / baixo | Residual. |
+| R6 | `Grep`/`Glob` sem caminho e `Bash` (`cat .env`) leem segredos sem nomear o arquivo. | `approval.rs` | médio / baixo | Residual. Shell nunca é automático (`uncertain`/`high`); `Grep`/`Glob` na raiz continuam `low`. |
+| R7 | Grupo principal (WIT-47, em andamento e não commitado) é global: Agents de qualquer projeto leem todo o histórico. | `cortex-application/src/group.rs` | médio / médio | Residual, por desenho daquela frente; não alterado aqui. Referências a arquivos já são resolvidas sob a raiz do projeto. |
+| R8 | Script injetado no webview chamaria comandos privilegiados (`reveal_local_token`, `set_yolo`). | Tauri | alto / baixo | Verificado: CSP sem script inline e sem `unsafe-eval`, sem `dangerouslySetInnerHTML` na UI. Não houve fuzzing. |
+
+Verificados sem mudança: injeção de argumentos pela config do Agent (adapters aceitam só `model`, spawn sem `cmd.exe`, ConPTY recusa `.cmd`/`.bat`); o comando `cortex` só é liberado como chamada única, sem metacaracteres, e `--file` fora do projeto é `high`; Orchestrator não cria outro Orchestrator, não sai do próprio projeto e não usa ferramenta fora do Cortex; mensagens não deixam um Agent escrever ou ler fora do seu canal; segredos persistidos usam DPAPI (`secrets.rs`, `github_store.rs`, `oauth_store.rs`, `beta_access.rs`) e transcrições e corpos de mensagem passam pelo `Redactor`.
+
+## Superfícies
+
+- Desktop: `plainApprovalReason` ganhou os textos de `approval.protected_path` e `approval.secret_file`.
+- MCP: `list_projects` de uma credencial de Session devolve um projeto. Usuário, cliente OAuth e hook seguem vendo todos. Nenhuma tool nova.
+
+## Robustez
+
+Teste novo: 16 threads repetem a mesma `dedupe_key` ao mesmo tempo; a mensagem é gravada e publicada uma vez e todos recebem o mesmo id. As suítes de concorrência e falha que já existiam (starts/stops concorrentes, adapter em pânico, encerramento concorrente, recuperação após kill, chamadas MCP concorrentes) foram executadas nesta sessão; resultados no WIT-57.
+
+## Consequências
+
+- Com Decisões Automáticas ligado, a pessoa passa a ver pedidos para editar configurações de git, CLIs e editor e para ler arquivos de credenciais. É o custo intencional.
+- Um Agent que dependia de `list_projects` para descobrir outro projeto deixa de vê-lo. Nenhum fluxo do produto fazia isso: o Agent só precisa do próprio `project_id`.

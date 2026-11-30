@@ -172,6 +172,8 @@ describe("plainApprovalReason and plainHookOutcome", () => {
   it("says why a permission is risky in words, and never prints a rule code", () => {
     expect(plainApprovalReason("approval.shell_command")).toBe("Runs a shell command");
     expect(plainApprovalReason("approval.something_new")).toBe("A safety rule applies");
+    expect(plainApprovalReason("approval.protected_path")).toContain("decides what runs");
+    expect(plainApprovalReason("approval.secret_file")).toContain("credentials");
   });
 
   it("says what a failed hook run did in words", () => {

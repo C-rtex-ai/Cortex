@@ -51,6 +51,43 @@ const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
 const SHELL_TOOLS: &[&str] = &["Bash", "PowerShell"];
 /// Input fields that hold a path.
 const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path"];
+/// Folders inside a workspace whose files decide what runs, or with which
+/// permissions: git hooks and config (`core.fsmonitor`, filters), the
+/// settings, hooks and MCP servers of the coding CLIs, editor tasks and
+/// commit hooks. Changing one is how an Agent would grant itself a command
+/// no one approved, at its next start or at the user's next `git` call, so
+/// an edit there is high risk even inside the project (WIT-57).
+const CONTROL_FOLDERS: &[&str] = &[
+    ".git",
+    ".claude",
+    ".codex",
+    ".cursor",
+    ".kilocode",
+    ".opencode",
+    ".vscode",
+    ".husky",
+];
+/// Files with the same power, by name.
+const CONTROL_FILES: &[&str] = &[
+    ".mcp.json",
+    "opencode.json",
+    "opencode.jsonc",
+    ".gitmodules",
+];
+/// Files that usually hold credentials, by name; and by extension below. A
+/// turn may still touch them, but never without a person (WIT-57).
+const SECRET_FILES: &[&str] = &[
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+    "credentials.json",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
+const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "pfx", "p12", "jks", "keystore"];
 /// Pieces of a shell command, lower case, that make it high risk.
 const DANGEROUS_COMMANDS: &[&str] = &[
     "rm -r",
@@ -211,8 +248,13 @@ pub fn assess_reading(
     }
     let reads = READ_TOOLS.contains(&tool);
     let mut in_skill_folder = false;
+    let mut secret = false;
     for path in paths.chain(pattern).map(Path::new) {
-        if inside(path, roots) {
+        if let Some(parts) = under_root(path, roots) {
+            if !reads && is_control_path(&parts) {
+                return high("approval.protected_path");
+            }
+            secret |= parts.last().is_some_and(|name| is_secret_file(name));
             continue;
         }
         if reads && inside(path, readable) {
@@ -220,6 +262,9 @@ pub fn assess_reading(
             continue;
         }
         return high("approval.outside_workspace");
+    }
+    if secret {
+        return uncertain("approval.secret_file");
     }
     Assessment {
         risk: Risk::Low,
@@ -292,6 +337,53 @@ fn inside(path: &Path, roots: &[PathBuf]) -> bool {
         .iter()
         .filter_map(|root| normalize(root))
         .any(|root| path.starts_with(comparable(&root)))
+}
+
+/// The parts, lower case, of `path` below the first of `roots` that holds it,
+/// as [`inside`] decides; `None` when no root holds it.
+fn under_root(path: &Path, roots: &[PathBuf]) -> Option<Vec<String>> {
+    let base = roots.first()?;
+    let path = comparable(&normalize(&base.join(path))?);
+    roots
+        .iter()
+        .filter_map(|root| normalize(root))
+        .find_map(|root| {
+            path.strip_prefix(comparable(&root)).ok().map(|rest| {
+                rest.components()
+                    .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+                    .collect()
+            })
+        })
+}
+
+/// A file under one of [`CONTROL_FOLDERS`], one of [`CONTROL_FILES`], or a
+/// CI workflow (`.github/workflows`), which runs with the repository's secrets.
+fn is_control_path(parts: &[String]) -> bool {
+    parts
+        .iter()
+        .any(|part| CONTROL_FOLDERS.contains(&part.as_str()))
+        || parts
+            .last()
+            .is_some_and(|name| CONTROL_FILES.contains(&name.as_str()))
+        || parts
+            .windows(2)
+            .any(|pair| pair[0] == ".github" && pair[1] == "workflows")
+}
+
+/// `.env` and its variants (not the example ones), [`SECRET_FILES`],
+/// [`SECRET_EXTENSIONS`] and Google's `client_secret*.json`. `name` is lower case.
+fn is_secret_file(name: &str) -> bool {
+    let env = name == ".env"
+        || name
+            .strip_prefix(".env.")
+            .is_some_and(|variant| !matches!(variant, "example" | "sample" | "template" | "dist"));
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| SECRET_EXTENSIONS.contains(&extension));
+    env || extension
+        || SECRET_FILES.contains(&name)
+        || (name.starts_with("client_secret") && name.ends_with(".json"))
 }
 
 /// `path` with `.` and `..` resolved; `None` when a `..` would climb above
@@ -470,6 +562,95 @@ mod tests {
             risk("Write", json!({"file_path": "a.rs"})).1,
             "approval.edit_inside_workspace"
         );
+    }
+
+    /// WIT-57: an edit that would let a later process run what no one
+    /// approved is never automatic, even inside the project; reading it is.
+    #[test]
+    fn an_edit_of_what_decides_what_runs_is_high_even_inside_the_workspace() {
+        for (tool, path) in [
+            ("Write", r".git\hooks\pre-commit"),
+            ("Edit", r"C:\work\project\.git\config"),
+            ("Write", ".claude/settings.json"),
+            ("Write", ".Claude/Settings.local.json"),
+            ("Edit", "packages/web/.claude/settings.json"),
+            ("Write", ".mcp.json"),
+            ("Write", ".codex/config.toml"),
+            ("Write", "opencode.json"),
+            ("Write", ".kilocode/rules.md"),
+            ("Write", ".cursor/mcp.json"),
+            ("Write", ".vscode/tasks.json"),
+            ("Write", ".husky/pre-push"),
+            ("Write", ".github/workflows/release.yml"),
+            ("Write", ".gitmodules"),
+            ("Write", r"src\..\.git\config"),
+        ] {
+            assert_eq!(
+                risk(tool, json!({ "file_path": path })),
+                (Risk::High, "approval.protected_path"),
+                "{tool} {path}"
+            );
+        }
+        for (tool, path) in [
+            ("Read", ".git/config"),
+            ("Read", ".claude/settings.json"),
+            ("Write", ".github/ISSUE_TEMPLATE/bug.md"),
+            ("Write", "docs/git-notes.md"),
+            ("Write", "src/claude.rs"),
+        ] {
+            assert_eq!(
+                risk(tool, json!({ "file_path": path })).0,
+                Risk::Low,
+                "{tool} {path}"
+            );
+        }
+        // Outside the project still says so first.
+        assert_eq!(
+            risk(
+                "Write",
+                json!({"file_path": r"C:\Users\me\.claude\settings.json"})
+            ),
+            (Risk::High, "approval.outside_workspace")
+        );
+    }
+
+    /// WIT-57: a file that usually holds credentials needs a person, even
+    /// with Automatic Decisions on; its example does not.
+    #[test]
+    fn a_file_that_holds_credentials_is_never_read_or_changed_automatically() {
+        for (tool, path) in [
+            ("Read", ".env"),
+            ("Read", "api/.env.local"),
+            ("Read", ".ENV.Production"),
+            ("Read", "certs/server.pem"),
+            ("Read", "deploy/signing.PFX"),
+            ("Read", "keys/tls.key"),
+            ("Read", ".npmrc"),
+            ("Read", "id_ed25519"),
+            ("Read", "client_secret_123.apps.googleusercontent.com.json"),
+            ("Edit", ".env"),
+            ("Grep", "config/credentials.json"),
+        ] {
+            let field = if tool == "Grep" { "path" } else { "file_path" };
+            assert_eq!(
+                risk(tool, json!({ field: path })),
+                (Risk::Uncertain, "approval.secret_file"),
+                "{tool} {path}"
+            );
+        }
+        for path in [
+            ".env.example",
+            ".env.sample",
+            "src/env.rs",
+            "docs/keys.md",
+            "keyboard.ts",
+        ] {
+            assert_eq!(
+                risk("Read", json!({ "file_path": path })).0,
+                Risk::Low,
+                "{path}"
+            );
+        }
     }
 
     #[test]

@@ -450,6 +450,8 @@ const APPROVAL_REASONS: Record<string, string> = {
   "approval.shell_command": "Runs a shell command",
   "approval.dangerous_command": "Looks like a dangerous command",
   "approval.outside_workspace": "Reaches outside the project",
+  "approval.protected_path": "Changes a file that decides what runs (git, agent or editor settings)",
+  "approval.secret_file": "Touches a file that usually holds credentials",
   "approval.no_path": "Does not say which file it touches",
   "approval.cortex_cli": "Runs the cortex command of collaboration",
   "approval.cortex_skill": "Reads the collaboration skill",

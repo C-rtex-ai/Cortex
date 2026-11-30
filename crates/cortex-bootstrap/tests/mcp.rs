@@ -908,6 +908,20 @@ fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_ses
             .call_as(&session, "poll_agent_events", json!({}))
             .is_error
     );
+    // Nor the name and folder of another project (WIT-57).
+    let projects = server.call_as(&session, "list_projects", json!({}));
+    assert!(!projects.is_error);
+    let projects = projects.structured["projects"].as_array().unwrap().clone();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["project_id"], json!(project_id));
+    assert!(
+        server.ok("list_projects", json!({}))["projects"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2,
+        "the user lists every project"
+    );
 
     // It changes nothing: creating, sending and controlling are the user's.
     for (tool, arguments) in [

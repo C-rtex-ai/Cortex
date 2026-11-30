@@ -594,6 +594,47 @@ fn a_repeated_dedupe_key_stores_and_publishes_the_message_once() {
     assert_eq!(events(&fixture, event_types::MESSAGE_SENT).len(), 1);
 }
 
+/// WIT-57, robustness: a sender that repeats one message from many threads at
+/// once (a retry storm after a timeout) still stores and publishes it once,
+/// and every caller gets that one message back.
+#[test]
+fn a_dedupe_key_repeated_by_concurrent_posts_stores_the_message_once() {
+    const POSTERS: usize = 16;
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let a = fixture.agent_on(TURN_RUNTIME);
+    let b = fixture.agent_on(TURN_RUNTIME);
+    let once = || PostMessageRequest {
+        dedupe_key: Some("retry-storm".to_owned()),
+        ..status(project.project_id(), &b, "deploy finished")
+    };
+
+    let posted: Vec<Posted> = thread::scope(|scope| {
+        let posters: Vec<_> = (0..POSTERS)
+            .map(|_| scope.spawn(|| fixture.api.post_message_as(&as_agent(&a), once())))
+            .collect();
+        posters
+            .into_iter()
+            .map(|poster| poster.join().expect("no poster panics").unwrap())
+            .collect()
+    });
+
+    let sent: Vec<&Message> = posted
+        .iter()
+        .filter_map(|outcome| match outcome {
+            Posted::Sent(message) => Some(message),
+            Posted::Duplicate(_) => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "exactly one post stores the message");
+    let id = sent[0].message_id();
+    assert!(posted.iter().all(|outcome| match outcome {
+        Posted::Sent(message) | Posted::Duplicate(message) => message.message_id() == id,
+    }));
+    assert_eq!(inbox(&fixture, &b), ["deploy finished"]);
+    assert_eq!(events(&fixture, event_types::MESSAGE_SENT).len(), 1);
+}
+
 #[test]
 fn an_oversized_body_is_refused_and_a_stored_body_is_redacted() {
     let fixture = Fixture::with_mcp();
