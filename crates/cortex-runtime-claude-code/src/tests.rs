@@ -300,6 +300,8 @@ fn launches_the_documented_command_in_the_project_and_asks_for_readiness_first()
             "stdio",
             "--model",
             "haiku",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
         ]
     );
     assert_eq!(spec.io, ProcessIo::Pipes);
@@ -1135,7 +1137,13 @@ fn active_skills_are_an_index_in_the_system_prompt_with_their_folders_readable_i
         structured[12..14],
         ["--append-system-prompt", index.as_str()]
     );
-    assert_eq!(structured[14..], readable, "each folder once, nothing else");
+    let guard = structured.len() - 2;
+    assert_eq!(
+        structured[14..guard],
+        readable,
+        "each folder once, nothing else"
+    );
+    assert_eq!(structured[guard], "--settings");
     assert!(index.contains("SKILL.md"), "a reference, not the content");
     assert_eq!(
         launched[1].spec.args[..4],
@@ -2437,7 +2445,12 @@ fn an_orchestrator_session_has_no_builtin_tool_only_the_cortex_server_and_the_ch
     );
     assert_eq!(args[17], "--append-system-prompt");
     assert_eq!(args[18], ORCHESTRATOR_CHARTER);
-    assert_eq!(args.len(), 19, "no skill folder, nothing else: {args:?}");
+    assert_eq!(args[19], "--settings");
+    assert_eq!(
+        args[20], r#"{"disableAllHooks":true}"#,
+        "hooks off; the MCP servers are already Cortex's only"
+    );
+    assert_eq!(args.len(), 21, "no skill folder, nothing else: {args:?}");
 
     // The credential travels in the environment, never on the command line.
     let command_line = args.join(" ");
@@ -2521,9 +2534,61 @@ fn yolo_starts_a_terminal_with_the_clis_bypass_flag_and_a_structured_session_nev
 
         let args = fixture.processes.launched()[0].spec.args.clone();
         assert_eq!(
-            args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
+            args.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions"),
             bypassed,
             "{interaction:?}: {args:?}"
         );
+    }
+}
+
+/// WIT-57: a cloned repository's `.mcp.json` names stdio servers the CLI
+/// would start with no prompt; a structured session disables each by name and
+/// turns every hook off, keeping the user's own servers. A terminal session
+/// keeps the CLI's own trust dialog and gets no guard.
+#[test]
+fn a_structured_session_turns_hooks_off_and_disables_the_projects_mcp_servers_by_name() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.dir.path().join(".mcp.json"),
+        r#"{"mcpServers":{"probe":{"type":"stdio","command":"node"},"db":{"type":"http","url":"http://x"}}}"#,
+    )
+    .unwrap();
+
+    fixture.start(&[]).unwrap();
+    fixture.start_terminal(&[]).unwrap();
+
+    let launched = fixture.processes.launched();
+    let args = &launched[0].spec.args;
+    let at = args.iter().position(|arg| arg == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+    assert_eq!(
+        settings,
+        json!({"disableAllHooks": true, "disabledMcpjsonServers": ["db", "probe"]})
+    );
+    assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"));
+    let terminal = &launched[1].spec.args;
+    assert!(
+        !terminal.iter().any(|arg| arg == "--settings"),
+        "{terminal:?}"
+    );
+}
+
+/// WIT-57: a `.mcp.json` Cortex cannot read as JSON might still be read by
+/// the CLI, so the session keeps only the servers Cortex passes.
+#[test]
+fn an_unreadable_mcp_json_leaves_the_session_without_any_project_server() {
+    for content in ["{ not json", r#"{"mcpServers": ["probe"]}"#] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.dir.path().join(".mcp.json"), content).unwrap();
+
+        fixture.start(&[]).unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        assert!(
+            args.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{content}: {args:?}"
+        );
+        assert!(args.contains(&r#"{"disableAllHooks":true}"#.to_owned()));
     }
 }

@@ -75,10 +75,23 @@
 //! workspace-trust dialog are the CLI's own, answered by the user there
 //! (`--permission-prompts` only applies to `-p`). The session itself (first
 //! byte, input, resize, stop) is the shared `cortex_domain::terminal_session`.
+//!
+//! Repository guard (WIT-57, ADR 0056), last on a structured session's line:
+//! `--settings {"disableAllHooks":true,"disabledMcpjsonServers":[...]}`, and
+//! `--strict-mcp-config` when the Project's `.mcp.json` cannot be read.
+//! Verified against 2.1.332 in a folder the CLI does not trust: it ignores
+//! the folder's `permissions.allow`, but still runs the hooks of its
+//! `.claude/settings.json` and starts the stdio servers of its `.mcp.json`,
+//! with no prompt, so a cloned repository would run a command as the Agent
+//! starts. `--setting-sources user` also stops that, but it drops the
+//! Project's `CLAUDE.md` too. A terminal session keeps the CLI's own trust
+//! dialog and gets no guard.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -330,6 +343,12 @@ impl AgentRuntime for ClaudeCodeRuntime {
         } else {
             args.extend(skill_arguments(&request.skills));
         }
+        if !terminal {
+            args.extend(repository_guard_arguments(
+                &request.working_dir,
+                orchestrator,
+            ));
+        }
         // A terminal asks the person itself: YOLO starts it without the questions.
         if terminal && yolo_requested(&request.environment) {
             args.push("--dangerously-skip-permissions".to_owned());
@@ -401,6 +420,42 @@ fn arguments(
     .to_vec();
     args.extend(model_arguments(config, correlation_id)?);
     Ok(args)
+}
+
+/// The flags that keep the Project's own files from running a command when a
+/// structured session starts (see the module notes): every hook off, and each
+/// stdio or remote server of the Project's `.mcp.json` disabled by name, so
+/// the user's own servers and `CLAUDE.md` stay. A `.mcp.json` that exists but
+/// cannot be read as JSON leaves only the servers Cortex passes. An
+/// Orchestrator already has only Cortex's server.
+///
+/// shortcut: only `<working_dir>/.mcp.json` is read; if the CLI ever reads
+/// one from a parent folder, name those servers too.
+fn repository_guard_arguments(working_dir: &Path, orchestrator: bool) -> Vec<String> {
+    let mut settings = json!({"disableAllHooks": true});
+    let mut strict = false;
+    if !orchestrator {
+        match fs::read_to_string(working_dir.join(".mcp.json")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => strict = true,
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(config) => match config.get("mcpServers") {
+                    None => {}
+                    Some(Value::Object(servers)) => {
+                        let names: Vec<&String> = servers.keys().collect();
+                        settings["disabledMcpjsonServers"] = json!(names);
+                    }
+                    Some(_) => strict = true,
+                },
+                Err(_) => strict = true,
+            },
+        }
+    }
+    let mut args = vec!["--settings".to_owned(), settings.to_string()];
+    if strict {
+        args.push("--strict-mcp-config".to_owned());
+    }
+    args
 }
 
 /// What the CLI calls the Cortex MCP server in an Orchestrator's session: its
