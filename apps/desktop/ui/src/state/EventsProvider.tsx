@@ -7,9 +7,13 @@ import type { CortexEventDto, ErrorDto } from "../api/types";
 /** How many events the window keeps. Older ones are dropped; the log on disk keeps everything (Diagnostics). */
 export const EVENT_LIMIT = 200;
 
+/** Longest `reason` kept; a reason is a short phrase of the Core, never a task's text. */
+const REASON_MAX_CHARS = 200;
+
 /**
- * An event as the Events page shows it. Only the type, the instant, the correlation id and the ids of the agent and the
- * task are kept: the payload is not stored, so nothing it carries (text of a task, a summary of a command) ends up here.
+ * An event as the Events page shows it. Only the type, the instant, the correlation id, the ids of the agent and the
+ * task, and the few diagnostic fields below are kept: the rest of the payload is not stored, so nothing it carries
+ * (text of a task or a message, a summary of a command) ends up here.
  */
 export interface RecordedEvent {
   /** Order of arrival in this window; a stable key. */
@@ -19,6 +23,17 @@ export interface RecordedEvent {
   correlationId: string;
   agentId: string | null;
   taskId: string | null;
+  /** The state it left and the state it entered (`agent.state_changed`, `task.*`). */
+  from: string | null;
+  to: string | null;
+  /** The Core's short reason for the change. */
+  reason: string | null;
+  /** The stable error code: `cause_code` of a Task, `failure_code` of an Agent. */
+  code: string | null;
+  /** The exit code of a process. */
+  exitCode: number | null;
+  /** The topic of a message between agents (`message.sent`). */
+  topic: string | null;
 }
 
 interface EventsApi {
@@ -64,6 +79,12 @@ export function EventsProvider({ client, children }: { client: CortexClient; chi
           correlationId: event.correlation_id,
           agentId: optionalId(event.payload.agent_id),
           taskId: optionalId(event.payload.task_id),
+          from: optionalId(event.payload.from),
+          to: optionalId(event.payload.to),
+          reason: optionalId(event.payload.reason)?.slice(0, REASON_MAX_CHARS) ?? null,
+          code: optionalId(event.payload.cause_code) ?? optionalId(event.payload.failure_code),
+          exitCode: typeof event.payload.exit_code === "number" ? event.payload.exit_code : null,
+          topic: optionalId(event.payload.topic),
         };
         setEvents((held) => [recorded, ...held].slice(0, EVENT_LIMIT));
       })

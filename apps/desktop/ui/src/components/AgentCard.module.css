@@ -285,3 +285,20 @@
     transition: none;
   }
 }
+
+/* The Task the Agent works on: title, status, how long its attempt ran. */
+.taskTitle {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 4px 12px 0;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.taskName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}

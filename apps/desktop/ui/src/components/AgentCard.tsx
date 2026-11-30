@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 
 import type { AgentDto, ProjectDto } from "../api/types";
 import { clampCardSize, type CardSize } from "../cardSize";
@@ -7,6 +7,9 @@ import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import type { CommandKind } from "../state/agentsReducer";
 import { useProcesses } from "../state/ProcessesProvider";
+import { useTasks } from "../state/TasksProvider";
+import { hostedTask } from "../taskView";
+import { formatDuration } from "../usageFormat";
 import { agentActions, agentMenu, isReplying } from "../agentActions";
 import { workView, type PhaseTone } from "../workPhase";
 import { AgentContextMenu } from "./AgentContextMenu";
@@ -52,6 +55,52 @@ const DOING: Partial<Record<CommandKind, string>> = {
   remove: "removing…",
 };
 
+/** How often a card re-reads the clock while its Task runs; the duration is shown to the minute. */
+const DURATION_TICK_MS = 15_000;
+
+/** The time now, re-read every `DURATION_TICK_MS` while `ticking`. */
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), DURATION_TICK_MS);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+/** Task states the card draws as trouble or as done. */
+const TASK_TONE: Partial<Record<string, string>> = {
+  FAILED: styles.phaseFailure,
+  BLOCKED: styles.phaseFailure,
+  COMPLETED: styles.phaseHealthy,
+};
+
+/**
+ * The Task the Agent works on, from the Core's Objectives: its title, its status and how long its attempt has run
+ * (from the attempt's own `started_at`, to `finished_at` once it ended). Nothing is drawn when the Agent hosts none.
+ */
+function TaskLine({ agent }: { agent: AgentDto }) {
+  const { objectives } = useTasks();
+  const hosted = hostedTask(agent, objectives);
+  const running = hosted?.attempt !== null && hosted?.attempt !== undefined && hosted.attempt.finished_at === null;
+  const now = useNow(running);
+  if (!hosted) return null;
+  const { task, attempt } = hosted;
+  const started = attempt ? Date.parse(attempt.started_at) : NaN;
+  const ended = attempt?.finished_at ? Date.parse(attempt.finished_at) : now;
+  const duration = Number.isNaN(started) ? null : formatDuration(Math.max(0, ended - started));
+  const status = task.status.toLowerCase();
+  return (
+    <div className={styles.taskTitle} title={`${task.title} · ${status}${task.cause ? ` · ${task.cause.message}` : ""}`}>
+      <span className={styles.taskName}>{task.title}</span>
+      <span className={TASK_TONE[task.status] ?? ""}>{status}</span>
+      {duration ? <span aria-label={`attempt ran ${duration}`}>{duration}</span> : null}
+    </div>
+  );
+}
+
 const PHASE_TONE_CLASS: Record<PhaseTone, string> = {
   neutral: "",
   healthy: styles.phaseHealthy,
@@ -90,7 +139,7 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
   const pid = processes?.find((process) => process.owner.agent_id === agent.agent_id)?.pid;
   const projectName = project?.name ?? "—";
   const runtime = runtimeLabel(agent.runtime_id, state.runtimes);
-  // The design's task line: no Task exists yet, so it carries what the Core does know.
+  // The state line: what the Core knows of the Agent itself; its Task has a line of its own (`TaskLine`).
   const shownState = isReplying(agent, state.work[agent.agent_id] ?? agent.work)
     ? `${agent.state} · replying`
     : agent.state;
@@ -184,6 +233,7 @@ export function AgentCard({ agent, project, selected, onSelect, size, onResize, 
           <div className={styles.task} title={taskLine}>
             {taskLine}
           </div>
+          <TaskLine agent={agent} />
           {plainFailure ? (
             // What happened and what to do, in plain words; the code and the Core's text are on the back (QA-006).
             <div className={styles.failure} title={`${plainFailure.title} ${plainFailure.next}`}>

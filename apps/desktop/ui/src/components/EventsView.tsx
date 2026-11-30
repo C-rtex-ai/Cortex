@@ -1,3 +1,5 @@
+import { useId, useState } from "react";
+
 import { useAgents } from "../state/AgentsProvider";
 import { EVENT_LIMIT, useEvents, type RecordedEvent } from "../state/EventsProvider";
 import { useTasks } from "../state/TasksProvider";
@@ -57,7 +59,27 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("sv-SE");
 }
 
-const isTrouble = (type: string) => /\.(failed|crashed|blocked)$/.test(type);
+/** States an event can move something into that mean it needs a look. */
+const TROUBLE_STATES = new Set(["FAILED", "CRASHED", "BLOCKED"]);
+
+/** A failure, a crash or a block: by its type, by the state it moved into, or a message raised as a blocker. */
+const isTrouble = (event: RecordedEvent) =>
+  /\.(failed|crashed|blocked)$/.test(event.type) ||
+  (event.to !== null && TROUBLE_STATES.has(event.to)) ||
+  event.topic === "blocker";
+
+/** "READY → BUSY · process exited · exit 1": the diagnostic fields the event carried, in reading order. */
+function facts(event: RecordedEvent): string {
+  return [
+    event.from && event.to ? `${event.from} → ${event.to}` : null,
+    event.topic ? `topic ${event.topic}` : null,
+    event.reason,
+    event.code,
+    event.exitCode !== null ? `exit ${event.exitCode}` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
 
 /**
  * The Events page: what the Core announced to this window since it opened, newest first. Nothing is persisted and the
@@ -67,6 +89,14 @@ export function EventsView() {
   const { events, error } = useEvents();
   const { state } = useAgents();
   const { objectives } = useTasks();
+  const [agentFilter, setAgentFilter] = useState("");
+  const [troubleOnly, setTroubleOnly] = useState(false);
+  const agentFieldId = useId();
+  // The agents the held events name, so the filter offers only what can match.
+  const named = [...new Set(events.map((event) => event.agentId).filter((id): id is string => id !== null))];
+  const shown = events.filter(
+    (event) => (agentFilter === "" || event.agentId === agentFilter) && (!troubleOnly || isTrouble(event)),
+  );
 
   const taskTitle = (taskId: string): string | null => {
     for (const objective of objectives ?? []) {
@@ -90,6 +120,29 @@ export function EventsView() {
           <ErrorNotice error={error} />
         </div>
       ) : null}
+      {events.length > 0 ? (
+        <div className={styles.filters} role="group" aria-label="Filter events">
+          <label htmlFor={agentFieldId}>Agent</label>
+          <select id={agentFieldId} value={agentFilter} onChange={(event) => setAgentFilter(event.target.value)}>
+            <option value="">All agents</option>
+            {named.map((id) => (
+              <option key={id} value={id}>
+                {agentName(id, state.agents, state.loaded)}
+              </option>
+            ))}
+          </select>
+          <label className={styles.check}>
+            <input type="checkbox" checked={troubleOnly} onChange={(event) => setTroubleOnly(event.target.checked)} />
+            Problems only
+          </label>
+          <span className={styles.count}>
+            {shown.length === events.length ? null : `${shown.length} of ${events.length} shown`}
+          </span>
+        </div>
+      ) : null}
+      {events.length > 0 && shown.length === 0 ? (
+        <p className={styles.empty}>No event matches these filters.</p>
+      ) : null}
       {events.length === 0 ? (
         <p className={styles.empty}>
           {error
@@ -98,17 +151,18 @@ export function EventsView() {
         </p>
       ) : (
         <ul className={styles.list} aria-label="Events">
-          {events.map((event) => (
+          {shown.map((event) => (
             <li key={event.seq} className={styles.row}>
               <span className={styles.time} title={event.timestamp}>
                 {formatTime(event.timestamp)}
               </span>
-              <span className={`${styles.what} ${isTrouble(event.type) ? styles.trouble : ""}`}>
+              <span className={`${styles.what} ${isTrouble(event) ? styles.trouble : ""}`}>
                 {LABELS[event.type] ?? event.type}
               </span>
               <span className={styles.subject} title={subject(event)}>
                 {subject(event)}
               </span>
+              {facts(event) ? <span className={styles.facts}>{facts(event)}</span> : null}
               <div className={styles.details}>
                 <Details>
                   <Fact label="Event">{event.type}</Fact>

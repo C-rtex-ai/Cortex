@@ -102,8 +102,8 @@ describe("Agents grid", () => {
     expect(alpha.queryByRole("progressbar")).toBeNull();
     expect(alpha.getByRole("button", { name: "Stats" })).toBeEnabled();
     expect(screen.getByTestId("overall-progress")).toBeInTheDocument();
-    // The prompt of the mini-terminal is the design's, but no line is made up.
-    expect(alpha.getByRole("log", { name: "alpha output" })).toHaveTextContent(/^\$$/);
+    // No line is made up, and no shell prompt pretends the structured output is a terminal.
+    expect(alpha.getByRole("log", { name: "alpha output" })).toHaveTextContent(/^No output yet$/);
     for (const sample of ["repo-triage", "docs-indexer", "31 / 62", "step 7/12", "41872"]) {
       expect(screen.queryByText(new RegExp(sample))).toBeNull();
     }

@@ -39,16 +39,7 @@
   color: var(--failure);
 }
 
-.prompt {
+.empty {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
   color: var(--text-disabled);
-}
-
-.cursor {
-  width: 6px;
-  height: 12px;
-  background: var(--primary-hover);
 }

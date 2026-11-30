@@ -62,3 +62,32 @@
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px 4px;
+  color: var(--text-secondary);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+.count {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+/* What the event carried for diagnosis: states, reason, codes. */
+.facts {
+  grid-column: 2 / -1;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

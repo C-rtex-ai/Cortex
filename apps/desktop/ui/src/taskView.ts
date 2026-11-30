@@ -87,6 +87,25 @@ export function lastAttempt(task: TaskDto): AttemptDto | null {
 }
 
 /**
+ * The Task an Agent works on and its attempt: the one it hosts now (`current_execution_id`, set while `BUSY`), else the
+ * Task its latest turn reported. `null` when neither is among the Objectives the window has read.
+ */
+export function hostedTask(
+  agent: Pick<AgentDto, "current_execution_id" | "work">,
+  objectives: ObjectiveDto[] | null,
+): { task: TaskDto; attempt: AttemptDto | null } | null {
+  const executionId = agent.current_execution_id ?? agent.work.execution_id;
+  for (const objective of objectives ?? []) {
+    for (const task of objective.tasks) {
+      const attempt = executionId ? task.attempts.find((candidate) => candidate.execution_id === executionId) : undefined;
+      if (attempt) return { task, attempt };
+      if (!executionId && task.task_id === agent.work.task_id) return { task, attempt: lastAttempt(task) };
+    }
+  }
+  return null;
+}
+
+/**
  * The Agent's name when the Core still lists it; an attempt can outlive its Agent. Until the list has been read
  * nothing is known: "—", never "removed agent".
  */

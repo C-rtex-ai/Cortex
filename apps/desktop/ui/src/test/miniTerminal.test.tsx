@@ -14,7 +14,7 @@ function miniTerminal(name: string) {
 }
 
 describe("Mini-terminal on the card front", () => {
-  it("shows the last 9 lines of the Agent output and the inert prompt", async () => {
+  it("shows the last 9 lines of the Agent output and no shell prompt", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, lines(...Array.from({ length: 12 }, (_, index) => `line ${index}`)));
@@ -24,7 +24,9 @@ describe("Mini-terminal on the card front", () => {
     expect(await terminal.findByText("line 11")).toBeInTheDocument();
     for (let index = 3; index <= 11; index += 1) expect(terminal.getByText(`line ${index}`)).toBeInTheDocument();
     for (let index = 0; index <= 2; index += 1) expect(terminal.queryByText(`line ${index}`)).toBeNull();
-    expect(terminal.getByText("$")).toBeInTheDocument();
+    // Structured output is not a terminal: no prompt or cursor pretends otherwise.
+    expect(terminal.queryByText("$")).toBeNull();
+    expect(terminal.queryByText("No output yet")).toBeNull();
     // Input stays in the console: nothing in the card takes keystrokes.
     expect(within(card("alpha")).queryByRole("textbox")).toBeNull();
   });
@@ -38,32 +40,32 @@ describe("Mini-terminal on the card front", () => {
     ["STOPPED", false],
     ["FAILED", false],
     ["CRASHED", false],
-  ])("a %s Agent shows the prompt and cursor=%s: only a live Agent has them", async (state, shown) => {
+  ])("a %s Agent without output says so=%s and never draws a prompt", async (state, shown) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
     await renderApp(core);
 
     const terminal = miniTerminal("alpha");
-    expect(terminal.queryByText("$") !== null).toBe(shown);
-    expect(within(card("alpha")).getByRole("log").querySelector("[aria-hidden]") !== null).toBe(shown);
+    await waitFor(() => expect(terminal.queryByText("No output yet") !== null).toBe(shown));
+    expect(terminal.queryByText("$")).toBeNull();
   });
 
-  it("draws the prompt when the Agent becomes live and takes it away when it stops", async () => {
+  it("says there is no output yet once the Agent becomes live and stops saying it when it stops", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "CREATED" });
     const core = new FakeCore({ agents: [alpha] });
     await renderApp(core);
-    expect(miniTerminal("alpha").queryByText("$")).toBeNull();
+    expect(miniTerminal("alpha").queryByText("No output yet")).toBeNull();
 
     await act(async () => {
       core.transition(alpha.agent_id, "STARTING");
       core.transition(alpha.agent_id, "READY");
     });
-    expect(await miniTerminal("alpha").findByText("$")).toBeInTheDocument();
+    expect(await miniTerminal("alpha").findByText("No output yet")).toBeInTheDocument();
 
     await act(async () => {
       core.transition(alpha.agent_id, "STOPPING");
       core.transition(alpha.agent_id, "STOPPED");
     });
-    await waitFor(() => expect(miniTerminal("alpha").queryByText("$")).toBeNull());
+    await waitFor(() => expect(miniTerminal("alpha").queryByText("No output yet")).toBeNull());
   });
 
   it.each<AgentState>(["STARTING", "READY", "STOPPING"])("reads the output of a %s Agent", async (state) => {
