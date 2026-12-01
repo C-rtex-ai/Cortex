@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 
 import type {
+  CodeGraphDto,
   InstructionDto,
   InstructionState,
   ProjectAccess,
@@ -163,6 +164,59 @@ function Repository({ insights }: { insights: ProjectInsightsDto }) {
         {`Tasks that need their own worktree: ${
           insights.isolation_blocker === null ? "available" : `unavailable — ${insights.isolation_blocker}`
         }`}
+      </p>
+    </section>
+  );
+}
+
+/** What the code graph's state says, in plain words (WIT-58). */
+function graphLine(graph: CodeGraphDto): string {
+  const counts =
+    graph.nodes !== null ? ` · ${graph.nodes.toLocaleString("en-US")} nodes, ${(graph.edges ?? 0).toLocaleString("en-US")} edges` : "";
+  const updated = graph.updated_at ? `updated ${new Date(graph.updated_at).toLocaleString("sv-SE")}` : null;
+  switch (graph.state) {
+    case "ready":
+      return `Ready · ${updated ?? "updated"}${counts}`;
+    case "queued":
+      return "Update queued: it starts in a few seconds, one project at a time.";
+    case "running":
+      return "Updating in the background…";
+    case "failed":
+      return updated ? `The last update failed; the graph ${updated} still answers.` : "The last update failed.";
+    case "tool_missing":
+      return "Graphify is not installed. Install it once with: uv tool install graphifyy";
+    case "missing":
+      return "Not built yet. Cortex builds it when an objective ends or an agent's session closes.";
+  }
+}
+
+function CodeGraph() {
+  const { codeGraph, graphError, refreshGraph } = useProjects();
+  const busy = codeGraph?.state === "queued" || codeGraph?.state === "running";
+  return (
+    <section className={styles.section} aria-labelledby="project-code-graph">
+      <div className={styles.sectionHead}>
+        <h2 id="project-code-graph" className={styles.sectionTitle}>
+          Code graph
+        </h2>
+        <Button disabled={codeGraph === null || busy} onClick={() => void refreshGraph()}>
+          Update now
+        </Button>
+      </div>
+      {codeGraph ? (
+        <p className={styles.line} data-graph-state={codeGraph.state}>
+          {graphLine(codeGraph)}
+        </p>
+      ) : graphError ? null : (
+        <p className={styles.line}>Reading the graph…</p>
+      )}
+      {codeGraph?.state === "failed" && codeGraph.error ? (
+        <p className={`${styles.note} ${styles.mono}`}>{codeGraph.error}</p>
+      ) : null}
+      {graphError ? <ErrorNotice error={graphError} /> : null}
+      <p className={styles.note}>
+        Files, functions and classes and how they depend on each other (Graphify). Agents query it before they change
+        code; the planner reads it before it splits the work.
       </p>
     </section>
   );
@@ -409,6 +463,7 @@ export function ProjectsView() {
     content = (
       <>
         <Repository insights={insights} />
+        <CodeGraph />
         <Stack stack={insights.stack} />
         <Instructions insights={insights} changing={changing} onDecide={(file, include) => void decide(file, include)} />
         <Skipped insights={insights} />

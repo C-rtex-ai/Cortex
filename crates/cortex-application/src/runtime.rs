@@ -75,9 +75,12 @@ impl CortexApi {
         agent_id: &AgentId,
     ) -> Result<Agent, CortexError> {
         self.run_use_case_as(context, Action::StartAgent, |correlation_id| {
-            // An Orchestrator starts the Agents of its own project only.
+            // An Orchestrator starts the Agents of its own project only, and
+            // only once a plan with a waiting Task is stored (WIT-58).
             if context.is_orchestrator() {
                 self.ensure_in_scope(context, agent_id, correlation_id)?;
+                let agent = self.agents.get(agent_id, correlation_id)?;
+                self.ensure_planned(agent.project_id(), correlation_id)?;
             }
             self.start_session(agent_id, "start requested", correlation_id)
         })

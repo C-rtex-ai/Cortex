@@ -135,6 +135,14 @@ pub mod event_types {
     /// `agent.completed` (Plan §18.2).
     pub const SESSION_TURN_COMPLETED: &str = "session.turn_completed";
     pub const SESSION_TURN_FAILED: &str = "session.turn_failed";
+    /// A failed turn, classified (WIT-58, ADR 0057): its `error_kind`, the
+    /// HTTP status and provider code when the runtime's text names them, the
+    /// model and Task when known, and what the Core does next (`recovery`:
+    /// `retry`, `switch_model`, `other_runtime` or `none`).
+    pub const AGENT_ERROR_REPORTED: &str = "agent.error_reported";
+    /// A project's code graph changed state (WIT-58, ADR 0057): queued,
+    /// running, ready, failed or the tool missing, with its counts.
+    pub const GRAPH_STATUS_CHANGED: &str = "graph.status_changed";
     pub const PROCESS_STARTED: &str = "process.started";
     pub const PROCESS_EXITED: &str = "process.exited";
     pub const PROCESS_CRASHED: &str = "process.crashed";

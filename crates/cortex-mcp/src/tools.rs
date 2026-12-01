@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use cortex_application::{
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentRole, AgentWork, CallContext,
     CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
-    DEFAULT_MESSAGE_TTL_SECONDS, DelegateRequest, DelegationId, DelegationView, Estimate,
-    Execution, ExecutionId, FailureClass, Inbox, InteractionMode, KNOWN_REQUIREMENTS,
-    MAX_DEDUPE_KEY_CHARS, MAX_DELEGATION_INSTRUCTION_BYTES, MAX_DELEGATION_TITLE_CHARS,
+    DEFAULT_MESSAGE_TTL_SECONDS, DEFAULT_QUERY_BUDGET, DelegateRequest, DelegationId, DelegationView, Estimate,
+    Execution, ExecutionId, FailureClass, GraphQuestion, Inbox, InteractionMode, KNOWN_REQUIREMENTS,
+    MAX_DEDUPE_KEY_CHARS, MAX_QUERY_BUDGET, MAX_QUESTION_CHARS, MAX_DELEGATION_INSTRUCTION_BYTES, MAX_DELEGATION_TITLE_CHARS,
     MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_TTL_SECONDS, MAX_MODEL_CHARS, MAX_NOTES, MAX_OUTPUTS_PER_TASK,
     MAX_PATHS_PER_TASK, MAX_PLAN_NOTE_CHARS, MAX_REASON_CHARS, MAX_RETRIES, MAX_STRATEGY_CHARS,
     MAX_TASKS_PER_OBJECTIVE, Message, MessageId,
@@ -733,7 +733,71 @@ pub(crate) fn catalog() -> Value {
             ),
             Hints::Read,
         ),
+        tool(
+            "graph_status",
+            "Where the code graph of your project stands: missing, queued, running, ready, \
+             failed or tool_missing, when it was last updated and how many nodes and edges it \
+             has. Cortex updates it in the background when an objective ends or an agent's \
+             session closes; a failed update leaves the previous graph answering.",
+            schema(
+                json!({ "project_id": id_schema("The project (an agent always gets its own).") }),
+                &[],
+            ),
+            Hints::Read,
+        ),
+        tool(
+            "graph_query",
+            "Ask the code graph of your project (Graphify) before you read or change code: the \
+             files, functions, classes and relations around the words of your question, with \
+             the file and line of each. Cheaper than reading files to find where something is.",
+            schema(
+                json!({
+                    "question": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_QUESTION_CHARS,
+                        "description": "What you look for, e.g. \"where are retries decided\".",
+                    },
+                    "budget": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_QUERY_BUDGET,
+                        "description": "Most tokens of the answer (default 1500).",
+                    },
+                    "project_id": id_schema("The project (an agent always gets its own)."),
+                }),
+                &["question"],
+            ),
+            Hints::Read,
+        ),
+        tool(
+            "graph_explain",
+            "One node of the code graph (a file, function or class) and its connections, in \
+             plain words.",
+            schema(graph_name_schema(), &["name"]),
+            Hints::Read,
+        ),
+        tool(
+            "graph_affected",
+            "What depends on a node of the code graph: what a change to it may break. Ask it \
+             before you change a shared function or type.",
+            schema(graph_name_schema(), &["name"]),
+            Hints::Read,
+        ),
     ])
+}
+
+/// The arguments of the graph tools that name one node.
+fn graph_name_schema() -> Value {
+    json!({
+        "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_QUESTION_CHARS,
+            "description": "A node's id, label or file path, as graph_query shows it.",
+        },
+        "project_id": id_schema("The project (an agent always gets its own)."),
+    })
 }
 
 /// `annotations` by the class of the tool.
@@ -1059,6 +1123,27 @@ struct DelegateArguments {
 #[serde(deny_unknown_fields)]
 struct DelegationArguments {
     delegation_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphStatusArguments {
+    project_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphQueryArguments {
+    question: String,
+    budget: Option<u32>,
+    project_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphNameArguments {
+    name: String,
+    project_id: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -1648,6 +1733,41 @@ pub(crate) fn call(
                 .map_err(Failure::core)?;
             Ok(json!({ "delegations": found.iter().map(delegation).collect::<Vec<_>>() }))
         }),
+        "graph_status" => parse::<GraphStatusArguments>(name, arguments).and_then(|input| {
+            let project_id = input.project_id.map(|id| ProjectId::from_string(id.0));
+            let view = api
+                .code_graph_status_as(context, project_id.as_ref())
+                .map_err(Failure::core)?;
+            Ok(json!({
+                "project_id": view.project_id.as_str(),
+                "graph": serde_json::to_value(&view.status).unwrap_or(Value::Null),
+            }))
+        }),
+        "graph_query" => parse::<GraphQueryArguments>(name, arguments).and_then(|input| {
+            let project_id = input.project_id.map(|id| ProjectId::from_string(id.0));
+            let question = GraphQuestion::Query {
+                text: input.question,
+                budget: input.budget.unwrap_or(DEFAULT_QUERY_BUDGET),
+            };
+            let answer = api
+                .ask_code_graph_as(context, project_id.as_ref(), question)
+                .map_err(Failure::core)?;
+            Ok(json!({ "answer": answer }))
+        }),
+        "graph_explain" | "graph_affected" => {
+            parse::<GraphNameArguments>(name, arguments).and_then(|input| {
+                let project_id = input.project_id.map(|id| ProjectId::from_string(id.0));
+                let question = if name == "graph_explain" {
+                    GraphQuestion::Explain { name: input.name }
+                } else {
+                    GraphQuestion::Affected { name: input.name }
+                };
+                let answer = api
+                    .ask_code_graph_as(context, project_id.as_ref(), question)
+                    .map_err(Failure::core)?;
+                Ok(json!({ "answer": answer }))
+            })
+        }
         _ => return None,
     };
     Some(match outcome {
@@ -2242,6 +2362,10 @@ mod tests {
                 "list_peers",
                 "delegate_task",
                 "get_delegation",
+                "graph_status",
+                "graph_query",
+                "graph_explain",
+                "graph_affected",
             ]
         );
     }
@@ -2370,6 +2494,10 @@ mod tests {
             "get_objective_report",
             "list_peers",
             "get_delegation",
+            "graph_status",
+            "graph_query",
+            "graph_explain",
+            "graph_affected",
         ] {
             assert_eq!(
                 hints(read),

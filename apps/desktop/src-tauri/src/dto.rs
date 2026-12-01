@@ -256,6 +256,95 @@ impl From<&ConnectedClient> for ConnectedClientDto {
     }
 }
 
+/// Two Agents that wrote to each other (WIT-58), the latest first.
+#[derive(Debug, Serialize)]
+pub struct AgentPairDto {
+    pub agent_ids: [String; 2],
+    pub messages: usize,
+    pub last_at: String,
+}
+
+impl From<&cortex_application::AgentPair> for AgentPairDto {
+    fn from(pair: &cortex_application::AgentPair) -> Self {
+        Self {
+            agent_ids: [pair.agents.0.to_string(), pair.agents.1.to_string()],
+            messages: pair.messages,
+            last_at: pair.last_at.to_rfc3339(),
+        }
+    }
+}
+
+/// One message one Agent wrote to another, whole (WIT-58): the DM view.
+#[derive(Debug, Serialize)]
+pub struct AgentMessageDto {
+    pub message_id: String,
+    pub sequence: u64,
+    pub from_agent_id: String,
+    pub to_agent_id: String,
+    pub kind: &'static str,
+    pub topic: &'static str,
+    pub task_id: Option<String>,
+    /// `PENDING`, `ACKED` or `EXPIRED`.
+    pub state: &'static str,
+    pub body: String,
+    pub sent_at: String,
+}
+
+impl From<&Message> for AgentMessageDto {
+    fn from(message: &Message) -> Self {
+        let from_agent_id = match message.sender() {
+            MessageSender::Agent { agent_id, .. } => agent_id.as_str().to_owned(),
+            MessageSender::User | MessageSender::Core => String::new(),
+        };
+        Self {
+            message_id: message.message_id().as_str().to_owned(),
+            sequence: message.sequence(),
+            from_agent_id,
+            to_agent_id: message.reader().as_str().to_owned(),
+            kind: message.kind().as_str(),
+            topic: message.topic().as_str(),
+            task_id: message.task_id().map(|task_id| task_id.as_str().to_owned()),
+            state: message.state().as_str(),
+            body: message.body().to_owned(),
+            sent_at: message.sent_at().to_rfc3339(),
+        }
+    }
+}
+
+/// A project's code graph (WIT-58, ADR 0057), as the Projects page shows it.
+#[derive(Debug, Serialize)]
+pub struct CodeGraphDto {
+    pub project_id: String,
+    /// `missing`, `queued`, `running`, `ready`, `failed` or `tool_missing`.
+    pub state: &'static str,
+    pub reason: Option<String>,
+    pub updated_at: Option<String>,
+    pub started_at: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub nodes: Option<u64>,
+    pub edges: Option<u64>,
+    pub error_code: Option<String>,
+    pub error: Option<String>,
+}
+
+impl From<&cortex_application::CodeGraphView> for CodeGraphDto {
+    fn from(view: &cortex_application::CodeGraphView) -> Self {
+        let status = &view.status;
+        Self {
+            project_id: view.project_id.to_string(),
+            state: status.state.as_str(),
+            reason: status.reason.clone(),
+            updated_at: status.updated_at.map(|at| at.to_rfc3339()),
+            started_at: status.started_at.map(|at| at.to_rfc3339()),
+            duration_ms: status.duration_ms,
+            nodes: status.nodes,
+            edges: status.edges,
+            error_code: status.error_code.clone(),
+            error: status.error.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProjectDto {
     pub project_id: String,

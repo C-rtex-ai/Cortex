@@ -65,6 +65,10 @@ export const tauriClient: CortexClient = {
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
   inspectProject: (projectId) => call("inspect_project", { projectId }),
+  listAgentConversations: () => call("list_agent_conversations"),
+  readAgentConversation: (agentId, otherAgentId) => call("read_agent_conversation", { agentId, otherAgentId }),
+  listCodeGraphs: () => call("list_code_graphs"),
+  refreshCodeGraph: (projectId) => call("refresh_code_graph", { projectId }),
   setProjectInstruction: (projectId, path, include, fingerprint) =>
     call("set_project_instruction", { projectId, path, fingerprint: include ? fingerprint : null }),
   removeProject: (projectId) => call("remove_project", { projectId }),

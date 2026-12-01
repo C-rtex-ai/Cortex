@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { CortexClient } from "../api/client";
 import { toErrorDto } from "../api/errors";
-import type { ErrorDto, InstructionDto, ProjectInsightsDto } from "../api/types";
+import type { CodeGraphDto, ErrorDto, InstructionDto, ProjectInsightsDto } from "../api/types";
 import { useAgents } from "./AgentsProvider";
 
 interface ProjectsApi {
@@ -28,6 +28,12 @@ interface ProjectsApi {
   dismissProblem(): void;
   /** One look at any project, for a view that is not the Projects screen; the chosen project is left as it is. */
   inspect(projectId: string): Promise<ProjectInsightsDto>;
+  /** The chosen project's code graph (WIT-58), kept current by `graph.status_changed`; `null` until it is read. */
+  codeGraph: CodeGraphDto | null;
+  /** Why the code graphs could not be read, or an update not asked for. */
+  graphError: ErrorDto | null;
+  /** Asks for an update of the chosen project's code graph now. Never rejects: see `graphError`. */
+  refreshGraph(): Promise<void>;
 }
 
 const ProjectsContext = createContext<ProjectsApi | null>(null);
@@ -69,6 +75,51 @@ export function ProjectsProvider({ client, children }: { client: CortexClient; c
   const current = useRef<string | null>(projectId);
   current.current = projectId;
   const reading = useRef<{ again: boolean } | null>(null);
+  const [graphs, setGraphs] = useState<CodeGraphDto[]>([]);
+  const [graphError, setGraphError] = useState<ErrorDto | null>(null);
+
+  const loadGraphs = useCallback(async () => {
+    try {
+      setGraphs(await client.listCodeGraphs());
+      setGraphError(null);
+    } catch (reason) {
+      setGraphError(toErrorDto(reason));
+    }
+  }, [client]);
+
+  // The graphs change in the background (an objective ends, a session closes): the Core announces each change.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void loadGraphs();
+    client
+      .onEvent((event) => {
+        if (event.event_type === "graph.status_changed") void loadGraphs();
+      })
+      .then(
+        (cancel) => {
+          if (disposed) cancel();
+          else unlisten = cancel;
+        },
+        () => {},
+      );
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [client, loadGraphs]);
+
+  const refreshGraph = useCallback(async () => {
+    const asked = current.current;
+    if (asked === null) return;
+    try {
+      const view = await client.refreshCodeGraph(asked);
+      setGraphs((held) => [...held.filter((graph) => graph.project_id !== asked), view]);
+      setGraphError(null);
+    } catch (reason) {
+      setGraphError(toErrorDto(reason));
+    }
+  }, [client]);
 
   const refresh = useCallback(async () => {
     if (reading.current) {
@@ -161,8 +212,25 @@ export function ProjectsProvider({ client, children }: { client: CortexClient; c
       remove,
       dismissProblem: () => setProblem(null),
       inspect: (id: string) => client.inspectProject(id),
+      codeGraph: graphs.find((graph) => graph.project_id === projectId) ?? null,
+      graphError,
+      refreshGraph,
     }),
-    [client, projectId, snapshot, problem, connecting, select, refresh, connect, setInstruction, remove],
+    [
+      client,
+      projectId,
+      snapshot,
+      problem,
+      connecting,
+      select,
+      refresh,
+      connect,
+      setInstruction,
+      remove,
+      graphs,
+      graphError,
+      refreshGraph,
+    ],
   );
 
   return <ProjectsContext.Provider value={api}>{children}</ProjectsContext.Provider>;

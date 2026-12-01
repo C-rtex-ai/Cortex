@@ -10,6 +10,7 @@
 
 use std::sync::PoisonError;
 
+use cortex_domain::code_graph::{GraphQuestion, MAX_QUESTION_CHARS};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::event_types;
 use cortex_domain::ids::{CorrelationId, ObjectiveId, ProjectId, ProposalId};
@@ -30,6 +31,8 @@ use crate::{CallContext, CortexApi};
 /// Source of the `proposal.*` events.
 const PROPOSAL_SOURCE: &str = "Planner";
 const MODULE: &str = "application.proposals";
+/// The tokens of the code graph's answer the planner gets (WIT-58).
+const PLANNER_GRAPH_BUDGET: u32 = 1_200;
 
 /// Which proposals a read returns; each field narrows the list.
 #[derive(Debug, Clone, Default)]
@@ -257,6 +260,25 @@ impl CortexApi {
         };
         let mut package = ContextPackage::build(goal, Some(&scan), &files, instructions, open_work);
         package.gaps.extend(gaps);
+        // The code graph first (WIT-58): where the goal's words are in the
+        // code and what depends on them. Never blocks planning.
+        if self.code_graphs.status_of(project).answers() {
+            let question = GraphQuestion::Query {
+                text: goal.chars().take(MAX_QUESTION_CHARS).collect(),
+                budget: PLANNER_GRAPH_BUDGET,
+            };
+            match self.code_graphs.ask(project, &question, correlation_id) {
+                Ok(answer) => package.code_graph = Some(answer),
+                Err(error) => package.gaps.push(format!(
+                    "the code graph could not be read ({})",
+                    error.code()
+                )),
+            }
+        } else {
+            package.gaps.push(
+                "the project has no code graph yet (Cortex builds it when work ends)".to_owned(),
+            );
+        }
         self.log.log(
             LogRecord::new(
                 LogLevel::Info,

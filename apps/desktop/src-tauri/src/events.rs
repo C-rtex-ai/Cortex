@@ -65,6 +65,10 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "message.sent"
             | "message.acked"
             | "message.expired"
+            // A failed turn, classified, and the state of a project's code
+            // graph (WIT-58).
+            | "agent.error_reported"
+            | "graph.status_changed"
     )
 }
 
@@ -146,6 +150,8 @@ mod tests {
             "message.sent",
             "message.acked",
             "message.expired",
+            "agent.error_reported",
+            "graph.status_changed",
         ] {
             assert!(is_forwarded(forwarded), "{forwarded}");
         }

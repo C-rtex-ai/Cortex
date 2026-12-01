@@ -50,10 +50,13 @@ pub enum Action {
     ListPeers,
     DelegateTask,
     GetDelegation,
+    /// The code graph of a project (WIT-58, ADR 0057).
+    QueryCodeGraph,
+    RefreshCodeGraph,
 }
 
 impl Action {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -93,6 +96,8 @@ impl Action {
         Self::ListPeers,
         Self::DelegateTask,
         Self::GetDelegation,
+        Self::QueryCodeGraph,
+        Self::RefreshCodeGraph,
     ];
 
     /// The action named `name` (its `as_str`), if there is one.
@@ -141,6 +146,8 @@ impl Action {
             Self::ListPeers => "list_peers",
             Self::DelegateTask => "delegate_task",
             Self::GetDelegation => "get_delegation",
+            Self::QueryCodeGraph => "query_code_graph",
+            Self::RefreshCodeGraph => "refresh_code_graph",
         }
     }
 
@@ -159,7 +166,8 @@ impl Action {
             | Self::ListConversations
             | Self::GetCollaboration
             | Self::ListPeers
-            | Self::GetDelegation => ActionClass::Read,
+            | Self::GetDelegation
+            | Self::QueryCodeGraph => ActionClass::Read,
             // A new chat stores a record and reaches no runtime.
             Self::CreateConversation => ActionClass::Write,
             // Creating or reconfiguring an Agent is administrative; sending
@@ -212,6 +220,10 @@ impl Action {
             // the chain of delegations stays short and acyclic.
             Self::SetCollaboration => ActionClass::Control,
             Self::DelegateTask => ActionClass::Write,
+            // An update of the code graph runs Graphify on the project's
+            // files and rewrites its graphify-out/ (WIT-58): Cortex starts it
+            // when work ends, and a person may ask for one.
+            Self::RefreshCodeGraph => ActionClass::Write,
         }
     }
 }
@@ -440,6 +452,16 @@ mod tests {
             (Action::ListPeers, "list_peers", ActionClass::Read),
             (Action::DelegateTask, "delegate_task", ActionClass::Write),
             (Action::GetDelegation, "get_delegation", ActionClass::Read),
+            (
+                Action::QueryCodeGraph,
+                "query_code_graph",
+                ActionClass::Read,
+            ),
+            (
+                Action::RefreshCodeGraph,
+                "refresh_code_graph",
+                ActionClass::Write,
+            ),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());

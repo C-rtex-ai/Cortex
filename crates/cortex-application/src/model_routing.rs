@@ -70,8 +70,15 @@ impl ModelRouting {
                     .filter(|decision| decision.source.is_automatic())
                     .map(|decision| (decision, execution.execution_id()))
             });
+        // After a limit, the model its fallback chose for this runtime (WIT-58).
+        let failover = task
+            .fallback()
+            .filter(|fallback| fallback.runtime_id.as_ref() == Some(runtime.runtime_id()))
+            .and_then(|fallback| fallback.model.as_deref())
+            .filter(|model| offered.contains(model));
         let decision = model_routing::decide(
             ModelInputs {
+                failover,
                 task_model: task.model(),
                 automatic: settings.automatic_decisions,
                 default_model: &settings.default_model,

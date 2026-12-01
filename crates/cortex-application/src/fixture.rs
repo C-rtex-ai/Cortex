@@ -475,6 +475,8 @@ pub(crate) struct Fixture {
     pub(crate) github_links: Arc<InMemoryGitHubLinks>,
     /// The Usage Monitor, with no CLI to read: it only sums the turns.
     pub(crate) usage: Arc<UsageMonitor>,
+    /// Graphify without a process (WIT-58).
+    pub(crate) code_graph: Arc<cortex_domain::testing::FakeCodeGraph>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -827,6 +829,7 @@ impl Fixture {
         let local_repository = Arc::new(FakeLocalRepository::default());
         let github_links = Arc::new(InMemoryGitHubLinks::default());
         let usage = UsageMonitor::new(Vec::new(), clock.clone(), ids.clone(), log.clone());
+        let code_graph = Arc::new(cortex_domain::testing::FakeCodeGraph::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -888,6 +891,7 @@ impl Fixture {
             local_repository: local_repository.clone(),
             github_links: github_links.clone(),
             usage: usage.clone(),
+            code_graph: code_graph.clone(),
         });
         Self {
             api,
@@ -925,6 +929,7 @@ impl Fixture {
             github_links,
             filesystem,
             usage,
+            code_graph,
         }
     }
 }

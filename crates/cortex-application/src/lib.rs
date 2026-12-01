@@ -55,8 +55,10 @@ use crate::verification::Verifications;
 mod agent;
 mod approvals;
 mod behaviors;
+mod code_graph;
 mod collaboration;
 mod context;
+mod conversations;
 mod credentials;
 mod events;
 mod feed;
@@ -77,6 +79,7 @@ mod proposals;
 mod recovery;
 mod repository_view;
 mod runtime;
+mod runtime_errors;
 mod runtimes;
 mod settings;
 mod setup;
@@ -91,15 +94,21 @@ mod verification;
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
+pub use code_graph::CodeGraphView;
 pub use collaboration::{
     CollaborationView, DelegateRequest, DelegationView, Participant, Peers, Standing,
 };
 pub use context::{CallContext, Caller, Origin};
+pub use conversations::AgentPair;
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, AgentRole, InteractionMode};
 pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
+};
+pub use cortex_domain::code_graph::{
+    DEFAULT_QUERY_BUDGET, GraphQuestion, GraphState, GraphStatus, MAX_QUERY_BUDGET,
+    MAX_QUESTION_CHARS,
 };
 pub use cortex_domain::collaboration::{
     Delegation, MAX_DELEGATION_DEPTH, MAX_INSTRUCTION_BYTES as MAX_DELEGATION_INSTRUCTION_BYTES,
@@ -310,6 +319,8 @@ pub struct ApiDependencies {
     pub github_links: Arc<dyn GitHubLinkRepository>,
     /// Sums what the turns of the Agents used, per runtime (ADR 0047).
     pub usage: Arc<UsageMonitor>,
+    /// Graphify: the code graph of each project (WIT-58, ADR 0057).
+    pub code_graph: Arc<dyn cortex_domain::code_graph::CodeGraphPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -413,6 +424,10 @@ pub struct CortexApi {
     /// Delivers the outcomes of delegations and wakes idle Agents while the
     /// Core is `READY`.
     collaborators: Collaborators,
+    /// Updates the code graphs in the background, one project at a time.
+    code_graphs: Arc<code_graph::CodeGraphs>,
+    /// Asks for a graph update when an Objective ends or a Session closes.
+    _graph_trigger: Subscription,
 }
 
 impl CortexApi {
@@ -503,6 +518,7 @@ impl CortexApi {
             workspaces: Arc::clone(&deps.workspaces),
             models,
             transcripts: Arc::clone(&deps.transcripts),
+            api: me.clone(),
         });
         let task_facts = deps
             .events
@@ -535,6 +551,10 @@ impl CortexApi {
         let supervisor_wake = deps.events.subscribe(Arc::new(supervisor.waker()));
         let collaborators = Collaborators::start(me.clone(), deps.log.clone(), deps.ids.clone());
         let collaboration_wake = deps.events.subscribe(Arc::new(collaborators.waker()));
+        let code_graphs = code_graph::CodeGraphs::start(Arc::clone(&deps.code_graph), me.clone());
+        let graph_trigger = deps
+            .events
+            .subscribe(Arc::new(code_graph::GraphTrigger(me.clone())));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -604,6 +624,8 @@ impl CortexApi {
             usage: deps.usage,
             _collaboration_wake: collaboration_wake,
             collaborators,
+            code_graphs,
+            _graph_trigger: graph_trigger,
         }
     }
 
@@ -641,6 +663,7 @@ impl CortexApi {
             self.idle_monitor.stop();
             self.supervisor.stop();
             self.collaborators.stop();
+            self.code_graphs.stop(self);
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -673,6 +696,7 @@ impl CortexApi {
                 self.idle_monitor.resume();
                 self.supervisor.resume();
                 self.collaborators.resume();
+                self.code_graphs.resume();
             }
             CorePhase::Draining => {
                 self.verifications.stop_accepting();
@@ -681,6 +705,8 @@ impl CortexApi {
                 self.idle_monitor.pause();
                 self.supervisor.pause();
                 self.collaborators.pause();
+                // A Graphify process must not outlive the Core.
+                self.code_graphs.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
             }

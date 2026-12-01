@@ -74,6 +74,10 @@ pub struct ContextPackage {
     /// For a replan: the report of the Objective it continues, as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// What the project's code graph (Graphify) holds around the goal, as
+    /// it answered (WIT-58, ADR 0057); absent when there is no graph yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_graph: Option<String>,
 }
 
 impl ContextPackage {
@@ -166,6 +170,7 @@ impl ContextPackage {
             open_work,
             gaps,
             previous: None,
+            code_graph: None,
         }
     }
 
@@ -225,6 +230,14 @@ impl ContextPackage {
             "Gaps (Cortex could not learn these; read the project yourself):".to_owned(),
             &self.gaps,
         );
+        if let Some(graph) = &self.code_graph {
+            text.push_str(
+                "Code graph around the goal (Graphify: nodes with their file and line, then \
+                 edges; start reading there):\n",
+            );
+            text.push_str(graph.trim_end());
+            text.push('\n');
+        }
         if let Some(previous) = &self.previous {
             text.push_str("Previous objective this plan continues:\n");
             text.push_str(previous);

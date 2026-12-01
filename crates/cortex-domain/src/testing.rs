@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::agent::{Agent, AgentRole, InteractionMode};
+use crate::code_graph::{CodeGraphPort, GraphBuild, GraphQuestion, GraphStatus};
 use crate::collaboration::CollaborationLog;
 use crate::conversation::Conversation;
 use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
@@ -2647,6 +2648,119 @@ type Responder = Box<dyn FnMut(&CommandSpec) -> FakeAnswer + Send>;
 /// responder the test sets (by default, exit code 0 and no output). An
 /// install command is `<method kind>-installer` with the method's source as
 /// its argument, unless the tools are said to be missing.
+/// Graphify without a process (WIT-58): an update answers what the test set
+/// (by default 3 nodes and 2 edges), statuses stay in memory, and a held
+/// update waits for its cancel like a slow one.
+pub struct FakeCodeGraph {
+    updates: Mutex<Vec<PathBuf>>,
+    failure: Mutex<Option<&'static str>>,
+    hold: AtomicBool,
+    statuses: Mutex<BTreeMap<PathBuf, GraphStatus>>,
+    asks: Mutex<Vec<(PathBuf, GraphQuestion)>>,
+}
+
+impl Default for FakeCodeGraph {
+    fn default() -> Self {
+        Self {
+            updates: Mutex::default(),
+            failure: Mutex::new(None),
+            hold: AtomicBool::new(false),
+            statuses: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
+}
+
+impl FakeCodeGraph {
+    /// Updates fail with this code from now on; `None` lets them succeed.
+    pub fn fail_updates(&self, code: Option<&'static str>) {
+        *lock(&self.failure) = code;
+    }
+
+    pub fn hold_updates(&self, hold: bool) {
+        self.hold.store(hold, Ordering::SeqCst);
+    }
+
+    /// The project roots updated, in order.
+    pub fn updates(&self) -> Vec<PathBuf> {
+        lock(&self.updates).clone()
+    }
+
+    pub fn asks(&self) -> Vec<(PathBuf, GraphQuestion)> {
+        lock(&self.asks).clone()
+    }
+
+    pub fn set_status(&self, root: &Path, status: GraphStatus) {
+        lock(&self.statuses).insert(root.to_path_buf(), status);
+    }
+
+    pub fn status(&self, root: &Path) -> Option<GraphStatus> {
+        lock(&self.statuses).get(root).cloned()
+    }
+}
+
+impl CodeGraphPort for FakeCodeGraph {
+    fn probe(&self, _correlation_id: &CorrelationId) -> Result<String, CortexError> {
+        Ok("0.9.106".to_owned())
+    }
+
+    fn update(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        correlation_id: &CorrelationId,
+    ) -> Result<GraphBuild, CortexError> {
+        lock(&self.updates).push(root.to_path_buf());
+        while self.hold.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(CortexError::new(
+                    "graph.cancelled",
+                    ErrorCategory::Integration,
+                    "cancelled",
+                    correlation_id,
+                ));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        match *lock(&self.failure) {
+            Some(code) => Err(CortexError::new(
+                code,
+                ErrorCategory::Integration,
+                format!("the fake update failed with {code}"),
+                correlation_id,
+            )),
+            None => Ok(GraphBuild {
+                nodes: Some(3),
+                edges: Some(2),
+            }),
+        }
+    }
+
+    fn ask(
+        &self,
+        root: &Path,
+        question: &GraphQuestion,
+        _correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        lock(&self.asks).push((root.to_path_buf(), question.clone()));
+        Ok(format!("NODE answer for {question:?}"))
+    }
+
+    fn read_status(&self, root: &Path) -> Option<GraphStatus> {
+        self.status(root)
+    }
+
+    fn write_status(
+        &self,
+        root: &Path,
+        status: &GraphStatus,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.set_status(root, status.clone());
+        Ok(())
+    }
+}
+
 pub struct FakeCommands {
     runs: Mutex<Vec<CommandSpec>>,
     responder: Mutex<Responder>,

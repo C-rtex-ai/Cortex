@@ -40,6 +40,41 @@ pub struct UpdateAgentRequest {
 }
 
 impl CortexApi {
+    /// Plan first (ADR 0055, WIT-58): an Orchestrator creates or starts a
+    /// worker only for a Task that waits in a stored plan. The plan is read
+    /// back from the store, never from what the caller says, so a plan that
+    /// could not be written (or is gone) refuses the agent.
+    pub(crate) fn ensure_planned(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let waits =
+            self.orchestrator
+                .list(correlation_id)?
+                .iter()
+                .any(|objective| {
+                    objective.project_id() == project_id
+                        && objective.tasks().iter().any(|task| {
+                            matches!(task.status(), TaskState::Created | TaskState::Ready)
+                        })
+                });
+        if waits {
+            return Ok(());
+        }
+        Err(CortexError::new(
+            "orchestrator.plan_first",
+            ErrorCategory::User,
+            "An orchestrator creates or starts a worker only for a task that waits, and no task \
+             of this project waits",
+            correlation_id,
+        )
+        .with_remediation(
+            "Plan the work first: create_objective with its tasks, then create or start a worker \
+             only for the tasks no existing agent can take.",
+        ))
+    }
+
     /// Creates the Agent in `CREATED`; nothing is started.
     pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError> {
         self.create_agent_as(&CallContext::DESKTOP, request)
@@ -63,26 +98,7 @@ impl CortexApi {
                     // Another project reads as not found (SEC-001).
                     return Err(project_not_found(&request.project_id, correlation_id));
                 }
-                // Plan first (ADR 0055): a worker exists for a Task that waits.
-                let waits = self.orchestrator.list(correlation_id)?.iter().any(|objective| {
-                    objective.project_id() == &request.project_id
-                        && objective.tasks().iter().any(|task| {
-                            matches!(task.status(), TaskState::Created | TaskState::Ready)
-                        })
-                });
-                if !waits {
-                    return Err(CortexError::new(
-                        "orchestrator.plan_first",
-                        ErrorCategory::User,
-                        "An orchestrator creates a worker only for a task that waits, and no task \
-                         of this project waits",
-                        correlation_id,
-                    )
-                    .with_remediation(
-                        "Plan the work first: create_objective with its tasks, then create a \
-                         worker only for the tasks no existing agent can take.",
-                    ));
-                }
+                self.ensure_planned(&request.project_id, correlation_id)?;
             }
             let display_name =
                 DisplayName::parse(&request.display_name, "display_name", correlation_id)?;
@@ -987,6 +1003,61 @@ mod tests {
             }),
             "the grant is recorded"
         );
+    }
+
+    #[test]
+    fn an_orchestrator_starts_no_worker_before_a_stored_plan() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        // A worker the person made: still not the Orchestrator's to start
+        // before a plan with a waiting task is stored (WIT-58).
+        let worker = fixture.agent_on(RUNTIME);
+        let early = fixture
+            .api
+            .start_agent_as(&context, worker.agent_id())
+            .unwrap_err();
+        assert_eq!(early.code(), "orchestrator.plan_first");
+        assert_eq!(
+            fixture.api.get_agent(worker.agent_id()).unwrap().state(),
+            State::Created
+        );
+        let planned = fixture
+            .api
+            .create_objective_as(
+                &context,
+                crate::orchestration::CreateObjectiveRequest {
+                    project_id: conductor.project_id().clone(),
+                    title: "Page".to_owned(),
+                    tasks: vec![crate::orchestration::CreateTaskRequest {
+                        key: "build".to_owned(),
+                        title: "Build it".to_owned(),
+                        description: "Build the page.".to_owned(),
+                        task_type: None,
+                        priority: None,
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        outputs: Vec::new(),
+                        paths: Vec::new(),
+                        timeout_secs: None,
+                        max_retries: None,
+                        model: None,
+                    }],
+                },
+            )
+            .unwrap();
+        // What the gate reads is the stored plan, not the answer above.
+        let stored = fixture
+            .api
+            .get_task(planned.tasks[0].task.task_id())
+            .unwrap();
+        assert_eq!(stored.task.title(), "Build it");
+        let started = fixture
+            .api
+            .start_agent_as(&context, worker.agent_id())
+            .unwrap();
+        assert_eq!(started.state(), State::Ready);
     }
 
     #[test]

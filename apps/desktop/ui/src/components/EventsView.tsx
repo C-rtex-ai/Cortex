@@ -51,7 +51,33 @@ const LABELS: Record<string, string> = {
   "message.sent": "Message sent",
   "message.acked": "Message acknowledged",
   "message.expired": "Message expired",
+  "agent.error_reported": "Agent error",
+  "graph.status_changed": "Code graph updated",
 };
+
+/** What Cortex did after a failed turn, in plain words (WIT-58). */
+const RECOVERY: Record<string, string> = {
+  retry: "retried under the task's policy",
+  switch_model: "retried on another model",
+  other_runtime: "moved to another runtime",
+  none: "not retried",
+};
+
+/** "rate_limited · HTTP 429 · rate_limit_error · model opus · retried on another model (sonnet)". */
+function errorFacts(event: RecordedEvent): string | null {
+  const error = event.error;
+  if (!error) return null;
+  const recovery = error.recovery ? RECOVERY[error.recovery] ?? error.recovery : null;
+  return [
+    error.kind,
+    error.httpStatus !== null ? `HTTP ${error.httpStatus}` : null,
+    error.providerCode,
+    error.model ? `model ${error.model}` : null,
+    recovery && error.nextModel ? `${recovery} (${error.nextModel})` : recovery,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
 
 /** Local date and time of an RFC 3339 instant; the raw value stays in the tooltip. */
 function formatTime(value: string): string {
@@ -66,13 +92,15 @@ const TROUBLE_STATES = new Set(["FAILED", "CRASHED", "BLOCKED"]);
 const isTrouble = (event: RecordedEvent) =>
   /\.(failed|crashed|blocked)$/.test(event.type) ||
   (event.to !== null && TROUBLE_STATES.has(event.to)) ||
-  event.topic === "blocker";
+  event.topic === "blocker" ||
+  event.error !== null;
 
 /** "READY → BUSY · process exited · exit 1": the diagnostic fields the event carried, in reading order. */
 function facts(event: RecordedEvent): string {
   return [
     event.from && event.to ? `${event.from} → ${event.to}` : null,
     event.topic ? `topic ${event.topic}` : null,
+    errorFacts(event),
     event.reason,
     event.code,
     event.exitCode !== null ? `exit ${event.exitCode}` : null,

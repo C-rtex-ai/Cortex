@@ -93,6 +93,47 @@ export interface RuntimeDto {
   health: "unknown" | "available" | "unavailable";
 }
 
+/** Two agents that wrote to each other (WIT-58), the latest first. */
+export interface AgentPairDto {
+  agent_ids: [string, string];
+  messages: number;
+  /** RFC 3339 */
+  last_at: string;
+}
+
+/** One message an agent wrote to another, whole (WIT-58). */
+export interface AgentMessageDto {
+  message_id: string;
+  sequence: number;
+  from_agent_id: string;
+  to_agent_id: string;
+  kind: "status" | "request" | "response";
+  topic: string;
+  task_id: string | null;
+  state: "PENDING" | "ACKED" | "EXPIRED";
+  body: string;
+  /** RFC 3339 */
+  sent_at: string;
+}
+
+/** A project's code graph (WIT-58): what Graphify last built, and whether an update waits or runs. */
+export type CodeGraphState = "missing" | "queued" | "running" | "ready" | "failed" | "tool_missing";
+
+export interface CodeGraphDto {
+  project_id: string;
+  state: CodeGraphState;
+  /** Why the latest update was asked for: `objective_finished`, `session_closed`, `requested`, `recovered`. */
+  reason: string | null;
+  /** RFC 3339: when the latest update that succeeded ended; the graph answers from then on. */
+  updated_at: string | null;
+  started_at: string | null;
+  duration_ms: number | null;
+  nodes: number | null;
+  edges: number | null;
+  error_code: string | null;
+  error: string | null;
+}
+
 export interface ProjectDto {
   project_id: string;
   name: string;

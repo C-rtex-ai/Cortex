@@ -1,6 +1,9 @@
 import type {
   AccountDto,
   AgentDto,
+  AgentMessageDto,
+  AgentPairDto,
+  CodeGraphDto,
   ApprovalDto,
   BehavioursDto,
   BranchListDto,
@@ -87,6 +90,14 @@ export interface CortexClient {
    * folder again. Rejects with `project.not_found`; a folder that cannot be read is an answer (`access`).
    */
   inspectProject(projectId: string): Promise<ProjectInsightsDto>;
+  /** Every pair of agents that wrote to each other (WIT-58), the latest first. */
+  listAgentConversations(): Promise<AgentPairDto[]>;
+  /** What two agents wrote to each other, oldest first, whole (WIT-58). `message.sent` announces each new one. */
+  readAgentConversation(agentId: string, otherAgentId: string): Promise<AgentMessageDto[]>;
+  /** Every project's code graph (WIT-58); `graph.status_changed` announces each change. */
+  listCodeGraphs(): Promise<CodeGraphDto[]>;
+  /** Asks for an update of the project's code graph; it runs in the background. */
+  refreshCodeGraph(projectId: string): Promise<CodeGraphDto>;
   /**
    * Includes an instruction file, approving the content whose `fingerprint` the listing showed (it also settles a
    * `changed` one), or excludes it; the file itself is never touched. Rejects with `instruction.changed_since_listed`

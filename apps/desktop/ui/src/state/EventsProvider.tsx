@@ -34,6 +34,32 @@ export interface RecordedEvent {
   exitCode: number | null;
   /** The topic of a message between agents (`message.sent`). */
   topic: string | null;
+  /** A failed turn, classified (`agent.error_reported`, WIT-58); the runtime's own message is not kept. */
+  error: RecordedError | null;
+}
+
+export interface RecordedError {
+  /** `rate_limited`, `usage_limit`, `context_window`, `authentication`, `provider_unavailable`, `timeout`, ... */
+  kind: string;
+  httpStatus: number | null;
+  providerCode: string | null;
+  model: string | null;
+  /** What Cortex does next: `retry`, `switch_model`, `other_runtime` or `none`. */
+  recovery: string | null;
+  nextModel: string | null;
+}
+
+function recordedError(payload: Record<string, unknown>): RecordedError | null {
+  const kind = optionalId(payload.error_kind);
+  if (!kind) return null;
+  return {
+    kind,
+    httpStatus: typeof payload.http_status === "number" ? payload.http_status : null,
+    providerCode: optionalId(payload.provider_code),
+    model: optionalId(payload.model),
+    recovery: optionalId(payload.recovery),
+    nextModel: optionalId(payload.next_model),
+  };
 }
 
 interface EventsApi {
@@ -85,6 +111,7 @@ export function EventsProvider({ client, children }: { client: CortexClient; chi
           code: optionalId(event.payload.cause_code) ?? optionalId(event.payload.failure_code),
           exitCode: typeof event.payload.exit_code === "number" ? event.payload.exit_code : null,
           topic: optionalId(event.payload.topic),
+          error: event.event_type === "agent.error_reported" ? recordedError(event.payload) : null,
         };
         setEvents((held) => [recorded, ...held].slice(0, EVENT_LIMIT));
       })

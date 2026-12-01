@@ -172,6 +172,72 @@ pub async fn create_project(
         .await
 }
 
+/// Every pair of Agents that wrote to each other (WIT-58), the latest first.
+#[tauri::command]
+pub async fn list_agent_conversations(
+    state: State<'_, CoreState>,
+) -> Result<Vec<crate::dto::AgentPairDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_agent_conversations()
+                .map(|pairs| pairs.iter().map(crate::dto::AgentPairDto::from).collect())
+        })
+        .await
+}
+
+/// What two Agents wrote to each other, oldest first, whole (WIT-58).
+#[tauri::command]
+pub async fn read_agent_conversation(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    other_agent_id: String,
+) -> Result<Vec<crate::dto::AgentMessageDto>, ErrorDto> {
+    let (a, b) = (
+        AgentId::from_string(agent_id),
+        AgentId::from_string(other_agent_id),
+    );
+    state
+        .call(move |api| {
+            api.read_agent_conversation(&a, &b).map(|messages| {
+                messages
+                    .iter()
+                    .map(crate::dto::AgentMessageDto::from)
+                    .collect()
+            })
+        })
+        .await
+}
+
+/// Every project's code graph (WIT-58, ADR 0057): what Graphify last built
+/// and whether an update waits or runs.
+#[tauri::command]
+pub async fn list_code_graphs(
+    state: State<'_, CoreState>,
+) -> Result<Vec<crate::dto::CodeGraphDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_code_graphs()
+                .map(|graphs| graphs.iter().map(crate::dto::CodeGraphDto::from).collect())
+        })
+        .await
+}
+
+/// Asks for an update of a project's code graph; it runs in the background
+/// and `graph.status_changed` follows it.
+#[tauri::command]
+pub async fn refresh_code_graph(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<crate::dto::CodeGraphDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.refresh_code_graph(&project_id)
+                .map(|view| crate::dto::CodeGraphDto::from(&view))
+        })
+        .await
+}
+
 /// Looks at a project's folder, read-only and inside the limits the answer
 /// carries (session 04, ADR 0039): the repository Git reports, the stack its
 /// manifests name and its instruction files with the user's decisions. Every

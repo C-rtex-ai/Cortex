@@ -2,6 +2,9 @@ import type { CortexClient } from "../api/client";
 import { ORCHESTRATOR_ROLE_CAPABILITY } from "../api/types";
 import type {
   AccountDto,
+  AgentMessageDto,
+  AgentPairDto,
+  CodeGraphDto,
   AgentBehavioursDto,
   AgentRole,
   ApprovalDto,
@@ -789,6 +792,91 @@ export class FakeCore implements CortexClient {
       this.insights.set(projectId, held);
     }
     return held;
+  }
+
+  /** The messages agents wrote to each other (WIT-58), in sequence order. */
+  agentMessages: AgentMessageDto[] = [];
+
+  async listAgentConversations(): Promise<AgentPairDto[]> {
+    this.record("listAgentConversations");
+    const pairs = new Map<string, AgentPairDto>();
+    for (const message of this.agentMessages) {
+      const ids = [message.from_agent_id, message.to_agent_id].sort() as [string, string];
+      const key = ids.join("|");
+      const held = pairs.get(key) ?? { agent_ids: ids, messages: 0, last_at: message.sent_at };
+      held.messages += 1;
+      if (message.sent_at > held.last_at) held.last_at = message.sent_at;
+      pairs.set(key, held);
+    }
+    return structuredClone([...pairs.values()].sort((a, b) => b.last_at.localeCompare(a.last_at)));
+  }
+
+  async readAgentConversation(agentId: string, otherAgentId: string): Promise<AgentMessageDto[]> {
+    this.record("readAgentConversation", agentId, otherAgentId);
+    const pair = [agentId, otherAgentId];
+    return structuredClone(
+      this.agentMessages.filter(
+        (message) =>
+          pair.includes(message.from_agent_id) && pair.includes(message.to_agent_id) && message.from_agent_id !== message.to_agent_id,
+      ),
+    );
+  }
+
+  /** One agent writes to another, as the bus does: stored, then `message.sent`. */
+  sendAgentMessage(message: Partial<AgentMessageDto> & Pick<AgentMessageDto, "from_agent_id" | "to_agent_id" | "body">) {
+    const sequence = this.agentMessages.length + 1;
+    this.agentMessages = [
+      ...this.agentMessages,
+      {
+        message_id: `message-${sequence}`,
+        sequence,
+        kind: "status",
+        topic: "chat",
+        task_id: null,
+        state: "PENDING",
+        sent_at: tick(),
+        ...message,
+      },
+    ];
+    this.emit("message.sent", {
+      sender: { kind: "agent", agent_id: message.from_agent_id },
+      reader_agent_id: message.to_agent_id,
+    });
+  }
+
+  /** The code graph of each project (WIT-58); a project absent here has none yet. */
+  codeGraphs: CodeGraphDto[] = [];
+
+  async listCodeGraphs(): Promise<CodeGraphDto[]> {
+    this.record("listCodeGraphs");
+    return structuredClone(
+      this.projects.map(
+        (project) =>
+          this.codeGraphs.find((graph) => graph.project_id === project.project_id) ?? {
+            project_id: project.project_id,
+            state: "missing" as const,
+            reason: null,
+            updated_at: null,
+            started_at: null,
+            duration_ms: null,
+            nodes: null,
+            edges: null,
+            error_code: null,
+            error: null,
+          },
+      ),
+    );
+  }
+
+  /** Like the Core: the update waits its turn, announced by `graph.status_changed`. */
+  async refreshCodeGraph(projectId: string): Promise<CodeGraphDto> {
+    this.record("refreshCodeGraph", projectId);
+    const held = (await this.listCodeGraphs()).find((graph) => graph.project_id === projectId);
+    if (!held) throw errorDto("project.not_found", `No project ${projectId}`);
+    const queued: CodeGraphDto = { ...held, state: "queued", reason: "requested" };
+    this.codeGraphs = [...this.codeGraphs.filter((graph) => graph.project_id !== projectId), queued];
+    this.emit("graph.status_changed", { project_id: projectId, state: "queued" });
+    return structuredClone(queued);
   }
 
   /** Like the Core: every call reads the folder again, and the Agents are those the project has now. */

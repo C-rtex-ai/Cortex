@@ -45,6 +45,35 @@ describe("Activity › Events (ADR 0045)", () => {
     expect(within(rows[1]).getByText("Fix the slug")).toBeInTheDocument();
   });
 
+  it("shows a classified agent error as a problem, with what Cortex did next, and not the runtime's message (WIT-58)", async () => {
+    const alpha = makeAgent({ display_name: "alpha" });
+    const core = new FakeCore({ agents: [alpha] });
+    const { user } = await renderApp(core);
+    await openPage(user, "Events");
+
+    act(() => {
+      core.emit("agent.error_reported", {
+        agent_id: alpha.agent_id,
+        error_kind: "rate_limited",
+        http_status: 429,
+        provider_code: "rate_limit_error",
+        model: "opus",
+        recovery: "switch_model",
+        next_model: "sonnet",
+        message: "RUNTIME-SAID-THIS",
+      });
+      core.emit("task.created", {});
+    });
+
+    expect(await list().findByText("Agent error")).toBeInTheDocument();
+    expect(
+      screen.getByText("rate_limited · HTTP 429 · rate_limit_error · model opus · retried on another model (sonnet)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/RUNTIME-SAID-THIS/)).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "Problems only" }));
+    expect(list().getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("keeps no payload: only the type and the correlation id are behind Show details", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);

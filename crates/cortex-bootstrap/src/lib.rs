@@ -440,6 +440,12 @@ fn boot(
     let orchestrator = &loaded.config.orchestrator;
     let projects = Arc::new(FileProjectRepository::new(storage.clone()));
     let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
+    // Graphify, through the same runner (WIT-58, ADR 0057).
+    let code_graph = Arc::new(cortex_infrastructure::code_graph::GraphifyCli::new(
+        Arc::clone(&commands),
+        Arc::clone(&locator),
+        Arc::clone(&filesystem),
+    ));
     // The worktrees of isolated Tasks (ADR 0027), under the data directory.
     let worktrees = GitWorkspaces::new(
         dirs.worktrees_dir(),
@@ -517,6 +523,7 @@ fn boot(
         local_repository: project_scanner,
         github_links: Arc::new(repositories::FileGitHubLinks::new(storage.clone())),
         usage: Arc::clone(&usage),
+        code_graph,
         project_context: Arc::new(FileProjectContext::new(
             storage.clone(),
             dirs.data_dir().join("project-context"),

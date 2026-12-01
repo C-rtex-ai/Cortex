@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,7 @@ use crate::context::CallContext;
 use crate::feed::keep;
 use crate::messages::InboxNotifier;
 use crate::model_routing::ModelRouting;
+use crate::runtime_errors;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
 use crate::settings::offered_models;
 use crate::verification::{Run, Verifications, snapshot};
@@ -270,6 +271,24 @@ impl CortexApi {
             &conversation,
             correlation_id,
         )?;
+        // The plan and its Tasks are read back from the store before anyone
+        // acts on them (WIT-58): agents are released only for what is kept.
+        let stored = self
+            .orchestrator
+            .get(objective.objective_id(), correlation_id)?;
+        if stored.tasks().len() != objective.tasks().len() {
+            return Err(CortexError::new(
+                "objective.not_persisted",
+                ErrorCategory::Internal,
+                format!(
+                    "Objective {} was stored with {} of its {} tasks",
+                    objective.objective_id(),
+                    stored.tasks().len(),
+                    objective.tasks().len()
+                ),
+                correlation_id,
+            ));
+        }
         self.log.log(
             LogRecord::new(
                 LogLevel::Info,
@@ -1211,6 +1230,9 @@ pub(crate) struct Orchestration {
     pub(crate) models: Arc<ModelRouting>,
     /// Where the Task a turn starts with is kept for the console feed.
     pub(crate) transcripts: Arc<dyn TranscriptStore>,
+    /// For the report of a failed turn (WIT-58): its fact and the notice to
+    /// the project's coordinator.
+    pub(crate) api: Weak<CortexApi>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1226,6 +1248,9 @@ impl EventSubscriber for TaskFacts {
             event_types::SESSION_TURN_COMPLETED | event_types::SESSION_TURN_FAILED => {
                 if let Some(execution_id) = text(event, "execution_id") {
                     orchestration.turn_ended(event, &ExecutionId::from_string(execution_id));
+                } else if event.event_type == event_types::SESSION_TURN_FAILED {
+                    // A turn outside any Task (a chat): reported, nothing retried.
+                    orchestration.report_failure(event, runtime_errors::kind_of(event), None);
                 }
                 orchestration.signal.wake();
             }
@@ -1278,25 +1303,26 @@ impl Orchestration {
                 None => return,
             }
         } else {
-            let kind = text(event, "cause").unwrap_or("runtime_error");
-            let end = AttemptEnd {
-                outcome: AttemptOutcome::Failed,
-                cause: Some(Cause::new(
-                    format!("runtime.turn_{kind}"),
-                    text(event, "message").unwrap_or("The turn failed"),
-                )),
-                // Nothing in Cortex interrupts the turn of a running attempt
-                // except its cancellation, which already ended it.
-                failure_class: Some(if kind == "interrupted" {
-                    FailureClass::UserActionRequired
-                } else {
-                    FailureClass::Retryable
-                }),
-                result: None,
-            };
-            self.orchestrator
-                .finish_attempt(execution_id, end, &event.correlation_id)
-                .map(drop)
+            // Classified, sent to another model or runtime after a limit or a
+            // refused credential, and reported at once (WIT-58, ADR 0057).
+            let kind = runtime_errors::kind_of(event);
+            let turn = self.failed_turn(
+                execution_id,
+                kind,
+                text(event, "message").unwrap_or("The turn failed"),
+                &event.correlation_id,
+            );
+            let recorded = self
+                .orchestrator
+                .finish_attempt_with_fallback(
+                    execution_id,
+                    turn.end.clone(),
+                    turn.fallback.clone(),
+                    &event.correlation_id,
+                )
+                .map(drop);
+            self.report_failure(event, kind, Some(&turn));
+            recorded
         };
         if let Err(error) = recorded {
             log_problem(

@@ -70,6 +70,71 @@ describe("Projects screen", () => {
     await waitFor(() => expect(core.callsTo("inspectProject")).toEqual([["project-1"], ["project-1"]]));
   });
 
+  it("shows the code graph, asks for an update and follows it to ready (WIT-58)", async () => {
+    const core = seed();
+    const { user } = await openLooked(core);
+    const section = within(screen.getByRole("region", { name: "Code graph" }));
+
+    expect(
+      await section.findByText("Not built yet. Cortex builds it when an objective ends or an agent's session closes."),
+    ).toBeInTheDocument();
+    await user.click(section.getByRole("button", { name: "Update now" }));
+
+    expect(core.callsTo("refreshCodeGraph")).toEqual([["project-1"]]);
+    expect(await section.findByText(/^Update queued/)).toBeInTheDocument();
+    expect(section.getByRole("button", { name: "Update now" })).toBeDisabled();
+
+    core.codeGraphs = [
+      {
+        project_id: "project-1",
+        state: "ready",
+        reason: "requested",
+        updated_at: "2026-12-01T12:00:00Z",
+        started_at: "2026-12-01T11:59:58Z",
+        duration_ms: 1900,
+        nodes: 15865,
+        edges: 40210,
+        error_code: null,
+        error: null,
+      },
+    ];
+    core.emit("graph.status_changed", { project_id: "project-1", state: "ready" });
+
+    expect(await section.findByText(/^Ready · updated .* · 15,865 nodes, 40,210 edges$/)).toBeInTheDocument();
+    expect(section.getByRole("button", { name: "Update now" })).toBeEnabled();
+  });
+
+  it("says when Graphify is missing and keeps a failed update's previous graph", async () => {
+    const core = seed();
+    const base = {
+      project_id: "project-1",
+      reason: null,
+      started_at: null,
+      duration_ms: null,
+      nodes: null,
+      edges: null,
+      error_code: null,
+      error: null,
+    };
+    core.codeGraphs = [{ ...base, state: "tool_missing", updated_at: null }];
+    await openLooked(core);
+    const section = within(screen.getByRole("region", { name: "Code graph" }));
+    expect(await section.findByText(/uv tool install graphifyy/)).toBeInTheDocument();
+
+    core.codeGraphs = [
+      {
+        ...base,
+        state: "failed",
+        updated_at: "2026-12-01T12:00:00Z",
+        error_code: "graph.update_failed",
+        error: "Graphify update failed (exit 1): boom",
+      },
+    ];
+    core.emit("graph.status_changed", { project_id: "project-1", state: "failed" });
+    expect(await section.findByText(/^The last update failed; the graph updated .* still answers\.$/)).toBeInTheDocument();
+    expect(section.getByText("Graphify update failed (exit 1): boom")).toBeInTheDocument();
+  });
+
   it("says that it looks while the Core reads the folder", async () => {
     const core = seed();
     const answer = deferred<ProjectInsightsDto>();

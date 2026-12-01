@@ -1073,6 +1073,18 @@ impl SessionRegistry {
                 TurnOutcome::Failed { cause } => {
                     payload["cause"] = json!(cause.kind.as_str());
                     payload["message"] = json!(bounded(&cause.message).0);
+                    // What kind of failure it is, as the runtime's text says
+                    // (WIT-58): every subscriber reads it in the same fact.
+                    let classified =
+                        crate::runtime_error::classify(cause.kind.as_str(), &cause.message);
+                    payload["error_kind"] = json!(classified.kind.as_str());
+                    payload["retryable"] = json!(classified.kind.retryable());
+                    if let Some(status) = classified.http_status {
+                        payload["http_status"] = json!(status);
+                    }
+                    if let Some(code) = classified.provider_code {
+                        payload["provider_code"] = json!(code);
+                    }
                     event_types::SESSION_TURN_FAILED
                 }
             };

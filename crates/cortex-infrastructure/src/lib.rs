@@ -7,6 +7,7 @@ pub mod avatar;
 pub mod beta_access;
 pub mod browser;
 pub mod clock;
+pub mod code_graph;
 pub mod collaboration;
 pub mod commands;
 pub mod config;

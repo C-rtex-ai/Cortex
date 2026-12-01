@@ -27,6 +27,7 @@ use crate::model_routing;
 use crate::ports::IdPort;
 use crate::proposal::Plan;
 use crate::routing::RoutingDecision;
+use crate::runtime_error::{self, Fallback};
 use crate::supervision::TIMEOUT_SECS_RANGE;
 use crate::time::Timestamp;
 use crate::verification::{
@@ -438,6 +439,10 @@ pub struct Task {
     /// 0033), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reassignments: Vec<Reassignment>,
+    /// Where its next attempt goes after a limit or a refused credential
+    /// (WIT-58, ADR 0057): the Router and the model of the turn follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback: Option<Fallback>,
     created_at: Timestamp,
     updated_at: Timestamp,
     started_at: Option<Timestamp>,
@@ -570,6 +575,14 @@ impl Task {
         &self.reassignments
     }
 
+    pub fn fallback(&self) -> Option<&Fallback> {
+        self.fallback.as_ref()
+    }
+
+    pub(crate) fn set_fallback(&mut self, fallback: Option<Fallback>) {
+        self.fallback = fallback;
+    }
+
     /// A person asked for a new attempt after it was `BLOCKED`: its retry
     /// budget no longer protects the dependents, and a failure blocks it
     /// again instead of failing it.
@@ -646,6 +659,8 @@ impl Task {
     pub(crate) fn reassign(&mut self, reassignment: Reassignment) {
         self.assigned_agent_id = reassignment.to.clone();
         self.reassignments.push(reassignment);
+        // A person chose where it goes: an earlier fallback no longer steers it.
+        self.fallback = None;
     }
 
     pub(crate) fn set_integration(&mut self, integration: Integration) {
@@ -946,6 +961,7 @@ impl Objective {
                 cause: None,
                 decisions: Vec::new(),
                 reassignments: Vec::new(),
+                fallback: None,
                 created_at: now,
                 updated_at: now,
                 started_at: None,
@@ -1047,6 +1063,13 @@ impl Objective {
             .executions
             .iter()
             .filter(|execution| execution.task_id() == task_id && execution.is_failure())
+            // A fallback (a limit or a refused credential, WIT-58) is bounded
+            // by `runtime_error::MAX_FALLBACKS`, not by the retry policy.
+            .filter(|execution| {
+                !execution
+                    .cause()
+                    .is_some_and(|cause| runtime_error::is_fallback_code(&cause.code))
+            })
             .count();
         u32::try_from(failures).unwrap_or(u32::MAX)
     }
@@ -1135,6 +1158,10 @@ impl Objective {
         if let Some(feedback) = ended.and_then(verification_feedback) {
             text.push('\n');
             text.push_str(&feedback);
+        }
+        if let Some(note) = ended.and_then(runtime_error::continuation_note) {
+            text.push('\n');
+            text.push_str(&note);
         }
         Some(text)
     }

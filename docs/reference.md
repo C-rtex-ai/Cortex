@@ -117,7 +117,7 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation` | read | allowed |
+| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation`, `graph_status`, `graph_query`, `graph_explain`, `graph_affected` | read | allowed |
 | `post_message`, `ack_message`, `delegate_task` | write | allowed |
 | `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_objective`, `create_agent` and `update_agent` are allowed to an orchestrator session) |
 | `start_agent` | control | denied (allowed to an orchestrator session) |
@@ -641,7 +641,7 @@ An agent whose `role` is `orchestrator` coordinates other agents and has no tool
 | `create_objective` | Plans the work as tasks of its own project (another project is `project.not_found`), with every rule of `create_objective` (ADR 0055). The dispatcher then hands each ready task to an idle worker that fits it |
 | `create_agent` | Workers only (`role` `orchestrator` is `permission.denied`), and only in its own project (another project is `project.not_found`). Only while a task of its project is `CREATED` or `READY`: before any plan it fails with `orchestrator.plan_first` (kind `invalid_argument`), so workers exist for tasks, never ahead of them |
 | `update_agent` | Rename or reconfigure a stopped worker of its own project; it cannot change a role |
-| `start_agent` | Start an agent of its own project |
+| `start_agent` | Start an agent of its own project, under the same plan gate as `create_agent`: `orchestrator.plan_first` while no task of the project waits (WIT-58). The gate reads the stored plan, and `create_objective` reads its tasks back from the store before it answers (`objective.not_persisted` otherwise) |
 | `post_message`, `ack_message` | The message bus, as for any agent |
 
 Everything else fails with `permission.denied` (kind `authorization_error`): stopping, interrupting or messaging an agent directly, spending a planner turn (`plan_objective`, `propose_objective`, `propose_replan`), deciding anything a person decides. The Core also answers every tool request the CLI of an orchestrator session makes: a Cortex tool is allowed and anything else (shell, file, web) is denied at once and listed in Approvals, decided by `role`, whatever Automatic Decisions say. The runtime must declare `orchestrator_role` (`list_runtimes` shows it) and the session is always `structured`; the start is refused with `runtime.capability_missing`, `agent.orchestrator_needs_structured` or `mcp.disabled` rather than run as a worker. An orchestrator is never given a task.
@@ -691,6 +691,58 @@ Annotations: read-only, not destructive.
 | `delegation_id` | string | no | 1 to 128 characters. Id of one delegation |
 
 **Returns** `{ "delegations": [Delegation, ...] }`. Fails with `delegation.not_found` (kind `not_found`) when `delegation_id` names none you may see.
+
+### graph_status
+
+Where the project's code graph stands (WIT-58, ADR 0057): its files, functions and classes and how they depend on each other, built by Graphify (`graphify update`, syntax tree only, no model) into the project's `graphify-out/`. Cortex updates it in the background when an objective ends or an agent's session closes, one project at a time; a failed update leaves the previous graph answering. An agent always gets its own project (another one is `project.not_found`); the user credential names one (else `graph.project_required`). The four graph tools follow these rules.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "project_id", "graph": { "state": "missing" | "queued" | "running" | "ready" | "failed" | "tool_missing", "reason", "updated_at", "started_at", "duration_ms", "nodes", "edges", "error_code", "error" } }`.
+
+### graph_query
+
+Asks the code graph before reading or changing code: the nodes around the question's words, each with its file and line, then the edges between them.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `question` | string | yes | 1 to 500 characters (`graph.invalid_question`) |
+| `budget` | integer | no | 1 to 8,000 tokens of answer; default 1,500 |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`, as Graphify writes it. Fails with `graph.not_built` (no graph yet), `graph.tool_missing` (Graphify not installed; remediation `uv tool install graphifyy`) or `graph.timeout`.
+
+### graph_explain
+
+One node of the graph (a file, function or class) and its connections, in plain words.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1 to 500 characters: a node's id, label or file path, as `graph_query` shows it |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`. A name that matches nothing, or several nodes, is an answer that says so. Fails like `graph_query`.
+
+### graph_affected
+
+What depends on a node: what a change to it may break. Ask it before changing a shared function or type.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1 to 500 characters: a node's id, label or file path |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`. Fails like `graph_query`.
 
 ### Objects returned by the tools
 
