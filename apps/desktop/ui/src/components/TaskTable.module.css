@@ -16,16 +16,85 @@
 
 /* Columns plus the 16px padding on each side. */
 .table {
-  min-width: 1160px;
+  min-width: 860px;
 }
 
 .row {
   display: grid;
-  /* The last column fits the four buttons of a blocked task (Approve, Retry, Move, Cancel). */
-  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) 110px 190px minmax(200px, 2fr) 250px;
+  /* The details toggle, then the task; fixed widths keep every row in line, and the last fits a blocked task's buttons. */
+  grid-template-columns: 24px minmax(180px, 2fr) 110px 170px minmax(160px, 3fr) 230px;
   column-gap: 12px;
   align-items: center;
   padding: 0 16px;
+}
+
+/* An Objective: its title over its tasks, and the button that folds them away. */
+.objective {
+  padding: 0 16px;
+  background: var(--elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.objectiveCell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  min-width: 0;
+}
+
+.objectiveTitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.objectiveMeta {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* Opens and closes a task's details, or an Objective's tasks. */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.toggle:hover {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.toggle:focus-visible {
+  outline: 1px solid var(--primary-hover);
+}
+
+.chevron {
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms ease;
+}
+
+.chevron[data-open] {
+  transform: rotate(45deg);
 }
 
 .head {
@@ -47,10 +116,10 @@
   color: var(--text-secondary);
 }
 
-/* The routing decision of an attempt, or the evidence of a Task, under its row. */
+/* What a task reported, under its row, in line with its title. */
 .routing,
 .detailRow {
-  padding: 2px 16px 4px;
+  padding: 4px 16px 6px 52px;
   border-bottom: 1px solid var(--surface);
 }
 

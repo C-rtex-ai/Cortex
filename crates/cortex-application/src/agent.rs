@@ -1060,6 +1060,42 @@ mod tests {
         assert_eq!(started.state(), State::Ready);
     }
 
+    /// The 2026-12-01 run: the orchestrator planned "inspect the project and
+    /// read the skills" as a task. Research is its own job (WIT-58).
+    #[test]
+    fn an_orchestrator_may_not_hand_research_to_a_worker() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        let error = fixture
+            .api
+            .create_objective_as(
+                &context,
+                crate::orchestration::CreateObjectiveRequest {
+                    project_id: conductor.project_id().clone(),
+                    title: "Landing".to_owned(),
+                    tasks: vec![crate::orchestration::CreateTaskRequest {
+                        key: "inspect".to_owned(),
+                        title: "Inspect the project and read the skills".to_owned(),
+                        description: "Read everything.".to_owned(),
+                        task_type: Some("analysis".to_owned()),
+                        priority: None,
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        outputs: Vec::new(),
+                        paths: Vec::new(),
+                        timeout_secs: None,
+                        max_retries: None,
+                        model: None,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "orchestrator.research_yourself");
+        assert!(fixture.api.list_objectives().unwrap().is_empty());
+    }
+
     #[test]
     fn an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project() {
         let fixture = Fixture::orchestrating(true);

@@ -218,6 +218,34 @@ fn an_update_cut_short_by_the_drain_is_kept_queued_and_resumed_at_the_next_start
     assert_eq!(fixture.code_graph.updates().len(), 2);
 }
 
+/// The 2026-12-01 run: the orchestrator asked before any work had ended. The
+/// first question starts the build instead of only failing.
+#[test]
+fn a_question_to_a_project_without_a_graph_starts_building_it() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    fixture.code_graph.set_not_built(true);
+
+    let error = fixture
+        .api
+        .ask_code_graph_as(
+            &crate::CallContext::DESKTOP,
+            Some(project.project_id()),
+            GraphQuestion::Query {
+                text: "login".to_owned(),
+                budget: 100,
+            },
+        )
+        .unwrap_err();
+
+    assert_eq!(error.code(), "graph.not_built");
+    assert!(error.message().contains("started building"));
+    wait("the graph is built", || {
+        status(&fixture).state == GraphState::Ready
+    });
+    assert_eq!(status(&fixture).reason.as_deref(), Some("first_query"));
+}
+
 #[test]
 fn an_agent_asks_the_graph_of_its_own_project_only() {
     let fixture = Fixture::orchestrating(true);

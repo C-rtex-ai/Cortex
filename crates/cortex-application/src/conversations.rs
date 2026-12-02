@@ -48,11 +48,22 @@ impl CortexApi {
             Action::ReadMessages,
             |correlation_id| {
                 let log = self.messages.load(correlation_id)?;
+                // A removed Agent's conversations are not listed: the person
+                // cannot reach that Agent any more.
+                let agents: Vec<AgentId> = self
+                    .agents
+                    .list(correlation_id)?
+                    .iter()
+                    .map(|agent| agent.agent_id().clone())
+                    .collect();
                 let mut pairs: HashMap<(AgentId, AgentId), AgentPair> = HashMap::new();
                 for message in log.messages() {
                     let Some((from, to)) = between(message) else {
                         continue;
                     };
+                    if !agents.contains(from) || !agents.contains(to) {
+                        continue;
+                    }
                     let key = ordered(from, to);
                     let pair = pairs.entry(key.clone()).or_insert_with(|| AgentPair {
                         agents: key,
@@ -176,5 +187,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(inbox.messages.len(), 4);
+
+        // A removed agent's conversations are no longer listed, even after a
+        // restart of the window (the list is read from the Core each time).
+        fixture.api.stop_agent(gamma.agent_id()).unwrap();
+        fixture.api.remove_agent(gamma.agent_id()).unwrap();
+        let pairs = fixture.api.list_agent_conversations().unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert!(
+            !pairs
+                .iter()
+                .any(|pair| [&pair.agents.0, &pair.agents.1].contains(&gamma.agent_id()))
+        );
     }
 }

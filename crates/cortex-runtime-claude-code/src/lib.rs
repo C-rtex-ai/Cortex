@@ -505,10 +505,14 @@ fn is_empty(value: &Value) -> bool {
 /// tools are `mcp__cortex__<tool>`, which is what the Core's tool policy
 /// recognises ([`cortex_domain::approval::CORTEX_TOOL_PREFIX`]).
 const CORTEX_SERVER: &str = "cortex";
+/// The built-in tools of an Orchestrator's session: reading and the web only.
+const ORCHESTRATOR_TOOLS: &str = "Read,Glob,Grep,WebSearch,WebFetch";
 
-/// The flags that make a structured session an Orchestrator's (ADR 0035): no
-/// built-in tool, no MCP server but Cortex's, reached through the variables
-/// the Core gives the process, and the charter. The credential stays in the
+/// The flags that make a structured session an Orchestrator's (ADR 0035): of
+/// the built-in tools only those that read the project and the web (it
+/// researches itself, WIT-58; the Core still answers each request), no MCP
+/// server but Cortex's, reached through the variables the Core gives the
+/// process, and the charter. The credential stays in the
 /// environment; the command line holds only the placeholders.
 fn orchestrator_arguments() -> Vec<String> {
     let servers = json!({
@@ -522,7 +526,7 @@ fn orchestrator_arguments() -> Vec<String> {
     });
     [
         "--tools",
-        "",
+        ORCHESTRATOR_TOOLS,
         "--strict-mcp-config",
         "--mcp-config",
         &servers.to_string(),

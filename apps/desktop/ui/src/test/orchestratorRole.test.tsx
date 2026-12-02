@@ -67,16 +67,11 @@ describe("Set orchestrator role when adding an agent", () => {
     const { user } = await renderApp(core);
     const dialog = await openAddDialog(user);
     await user.type(dialog.getByRole("textbox", { name: "Name" }), "Conductor");
-    // Terminal is the default for a runtime that has one; its choice sits behind Advanced options.
+    // There is no interaction mode to choose any more: every new agent is structured (WIT-58).
     await user.click(dialog.getByRole("button", { name: "Advanced options" }));
-    expect(dialog.getByRole("combobox", { name: "Interaction" })).toHaveValue("terminal");
+    expect(dialog.queryByRole("combobox", { name: "Interaction" })).toBeNull();
 
     await user.click(dialog.getByRole("checkbox", { name: "Set orchestrator role" }));
-
-    const interaction = dialog.getByRole("combobox", { name: "Interaction" });
-    expect(interaction).toHaveValue("structured");
-    expect(interaction).toBeDisabled();
-    expect(interaction).toHaveAccessibleDescription(/structured mode: it has no terminal/);
     await user.click(dialog.getByRole("button", { name: "Create agent" }));
 
     await waitFor(() => expect(core.callsTo("createAgent")).toHaveLength(1));
@@ -96,18 +91,20 @@ describe("Set orchestrator role when adding an agent", () => {
     expect(within(card("Conductor")).getByTitle(/no tool to read, change or run anything/)).toBeInTheDocument();
   });
 
-  it("gives the terminal choice back when the option is cleared", async () => {
+  it("creates a structured worker when the option is cleared", async () => {
     const core = new FakeCore({ projects: [makeProject()], agents: [] });
     const { user } = await renderApp(core);
     const dialog = await openAddDialog(user);
     const option = dialog.getByRole("checkbox", { name: "Set orchestrator role" });
-    await user.click(dialog.getByRole("button", { name: "Advanced options" }));
 
     await user.click(option);
     await user.click(option);
+    await user.type(dialog.getByRole("textbox", { name: "Name" }), "Worker");
+    await user.click(dialog.getByRole("button", { name: "Create agent" }));
 
-    expect(dialog.getByRole("combobox", { name: "Interaction" })).toBeEnabled();
-    expect(dialog.getByRole("combobox", { name: "Interaction" })).toHaveValue("terminal");
+    await waitFor(() => expect(core.callsTo("createAgent")).toHaveLength(1));
+    expect(core.callsTo("createAgent")[0][0]).toMatchObject({ interaction: "structured" });
+    expect(core.callsTo("createAgent")[0][0]).not.toHaveProperty("role");
   });
 
   it("is unavailable, with the reason, on a runtime that cannot host an orchestrator, and is dropped when the runtime changes to one", async () => {

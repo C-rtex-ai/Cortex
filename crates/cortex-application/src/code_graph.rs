@@ -226,14 +226,33 @@ impl CodeGraphs {
             .unwrap_or_else(GraphStatus::missing)
     }
 
-    /// The answer of `project`'s graph to `question`.
+    /// The answer of `project`'s graph to `question`. A project with no
+    /// graph yet gets one built in the background (the 2026-12-01 run asked
+    /// before any work had ended), and the error says so.
     pub(crate) fn ask(
         &self,
         project: &Project,
         question: &GraphQuestion,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
-        self.port.ask(project.root_path(), question, correlation_id)
+        self.port
+            .ask(project.root_path(), question, correlation_id)
+            .map_err(|error| {
+                if error.code() != "graph.not_built" {
+                    return error;
+                }
+                self.request(project.project_id(), "first_query");
+                CortexError::new(
+                    "graph.not_built",
+                    ErrorCategory::User,
+                    "This project has no code graph yet; Cortex started building it",
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Read the files you need meanwhile; check graph_status and ask again once \
+                     it is ready (usually a minute).",
+                )
+            })
     }
 
     fn save(
@@ -547,9 +566,7 @@ impl CortexApi {
                 ));
             }
             let project = self.graph_project(context, project_id, correlation_id)?;
-            self.code_graphs
-                .port
-                .ask(project.root_path(), &question, correlation_id)
+            self.code_graphs.ask(&project, &question, correlation_id)
         })
     }
 

@@ -456,40 +456,84 @@ fn a_limit_switches_the_model_then_the_runtime_and_the_coordinator_hears_of_each
     assert!(notices[0].contains("rate_limited (HTTP 429), model sonnet"));
 }
 
+/// The 2026-12-01 run: the account's 5-hour limit holds for every model of
+/// the runtime. No other model is tried; with no agent of another runtime
+/// the task waits READY (never failed, never retried on the same runtime),
+/// and the first agent of another runtime takes it.
 #[test]
-fn a_refused_credential_with_nowhere_else_to_go_fails_the_task_once_and_says_why() {
+fn an_account_limit_waits_for_another_runtime_and_runs_there_once_it_exists() {
     let (fixture, coordinator) = coordinated();
     ready_agent(
         &fixture,
         SWITCHING,
-        FakeTurns::Fail("Invalid API key · Please run /login".to_owned()),
+        FakeTurns::Fail("You've hit your 5-hour limit · resets 9pm (America/Sao_Paulo)".to_owned()),
     );
 
     let task_id = create(&fixture, task(None));
-    let view = wait_for(&fixture, &task_id, |view| {
-        view.task.status() == TaskState::Failed
+    let waiting = wait_for(&fixture, &task_id, |view| {
+        view.executions.len() == 1
+            && !view.executions[0].is_running()
+            && view.task.status() == TaskState::Ready
     });
 
-    // Never repeated on the same runtime, whatever the retry policy allows.
-    assert_eq!(view.executions.len(), 1);
-    assert_eq!(view.task.cause().unwrap().code, "task.no_fallback");
-    assert!(
-        view.task
-            .cause()
-            .unwrap()
-            .message
-            .contains("Please run /login")
+    assert_eq!(
+        waiting.executions[0].cause().unwrap().code,
+        "runtime.usage_limit"
     );
+    let avoided = &waiting.task.fallback().unwrap().avoid_runtimes;
+    assert_eq!(avoided.len(), 1);
+    assert_eq!(avoided[0].as_str(), SWITCHING);
     let reports = error_reports(&fixture);
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0]["error_kind"], "authentication");
-    assert_eq!(reports[0]["retryable"], true);
-    assert_eq!(reports[0]["recovery"], "none");
+    assert_eq!(reports[0]["error_kind"], "usage_limit");
+    assert_eq!(reports[0]["recovery"], "await_runtime");
     assert!(
         reports[0]["note"]
             .as_str()
             .unwrap()
-            .contains("no other model")
+            .contains("no agent of another runtime")
     );
-    assert!(notices_for(&fixture, &coordinator)[0].contains("No fallback"));
+    let notices = notices_for(&fixture, &coordinator);
+    assert!(notices[0].contains("The task waits"), "{notices:?}");
+    // Still one attempt: the limited runtime is not tried again.
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(fixture.api.get_task(&task_id).unwrap().executions.len(), 1);
+
+    let other = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+    let done = completed(&fixture, &task_id);
+    assert_eq!(done.executions.len(), 2);
+    assert_eq!(done.executions[1].agent_id(), other.agent_id());
+}
+
+/// A model the account cannot use ("requires usage credits") is never tried
+/// again in the task: the next model of the same runtime runs instead.
+#[test]
+fn a_model_the_account_cannot_use_is_left_for_the_next_model() {
+    let (fixture, _coordinator) = coordinated();
+    ready_agent(
+        &fixture,
+        SWITCHING,
+        FakeTurns::Fail(
+            "Fable 5.2 requires usage credits. Switch to another model, or manage usage \
+             credits, to continue."
+                .to_owned(),
+        ),
+    );
+
+    let task_id = create(&fixture, task(None));
+    let view = wait_for(&fixture, &task_id, |view| {
+        view.executions.len() >= 2 && !view.executions[1].is_running()
+    });
+
+    let models: Vec<&str> = view
+        .executions
+        .iter()
+        .take(2)
+        .map(|execution| execution.model().unwrap().model.as_str())
+        .collect();
+    assert_eq!(models, ["sonnet", "opus"]);
+    assert_eq!(
+        view.executions[0].cause().unwrap().code,
+        "runtime.model_unavailable"
+    );
 }

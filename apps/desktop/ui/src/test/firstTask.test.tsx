@@ -330,6 +330,7 @@ describe("First task: review", () => {
       ]),
     ];
     const { user } = await openTasks(core);
+    await user.click(await screen.findByRole("button", { name: "Show the details of task Fix the login" }));
 
     expect(await screen.findByText("The agent worked in the project's folder. Cortex did not commit anything.")).toBeInTheDocument();
     expect(core.callsTo("inspectProject")).toHaveLength(0);
@@ -349,6 +350,7 @@ describe("First task: review", () => {
       throw errorDto("project.not_found", "Project project-1 does not exist");
     };
     const { user } = await openTasks(core);
+    await user.click(await screen.findByRole("button", { name: "Show the details of task Fix it" }));
 
     await user.click(await screen.findByRole("button", { name: "Check the folder" }));
     expect(await screen.findByText(/does not exist|no longer|not found/i)).toBeInTheDocument();

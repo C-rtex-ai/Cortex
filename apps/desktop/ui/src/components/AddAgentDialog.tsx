@@ -15,7 +15,6 @@ import {
   DEFAULT_RUNTIME_ID,
   modelLabel,
   resolveModelName,
-  runtimeHasTerminal,
   runtimeLabel,
   runtimeModelHint,
 } from "../runtimes";
@@ -128,7 +127,6 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
   const [runtimeId, setRuntimeId] = useState(initialRuntimeId);
-  const [preferred, setInteraction] = useState<InteractionMode>("terminal");
   const [orchestratorChosen, setOrchestratorChosen] = useState(false);
   const [model, setModel] = useState("");
   // "Other…" in the Model list: the name typed is resolved by resolveModelName when the Agent is created.
@@ -138,16 +136,11 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
   const runtimes = state.runtimes;
   const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
   const chosenRuntimeId = runtime?.runtime_id ?? DEFAULT_RUNTIME_ID;
-  const terminalAvailable = runtimeHasTerminal(runtime);
   /** The role counts only where the runtime can keep an orchestrator to coordinating (ADR 0035). */
   const canOrchestrate = runtime?.capabilities.includes(ORCHESTRATOR_ROLE_CAPABILITY) === true;
   const orchestrator = orchestratorChosen && canOrchestrate;
-  /**
-   * Terminal is the default; a runtime without an interactive terminal cannot keep it, so the choice falls back to
-   * structured. An orchestrator is always structured: a terminal is the CLI's own interface, which Cortex cannot restrict.
-   */
-  const interaction: InteractionMode =
-    !orchestrator && preferred === "terminal" && terminalAvailable ? "terminal" : "structured";
+  /** New agents are always structured: their chat is in Chats and Cortex reads every turn (no terminal mode to pick). */
+  const interaction: InteractionMode = "structured";
   /** The names the runtime offers, tagged with the runtime they were listed for, so a stale answer is never shown. */
   const [modelList, setModelList] = useState<{ runtimeId: string; names: string[]; error?: ErrorDto }>({
     runtimeId: "",
@@ -375,29 +368,12 @@ export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID 
           </button>
           {advanced ? null : (
             <span className={styles.advancedSummary}>
-              {interaction === "terminal" ? "Terminal" : "Structured"} · {chosenModel === "" ? "default model" : chosenModel}
+              {chosenModel === "" ? "Default model" : chosenModel}
             </span>
           )}
         </div>
         {advanced ? (
           <div id={advancedId} className={styles.advancedFields}>
-            <Field label="Interaction" hint={orchestrator ? "An orchestrator runs in the structured mode: it has no terminal." : INTERACTION_HINTS[interaction]}>
-              {(control) => (
-                <select
-                  {...control}
-                  className={styles.input}
-                  value={interaction}
-                  disabled={orchestrator}
-                  onChange={(event) => setInteraction(event.target.value as InteractionMode)}
-                >
-                  <option value="structured">Structured</option>
-                  <option value="terminal" disabled={!terminalAvailable}>
-                    Terminal
-                  </option>
-                </select>
-              )}
-            </Field>
-
             <Field label="Model" hint={modelHint}>
               {(control) => (
                 <select

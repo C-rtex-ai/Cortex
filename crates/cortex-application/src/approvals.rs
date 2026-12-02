@@ -264,7 +264,7 @@ impl Approvals {
         request: &ToolRequest,
         correlation_id: &CorrelationId,
     ) {
-        let answer = orchestrator_answer(&request.tool);
+        let answer = orchestrator_answer(request, &self.roots(agent_id, correlation_id));
         let allowed = answer == PermissionAnswer::Allow;
         let now = self.clock.now();
         let view = ApprovalView {
@@ -275,7 +275,7 @@ impl Approvals {
             summary: self.summary(request),
             risk: if allowed { Risk::Low } else { Risk::High },
             reason: if allowed {
-                "approval.orchestrator_cortex_tool"
+                "approval.orchestrator_allowed"
             } else {
                 "approval.orchestrator_not_permitted"
             },

@@ -2657,6 +2657,8 @@ pub struct FakeCodeGraph {
     hold: AtomicBool,
     statuses: Mutex<BTreeMap<PathBuf, GraphStatus>>,
     asks: Mutex<Vec<(PathBuf, GraphQuestion)>>,
+    /// While set, a question finds no graph (`graph.not_built`).
+    not_built: AtomicBool,
 }
 
 impl Default for FakeCodeGraph {
@@ -2667,6 +2669,7 @@ impl Default for FakeCodeGraph {
             hold: AtomicBool::new(false),
             statuses: Mutex::default(),
             asks: Mutex::default(),
+            not_built: AtomicBool::new(false),
         }
     }
 }
@@ -2675,6 +2678,10 @@ impl FakeCodeGraph {
     /// Updates fail with this code from now on; `None` lets them succeed.
     pub fn fail_updates(&self, code: Option<&'static str>) {
         *lock(&self.failure) = code;
+    }
+
+    pub fn set_not_built(&self, not_built: bool) {
+        self.not_built.store(not_built, Ordering::SeqCst);
     }
 
     pub fn hold_updates(&self, hold: bool) {
@@ -2743,6 +2750,14 @@ impl CodeGraphPort for FakeCodeGraph {
         _correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
         lock(&self.asks).push((root.to_path_buf(), question.clone()));
+        if self.not_built.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "graph.not_built",
+                ErrorCategory::User,
+                "no graph",
+                _correlation_id,
+            ));
+        }
         Ok(format!("NODE answer for {question:?}"))
     }
 

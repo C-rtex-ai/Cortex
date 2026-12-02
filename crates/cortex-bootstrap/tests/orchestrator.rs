@@ -331,7 +331,8 @@ fn an_orchestrator_creates_configures_and_starts_a_worker_and_exchanges_messages
 }
 
 /// The restrictions hold whatever the model is told: the Core refuses every
-/// tool request that is not a Cortex tool and every Cortex tool that is not
+/// tool request that would change or run something (reading the project and
+/// the web is its research, WIT-58) and every Cortex tool that is not
 /// coordination.
 #[test]
 fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_asked() {
@@ -375,8 +376,9 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
     let answers = session.wait_permission_answers(6, PATIENCE);
     assert_eq!(answers.len(), 6);
     for (request_id, answer) in &answers {
-        if request_id == "cortex" {
-            assert_eq!(*answer, PermissionAnswer::Allow);
+        // coding-3 reads src/main.rs, coding-4 fetches a page: research.
+        if ["cortex", "coding-3", "coding-4"].contains(&request_id.as_str()) {
+            assert_eq!(*answer, PermissionAnswer::Allow, "{request_id}");
         } else {
             assert!(
                 matches!(answer, PermissionAnswer::Deny { .. }),
@@ -391,7 +393,7 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
             .list_approvals()
             .unwrap()
             .iter()
-            .all(|approval| approval.state.as_str() == "denied"),
+            .all(|approval| approval.state.as_str() != "pending"),
         "nothing about the orchestrator waits for the user"
     );
 

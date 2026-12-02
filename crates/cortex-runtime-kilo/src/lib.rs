@@ -385,8 +385,10 @@ const CORTEX_SERVER: &str = "cortex";
 /// An Orchestrator's config (ADR 0035, ADR 0052): `config` plus the Cortex
 /// MCP server, reached through the variables the Core gives the process
 /// (Kilo substitutes `{env:…}`, so the credential is in no config text), and
-/// the agent its turns run as: the charter as its prompt and no tool but
-/// Cortex's (`"*": false` also turns off the person's own MCP servers).
+/// the agent its turns run as: the charter as its prompt, Cortex's tools and
+/// the ones that read the project and the web (it researches itself,
+/// WIT-58), nothing that edits or runs (`"*": false` also turns off the
+/// person's own MCP servers).
 fn with_orchestrator(config: &str) -> String {
     let mut config: Value =
         serde_json::from_str(config).expect("session_config wrote a JSON object");
@@ -400,7 +402,16 @@ fn with_orchestrator(config: &str) -> String {
         "description": "Cortex Orchestrator: coordinates agents through Cortex",
         "mode": "primary",
         "prompt": ORCHESTRATOR_CHARTER,
-        "tools": {"*": false, format!("{CORTEX_SERVER}_*"): true},
+        "tools": {
+            "*": false,
+            format!("{CORTEX_SERVER}_*"): true,
+            "read": true,
+            "glob": true,
+            "grep": true,
+            "list": true,
+            "webfetch": true,
+        },
+        "permission": {"edit": "deny", "bash": "deny", "webfetch": "allow"},
     });
     config.to_string()
 }

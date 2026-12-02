@@ -15,9 +15,11 @@
 //! it off (the `cortex` command is allowed either way). A request that waits is denied when its time runs out or its turn
 //! ends.
 //!
-//! An Orchestrator (ADR 0035) is not assessed at all: [`orchestrator_answer`]
-//! allows the Cortex tools and denies everything else at once, with nobody to
-//! override it, so no instruction to an Orchestrator can make it run code.
+//! An Orchestrator (ADR 0035) is not assessed like a worker:
+//! [`orchestrator_answer`] allows the Cortex tools, reading the project and the
+//! web (it researches before it plans, WIT-58), and denies everything else at
+//! once, with nobody to override it, so no instruction to an Orchestrator can
+//! make it change or run anything.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -278,28 +280,46 @@ pub fn assess_reading(
     }
 }
 
-/// The Core's answer to a tool request of an Orchestrator (ADR 0035): a tool
-/// of the Cortex MCP server is allowed, and the permission policy of that
-/// server then decides what the call may do; every other tool, shell, file
-/// and web tools included, is denied with the reason the model is told. It
-/// does not depend on the tool's input, on Automatic Decisions or on the
-/// user, and a name that only looks like a Cortex tool is not one.
-pub fn orchestrator_answer(tool: &str) -> PermissionAnswer {
+/// Tools an Orchestrator researches with (WIT-58): it reads the project and
+/// the web itself instead of creating workers to do it. Never a tool that
+/// changes or runs anything.
+const ORCHESTRATOR_READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead"];
+const ORCHESTRATOR_WEB_TOOLS: &[&str] = &["WebFetch", "WebSearch"];
+
+/// The Core's answer to a tool request of an Orchestrator (ADR 0035, WIT-58)
+/// whose turns may use `roots`: a tool of the Cortex MCP server is allowed
+/// (the permission policy of that server then decides what the call may do),
+/// and so are the web tools and reading files inside the project that are
+/// not secrets. Everything else, shell and edits included, is denied with
+/// the reason the model is told. It does not depend on Automatic Decisions or
+/// on the user, and a name that only looks like a Cortex tool is not one.
+pub fn orchestrator_answer(request: &ToolRequest, roots: &[PathBuf]) -> PermissionAnswer {
+    let tool = request.tool.as_str();
     let is_cortex_tool = tool.strip_prefix(CORTEX_TOOL_PREFIX).is_some_and(|name| {
         !name.is_empty()
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     });
-    if is_cortex_tool {
-        PermissionAnswer::Allow
-    } else {
-        PermissionAnswer::Deny {
-            message: "This agent is an orchestrator: it coordinates other agents and cannot read, \
-                      change or run anything in the project. Use the Cortex tools to create or \
-                      configure an agent, or to send a message, and let a worker agent do the work."
-                .to_owned(),
-        }
+    if is_cortex_tool || ORCHESTRATOR_WEB_TOOLS.contains(&tool) {
+        return PermissionAnswer::Allow;
+    }
+    if ORCHESTRATOR_READ_TOOLS.contains(&tool) {
+        return if assess_reading(request, roots, &[]).risk == Risk::Low {
+            PermissionAnswer::Allow
+        } else {
+            PermissionAnswer::Deny {
+                message: "This orchestrator reads only the project's own files, never a secret \
+                          file (.env, keys) nor anything outside the project."
+                    .to_owned(),
+            }
+        };
+    }
+    PermissionAnswer::Deny {
+        message: "This agent is an orchestrator: it reads the project and the web to research \
+                  and plan, but never changes or runs anything. Plan the work with \
+                  create_objective and let worker agents do it."
+            .to_owned(),
     }
 }
 
@@ -440,14 +460,47 @@ fn absolute_paths(command: &str) -> impl Iterator<Item = &str> {
 mod orchestrator_tests {
     use super::*;
 
+    fn answer(tool: &str, input: Value) -> PermissionAnswer {
+        orchestrator_answer(
+            &ToolRequest {
+                request_id: "r".to_owned(),
+                tool: tool.to_owned(),
+                input,
+                blocked_path: None,
+                description: None,
+            },
+            &[PathBuf::from("/project")],
+        )
+    }
+
     #[test]
-    fn cortex_tools_are_allowed_and_nothing_else_is() {
-        for tool in [
-            "mcp__cortex__create_agent",
-            "mcp__cortex__post_message",
-            "mcp__cortex__x1",
+    fn cortex_tools_reading_and_the_web_are_allowed_and_nothing_else_is() {
+        for (tool, input) in [
+            ("mcp__cortex__create_agent", serde_json::json!({})),
+            ("mcp__cortex__post_message", serde_json::json!({})),
+            ("mcp__cortex__x1", serde_json::json!({})),
+            ("Read", serde_json::json!({"file_path": "src/main.rs"})),
+            (
+                "Read",
+                serde_json::json!({"file_path": "/project/README.md"}),
+            ),
+            ("Glob", serde_json::json!({"pattern": "**/*.rs"})),
+            ("Grep", serde_json::json!({"pattern": "fn main"})),
+            ("WebFetch", serde_json::json!({"url": "https://docs.rs"})),
+            ("WebSearch", serde_json::json!({"query": "tauri 2 events"})),
         ] {
-            assert_eq!(orchestrator_answer(tool), PermissionAnswer::Allow, "{tool}");
+            assert_eq!(answer(tool, input), PermissionAnswer::Allow, "{tool}");
+        }
+        // Reading, but a secret or outside the project.
+        for (tool, input) in [
+            ("Read", serde_json::json!({"file_path": ".env"})),
+            ("Read", serde_json::json!({"file_path": "/etc/passwd"})),
+            ("Glob", serde_json::json!({"pattern": "/home/**/*.key"})),
+        ] {
+            let PermissionAnswer::Deny { message } = answer(tool, input) else {
+                panic!("{tool} must be denied");
+            };
+            assert!(message.contains("orchestrator"), "{message}");
         }
         for tool in [
             "Bash",
@@ -456,11 +509,6 @@ mod orchestrator_tests {
             "MultiEdit",
             "Write",
             "NotebookEdit",
-            "Read",
-            "Glob",
-            "Grep",
-            "WebFetch",
-            "WebSearch",
             "Task",
             "TodoWrite",
             // Another MCP server, or a name that only resembles a Cortex tool.
@@ -476,7 +524,7 @@ mod orchestrator_tests {
             "mcp__cortexx__create_agent",
             "",
         ] {
-            let PermissionAnswer::Deny { message } = orchestrator_answer(tool) else {
+            let PermissionAnswer::Deny { message } = answer(tool, serde_json::json!({})) else {
                 panic!("{tool:?} must be denied");
             };
             assert!(message.contains("orchestrator"), "{message}");
@@ -497,7 +545,7 @@ mod orchestrator_tests {
         let roots = [PathBuf::from("/project")];
         assert_eq!(assess(&edit, &roots).risk, Risk::Low);
         assert!(matches!(
-            orchestrator_answer(&edit.tool),
+            orchestrator_answer(&edit, &roots),
             PermissionAnswer::Deny { .. }
         ));
     }

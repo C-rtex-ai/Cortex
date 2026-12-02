@@ -270,7 +270,10 @@ function build() {
 describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
   it("shows where each Task stands in the graph, and which ones can run in parallel", async () => {
     const { core } = build();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    for (const title of ["Setup", "Backend", "Frontend", "Ship"]) {
+      await user.click(await screen.findByRole("button", { name: `Show the details of task ${title}` }));
+    }
 
     expect(await screen.findByText("Step 1 · unblocks Backend (RUNNING), Frontend (READY)")).toBeInTheDocument();
     // Backend and Frontend wait for the same Task and are waited for by the same Task: they run in parallel.
@@ -289,7 +292,8 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
 
   it("gives access to why a Task is complete, what it handed over and where it ran", async () => {
     const { core } = build();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await user.click(await screen.findByRole("button", { name: "Show the details of task Setup" }));
 
     expect(await screen.findByText("Evidence · verification passed (exit 0) · Handed over")).toBeInTheDocument();
     expect(screen.getByText("src/parser.rs · 120 bytes")).toBeInTheDocument();
@@ -308,6 +312,7 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
 
     expect(core.callsTo("reassignTask")).toEqual([["t-front", beta.agent_id, undefined, undefined]]);
     await waitFor(() => expect(screen.queryByRole("combobox", { name: "Agent for task Frontend" })).toBeNull());
+    await user.click(await screen.findByRole("button", { name: "Show the details of task Frontend" }));
     expect(await screen.findByText("1 move")).toBeInTheDocument();
     expect(core.objectives[0].tasks[2].assigned_agent_id).toBe(beta.agent_id);
   });

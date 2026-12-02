@@ -2422,7 +2422,11 @@ fn an_orchestrator_session_has_no_builtin_tool_only_the_cortex_server_and_the_ch
             "haiku",
         ]
     );
-    assert_eq!(args[12..14], ["--tools", ""], "no built-in tool at all");
+    assert_eq!(
+        args[12..14],
+        ["--tools", "Read,Glob,Grep,WebSearch,WebFetch"],
+        "only the built-in tools that read the project and the web"
+    );
     assert_eq!(args[14], "--strict-mcp-config");
     assert_eq!(args[15], "--mcp-config");
     let servers: serde_json::Value = serde_json::from_str(&args[16]).unwrap();

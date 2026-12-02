@@ -182,7 +182,10 @@ impl Orchestration {
                 turn.recovery = "switch_model";
                 turn.next_model = Some(model);
             }
-            Plan::OtherRuntime { avoid_runtimes } => {
+            Plan::OtherRuntime {
+                avoid_runtimes,
+                waiting,
+            } => {
                 turn.fallback = Some(Fallback {
                     error: kind,
                     agent_id: None,
@@ -191,7 +194,15 @@ impl Orchestration {
                     avoid_runtimes,
                     decided_at: now,
                 });
-                turn.recovery = "other_runtime";
+                // With no agent of another runtime, the Task waits READY
+                // (the Router excludes the avoided runtime) instead of failing:
+                // an orchestrator or the person can add one (WIT-58).
+                if waiting {
+                    turn.recovery = "await_runtime";
+                    turn.note = Some(runtime_error::waiting_note(kind, execution));
+                } else {
+                    turn.recovery = "other_runtime";
+                }
             }
             Plan::NoAlternative { code, message: why } => {
                 turn.end = ended(
@@ -375,6 +386,10 @@ fn notice(payload: &serde_json::Value) -> String {
         (Some("other_runtime"), _) => {
             ". Cortex moves the task to an agent of another runtime.".to_owned()
         }
+        (Some("await_runtime"), _) => format!(
+            ". The task waits: {}. Do not create another objective for it.",
+            field("note").unwrap_or("no agent of another runtime exists")
+        ),
         (Some("retry"), _) => ". Cortex retries it under the task's retry policy.".to_owned(),
         _ => match field("note") {
             Some(note) => format!(". No fallback: {note}."),

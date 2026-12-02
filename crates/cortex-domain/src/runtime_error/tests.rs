@@ -82,6 +82,28 @@ fn messages_of_each_kind_are_classified_with_their_status_and_provider_code() {
         ),
         (
             "runtime_error",
+            "You've hit your 5-hour limit · resets 9pm (America/Sao_Paulo)",
+            RuntimeErrorKind::UsageLimit,
+            None,
+            None,
+        ),
+        (
+            "runtime_error",
+            "Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at \
+             https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+            RuntimeErrorKind::ModelUnavailable,
+            None,
+            None,
+        ),
+        (
+            "runtime_error",
+            "API Error: 404 {\"error\":{\"type\":\"not_found_error\",\"message\":\"model: x\"}} model not found",
+            RuntimeErrorKind::ModelUnavailable,
+            Some(404),
+            None,
+        ),
+        (
+            "runtime_error",
             "Claude AI usage limit reached|1764612000",
             RuntimeErrorKind::UsageLimit,
             None,
@@ -206,7 +228,7 @@ fn a_limit_switches_to_the_next_model_of_the_same_runtime_never_one_that_failed(
     let offers = [offer(&claude, 1, &["opus", "sonnet", "haiku"])];
     assert_eq!(
         plan(
-            RuntimeErrorKind::UsageLimit,
+            RuntimeErrorKind::ModelUnavailable,
             &second,
             &[&first, &second],
             &offers
@@ -242,6 +264,42 @@ fn with_no_model_left_the_task_goes_to_another_runtime_and_avoids_this_one() {
         ),
         Plan::OtherRuntime {
             avoid_runtimes: vec![claude.clone()],
+            waiting: false,
+        }
+    );
+}
+
+/// The 2026-12-01 run: the account's 5-hour limit holds for every model, so
+/// no other model of the runtime is tried; with no agent of another runtime
+/// the task waits for one instead of failing.
+#[test]
+fn an_account_limit_goes_to_another_runtime_never_to_another_model() {
+    let claude = runtime("claude-code");
+    let codex = runtime("codex");
+    let failed = attempt(1, "claude-code", Some("sonnet"), None);
+    let models = ["sonnet", "opus", "haiku", "fable"];
+    assert_eq!(
+        plan(
+            RuntimeErrorKind::UsageLimit,
+            &failed,
+            &[&failed],
+            &[offer(&claude, 1, &models), offer(&codex, 1, &[])]
+        ),
+        Plan::OtherRuntime {
+            avoid_runtimes: vec![claude.clone()],
+            waiting: false,
+        }
+    );
+    assert_eq!(
+        plan(
+            RuntimeErrorKind::UsageLimit,
+            &failed,
+            &[&failed],
+            &[offer(&claude, 1, &models)]
+        ),
+        Plan::OtherRuntime {
+            avoid_runtimes: vec![claude.clone()],
+            waiting: true,
         }
     );
 }
@@ -264,21 +322,22 @@ fn a_refused_credential_never_retries_the_same_runtime() {
         ),
         Plan::OtherRuntime {
             avoid_runtimes: vec![claude.clone()],
+            waiting: false,
         }
     );
     let alone = [offer(&claude, 2, &["opus", "sonnet"])];
-    assert!(matches!(
+    assert_eq!(
         plan(
             RuntimeErrorKind::Authentication,
             &failed,
             &[&failed],
             &alone
         ),
-        Plan::NoAlternative {
-            code: "task.no_fallback",
-            ..
+        Plan::OtherRuntime {
+            avoid_runtimes: vec![claude.clone()],
+            waiting: true,
         }
-    ));
+    );
 }
 
 #[test]
@@ -286,13 +345,13 @@ fn a_runtime_without_model_switching_is_exhausted_by_one_limit() {
     let codex = runtime("codex");
     let failed = attempt(1, "codex", None, None);
     let offers = [offer(&codex, 1, &[])];
-    assert!(matches!(
+    assert_eq!(
         plan(RuntimeErrorKind::RateLimited, &failed, &[&failed], &offers),
-        Plan::NoAlternative {
-            code: "task.no_fallback",
-            ..
+        Plan::OtherRuntime {
+            avoid_runtimes: vec![codex.clone()],
+            waiting: true,
         }
-    ));
+    );
 }
 
 #[test]

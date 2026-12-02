@@ -29,8 +29,13 @@ pub const MAX_FALLBACKS: usize = 3;
 pub enum RuntimeErrorKind {
     /// Too many requests (HTTP 429).
     RateLimited,
-    /// A usage, quota or billing limit of the account.
+    /// A usage, quota or billing limit of the account: every model of the
+    /// runtime shares it, so only another runtime helps.
     UsageLimit,
+    /// This model is not available to the account (it needs credits it does
+    /// not have, the plan does not include it, it does not exist): another
+    /// model of the same runtime may work.
+    ModelUnavailable,
     /// The model's context window was exceeded.
     ContextWindow,
     /// The credential was refused or is missing (401/403, not logged in).
@@ -59,9 +64,10 @@ pub enum Recovery {
 }
 
 impl RuntimeErrorKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RateLimited,
         Self::UsageLimit,
+        Self::ModelUnavailable,
         Self::ContextWindow,
         Self::Authentication,
         Self::ProviderUnavailable,
@@ -76,6 +82,7 @@ impl RuntimeErrorKind {
         match self {
             Self::RateLimited => "rate_limited",
             Self::UsageLimit => "usage_limit",
+            Self::ModelUnavailable => "model_unavailable",
             Self::ContextWindow => "context_window",
             Self::Authentication => "authentication",
             Self::ProviderUnavailable => "provider_unavailable",
@@ -94,10 +101,11 @@ impl RuntimeErrorKind {
     pub fn recovery(self) -> Recovery {
         match self {
             Self::RateLimited
-            | Self::UsageLimit
+            | Self::ModelUnavailable
             | Self::ContextWindow
             | Self::ProviderUnavailable => Recovery::OtherModel,
-            Self::Authentication => Recovery::OtherRuntime,
+            // The account's limit and its credential hold for every model.
+            Self::UsageLimit | Self::Authentication => Recovery::OtherRuntime,
             Self::Timeout | Self::Connection | Self::AgentInternal | Self::Unknown => {
                 Recovery::Retry
             }
@@ -200,6 +208,20 @@ const CONTEXT_WINDOW: [&str; 9] = [
     "too many input tokens",
     "exceeds the context",
 ];
+const MODEL_UNAVAILABLE: [&str; 12] = [
+    "requires usage credits",
+    "switch to another model",
+    "model_not_found",
+    "model not found",
+    "unknown model",
+    "invalid model",
+    "model is not available",
+    "not available on your plan",
+    "not available for your account",
+    "does not have access to model",
+    "do not have access to the model",
+    "model is not supported",
+];
 const USAGE_LIMIT: [&str; 13] = [
     "usage limit",
     "usage_limit_reached",
@@ -273,6 +295,8 @@ pub fn classify(cause: &str, message: &str) -> ClassifiedError {
         RuntimeErrorKind::Authentication
     } else if status_in(&[413]) || has(&CONTEXT_WINDOW) {
         RuntimeErrorKind::ContextWindow
+    } else if has(&MODEL_UNAVAILABLE) {
+        RuntimeErrorKind::ModelUnavailable
     } else if has(&USAGE_LIMIT) {
         RuntimeErrorKind::UsageLimit
     } else if status_in(&[429]) || has(&RATE_LIMITED) {
@@ -354,9 +378,14 @@ pub enum Plan {
         model: String,
         avoid_runtimes: Vec<RuntimeId>,
     },
-    /// An Agent of another runtime.
-    OtherRuntime { avoid_runtimes: Vec<RuntimeId> },
-    /// Nothing can take it: the Task fails with this cause.
+    /// An Agent of another runtime. `waiting`: the project has no such
+    /// Agent now, so the Task waits `READY` until one exists (an orchestrator
+    /// or the person adds it) instead of failing.
+    OtherRuntime {
+        avoid_runtimes: Vec<RuntimeId>,
+        waiting: bool,
+    },
+    /// The loop guard: the Task fails with this cause.
     NoAlternative { code: &'static str, message: String },
 }
 
@@ -452,25 +481,28 @@ pub fn plan(
             };
         }
     }
-    if offers
+    let waiting = !offers
         .iter()
-        .any(|offer| offer.workers > 0 && !avoid_runtimes.contains(offer.runtime_id))
-    {
-        return Plan::OtherRuntime { avoid_runtimes };
+        .any(|offer| offer.workers > 0 && !avoid_runtimes.contains(offer.runtime_id));
+    Plan::OtherRuntime {
+        avoid_runtimes,
+        waiting,
     }
+}
+
+/// Why a Task waits for an Agent of another runtime, for people and the
+/// coordinator: what failed and what unblocks it.
+pub fn waiting_note(kind: RuntimeErrorKind, failed: &Execution) -> String {
     let model = failed.model().map_or_else(String::new, |decision| {
         format!(", model {}", decision.model)
     });
-    Plan::NoAlternative {
-        code: "task.no_fallback",
-        message: format!(
-            "{} on runtime {}{model}, and no other model or runtime of the project can take the \
-             task: fix the cause (sign in, wait for the limit, add an agent of another runtime) \
-             and retry it",
-            kind.as_str(),
-            failed.runtime_id()
-        ),
-    }
+    format!(
+        "{} on runtime {}{model}, and no agent of another runtime can take the task: it waits \
+         until one exists (create a worker on a runtime list_runtimes shows available), or a \
+         person moves it back once the cause is fixed",
+        kind.as_str(),
+        failed.runtime_id()
+    )
 }
 
 /// What the next attempt is told about the one before it, when that one

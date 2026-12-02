@@ -26,6 +26,17 @@
 - **Rodar Graphify a cada turno:** CPU constante num projeto grande; o usuário escolheu fim de Objective ou de Session.
 - **Novo adapter de log para DMs:** o bus já é a fonte; o espelho no grupo só cobre o que veio depois do WIT-47.
 
+## Revisão de 2026-12-02: o teste real
+
+O usuário rodou uma tarefa real (orquestrador Kilo com modelo gratuito, worker Claude Code). Quatro defeitos, corrigidos:
+
+1. **Limite da conta tratado como limite do modelo.** "You've hit your 5-hour limit" vale para todos os modelos da conta; o fallback trocou sonnet → opus → haiku → fable no mesmo limite. Agora `usage_limit` vai direto para outro runtime (`Recovery::OtherRuntime`), como a credencial recusada.
+2. **Modelo indisponível não reconhecido.** "Fable 5.2 requires usage credits. Switch to another model" caía em `unknown` e era repetido pela política de retry (o "insistiu no modelo"). Novo tipo `model_unavailable` (créditos, modelo inexistente, fora do plano): troca de modelo e o modelo nunca volta na Task.
+3. **Sem alternativa, a Task falhava e o orquestrador replanejava o mesmo plano.** Agora, sem Agent de outro runtime, a Task fica `READY` com o runtime evitado (`Plan::OtherRuntime { waiting: true }`, recovery `await_runtime`) e o aviso ao coordenador diz para criar um worker em outro runtime e não criar outro Objective. O `plan_first` deixa criá-lo, porque a Task espera. A guarda de laço (`task.fallbacks_exhausted`) continua.
+4. **O orquestrador criou uma task e um agent só para "inspecionar o projeto e ler as skills".** Pesquisar é dele: Claude Code ganha `--tools Read,Glob,Grep,WebSearch,WebFetch`, Kilo `read/glob/grep/list/webfetch` (edit e bash negados), `orchestrator_answer` permite leitura dentro do projeto (nunca segredos nem fora dele) e web, o texto do papel manda pesquisar sozinho, e `create_objective` de um orquestrador recusa task `analysis` (`orchestrator.research_yourself`). Cursor e Antigravity continuam sem leitura (rodam numa pasta da sessão, fora do projeto): pesquisam pelo grafo.
+
+Também: a primeira pergunta ao grafo de um projeto sem grafo (e o planner) inicia o build em segundo plano; a lista de conversas entre agents omite agents removidos.
+
 ## Limites conhecidos
 
 - A classificação depende do texto que cada CLI escreve; um formato novo cai em `unknown` e segue a política de retry.

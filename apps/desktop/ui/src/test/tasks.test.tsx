@@ -23,6 +23,14 @@ async function openTasks(core: FakeCore) {
 const orchestrator = () => within(screen.getByRole("complementary", { name: "Agent console" }));
 const tasksStrip = () => orchestrator().getByRole("region", { name: "Tasks" });
 
+/** The buttons a task row offers besides opening its details. */
+const ACTIONS = /^(Approve|Retry|Move|Cancel) task /;
+
+/** Opens the details of the task named `title` (closed by default, WIT-58). */
+async function showTaskDetails(user: { click(element: Element): Promise<void> }, title: string) {
+  await user.click(screen.getByRole("button", { name: `Show the details of task ${title}` }));
+}
+
 /** The cells of the row that holds `text`. */
 function row(text: string): HTMLElement {
   const found = within(screen.getByRole("table", { name: "Tasks" }))
@@ -99,7 +107,7 @@ describe("Tasks screen", () => {
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(await screen.findByText("6 tasks")).toBeInTheDocument();
     expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
-      "Objective",
+      "",
       "Task",
       "Status",
       "Attempts",
@@ -110,8 +118,9 @@ describe("Tasks screen", () => {
     // Right panel stays available beside the screen.
     expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
 
+    // Tasks sit under their Objective, which says how many are done (WIT-58).
+    expect(within(row("Parser")).getByText("0 of 2 done")).toBeInTheDocument();
     const running = within(row("Write the parser"));
-    expect(running.getByText("Parser")).toBeInTheDocument();
     expect(running.getByText("RUNNING")).toBeInTheDocument();
     expect(running.getByText("1 · RUNNING · alpha")).toBeInTheDocument();
 
@@ -213,9 +222,9 @@ describe("Tasks screen", () => {
         "Cancel task Document the parser",
         "Cancel task Index the docs",
       ]);
-      expect(within(row("Fix the login")).queryByRole("button")).toBeNull();
-      expect(within(row("Migrate the database")).queryByRole("button")).toBeNull();
-      expect(within(row("Archive the old tables")).queryByRole("button")).toBeNull();
+      expect(within(row("Fix the login")).queryByRole("button", { name: ACTIONS })).toBeNull();
+      expect(within(row("Migrate the database")).queryByRole("button", { name: ACTIONS })).toBeNull();
+      expect(within(row("Archive the old tables")).queryByRole("button", { name: ACTIONS })).toBeNull();
     });
 
     it("cancels through the Core and shows the Task cancelled", async () => {
@@ -229,7 +238,7 @@ describe("Tasks screen", () => {
       expect(core.callsTo("cancelTask")).toEqual([[target.task_id]]);
       await waitFor(() => expect(within(row("Index the docs")).getByText("CANCELLED")).toBeInTheDocument());
       expect(within(row("Index the docs")).getByText("Cancelled by the user")).toBeInTheDocument();
-      expect(within(row("Index the docs")).queryByRole("button")).toBeNull();
+      expect(within(row("Index the docs")).queryByRole("button", { name: ACTIONS })).toBeNull();
     });
 
     it("is disabled while the cancellation is in flight", async () => {
@@ -250,7 +259,7 @@ describe("Tasks screen", () => {
       expect(screen.getByRole("button", { name: "Cancel task Write the parser" })).toBeEnabled();
 
       answer.resolve();
-      await waitFor(() => expect(within(row("Index the docs")).queryByRole("button")).toBeNull());
+      await waitFor(() => expect(within(row("Index the docs")).queryByRole("button", { name: ACTIONS })).toBeNull());
     });
 
     it("shows the Core's refusal and lets it be dismissed", async () => {
@@ -601,7 +610,11 @@ describe("Tasks screen: routing decisions", () => {
 
   it("shows the mode, the selected Agent and runtime and the rule applied, only for an attempt that has a decision", async () => {
     const { core } = routed();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    // Closed by default: the table shows one line per task (WIT-58).
+    expect(routingRows()).toHaveLength(0);
+    await showTaskDetails(user, "Route me");
+    await showTaskDetails(user, "Old attempt");
 
     const rows = routingRows();
     expect(rows).toHaveLength(1);
@@ -618,6 +631,7 @@ describe("Tasks screen: routing decisions", () => {
   it("keeps the fallbacks, the exclusions and the reasons behind a disclosure", async () => {
     const { core } = routed();
     const { user } = await openTasks(core);
+    await showTaskDetails(user, "Route me");
     const decision = within(routingRows()[0]);
     const excluded = decision.getByText(/The runtime has no interactive terminal/);
     expect(excluded).not.toBeVisible();
@@ -661,6 +675,8 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
+    await showTaskDetails(user, "Needs a heartbeat");
+    await showTaskDetails(user, "Plain wait");
 
     const table = within(screen.getByRole("table", { name: "Tasks" }));
     expect(table.getAllByText(/^Router excluded/)).toHaveLength(1);
@@ -703,6 +719,7 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
+    await showTaskDetails(user, "Nobody fits");
 
     const waiting = within(row("Nobody fits"));
     expect(waiting.getByText("No agent can take it: none has the git capability")).toHaveAttribute(

@@ -22,8 +22,8 @@
   --failure: #E0675F;
   /* The logo is drawn light; a light theme darkens it. */
   --logo-filter: none;
-  --radius-sm: 0;
-  --radius-md: 0;
+  --radius-sm: 6px;
+  --radius-md: 8px;
 }
 
 /* Grey with forest green and white text. */
@@ -43,8 +43,8 @@
   --healthy: #8CC9A3;
   --failure: #F4A096;
   --logo-filter: none;
-  --radius-sm: 0;
-  --radius-md: 0;
+  --radius-sm: 6px;
+  --radius-md: 8px;
 }
 
 /* Warm beige with forest green: no pure white, no harsh contrast. */
@@ -64,8 +64,8 @@
   --healthy: #2C6646;
   --failure: #9E3B32;
   --logo-filter: invert(0.86);
-  --radius-sm: 0;
-  --radius-md: 0;
+  --radius-sm: 6px;
+  --radius-md: 8px;
 }
 
 /* Classic computing: olive and phosphor tones, without turning the window into a terminal. */
@@ -85,8 +85,8 @@
   --healthy: #A3C77E;
   --failure: #EA9B84;
   --logo-filter: none;
-  --radius-sm: 0;
-  --radius-md: 0;
+  --radius-sm: 6px;
+  --radius-md: 8px;
 }
 
 /* The identity of Cortex before the restyle: dark grey, quiet forest green, softly rounded surfaces. */

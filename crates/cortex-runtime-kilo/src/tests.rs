@@ -745,7 +745,22 @@ fn an_orchestrator_runs_as_the_cortex_agent_with_no_tool_but_cortex() {
     );
     let agent = &config["agent"]["cortex-orchestrator"];
     assert_eq!(agent["prompt"], ORCHESTRATOR_CHARTER);
-    assert_eq!(agent["tools"], json!({"*": false, "cortex_*": true}));
+    assert_eq!(
+        agent["tools"],
+        json!({
+            "*": false,
+            "cortex_*": true,
+            "read": true,
+            "glob": true,
+            "grep": true,
+            "list": true,
+            "webfetch": true,
+        })
+    );
+    assert_eq!(
+        agent["permission"],
+        json!({"edit": "deny", "bash": "deny", "webfetch": "allow"})
+    );
 }
 
 #[test]

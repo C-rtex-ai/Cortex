@@ -183,6 +183,28 @@ impl CortexApi {
             {
                 return Err(project_not_found(&request.project_id, correlation_id));
             }
+            // An orchestrator researches itself (WIT-58): it reads the project,
+            // the code graph and the web; a task is work that changes or
+            // verifies the project, never research handed to a worker.
+            if context.is_orchestrator()
+                && request.tasks.iter().any(|task| {
+                    task.task_type
+                        .as_deref()
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("analysis"))
+                })
+            {
+                return Err(CortexError::new(
+                    "orchestrator.research_yourself",
+                    ErrorCategory::User,
+                    "An orchestrator does its research itself and never plans an analysis task",
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Read the project, query the code graph (graph_query, graph_explain, \
+                     graph_affected) and search the web yourself, then plan only the tasks that \
+                     change or verify the project.",
+                ));
+            }
             self.create_objective_in(context, request, correlation_id)
         })
     }

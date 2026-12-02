@@ -275,9 +275,12 @@ impl CortexApi {
                 )),
             }
         } else {
-            package.gaps.push(
-                "the project has no code graph yet (Cortex builds it when work ends)".to_owned(),
-            );
+            // Built now, in the background, for the plans that follow.
+            self.code_graphs
+                .request(project.project_id(), "first_query");
+            package
+                .gaps
+                .push("the project has no code graph yet (Cortex started building it)".to_owned());
         }
         self.log.log(
             LogRecord::new(
