@@ -19,6 +19,8 @@ export type PageId =
   | "extensions/skills"
   | "extensions/hooks"
   | "extensions/behaviours"
+  | "extensions/ponytail"
+  | "extensions/browser"
   | "settings/general"
   | "settings/runtimes"
   | "settings/models"
@@ -39,7 +41,14 @@ export const AREAS = [
   {
     id: "extensions",
     label: "Extensions",
-    pages: ["extensions/mcp", "extensions/skills", "extensions/hooks", "extensions/behaviours"],
+    pages: [
+      "extensions/mcp",
+      "extensions/skills",
+      "extensions/hooks",
+      "extensions/behaviours",
+      "extensions/ponytail",
+      "extensions/browser",
+    ],
   },
   {
     id: "settings",
@@ -62,6 +71,8 @@ export const PAGE_LABELS: Record<PageId, string> = {
   "extensions/skills": "Skills",
   "extensions/hooks": "Hooks",
   "extensions/behaviours": "Behaviours",
+  "extensions/ponytail": "Ponytail",
+  "extensions/browser": "Browser",
   "settings/general": "General",
   "settings/runtimes": "Runtimes",
   "settings/models": "Models",

@@ -1082,6 +1082,52 @@ pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), Err
     state.call(CortexApi::finish_runtime_setup).await
 }
 
+/// Ponytail on this machine (WIT-59, ADR 0058): per runtime, the ledger and
+/// the mode, read from files; the Ponytail page asks every few seconds.
+#[tauri::command]
+pub async fn ponytail_status(
+    state: State<'_, CoreState>,
+) -> Result<cortex_application::PonytailView, ErrorDto> {
+    state.call(CortexApi::ponytail_status).await
+}
+
+/// Installs or updates Ponytail for the runtimes, with their own CLIs, as
+/// the install job.
+#[tauri::command]
+pub async fn install_ponytail(
+    state: State<'_, CoreState>,
+    runtime_ids: Vec<String>,
+) -> Result<(), ErrorDto> {
+    state
+        .call(move |api| api.install_ponytail(&runtime_ids))
+        .await
+}
+
+/// The Obscura browser and its sessions (WIT-59, ADR 0058).
+#[tauri::command]
+pub async fn browser_view(
+    state: State<'_, CoreState>,
+) -> Result<cortex_application::BrowserView, ErrorDto> {
+    state.call(CortexApi::browser_view).await
+}
+
+/// Downloads the pinned Obscura archive and installs it, as the install job.
+#[tauri::command]
+pub async fn install_browser(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.call(CortexApi::install_browser).await
+}
+
+/// Ends a browser session and its process tree.
+#[tauri::command]
+pub async fn close_browser_session(
+    state: State<'_, CoreState>,
+    session_id: String,
+) -> Result<(), ErrorDto> {
+    state
+        .call(move |api| api.close_browser_session(&session_id))
+        .await
+}
+
 /// The settings the Core reads (S13.1, ADR 0030).
 #[tauri::command]
 pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto> {

@@ -55,6 +55,7 @@ use crate::verification::Verifications;
 mod agent;
 mod approvals;
 mod behaviors;
+mod browser;
 mod code_graph;
 mod collaboration;
 mod context;
@@ -73,6 +74,7 @@ mod messages;
 mod model_routing;
 mod oauth;
 mod orchestration;
+mod ponytail;
 mod project;
 mod project_context;
 mod proposals;
@@ -209,6 +211,9 @@ pub use recovery::RecoveryReport;
 pub use repository_view::INVALID_LINK;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
 pub use settings::SettingsView;
+pub use browser::{BrowserInstallTask, BrowserView, IDLE_MINUTES as BROWSER_IDLE_MINUTES};
+pub use cortex_domain::browser::{BROWSER_ACTIONS, BrowserSession, MAX_URL_CHARS as MAX_BROWSER_URL_CHARS};
+pub use ponytail::{PonytailRuntime, PonytailState, PonytailTask, PonytailView};
 pub use setup::{
     InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
 };
@@ -321,6 +326,10 @@ pub struct ApiDependencies {
     pub usage: Arc<UsageMonitor>,
     /// Graphify: the code graph of each project (WIT-58, ADR 0057).
     pub code_graph: Arc<dyn cortex_domain::code_graph::CodeGraphPort>,
+    /// Ponytail's state on this machine (WIT-59, ADR 0058).
+    pub ponytail: Arc<dyn cortex_domain::ponytail::PonytailPort>,
+    /// The Obscura browser and its sessions (WIT-59, ADR 0058).
+    pub browser: Arc<dyn cortex_domain::browser::BrowserPort>,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -428,6 +437,10 @@ pub struct CortexApi {
     code_graphs: Arc<code_graph::CodeGraphs>,
     /// Asks for a graph update when an Objective ends or a Session closes.
     _graph_trigger: Subscription,
+    /// Ponytail's page and installs (WIT-59).
+    ponytails: ponytail::Ponytails,
+    /// Obscura's install and sessions (WIT-59).
+    browsers: browser::Browsers,
 }
 
 impl CortexApi {
@@ -626,6 +639,8 @@ impl CortexApi {
             collaborators,
             code_graphs,
             _graph_trigger: graph_trigger,
+            ponytails: ponytail::Ponytails::new(deps.ponytail),
+            browsers: browser::Browsers::new(deps.browser),
         }
     }
 
@@ -709,6 +724,8 @@ impl CortexApi {
                 self.code_graphs.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
+                // Nor a browser session (WIT-59).
+                self.browsers.port.close_all(correlation_id);
             }
             CorePhase::Starting | CorePhase::Stopped => {}
         }

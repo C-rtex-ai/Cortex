@@ -2,6 +2,9 @@ import type { CortexClient } from "../api/client";
 import { ORCHESTRATOR_ROLE_CAPABILITY } from "../api/types";
 import type {
   AccountDto,
+  BrowserViewDto,
+  PonytailRuntimeDto,
+  PonytailViewDto,
   AgentMessageDto,
   AgentPairDto,
   CodeGraphDto,
@@ -544,7 +547,96 @@ export function makeProjectGitHub(overrides: Partial<ProjectGitHubDto> = {}): Pr
  * assigning methods and by calling `transition`/`emit`, which is how the real
  * Core reports state: an event, then a `get_agent` answered with the snapshot.
  */
+/** One runtime's Ponytail as a fake page shows it (WIT-59). */
+export function ponytailRuntime(runtime_id: string, display_name: string, overrides: Partial<PonytailRuntimeDto> = {}): PonytailRuntimeDto {
+  return {
+    runtime_id,
+    display_name,
+    mechanism: "plugin",
+    installed: false,
+    enabled: false,
+    version: null,
+    hooks: "none",
+    problem: null,
+    manual_install: `${runtime_id} plugin add ponytail`,
+    can_install: true,
+    present: true,
+    outdated: false,
+    task: null,
+    ...overrides,
+  };
+}
+
+/** Claude Code working, Codex waiting for its hooks to be trusted, OpenCode without Ponytail, one ledger task. */
+export function samplePonytail(): PonytailViewDto {
+  const totals = {
+    tasks: 1,
+    cost_usd: 1.79,
+    turns: 8,
+    agent_minutes: 15.7,
+    tokens_total: 4886029,
+    tokens_output: 48927,
+    last_started: "2026-11-27 16:26",
+  };
+  return {
+    state: "incomplete",
+    version: "5.3.3",
+    runtimes: [
+      ponytailRuntime("claude-code", "Claude Code", { installed: true, enabled: true, version: "5.3.3", hooks: "active" }),
+      ponytailRuntime("codex", "Codex", { installed: true, enabled: true, version: "5.3.3", hooks: "untrusted" }),
+      ponytailRuntime("opencode", "OpenCode"),
+    ],
+    active_mode: "full",
+    default_mode: "full",
+    ledger: {
+      dir: "C:\\Users\\me\\.config\\ponytail\\band",
+      found: true,
+      totals,
+      projects: [{ project: "C:\\work\\app", totals }],
+      recent: [
+        {
+          key: "t1",
+          started: "2026-11-27 16:26",
+          project: "C:\\work\\app",
+          name: "Fix the login retry",
+          cost_usd: 1.79,
+          turns: 8,
+          agent_minutes: 15.7,
+          tokens_total: 4886029,
+          tokens_output: 48927,
+          tests: "passed",
+          level: "full",
+          model: "claude-opus-5-5",
+        },
+      ],
+      problems: [],
+    },
+    installing: false,
+  };
+}
+
+/** Obscura not installed, no session. */
+export function sampleBrowser(): BrowserViewDto {
+  return {
+    install: {
+      installed: false,
+      version: "0.2.8",
+      sha256: "467bce9ce8b3c8dbc5759b0da3aa22737b6d2ceba50c819bb602093768a54417",
+      dir: "C:\\Users\\me\\AppData\\Local\\Cortex\\tools\\obscura\\0.2.8",
+      executable: null,
+    },
+    task: null,
+    sessions: [],
+    max_sessions: 4,
+    idle_minutes: 10,
+    installing: false,
+  };
+}
+
 export class FakeCore implements CortexClient {
+  /** Ponytail and the Obscura browser as the pages read them (WIT-59); tests change them directly. */
+  ponytail: PonytailViewDto = samplePonytail();
+  obscura: BrowserViewDto = sampleBrowser();
   status: CoreStatusDto = {
     version: "0.1.0",
     phase: "READY",
@@ -1613,6 +1705,40 @@ export class FakeCore implements CortexClient {
   async finishRuntimeSetup() {
     this.record("finishRuntimeSetup");
     this.setup.first_run = false;
+  }
+
+  async ponytailStatus(): Promise<PonytailViewDto> {
+    this.record("ponytailStatus");
+    return structuredClone(this.ponytail);
+  }
+
+  async installPonytail(runtimeIds: string[]) {
+    this.record("installPonytail", runtimeIds);
+    for (const runtime of this.ponytail.runtimes) {
+      if (!runtimeIds.includes(runtime.runtime_id)) continue;
+      runtime.installed = true;
+      runtime.enabled = true;
+      runtime.version = this.ponytail.version;
+      runtime.outdated = false;
+      runtime.task = { state: "installed", message: null };
+    }
+  }
+
+  async browserView(): Promise<BrowserViewDto> {
+    this.record("browserView");
+    return structuredClone(this.obscura);
+  }
+
+  async installBrowser() {
+    this.record("installBrowser");
+    this.obscura.install.installed = true;
+    this.obscura.install.executable = `${this.obscura.install.dir}\\obscura.exe`;
+    this.obscura.task = { state: "installed", done_bytes: 72738380, total_bytes: 72738380, message: null };
+  }
+
+  async closeBrowserSession(sessionId: string) {
+    this.record("closeBrowserSession", sessionId);
+    this.obscura.sessions = this.obscura.sessions.filter((session) => session.session_id !== sessionId);
   }
 
   /** Changes what the Core says about one CLI, as a check or the job would. */

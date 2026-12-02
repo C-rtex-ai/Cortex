@@ -53,10 +53,12 @@ pub enum Action {
     /// The code graph of a project (WIT-58, ADR 0057).
     QueryCodeGraph,
     RefreshCodeGraph,
+    /// Browser sessions of Obscura (WIT-59, ADR 0058).
+    UseBrowser,
 }
 
 impl Action {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -98,6 +100,7 @@ impl Action {
         Self::GetDelegation,
         Self::QueryCodeGraph,
         Self::RefreshCodeGraph,
+        Self::UseBrowser,
     ];
 
     /// The action named `name` (its `as_str`), if there is one.
@@ -148,6 +151,7 @@ impl Action {
             Self::GetDelegation => "get_delegation",
             Self::QueryCodeGraph => "query_code_graph",
             Self::RefreshCodeGraph => "refresh_code_graph",
+            Self::UseBrowser => "use_browser",
         }
     }
 
@@ -224,6 +228,10 @@ impl Action {
             // files and rewrites its graphify-out/ (WIT-58): Cortex starts it
             // when work ends, and a person may ask for one.
             Self::RefreshCodeGraph => ActionClass::Write,
+            // A browser session is a process Cortex starts that reaches the
+            // network (WIT-59): never while the Core drains, and only for
+            // the orchestrator, which reads the web for its plan.
+            Self::UseBrowser => ActionClass::Write,
         }
     }
 }
@@ -311,13 +319,14 @@ pub trait PermissionCheck: Send + Sync {
 pub struct BasicPermissions;
 
 /// What an Orchestrator may do besides reading.
-const ORCHESTRATOR_ACTIONS: [Action; 6] = [
+const ORCHESTRATOR_ACTIONS: [Action; 7] = [
     Action::CreateObjective,
     Action::CreateAgent,
     Action::UpdateAgent,
     Action::StartAgent,
     Action::PostMessage,
     Action::AckMessage,
+    Action::UseBrowser,
 ];
 
 impl PermissionCheck for BasicPermissions {
@@ -462,6 +471,7 @@ mod tests {
                 "refresh_code_graph",
                 ActionClass::Write,
             ),
+            (Action::UseBrowser, "use_browser", ActionClass::Write),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -543,6 +553,7 @@ mod tests {
             Action::StartAgent,
             Action::PostMessage,
             Action::AckMessage,
+            Action::UseBrowser,
         ];
         for action in Action::ALL {
             let expected =

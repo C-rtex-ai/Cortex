@@ -40,6 +40,8 @@ import { ApprovalsView } from "./ApprovalsView";
 import { EventsView } from "./EventsView";
 import { AgentGrid } from "./AgentGrid";
 import { BehavioursView } from "./BehavioursView";
+import { BrowserView } from "./BrowserView";
+import { PonytailView } from "./PonytailView";
 import { Button } from "./Button";
 import { FeedbackStack } from "./FeedbackStack";
 import { GettingStarted } from "./GettingStarted";
@@ -476,6 +478,20 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                 {null}
               </Header>
               <BehavioursView dataDir={core.data_dir_display} />
+            </>
+          ) : page === "extensions/ponytail" ? (
+            <>
+              <Header group={crumb} title="Ponytail" count="">
+                {null}
+              </Header>
+              <PonytailView client={mcp.client} />
+            </>
+          ) : page === "extensions/browser" ? (
+            <>
+              <Header group={crumb} title="Browser" count="">
+                {null}
+              </Header>
+              <BrowserView client={mcp.client} />
             </>
           ) : page === "workspace/projects" ? (
             <>

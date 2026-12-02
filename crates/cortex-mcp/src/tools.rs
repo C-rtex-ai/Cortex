@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use cortex_application::{
+    BROWSER_ACTIONS, MAX_BROWSER_URL_CHARS,
     Agent, AgentChange, AgentEvent, AgentEventSlice, AgentId, AgentRole, AgentWork, CallContext,
     CortexApi, CortexError, CreateAgentRequest, CreateObjectiveRequest, CreateTaskRequest,
     DEFAULT_MESSAGE_TTL_SECONDS, DEFAULT_QUERY_BUDGET, DelegateRequest, DelegationId, DelegationView, Estimate,
@@ -784,7 +785,65 @@ pub(crate) fn catalog() -> Value {
             schema(graph_name_schema(), &["name"]),
             Hints::Read,
         ),
+        tool(
+            "browser_open",
+            "Orchestrator only: open a session of Cortex's headless browser (Obscura) and, with \
+             url, go there. The session keeps its page, cookies and history until you close it \
+             or it is idle for 10 minutes; at most 4 are open. Private networks (localhost, \
+             the LAN) are blocked. Answers the session and the page.",
+            schema(json!({ "url": browser_url_schema() }), &[]),
+            Hints::Write,
+        ),
+        tool(
+            "browser_action",
+            "Act in one of your browser sessions: navigate {url, waitUntil?}, snapshot {} (the \
+             page as text with element references), click / fill / type / select_option (by a \
+             snapshot reference or a CSS selector), press_key {key, selector?}, wait_for \
+             {selector, timeout?}, network_requests {}, console_messages {}. Answers what the \
+             browser answered.",
+            schema(
+                json!({
+                    "session_id": id_schema("The session browser_open answered."),
+                    "action": { "type": "string", "enum": BROWSER_ACTIONS },
+                    "arguments": {
+                        "type": "object",
+                        "description": "The action's arguments, as Obscura's browser_<action> tool takes them.",
+                    },
+                }),
+                &["session_id", "action"],
+            ),
+            Hints::Write,
+        ),
+        tool(
+            "browser_close",
+            "Close one of your browser sessions and end its process.",
+            schema(json!({ "session_id": id_schema("The session to close.") }), &["session_id"]),
+            Hints::Control,
+        ),
+        tool(
+            "browser_sessions",
+            "Your open browser sessions: id, address, calls, when last used.",
+            schema(json!({}), &[]),
+            Hints::Read,
+        ),
+        tool(
+            "browser_fetch",
+            "One web page as Markdown, without a session (no clicks, no state). Cheaper than a \
+             session when you only read.",
+            schema(json!({ "url": browser_url_schema() }), &["url"]),
+            Hints::Write,
+        ),
     ])
+}
+
+/// An address a browser tool opens.
+fn browser_url_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 8,
+        "maxLength": MAX_BROWSER_URL_CHARS,
+        "description": "An http or https address.",
+    })
 }
 
 /// The arguments of the graph tools that name one node.
@@ -1137,6 +1196,32 @@ struct GraphQueryArguments {
     question: String,
     budget: Option<u32>,
     project_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserOpenArguments {
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserActionArguments {
+    session_id: Id,
+    action: String,
+    arguments: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserSessionArguments {
+    session_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserFetchArguments {
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -1768,6 +1853,41 @@ pub(crate) fn call(
                 Ok(json!({ "answer": answer }))
             })
         }
+        "browser_open" => parse::<BrowserOpenArguments>(name, arguments).and_then(|input| {
+            let (session, page) = api
+                .browser_open_as(context, input.url.as_deref())
+                .map_err(Failure::core)?;
+            Ok(json!({
+                "session": serde_json::to_value(&session).unwrap_or(Value::Null),
+                "page": page,
+            }))
+        }),
+        "browser_action" => parse::<BrowserActionArguments>(name, arguments).and_then(|input| {
+            let text = api
+                .browser_action_as(
+                    context,
+                    &input.session_id.0,
+                    &input.action,
+                    input.arguments.unwrap_or_else(|| json!({})),
+                )
+                .map_err(Failure::core)?;
+            Ok(json!({ "text": text }))
+        }),
+        "browser_close" => parse::<BrowserSessionArguments>(name, arguments).and_then(|input| {
+            api.browser_close_as(context, &input.session_id.0)
+                .map_err(Failure::core)?;
+            Ok(json!({ "closed": true }))
+        }),
+        "browser_sessions" => parse::<NoArguments>(name, arguments).and_then(|_| {
+            let sessions = api.browser_sessions_as(context).map_err(Failure::core)?;
+            Ok(json!({ "sessions": serde_json::to_value(&sessions).unwrap_or(Value::Null) }))
+        }),
+        "browser_fetch" => parse::<BrowserFetchArguments>(name, arguments).and_then(|input| {
+            let markdown = api
+                .browser_fetch_as(context, &input.url)
+                .map_err(Failure::core)?;
+            Ok(json!({ "markdown": markdown }))
+        }),
         _ => return None,
     };
     Some(match outcome {
@@ -2366,6 +2486,11 @@ mod tests {
                 "graph_query",
                 "graph_explain",
                 "graph_affected",
+                "browser_open",
+                "browser_action",
+                "browser_close",
+                "browser_sessions",
+                "browser_fetch",
             ]
         );
     }
@@ -2498,6 +2623,7 @@ mod tests {
             "graph_query",
             "graph_explain",
             "graph_affected",
+            "browser_sessions",
         ] {
             assert_eq!(
                 hints(read),
@@ -2517,6 +2643,9 @@ mod tests {
             "reject_proposal",
             "propose_replan",
             "delegate_task",
+            "browser_open",
+            "browser_action",
+            "browser_fetch",
         ] {
             assert_eq!(
                 hints(write),
@@ -2534,6 +2663,7 @@ mod tests {
             "resume_objective",
             "reassign_task",
             "ack_message",
+            "browser_close",
         ] {
             assert_eq!(
                 hints(control),

@@ -407,6 +407,7 @@ name = "cortex-application"
 version = "0.2.0"
 dependencies = [
  "cortex-domain",
+ "serde",
  "serde_json",
  "sha2",
 ]

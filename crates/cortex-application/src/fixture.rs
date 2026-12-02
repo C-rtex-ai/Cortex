@@ -477,6 +477,9 @@ pub(crate) struct Fixture {
     pub(crate) usage: Arc<UsageMonitor>,
     /// Graphify without a process (WIT-58).
     pub(crate) code_graph: Arc<cortex_domain::testing::FakeCodeGraph>,
+    /// Ponytail and Obscura without files or processes (WIT-59).
+    pub(crate) ponytail: Arc<FakePonytail>,
+    pub(crate) browser: Arc<FakeBrowser>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -830,6 +833,8 @@ impl Fixture {
         let github_links = Arc::new(InMemoryGitHubLinks::default());
         let usage = UsageMonitor::new(Vec::new(), clock.clone(), ids.clone(), log.clone());
         let code_graph = Arc::new(cortex_domain::testing::FakeCodeGraph::default());
+        let ponytail = Arc::new(FakePonytail::default());
+        let browser = Arc::new(FakeBrowser::default());
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -892,6 +897,8 @@ impl Fixture {
             github_links: github_links.clone(),
             usage: usage.clone(),
             code_graph: code_graph.clone(),
+            ponytail: ponytail.clone(),
+            browser: browser.clone(),
         });
         Self {
             api,
@@ -930,6 +937,8 @@ impl Fixture {
             filesystem,
             usage,
             code_graph,
+            ponytail,
+            browser,
         }
     }
 }
@@ -946,4 +955,105 @@ fn standard_runtimes() -> FakeRuntimeRegistry {
         .with_terminal(TERMINAL_RUNTIME)
         .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
         .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME))
+}
+
+/// Ponytail's state as a test sets it, and the install commands it names
+/// per runtime (none unless set).
+#[derive(Default)]
+pub(crate) struct FakePonytail {
+    pub(crate) report: Mutex<Option<cortex_domain::ponytail::PonytailReport>>,
+    pub(crate) commands: Mutex<HashMap<String, Vec<cortex_domain::setup::CommandSpec>>>,
+}
+
+impl cortex_domain::ponytail::PonytailPort for FakePonytail {
+    fn report(&self) -> cortex_domain::ponytail::PonytailReport {
+        self.report.lock().unwrap().clone().unwrap_or_else(|| cortex_domain::ponytail::PonytailReport {
+            integrations: Vec::new(),
+            active_mode: None,
+            default_mode: "full".to_owned(),
+            ledger: Default::default(),
+        })
+    }
+
+    fn install_commands(&self, runtime_id: &str, executable: &Path) -> Vec<cortex_domain::setup::CommandSpec> {
+        let mut commands = self.commands.lock().unwrap().get(runtime_id).cloned().unwrap_or_default();
+        for command in &mut commands {
+            command.executable = executable.to_path_buf();
+        }
+        commands
+    }
+}
+
+/// Obscura without a process: sessions live in memory, a call answers
+/// `<action> <arguments>`, and a fetch answers `# <url>`.
+#[derive(Default)]
+pub(crate) struct FakeBrowser {
+    pub(crate) installed: AtomicBool,
+    pub(crate) sessions: Mutex<Vec<cortex_domain::browser::BrowserSession>>,
+    pub(crate) calls: Mutex<Vec<(String, String, serde_json::Value)>>,
+    pub(crate) closed_all: AtomicBool,
+    opened: AtomicUsize,
+}
+
+impl cortex_domain::browser::BrowserPort for FakeBrowser {
+    fn installation(&self) -> cortex_domain::browser::BrowserInstall {
+        let installed = self.installed.load(Ordering::SeqCst);
+        cortex_domain::browser::BrowserInstall {
+            installed,
+            version: cortex_domain::browser::OBSCURA_VERSION,
+            sha256: cortex_domain::browser::OBSCURA_ARCHIVE_SHA256,
+            dir: PathBuf::from("tools/obscura/0.2.8"),
+            executable: installed.then(|| PathBuf::from("tools/obscura/0.2.8/obscura.exe")),
+        }
+    }
+
+    fn install(&self, progress: &dyn Fn(u64, u64), cancel: &AtomicBool, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CortexError::new("browser.install_cancelled", ErrorCategory::User, "cancelled", correlation_id));
+        }
+        progress(10, 10);
+        self.installed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn open(&self, owner: cortex_domain::process::ProcessOwner, correlation_id: &CorrelationId) -> Result<cortex_domain::browser::BrowserSession, CortexError> {
+        if !self.installed.load(Ordering::SeqCst) {
+            return Err(CortexError::new("browser.not_installed", ErrorCategory::User, "not installed", correlation_id));
+        }
+        let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+        let session = cortex_domain::browser::BrowserSession {
+            session_id: format!("browser-{number}"),
+            agent_id: owner.agent_id.as_str().to_owned(),
+            owner,
+            pid: 100 + number as u32,
+            started_at: cortex_domain::time::Timestamp::from_unix_millis(0),
+            last_used_at: cortex_domain::time::Timestamp::from_unix_millis(0),
+            url: None,
+            calls: 0,
+        };
+        self.sessions.lock().unwrap().push(session.clone());
+        Ok(session)
+    }
+
+    fn call(&self, session_id: &str, action: &str, arguments: serde_json::Value, _: &CorrelationId) -> Result<String, CortexError> {
+        self.calls.lock().unwrap().push((session_id.to_owned(), action.to_owned(), arguments.clone()));
+        Ok(format!("{action} {arguments}"))
+    }
+
+    fn close(&self, session_id: &str, _: &CorrelationId) {
+        self.sessions.lock().unwrap().retain(|session| session.session_id != session_id);
+    }
+
+    fn sessions(&self) -> Vec<cortex_domain::browser::BrowserSession> {
+        self.sessions.lock().unwrap().clone()
+    }
+
+    fn fetch(&self, url: &str, _: &CorrelationId) -> Result<String, CortexError> {
+        Ok(format!("# {url}"))
+    }
+
+    fn close_all(&self, _: &CorrelationId) {
+        self.closed_all.store(true, Ordering::SeqCst);
+        self.sessions.lock().unwrap().clear();
+    }
 }

@@ -27,11 +27,11 @@ const title = () => screen.getByRole("heading", { level: 1 });
 const ALL_PAGES = Object.keys(PAGE_LABELS) as PageId[];
 
 describe("The navigation contract (ADR 0044)", () => {
-  it("puts each of the seventeen pages in exactly one of the five areas", () => {
+  it("puts each of the nineteen pages in exactly one of the five areas", () => {
     expect(AREAS.map((area) => area.label)).toEqual(AREA_LABELS);
     const listed = AREAS.flatMap((area) => [...area.pages]);
     expect([...listed].sort()).toEqual([...ALL_PAGES].sort());
-    expect(new Set(listed).size).toBe(17);
+    expect(new Set(listed).size).toBe(19);
     for (const area of AREAS) {
       for (const page of area.pages) expect(areaOf(page)).toBe(area.id);
     }

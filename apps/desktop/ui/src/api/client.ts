@@ -1,5 +1,7 @@
 import type {
   AccountDto,
+  BrowserViewDto,
+  PonytailViewDto,
   AgentDto,
   AgentMessageDto,
   AgentPairDto,
@@ -233,6 +235,16 @@ export interface CortexClient {
   cancelRuntimeInstall(): Promise<void>;
   /** Records that the first-run setup was done or skipped. */
   finishRuntimeSetup(): Promise<void>;
+  /** Ponytail on this machine (WIT-59), read from files; the page asks every few seconds. */
+  ponytailStatus(): Promise<PonytailViewDto>;
+  /** Installs or updates Ponytail with each runtime's CLI, as the install job. Rejects with `setup.busy` or `ponytail.not_installable`. */
+  installPonytail(runtimeIds: string[]): Promise<void>;
+  /** The Obscura browser and its sessions (WIT-59). */
+  browserView(): Promise<BrowserViewDto>;
+  /** Downloads the pinned Obscura archive, checks its SHA-256 and installs it, as the install job. */
+  installBrowser(): Promise<void>;
+  /** Ends a browser session and its process tree. */
+  closeBrowserSession(sessionId: string): Promise<void>;
   /** The settings the Core reads (S13.1): Automatic Decisions, the Default Model, the router. */
   getSettings(): Promise<SettingsDto>;
   /** Applied at once; `settings.invalid` for a Default Model the runtimes do not offer. Waiting approvals stay as they are. */

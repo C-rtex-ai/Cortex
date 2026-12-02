@@ -1460,3 +1460,94 @@ export interface FileDiffDto {
   /** Something shaped like a secret was replaced by `[REDACTED]`. */
   secrets_masked: boolean;
 }
+
+/** Ponytail for one runtime (WIT-59, ADR 0058), as that runtime's files show it. */
+export interface PonytailRuntimeDto {
+  runtime_id: string;
+  display_name: string;
+  /** `plugin` (with hooks, or injecting the rules itself), `skills` (no hooks) or `hooks` (Cursor). */
+  mechanism: "plugin" | "skills" | "hooks";
+  installed: boolean;
+  enabled: boolean;
+  version: string | null;
+  /** `none`: the mechanism has no hooks. `untrusted`: a person must trust them (Codex /hooks). */
+  hooks: "none" | "active" | "untrusted" | "node_missing";
+  /** Why the state could not be read. */
+  problem: string | null;
+  manual_install: string;
+  can_install: boolean;
+  /** The runtime's CLI was found by the last check. */
+  present: boolean;
+  outdated: boolean;
+  task: { state: "queued" | "installing" | "installed" | "failed" | "cancelled"; message: string | null } | null;
+}
+
+export interface LedgerTotalsDto {
+  tasks: number;
+  cost_usd: number;
+  turns: number;
+  agent_minutes: number;
+  tokens_total: number;
+  tokens_output: number;
+  last_started: string | null;
+}
+
+export interface LedgerTaskDto {
+  key: string;
+  started: string;
+  project: string;
+  name: string;
+  cost_usd: number;
+  turns: number;
+  agent_minutes: number;
+  tokens_total: number;
+  tokens_output: number;
+  tests: string;
+  level: string;
+  model: string;
+}
+
+/** Ponytail on this machine: per runtime, the band ledger and the mode. Read from files, never estimated. */
+export interface PonytailViewDto {
+  state: "working" | "incomplete" | "not_installed" | "integration_error";
+  /** The version Cortex installs. */
+  version: string;
+  runtimes: PonytailRuntimeDto[];
+  active_mode: string | null;
+  default_mode: string;
+  ledger: {
+    dir: string;
+    found: boolean;
+    totals: LedgerTotalsDto;
+    projects: { project: string; totals: LedgerTotalsDto }[];
+    recent: LedgerTaskDto[];
+    problems: string[];
+  };
+  installing: boolean;
+}
+
+/** An open session of the Obscura browser (WIT-59). Times are Unix milliseconds. */
+export interface BrowserSessionDto {
+  session_id: string;
+  agent_id: string;
+  pid: number;
+  started_at: number;
+  last_used_at: number;
+  url: string | null;
+  calls: number;
+}
+
+/** The Obscura browser Cortex manages, its last install and its sessions. */
+export interface BrowserViewDto {
+  install: { installed: boolean; version: string; sha256: string; dir: string; executable: string | null };
+  task: {
+    state: "downloading" | "installed" | "failed" | "cancelled";
+    done_bytes: number;
+    total_bytes: number;
+    message: string | null;
+  } | null;
+  sessions: BrowserSessionDto[];
+  max_sessions: number;
+  idle_minutes: number;
+  installing: boolean;
+}

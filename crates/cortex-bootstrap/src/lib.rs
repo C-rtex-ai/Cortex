@@ -446,6 +446,20 @@ fn boot(
         Arc::clone(&locator),
         Arc::clone(&filesystem),
     ));
+    // Ponytail's files and the Obscura browser (WIT-59, ADR 0058). Obscura
+    // lives in the user's data directory, like Whisper, whatever workspace
+    // is open: one install, not one per workspace.
+    let ponytail = Arc::new(cortex_infrastructure::ponytail::PonytailFiles::new(Arc::clone(&locator)));
+    let tools_dir = CortexDirs::default_data_dir(&correlation_id)
+        .unwrap_or_else(|_| dirs.data_dir().to_path_buf())
+        .join("tools");
+    let browser = Arc::new(cortex_infrastructure::obscura::ObscuraBrowser::new(
+        tools_dir.join("obscura"),
+        Arc::clone(&processes),
+        Arc::clone(&commands),
+        Arc::clone(&clock),
+        Arc::clone(&ids),
+    ));
     // The worktrees of isolated Tasks (ADR 0027), under the data directory.
     let worktrees = GitWorkspaces::new(
         dirs.worktrees_dir(),
@@ -524,6 +538,8 @@ fn boot(
         github_links: Arc::new(repositories::FileGitHubLinks::new(storage.clone())),
         usage: Arc::clone(&usage),
         code_graph,
+        ponytail,
+        browser,
         project_context: Arc::new(FileProjectContext::new(
             storage.clone(),
             dirs.data_dir().join("project-context"),

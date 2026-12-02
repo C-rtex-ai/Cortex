@@ -121,6 +121,8 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 | `post_message`, `ack_message`, `delegate_task` | write | allowed |
 | `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_objective`, `create_agent` and `update_agent` are allowed to an orchestrator session) |
 | `start_agent` | control | denied (allowed to an orchestrator session) |
+| `browser_open`, `browser_action`, `browser_fetch`, `browser_sessions` | write | denied (allowed to an orchestrator session) |
+| `browser_close` | control | denied (allowed to an orchestrator session) |
 | `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `propose_replan`, `approve_proposal` | control | denied |
 
 ### list_projects
@@ -743,6 +745,56 @@ Annotations: read-only, not destructive.
 | `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
 
 **Returns** `{ "answer" }`. Fails like `graph_query`.
+
+### Browser tools (WIT-59, ADR 0058)
+
+Cortex's headless browser is Obscura 0.2.8, which Cortex installs from the Browser page (Extensions → Browser) after checking the archive's SHA-256. Only an orchestrator's session may use these tools (action `use_browser`); a session is owned by the agent that opened it, and another agent's session is unknown to it. At most 4 sessions are open; one idle for 10 minutes closes, and every session ends when Cortex stops. Private networks (localhost, the LAN) are blocked by Obscura, and Cortex never falls back to another browser: without Obscura the tools fail with `browser.not_installed`.
+
+Common errors: `browser.invalid_url` (not an `http`/`https` address with a host, or longer than 2048 characters), `browser.unknown_session`, `browser.too_many_sessions`, `browser.timeout` (Obscura did not answer within 90 s), `browser.failed` (Obscura's own error, as its text).
+
+### browser_open
+
+Opens a session and, with `url`, navigates there.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `url` | string | no | An `http` or `https` address, up to 2048 characters |
+
+**Returns** `{ "session": { "session_id", "agent_id", "pid", "started_at", "last_used_at", "url", "calls" }, "page" }`. `page` is what the navigation answered, or `null` without `url`. Times are Unix milliseconds.
+
+### browser_action
+
+One action in a session of the caller: Obscura's `browser_<action>` tool.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `session_id` | string | yes | From `browser_open` |
+| `action` | string | yes | `navigate`, `snapshot`, `click`, `fill`, `type`, `press_key`, `select_option`, `wait_for`, `network_requests`, `console_messages` (no `evaluate`) |
+| `arguments` | object | no | The action's arguments as Obscura takes them, e.g. `{ "url": … }` for `navigate` |
+
+**Returns** `{ "text" }`, cut at 60 000 characters.
+
+### browser_close
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `session_id` | string | yes | A session of the caller |
+
+**Returns** `{ "closed": true }`.
+
+### browser_sessions
+
+Parameters: none. **Returns** `{ "sessions": [session] }`, the caller's own.
+
+### browser_fetch
+
+One page as Markdown without a session (`obscura fetch <url> --dump markdown`).
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `url` | string | yes | An `http` or `https` address, up to 2048 characters |
+
+**Returns** `{ "markdown" }`, cut at 60 000 characters.
 
 ### Objects returned by the tools
 
