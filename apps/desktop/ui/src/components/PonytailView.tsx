@@ -124,7 +124,9 @@ function statusOf(runtime: PonytailRuntimeDto): string {
   if (runtime.problem) return `Cannot read: ${runtime.problem}`;
   if (!runtime.present) return runtime.installed ? "Installed · CLI not found" : "CLI not found";
   if (!runtime.installed) return "Not installed";
-  if (!runtime.enabled) return "Installed · disabled";
+  if (!runtime.enabled) {
+    return runtime.scopes.length > 0 ? `Not on for every project: ${runtime.scopes.join(", ")}` : "Installed · disabled";
+  }
   return runtime.mechanism === "skills" ? "Installed · skills only" : "Installed";
 }
 
@@ -154,8 +156,8 @@ function RuntimeRow({
   onInstall: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  const installable =
-    runtime.can_install && runtime.present && runtime.problem === null && (!runtime.installed || runtime.outdated);
+  // The Core offers a command only for what is missing now; it decides, not this page.
+  const installable = runtime.can_install && runtime.present && runtime.problem === null;
   const manual = !runtime.can_install && runtime.present && !runtime.installed;
   const copy = async () => {
     try {
@@ -179,7 +181,7 @@ function RuntimeRow({
         <td className={styles.action}>
           {installable ? (
             <Button size="sm" disabled={busy} onClick={onInstall} title={busy ? "An install is running" : undefined}>
-              {runtime.installed ? "Update" : "Install"}
+              {!runtime.installed ? "Install" : runtime.outdated ? "Update" : "Turn on"}
             </Button>
           ) : null}
         </td>

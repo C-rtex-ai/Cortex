@@ -214,13 +214,16 @@ fn install_commands_use_each_cli_and_skip_known_marketplaces() {
     };
     assert_eq!(
         args(ponytail.install_commands("claude-code", exe)),
-        ["plugin marketplace add DietrichGebert/ponytail", "plugin install ponytail@ponytail"]
+        [
+            "plugin marketplace add DietrichGebert/ponytail --scope user",
+            "plugin install ponytail@ponytail --scope user"
+        ]
     );
     write(home, ".claude/plugins/known_marketplaces.json", r#"{"ponytail":{}}"#);
     write(home, ".claude/plugins/installed_plugins.json", r#"{"plugins":{"ponytail@ponytail":[{"version":"5.3.2"}]}}"#);
     assert_eq!(
         args(ponytail.install_commands("claude-code", exe)),
-        ["plugin marketplace update ponytail", "plugin update ponytail@ponytail"]
+        ["plugin marketplace update ponytail", "plugin update ponytail@ponytail --scope user"]
     );
     assert_eq!(
         args(ponytail.install_commands("codex", exe)),
@@ -232,6 +235,49 @@ fn install_commands_use_each_cli_and_skip_known_marketplaces() {
     let first = &ponytail.install_commands("antigravity", exe)[0];
     assert_eq!(first.executable, exe);
     assert_eq!(first.args, ["plugin", "install", "https://github.com/DietrichGebert/ponytail"]);
+}
+
+/// A project install reaches one project: Cortex reports it, and still offers
+/// the user install; a user install that is off is turned on, not reinstalled;
+/// nothing missing means no command (and no button).
+#[test]
+fn claude_code_scopes_decide_enabled_and_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let project = home.join("work");
+    write(home, ".claude/plugins/known_marketplaces.json", r#"{"ponytail":{}}"#);
+    write(home, "work/.claude/settings.json", r#"{"enabledPlugins":{"ponytail@ponytail":true}}"#);
+    let entries = |extra: &str| {
+        format!(
+            r#"{{"plugins":{{"ponytail@ponytail":[{{"scope":"project","projectPath":{},"version":"5.3.3"}}{extra}]}}}}"#,
+            serde_json::to_string(&project).unwrap()
+        )
+    };
+    write(home, ".claude/plugins/installed_plugins.json", &entries(""));
+    let ponytail = files(home, true);
+    let args = |runtime: &str| -> Vec<String> {
+        ponytail
+            .install_commands(runtime, Path::new("claude.exe"))
+            .iter()
+            .map(|command| command.args.join(" "))
+            .collect()
+    };
+    let report = ponytail.report();
+    let found = find(&report, "claude-code");
+    assert!(found.installed && !found.enabled && found.can_install);
+    assert_eq!(found.scopes, [format!("project {}", project.display())]);
+    assert_eq!(args("claude-code"), ["plugin install ponytail@ponytail --scope user"]);
+
+    write(home, ".claude/plugins/installed_plugins.json", &entries(r#",{"scope":"user","version":"5.3.3"}"#));
+    write(home, ".claude/settings.json", r#"{"enabledPlugins":{"ponytail@ponytail":false}}"#);
+    assert_eq!(find(&ponytail.report(), "claude-code").scopes[1], "user (disabled)");
+    assert_eq!(args("claude-code"), ["plugin enable ponytail@ponytail --scope user"]);
+
+    write(home, ".claude/settings.json", r#"{"enabledPlugins":{"ponytail@ponytail":true}}"#);
+    let report = ponytail.report();
+    let found = find(&report, "claude-code");
+    assert!(found.working() && !found.can_install);
+    assert!(args("claude-code").is_empty());
 }
 
 #[test]

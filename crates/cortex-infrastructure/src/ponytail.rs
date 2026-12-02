@@ -97,27 +97,55 @@ impl PonytailFiles {
         }
     }
 
+    /// Claude Code keeps one entry per scope: `user`, `managed`, or
+    /// `project`/`local` with the `projectPath` whose settings turn it on.
+    /// Only a user or managed install reaches every project Cortex runs
+    /// agents in, so only it makes the integration `enabled`.
     fn claude_code(&self) -> Integration {
         let mut found = integration("claude-code", Mechanism::Plugin, CLAUDE_MANUAL, true);
         let plugins = self.home().join(".claude/plugins/installed_plugins.json");
-        match read_json(&plugins) {
-            Ok(Some(json)) => {
-                if let Some(entry) = json["plugins"][PLUGIN_ID].as_array().and_then(|a| a.first()) {
-                    found.installed = true;
-                    found.version = entry["version"].as_str().map(str::to_owned);
-                }
+        let entries = match read_json(&plugins) {
+            Ok(json) => json
+                .and_then(|json| json["plugins"][PLUGIN_ID].as_array().cloned())
+                .unwrap_or_default(),
+            Err(problem) => {
+                found.problem = Some(problem);
+                return found;
             }
-            Ok(None) => {}
-            Err(problem) => found.problem = Some(problem),
+        };
+        for entry in &entries {
+            let scope = entry["scope"].as_str().unwrap_or("user");
+            let project = entry["projectPath"].as_str().map(Path::new);
+            let settings = match (scope, project) {
+                ("managed", _) => None,
+                ("project", Some(project)) => Some(project.join(".claude/settings.json")),
+                ("local", Some(project)) => Some(project.join(".claude/settings.local.json")),
+                _ => Some(self.home().join(".claude/settings.json")),
+            };
+            let on = match settings.map(|file| read_json(&file)) {
+                // A managed install is turned on by the organization's policy.
+                None => true,
+                Some(Ok(json)) => json.is_some_and(|json| json["enabledPlugins"][PLUGIN_ID] == true),
+                Some(Err(problem)) => {
+                    found.problem = Some(problem);
+                    false
+                }
+            };
+            let version = entry["version"].as_str().map(str::to_owned);
+            if matches!(scope, "user" | "managed") {
+                found.enabled |= on;
+                found.version = version.or(found.version.take());
+            } else if found.version.is_none() {
+                found.version = version;
+            }
+            let place = match project {
+                Some(project) if !matches!(scope, "user" | "managed") => format!("{scope} {}", project.display()),
+                _ => scope.to_owned(),
+            };
+            found.scopes.push(if on { place } else { format!("{place} (disabled)") });
         }
+        found.installed = !entries.is_empty();
         if found.installed {
-            match read_json(&self.home().join(".claude/settings.json")) {
-                Ok(settings) => {
-                    found.enabled = settings
-                        .is_some_and(|settings| settings["enabledPlugins"][PLUGIN_ID] == true);
-                }
-                Err(problem) => found.problem = Some(problem),
-            }
             found.hooks = self.node_hooks();
         }
         found
@@ -306,8 +334,12 @@ impl PonytailFiles {
 
 impl PonytailPort for PonytailFiles {
     fn report(&self) -> PonytailReport {
+        let mut integrations = self.integrations();
+        for integration in &mut integrations {
+            integration.can_install = !self.commands_for(integration, Path::new("")).is_empty();
+        }
         PonytailReport {
-            integrations: self.integrations(),
+            integrations,
             active_mode: self.active_mode(),
             default_mode: self.default_mode(),
             ledger: self.ledger(),
@@ -315,28 +347,50 @@ impl PonytailPort for PonytailFiles {
     }
 
     fn install_commands(&self, runtime_id: &str, executable: &Path) -> Vec<CommandSpec> {
+        self.integrations()
+            .iter()
+            .find(|integration| integration.runtime_id == runtime_id)
+            .map(|integration| self.commands_for(integration, executable))
+            .unwrap_or_default()
+    }
+}
+
+impl PonytailFiles {
+    /// The runtime CLI's commands for what `found` is missing: an install, an
+    /// update to `PONYTAIL_VERSION` or turning it on; none when nothing is
+    /// missing or Cortex has no command for it.
+    fn commands_for(&self, found: &Integration, executable: &Path) -> Vec<CommandSpec> {
         let command = |args: &[&str]| CommandSpec::new(executable, args, COMMAND_TIMEOUT);
         let home = self.home();
-        match runtime_id {
+        match found.runtime_id {
             "claude-code" => {
-                let installed = self.claude_code().installed;
+                // Always the user scope: a project install reaches one project.
+                let user = found
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.starts_with("user") || scope.starts_with("managed"));
                 let known = read_json(&home.join(".claude/plugins/known_marketplaces.json"))
                     .ok()
                     .flatten()
                     .is_some_and(|json| json["ponytail"].is_object());
                 let mut commands = Vec::new();
-                if !known {
-                    commands.push(command(&["plugin", "marketplace", "add", MARKETPLACE]));
+                if !user || found.outdated() {
+                    if !known {
+                        commands.push(command(&["plugin", "marketplace", "add", MARKETPLACE, "--scope", "user"]));
+                    } else if found.outdated() {
+                        commands.push(command(&["plugin", "marketplace", "update", "ponytail"]));
+                    }
                 }
-                if installed {
-                    commands.push(command(&["plugin", "marketplace", "update", "ponytail"]));
-                    commands.push(command(&["plugin", "update", PLUGIN_ID]));
-                } else {
-                    commands.push(command(&["plugin", "install", PLUGIN_ID]));
+                if !user {
+                    commands.push(command(&["plugin", "install", PLUGIN_ID, "--scope", "user"]));
+                } else if found.outdated() {
+                    commands.push(command(&["plugin", "update", PLUGIN_ID, "--scope", "user"]));
+                } else if !found.enabled {
+                    commands.push(command(&["plugin", "enable", PLUGIN_ID, "--scope", "user"]));
                 }
                 commands
             }
-            "codex" => {
+            "codex" if !found.installed || found.outdated() => {
                 let config = read_text(&home.join(".codex/config.toml"))
                     .ok()
                     .flatten()
@@ -350,15 +404,9 @@ impl PonytailPort for PonytailFiles {
                 commands.push(command(&["plugin", "add", PLUGIN_ID]));
                 commands
             }
-            "opencode" if !self.integrations()[2].installed => {
-                vec![command(&["plugin", "add", NPM_PLUGIN])]
-            }
-            "kilo" if !self.integrations()[3].installed => {
-                vec![command(&["plugin", NPM_PLUGIN, "--global"])]
-            }
-            "antigravity" if !self.antigravity().installed => {
-                vec![command(&["plugin", "install", REPOSITORY])]
-            }
+            "opencode" if !found.installed => vec![command(&["plugin", "add", NPM_PLUGIN])],
+            "kilo" if !found.installed => vec![command(&["plugin", NPM_PLUGIN, "--global"])],
+            "antigravity" if !found.installed => vec![command(&["plugin", "install", REPOSITORY])],
             _ => Vec::new(),
         }
     }
@@ -378,6 +426,7 @@ fn integration(
         version: None,
         hooks: HookState::None,
         problem: None,
+        scopes: Vec::new(),
         manual_install,
         can_install,
     }

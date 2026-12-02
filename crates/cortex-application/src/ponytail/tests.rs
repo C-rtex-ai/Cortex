@@ -28,6 +28,7 @@ fn integration(runtime_id: &'static str, installed: bool, hooks: HookState) -> I
         version: installed.then(|| "5.3.3".to_owned()),
         hooks,
         problem: None,
+        scopes: Vec::new(),
         manual_install: "by hand",
         can_install: true,
     }

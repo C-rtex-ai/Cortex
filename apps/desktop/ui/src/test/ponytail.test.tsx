@@ -90,6 +90,25 @@ describe("The Ponytail page (WIT-59, ADR 0058)", () => {
     }
   });
 
+  it("says when Claude Code has it only in some projects, and offers what the Core says is missing", async () => {
+    const core = new FakeCore();
+    core.ponytail.runtimes = [
+      ponytailRuntime("claude-code", "Claude Code", {
+        installed: true,
+        enabled: false,
+        version: "5.3.3",
+        scopes: ["project C:\\work\\app", "user (disabled)"],
+      }),
+    ];
+    const { user } = await renderApp(core);
+    await openPage(user, "Ponytail");
+
+    const claude = await screen.findByRole("row", { name: /^Claude Code/ });
+    expect(claude).toHaveTextContent("Not on for every project: project C:\\work\\app, user (disabled)");
+    await user.click(within(claude).getByRole("button", { name: "Turn on" }));
+    expect(core.callsTo("installPonytail")).toEqual([[["claude-code"]]]);
+  });
+
   it("formats agent time in minutes, then hours", () => {
     expect(formatMinutes(15.7)).toBe("15.7 min");
     expect(formatMinutes(159.4)).toBe("2 h 39 min");

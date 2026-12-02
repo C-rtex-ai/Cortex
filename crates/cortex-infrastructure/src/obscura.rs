@@ -506,7 +506,16 @@ fn http_download() -> Download {
         let mut builder = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
-            .redirects(5);
+            .redirects(5)
+            // A proxy named in the environment first, then Windows' own.
+            .try_proxy_from_env(true);
+        if !PROXY_VARIABLES
+            .iter()
+            .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+            && let Some(proxy) = windows_proxy().and_then(|proxy| ureq::Proxy::new(proxy).ok())
+        {
+            builder = builder.proxy(proxy);
+        }
         if let Ok(tls) = native_tls::TlsConnector::new() {
             builder = builder.tls_connector(Arc::new(tls));
         }
@@ -516,6 +525,86 @@ fn http_download() -> Download {
         })?;
         Ok(Box::new(response.into_reader()) as Box<dyn Read>)
     })
+}
+
+/// The variables ureq reads a proxy from, in its order.
+const PROXY_VARIABLES: [&str; 6] = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+
+/// The proxy of the user's Windows settings (Internet Options), when it is on
+/// and names a server.
+// shortcut: a proxy script (PAC, `AutoConfigURL`) or automatic detection is
+// not read; such a network sets HTTPS_PROXY for Cortex.
+fn windows_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let (enabled, server) = internet_settings::proxy()?;
+        proxy_server(enabled, &server)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// The proxy for an https download from Windows' `ProxyEnable` and
+/// `ProxyServer` (`host:port`, or `http=…;https=…` per protocol).
+fn proxy_server(enabled: bool, server: &str) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let entries: Vec<&str> = server.split(';').map(str::trim).filter(|entry| !entry.is_empty()).collect();
+    let chosen = if entries.iter().any(|entry| entry.contains('=')) {
+        let named = |scheme: &str| {
+            entries
+                .iter()
+                .find_map(|entry| entry.strip_prefix(scheme).and_then(|rest| rest.strip_prefix('=')))
+        };
+        named("https").or_else(|| named("http"))?
+    } else {
+        entries.first().copied()?
+    };
+    Some(if chosen.contains("://") { chosen.to_owned() } else { format!("http://{chosen}") })
+}
+
+#[cfg(windows)]
+mod internet_settings {
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
+
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    /// `ProxyEnable` and `ProxyServer` of the current user.
+    pub(super) fn proxy() -> Option<(bool, String)> {
+        let key = wide(KEY);
+        let mut enabled: u32 = 0;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: valid null-terminated strings; `enabled` holds `size` bytes.
+        let status = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("ProxyEnable").as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), (&raw mut enabled).cast(), &mut size)
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let name = wide("ProxyServer");
+        let mut buffer = vec![0u16; 1024];
+        let mut bytes = (buffer.len() * 2) as u32;
+        // SAFETY: `buffer` holds `bytes` bytes, as the call is told.
+        let status = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut bytes)
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        buffer.truncate((bytes as usize) / 2);
+        while buffer.last() == Some(&0) {
+            buffer.pop();
+        }
+        Some((enabled != 0, String::from_utf16_lossy(&buffer)))
+    }
 }
 
 /// Downloads the archive to `to`, keeping it only when its size and SHA-256
@@ -592,7 +681,9 @@ fn install_failed(message: &str, correlation_id: &CorrelationId) -> CortexError 
         format!("Obscura could not be installed: {message}"),
         correlation_id,
     )
-    .with_remediation("Check the connection and try again from the Browser page.")
+    .with_remediation(
+        "Check the connection and try again from the Browser page. Behind a proxy that needs a script or a password, start Cortex with HTTPS_PROXY set.",
+    )
 }
 
 fn failed(message: &str, correlation_id: &CorrelationId) -> CortexError {

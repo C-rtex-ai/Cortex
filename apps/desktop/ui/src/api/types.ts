@@ -1474,7 +1474,10 @@ export interface PonytailRuntimeDto {
   hooks: "none" | "active" | "untrusted" | "node_missing";
   /** Why the state could not be read. */
   problem: string | null;
+  /** Claude Code's install scopes (`user`, `project <path>`…), each marked `(disabled)` when off. */
+  scopes: string[];
   manual_install: string;
+  /** Cortex has the runtime CLI's commands for what is missing now: install, update or turn on. */
   can_install: boolean;
   /** The runtime's CLI was found by the last check. */
   present: boolean;

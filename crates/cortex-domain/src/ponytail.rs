@@ -60,9 +60,16 @@ pub struct Integration {
     pub hooks: HookState,
     /// Why the state could not be read: an integration error.
     pub problem: Option<String>,
+    /// Where the runtime installed it, when it has scopes (Claude Code:
+    /// `user`, `managed`, `project <path>`, `local <path>`, each marked
+    /// `(disabled)` when off). Only a user or managed install reaches every
+    /// project, so only it makes the integration `enabled`.
+    pub scopes: Vec<String>,
     /// What a person runs to install it by hand.
     pub manual_install: &'static str,
-    /// Whether Cortex can install it with the runtime's own CLI.
+    /// Whether Cortex has the runtime CLI's commands for what is missing now
+    /// (install, update or turn on); false when nothing is missing, or when
+    /// only a person can do it.
     pub can_install: bool,
 }
 
@@ -211,6 +218,7 @@ mod tests {
             version: Some("5.3.3".into()),
             hooks: HookState::Untrusted,
             problem: None,
+            scopes: Vec::new(),
             manual_install: "",
             can_install: true,
         };

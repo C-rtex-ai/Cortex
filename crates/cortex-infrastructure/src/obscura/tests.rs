@@ -296,3 +296,17 @@ fn fetch_runs_obscura_fetch_as_markdown_without_private_networks() {
     assert_eq!(run.args[..4], ["fetch", "https://example.com", "--dump", "markdown"]);
     assert!(!run.args.iter().any(|arg| arg.contains("private") || arg.contains("stealth")));
 }
+
+#[test]
+fn the_windows_proxy_setting_gives_the_https_proxy() {
+    assert_eq!(proxy_server(false, "proxy:8080"), None);
+    assert_eq!(proxy_server(true, ""), None);
+    assert_eq!(proxy_server(true, "proxy.corp:8080").as_deref(), Some("http://proxy.corp:8080"));
+    assert_eq!(
+        proxy_server(true, "http=web:80;https=secure:443;ftp=f:21").as_deref(),
+        Some("http://secure:443")
+    );
+    assert_eq!(proxy_server(true, "http=web:80").as_deref(), Some("http://web:80"));
+    assert_eq!(proxy_server(true, "ftp=f:21"), None);
+    assert_eq!(proxy_server(true, "socks5://s:1080").as_deref(), Some("socks5://s:1080"));
+}

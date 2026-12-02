@@ -558,6 +558,7 @@ export function ponytailRuntime(runtime_id: string, display_name: string, overri
     version: null,
     hooks: "none",
     problem: null,
+    scopes: [],
     manual_install: `${runtime_id} plugin add ponytail`,
     can_install: true,
     present: true,
@@ -582,8 +583,15 @@ export function samplePonytail(): PonytailViewDto {
     state: "incomplete",
     version: "5.3.3",
     runtimes: [
-      ponytailRuntime("claude-code", "Claude Code", { installed: true, enabled: true, version: "5.3.3", hooks: "active" }),
-      ponytailRuntime("codex", "Codex", { installed: true, enabled: true, version: "5.3.3", hooks: "untrusted" }),
+      ponytailRuntime("claude-code", "Claude Code", {
+        installed: true,
+        enabled: true,
+        version: "5.3.3",
+        hooks: "active",
+        scopes: ["user"],
+        can_install: false,
+      }),
+      ponytailRuntime("codex", "Codex", { installed: true, enabled: true, version: "5.3.3", hooks: "untrusted", can_install: false }),
       ponytailRuntime("opencode", "OpenCode"),
     ],
     active_mode: "full",
@@ -1720,6 +1728,7 @@ export class FakeCore implements CortexClient {
       runtime.enabled = true;
       runtime.version = this.ponytail.version;
       runtime.outdated = false;
+      runtime.can_install = false;
       runtime.task = { state: "installed", message: null };
     }
   }
