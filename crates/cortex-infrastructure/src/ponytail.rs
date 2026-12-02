@@ -179,17 +179,26 @@ impl PonytailFiles {
     fn antigravity(&self) -> Integration {
         let mut found = integration("antigravity", Mechanism::Skills, ANTIGRAVITY_MANUAL, true);
         let config = self.home().join(".gemini/config");
-        match read_json(&config.join("config.json")) {
-            Ok(Some(json)) if json["plugins"]["ponytail"].is_object() => {
-                found.installed = true;
-                found.enabled = true;
-                found.version = read_json(&config.join("plugins/ponytail/plugin.json"))
+        // `agy plugin install <url>` clones into plugins/ponytail and lists
+        // nothing in config.json; a marketplace install lists it there.
+        let folder = config.join("plugins/ponytail");
+        let listed = match read_json(&config.join("config.json")) {
+            Ok(json) => json.is_some_and(|json| json["plugins"]["ponytail"].is_object()),
+            Err(problem) => {
+                found.problem = Some(problem);
+                false
+            }
+        };
+        if listed || folder.join("plugin.json").is_file() {
+            found.installed = true;
+            found.enabled = true;
+            let version = |manifest: &str| {
+                read_json(&folder.join(manifest))
                     .ok()
                     .flatten()
-                    .and_then(|plugin| plugin["version"].as_str().map(str::to_owned));
-            }
-            Ok(_) => {}
-            Err(problem) => found.problem = Some(problem),
+                    .and_then(|plugin| plugin["version"].as_str().map(str::to_owned))
+            };
+            found.version = version("plugin.json").or_else(|| version(".claude-plugin/plugin.json"));
         }
         found
     }
@@ -210,7 +219,13 @@ impl PonytailFiles {
             self.npm_plugin(
                 "kilo",
                 KILO_MANUAL,
-                &[config.join("kilo/kilo.json"), config.join("kilo/kilo.jsonc")],
+                // `kilo plugin --global` writes kilo/opencode.json.
+                &[
+                    config.join("kilo/opencode.json"),
+                    config.join("kilo/opencode.jsonc"),
+                    config.join("kilo/kilo.json"),
+                    config.join("kilo/kilo.jsonc"),
+                ],
             ),
             self.cursor(),
             self.antigravity(),

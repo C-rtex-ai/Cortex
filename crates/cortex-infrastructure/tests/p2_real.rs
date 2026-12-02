@@ -99,7 +99,8 @@ fn obscura_installs_browses_and_leaves_no_process() {
 
     let markdown = browser.fetch("https://example.com", &cid()).unwrap();
     println!("fetch: {}", &markdown[..markdown.len().min(300)]);
-    assert!(markdown.contains("Example Domain"));
+    // Obscura's Markdown leaves the page's <h1> out; the body is there.
+    assert!(markdown.contains("documentation examples"));
 
     assert!(!obscura_processes().is_empty(), "the session runs");
     browser.close_all(&cid());

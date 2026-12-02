@@ -144,6 +144,27 @@ fn npm_plugins_cursor_hooks_and_antigravity_are_found_in_their_files() {
     assert!(antigravity.working() && antigravity.outdated());
 }
 
+/// What the real CLIs wrote on 2026-12-02: `kilo plugin --global` adds to
+/// kilo/opencode.json, and `agy plugin install <url>` clones the plugin
+/// without listing it in config.json, its version in .claude-plugin.
+#[test]
+fn kilo_and_antigravity_are_found_where_their_clis_really_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    write(home, ".config/kilo/kilo.jsonc", "{ \"privacy_mode\": false }");
+    write(home, ".config/kilo/opencode.json", "{\n  \"plugin\": [\n    \"@dietrichgebert/ponytail\"\n  ]\n}");
+    write(home, ".gemini/config/config.json", r#"{"plugins":{"flutter":{}}}"#);
+    write(home, ".gemini/config/plugins/ponytail/plugin.json", r#"{"name":"ponytail"}"#);
+    write(home, ".gemini/config/plugins/ponytail/.claude-plugin/plugin.json", r#"{"version":"5.3.3"}"#);
+    let report = files(home, true).report();
+    assert!(find(&report, "kilo").working());
+    let antigravity = find(&report, "antigravity");
+    assert!(antigravity.working());
+    assert_eq!(antigravity.version.as_deref(), Some("5.3.3"));
+    let ponytail = files(home, true);
+    assert!(ponytail.install_commands("kilo", Path::new("kilo.exe")).is_empty(), "nothing to install again");
+}
+
 #[test]
 fn the_ledger_sums_tasks_per_project_and_keeps_the_last_row_of_a_task() {
     let dir = tempfile::tempdir().unwrap();

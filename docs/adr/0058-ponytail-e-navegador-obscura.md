@@ -9,8 +9,8 @@
 1. **Ponytail por runtime, pelo mecanismo real.** A `PonytailPort` (domínio) lê só arquivos — nunca processos — porque a aba pergunta a cada 5 s:
    - Claude Code: plugin com hooks (`~/.claude/plugins/installed_plugins.json` dá a versão, `settings.json` → `enabledPlugins` diz se está ligado). Os hooks rodam `node`; sem `node` no PATH o estado é `node_missing`.
    - Codex: plugin com hooks (`[plugins."ponytail@ponytail"]` no `config.toml`, versão pela pasta do cache). Os dois hooks só rodam depois que uma pessoa confia neles em `codex /hooks`; até lá o estado é `untrusted` e a aba diz isso. O Cortex nunca confia em hooks pela pessoa.
-   - OpenCode e Kilo: plugin npm `@dietrichgebert/ponytail` na config global (o próprio plugin injeta as regras; sem hooks; a versão é resolvida pelo runtime e não aparece).
-   - Antigravity: plugin de skills (`~/.gemini/config/config.json`), sem hooks.
+   - OpenCode e Kilo: plugin npm `@dietrichgebert/ponytail` na config global: `~/.config/opencode/opencode.jsonc`, e para o Kilo `~/.config/kilo/opencode.json` (onde `kilo plugin --global` grava, não `kilo.jsonc`). O próprio plugin injeta as regras; sem hooks; a versão é resolvida pelo runtime e não aparece.
+   - Antigravity: plugin de skills, sem hooks. `agy plugin install <url>` clona em `~/.gemini/config/plugins/ponytail` e não lista nada no `config.json` (só a instalação por marketplace lista); a versão vem do `.claude-plugin/plugin.json` do clone.
    - Cursor: hooks em `~/.cursor/hooks.json`, que exigem um checkout do Ponytail e `node`; o Cortex não instala (mostra o comando manual).
    Um arquivo ilegível vira `problem` (erro de integração), nunca um palpite.
 2. **Instalação pelo setup existente.** `install_ponytail` roda os comandos de plugin de cada CLI (`claude plugin marketplace add|update` + `plugin install|update`, `codex plugin marketplace add|upgrade` + `plugin add`, `opencode plugin add`, `kilo plugin … --global`, `agy plugin install`) pelo `CommandPort`, como **o job de instalação do runtime setup** (`RuntimeSetupBoard::run_job`): um job por vez junto com as CLIs, cancelável pelo mesmo botão, cancelado e esperado no shutdown. A saída aparece como progresso e nunca vai para o log. Só o desktop instala; nenhuma ferramenta MCP instala software.
@@ -31,7 +31,7 @@
 
 ## Limites conhecidos
 
-- A confiança dos hooks do Codex é detectada procurando "ponytail" nas tabelas `[hooks.state…]` do `config.toml`, o formato que o Codex escreve hoje.
+- A confiança dos hooks do Codex é detectada procurando "ponytail" nas tabelas `[hooks.state…]` do `config.toml`; esse formato ainda não foi visto com hooks confiados (a instalação real parou antes da confiança, que é da pessoa).
 - OpenCode e Kilo são detectados por busca de texto do pacote na config JSONC: uma entrada comentada contaria como instalada.
 - `browser_fetch` usa a saída do runner, que guarda os últimos 512 KiB; uma página maior perderia o começo.
 - Uma sessão não fecha junto com a Session do Agent que a abriu; fecha por ociosidade, pela página ou no drain.
@@ -43,4 +43,6 @@
 - Aplicação: `ponytail/tests.rs` (4: estados, job de instalação em ordem, falha, recusas), `browser/tests.rs` (6: dono da sessão, worker negado, URL/ação/sessão alheia, limite, drain, instalação pelo job).
 - MCP: catálogo e dicas das 5 ferramentas; `cortex-bootstrap/tests/mcp.rs` lista as 48.
 - UI: `ponytail.test.tsx` (7), `browser.test.tsx` (4), navegação e sidebar com as duas páginas novas.
-- Real: `crates/cortex-infrastructure/tests/p2_real.rs` (ignorados; rodam com a pasta ou o runtime no ambiente).
+- Real, nesta máquina em 2026-12-02, com o OK do usuário (`crates/cortex-infrastructure/tests/p2_real.rs`, ignorados por padrão):
+  - Obscura: 72 738 380 bytes baixados e conferidos pelo SHA-256 em 4,7 s; o zip traz `obscura.exe`, `obscura-worker.exe`, `vcruntime140.dll` e `vcruntime140_1.dll` (não depende do Visual C++ instalado). Sessão `obscura mcp` real: handshake, `navigate` em https://example.com ("Example Domain"), `snapshot`, `navigate` para `http://127.0.0.1:9/` recusado pelo SSRF guard do Obscura, `fetch` em Markdown (que omite o `<h1>` da página). Nenhum processo `obscura*` ficou vivo.
+  - Ponytail instalado pelos comandos do Cortex: Codex (`marketplace add` + `plugin add`, 5.3.3, hooks `untrusted` até a pessoa confiar), OpenCode 2.2.7, Kilo 7.8.40 e Antigravity (6 skills). A primeira leitura não achou Kilo nem Antigravity (os caminhos acima); corrigido e coberto por teste. Claude Code já tinha 5.3.3 com hooks ativos. O ledger real tinha 241 tarefas.
