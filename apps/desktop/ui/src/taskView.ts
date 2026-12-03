@@ -1,4 +1,4 @@
-import type { AgentDto, AttemptDto, ObjectiveDto, RoutingDecisionDto, TaskDto } from "./api/types";
+import type { AgentDto, AttemptDto, ObjectiveDto, ProjectDto, RoutingDecisionDto, TaskDto } from "./api/types";
 import { plainReason } from "./plainError";
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
@@ -200,4 +200,60 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]+/g;
 export function titleOf(text: string): string {
   const line = text.split(/\r?\n/).find((candidate) => candidate.trim() !== "") ?? "";
   return Array.from(line.replace(CONTROL, " ").trim()).slice(0, MAX_TITLE_CHARS).join("").trimEnd();
+}
+
+/** The four groups of the Tasks list, in the order they are shown. */
+export type TaskGroup = "progress" | "review" | "backlog" | "done";
+export const TASK_GROUPS: { id: TaskGroup; label: string }[] = [
+  { id: "progress", label: "In progress" },
+  { id: "review", label: "In review" },
+  { id: "backlog", label: "Backlog" },
+  { id: "done", label: "Done" },
+];
+
+/** Where a Task sits: running, waiting for a person's decision, not started yet, or ended. */
+export function taskGroup(task: TaskDto): TaskGroup {
+  if (task.status === "RUNNING") return "progress";
+  if (task.status === "BLOCKED") return "review";
+  if (task.status === "CREATED" || task.status === "READY") return "backlog";
+  return "done";
+}
+
+/** Where an Objective sits: as its most urgent Task, and done only when every Task ended. */
+export function objectiveGroup(objective: ObjectiveDto): TaskGroup {
+  const groups = new Set(objective.tasks.map(taskGroup));
+  for (const group of ["progress", "review", "backlog"] as const) if (groups.has(group)) return group;
+  return "done";
+}
+
+/** A short key for a project, from its name: `Landing-Machine` → `LM`, `Cortex` → `COR`. */
+export function projectKey(name: string): string {
+  const words = name.split(/[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
+  const key = words.length > 1 ? words.map((word) => word[0]).join("") : (words[0] ?? "T").slice(0, 3);
+  return key.slice(0, 4).toUpperCase();
+}
+
+/**
+ * `LM-7`: each Objective with several Tasks and each Task gets the next number of its project, by creation. The
+ * numbers are worked out here from what the Core lists; they stay put as long as nothing older is gone.
+ */
+export function taskKeys(objectives: ObjectiveDto[], projects: ProjectDto[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  const byProject = new Map<string, { id: string; at: string }[]>();
+  for (const objective of objectives) {
+    const items = byProject.get(objective.project_id) ?? [];
+    // The parent takes its number just before its first Task, whatever clock stamped it.
+    const first = objective.tasks.reduce((at, task) => (task.created_at < at ? task.created_at : at), objective.created_at);
+    if (objective.tasks.length > 1) items.push({ id: objective.objective_id, at: first });
+    for (const task of objective.tasks) items.push({ id: task.task_id, at: task.created_at });
+    byProject.set(objective.project_id, items);
+  }
+  for (const [projectId, items] of byProject) {
+    const name = projects.find((project) => project.project_id === projectId)?.name ?? "Task";
+    const key = projectKey(name);
+    items
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .forEach((item, index) => keys.set(item.id, `${key}-${index + 1}`));
+  }
+  return keys;
 }

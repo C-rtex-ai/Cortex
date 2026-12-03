@@ -191,7 +191,7 @@ describe("Voice messages (WIT-48)", () => {
 });
 
 describe("What is new in Chats (WIT-48)", () => {
-  it("marks Chats until it is opened and shows its intro once, until dismissed", async () => {
+  it("marks Chats until it is opened, with no intro to dismiss (WIT-61)", async () => {
     localStorage.clear();
     const { user } = await renderApp(new FakeCore({ agents: [] }));
     const chats = () =>
@@ -201,11 +201,7 @@ describe("What is new in Chats (WIT-48)", () => {
     await openPage(user, "Chats");
 
     await waitFor(() => expect(chats()).not.toHaveTextContent("New"));
-    const intro = screen.getByRole("region", { name: "New in Chats" });
-    expect(within(intro).getByText(/Main group/)).toBeInTheDocument();
-    await user.click(within(intro).getByRole("button", { name: "Got it" }));
     expect(screen.queryByRole("region", { name: "New in Chats" })).toBeNull();
-    expect(localStorage.getItem("cortex.new.chats.intro")).toBe("1");
     expect(localStorage.getItem("cortex.new.chats.visited")).toBe("1");
   });
 });

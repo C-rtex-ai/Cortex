@@ -5,19 +5,20 @@ import { EVENT_LIMIT } from "../state/EventsProvider";
 import { FakeCore, makeAgent, makeObjective } from "./fakeCore";
 import { openPage, renderApp } from "./renderApp";
 
-const list = () => within(screen.getByRole("list", { name: "Events" }));
+// The events are Control's "Recent activity" now (WIT-61): plain words, no payload, no details to open.
 
-describe("Activity › Events (ADR 0045)", () => {
-  it("is a page of Activity beside Processes, and says what it holds before anything arrives", async () => {
+const activity = () => within(screen.getByRole("region", { name: "Recent activity" }));
+const list = () => within(activity().getByRole("list", { name: "Events" }));
+const whats = () => list().getAllByRole("listitem").map((row) => row.querySelector("span span")?.firstChild?.textContent);
+
+describe("Control › Recent activity (ADR 0045, WIT-61)", () => {
+  it("sits beside the requests, and says it is quiet before anything arrives", async () => {
     const { user } = await renderApp(new FakeCore());
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
-    expect(screen.getByRole("heading", { level: 1, name: "Events" })).toBeInTheDocument();
-    expect(within(screen.getByRole("group", { name: "Activity pages" })).getByRole("button", { name: /^Processes/ })).toBeInTheDocument();
-    expect(screen.getByText("No events yet. They appear here as agents, tasks and permissions change.")).toBeInTheDocument();
-    expect(screen.getByText("0 events")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clear" })).toBeDisabled();
-    expect(screen.getByText(/Only what arrived while this window was open, the latest 200\./)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Requests" })).toBeInTheDocument();
+    expect(activity().getByText("Quiet for now. What agents and tasks do shows up here.")).toBeInTheDocument();
+    expect(activity().getByRole("button", { name: "Clear" })).toBeDisabled();
   });
 
   it("lists what the Core announced, newest first, with the agent and the task by name", async () => {
@@ -26,7 +27,7 @@ describe("Activity › Events (ADR 0045)", () => {
     core.objectives = [makeObjective([{ title: "Fix the slug", status: "RUNNING" }], { title: "Slug" })];
     const taskId = core.objectives[0].tasks[0].task_id;
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
       core.emit("task.started", { task_id: taskId, agent_id: alpha.agent_id });
@@ -34,22 +35,34 @@ describe("Activity › Events (ADR 0045)", () => {
       core.emit("some.future_event", {});
     });
 
-    expect(await screen.findByText("3 events")).toBeInTheDocument();
+    expect(await list().findByText("some.future_event")).toBeInTheDocument();
+    expect(whats()).toEqual(["some.future_event", "Task failed", "Task started"]);
     const rows = list().getAllByRole("listitem");
-    expect(rows.map((row) => within(row).getByText(/Task started|Task failed|some\.future_event/).textContent)).toEqual([
-      "some.future_event",
-      "Task failed",
-      "Task started",
-    ]);
     expect(within(rows[2]).getByText("alpha · Fix the slug")).toBeInTheDocument();
     expect(within(rows[1]).getByText("Fix the slug")).toBeInTheDocument();
+  });
+
+  it("folds a run of the same event into one row with a count, and leaves out the noisy ones", async () => {
+    const core = new FakeCore();
+    const { user } = await renderApp(core);
+    await openPage(user, "Control");
+
+    act(() => {
+      core.emit("task.created", {});
+      core.emit("task.created", {});
+      core.emit("task.created", {});
+      core.emit("agent.progress_changed", {});
+    });
+
+    expect(await list().findByText("×3")).toBeInTheDocument();
+    expect(list().getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("shows a classified agent error as a problem, with what Cortex did next, and not the runtime's message (WIT-58)", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
     const core = new FakeCore({ agents: [alpha] });
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
       core.emit("agent.error_reported", {
@@ -67,27 +80,23 @@ describe("Activity › Events (ADR 0045)", () => {
 
     expect(await list().findByText("Agent error")).toBeInTheDocument();
     expect(
-      screen.getByText("rate_limited · HTTP 429 · rate_limit_error · model opus · retried on another model (sonnet)"),
+      activity().getByText(/rate_limited · HTTP 429 · rate_limit_error · model opus · retried on another model \(sonnet\)/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/RUNTIME-SAID-THIS/)).toBeNull();
-    await user.click(screen.getByRole("checkbox", { name: "Problems only" }));
+    await user.click(activity().getByRole("tab", { name: /^Problems/ }));
     expect(list().getAllByRole("listitem")).toHaveLength(1);
   });
 
-  it("keeps no payload: only the type and the correlation id are behind Show details", async () => {
+  it("keeps no payload of an event", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
       core.emit("message.sent", { text: "TOP-SECRET-TEXT", summary: "rm -rf everything" });
     });
 
-    const row = within(await list().findByRole("listitem"));
-    expect(row.getByText("Message sent")).toBeInTheDocument();
-    await user.click(row.getByRole("button", { name: "Show details" }));
-    expect(row.getByText("message.sent")).toBeInTheDocument();
-    expect(row.getByText("corr-event")).toBeInTheDocument();
+    expect(await list().findByText("Message sent")).toBeInTheDocument();
     expect(screen.queryByText(/TOP-SECRET-TEXT|rm -rf everything/)).toBeNull();
   });
 
@@ -98,36 +107,34 @@ describe("Activity › Events (ADR 0045)", () => {
     act(() => {
       core.emit("task.created", {});
     });
-    await openPage(user, "Events");
-    expect(await screen.findByText("1 event")).toBeInTheDocument();
+    await openPage(user, "Control");
+    expect(await list().findByText("Task created")).toBeInTheDocument();
     const calls = core.calls.length;
 
-    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await user.click(activity().getByRole("button", { name: "Clear" }));
 
-    expect(screen.getByText("0 events")).toBeInTheDocument();
-    expect(screen.getByText(/No events yet/)).toBeInTheDocument();
+    expect(activity().getByText(/Quiet for now/)).toBeInTheDocument();
     expect(core.calls.length).toBe(calls);
   });
 
-  it("keeps the latest events only, and says so", async () => {
+  it("keeps the latest events only", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
-      for (let index = 0; index < EVENT_LIMIT + 5; index += 1) core.emit("task.created", {});
+      for (let index = 0; index < EVENT_LIMIT + 5; index += 1) core.emit(index % 2 ? "task.created" : "task.started", {});
     });
 
-    expect(await screen.findByText(`${EVENT_LIMIT} events`)).toBeInTheDocument();
-    expect(list().getAllByRole("listitem")).toHaveLength(EVENT_LIMIT);
+    expect(await list().findAllByRole("listitem")).toHaveLength(EVENT_LIMIT);
   });
 
   it("shows why it is empty when the window cannot hear the Core", async () => {
     const core = new FakeCore();
     core.onEvent = () => Promise.reject(new Error("no channel"));
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
-    expect(await screen.findByText("This window cannot hear the Core's events, so none show here.")).toBeInTheDocument();
+    expect(await activity().findByText("This window cannot hear the Core's events.")).toBeInTheDocument();
   });
 });

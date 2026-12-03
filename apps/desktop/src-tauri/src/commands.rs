@@ -1072,6 +1072,94 @@ pub async fn list_behaviors(
         .await
 }
 
+/// Turns the behavior `name` on or off; it applies at once.
+/// `behavior.not_found` when `behaviors.json` has none of that name.
+#[tauri::command]
+pub async fn set_behavior_enabled(
+    state: State<'_, CoreState>,
+    name: String,
+    enabled: bool,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.set_behavior_enabled(&name, enabled)
+                .map(|view| BehaviorsDto::from(&view))
+        })
+        .await
+}
+
+/// Adds `entry` (shaped like an entry of `behaviors.json`) or replaces the
+/// behavior of its name; `behavior.invalid` with the problem when it is not
+/// valid, and nothing is written.
+#[tauri::command]
+pub async fn save_behavior(
+    state: State<'_, CoreState>,
+    entry: serde_json::Value,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| api.save_behavior(entry).map(|view| BehaviorsDto::from(&view)))
+        .await
+}
+
+/// Removes the behavior `name` from `behaviors.json`.
+#[tauri::command]
+pub async fn remove_behavior(
+    state: State<'_, CoreState>,
+    name: String,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| api.remove_behavior(&name).map(|view| BehaviorsDto::from(&view)))
+        .await
+}
+
+/// Runs `run` over the CLIs' hook files (the person's global ones and each Project's) on a blocking thread.
+async fn cli_hooks_call<T, F>(state: &State<'_, CoreState>, run: F) -> Result<T, ErrorDto>
+where
+    T: Send + 'static,
+    F: FnOnce(&[crate::cli_hooks::HookFile], &Path) -> Result<T, ErrorDto> + Send + 'static,
+{
+    let data_dir = state.data_dir()?;
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    state
+        .call(move |api| {
+            let projects: Vec<(String, PathBuf)> = api
+                .list_projects()?
+                .iter()
+                .map(|project| (project.name().to_string(), project.root_path().to_path_buf()))
+                .collect();
+            Ok(run(&crate::cli_hooks::hook_files(&home, &projects), &data_dir))
+        })
+        .await?
+}
+
+/// The hooks of the agent CLIs (Claude Code, Codex, Cursor, Gemini), on and off (WIT-61).
+#[tauri::command]
+pub async fn list_cli_hooks(state: State<'_, CoreState>) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, |files, data_dir| Ok(crate::cli_hooks::list(files, data_dir))).await
+}
+
+/// Turns a CLI hook off (Cortex keeps its entry) or back on (the entry returns to its file).
+#[tauri::command]
+pub async fn set_cli_hook_enabled(
+    state: State<'_, CoreState>,
+    id: String,
+    enabled: bool,
+) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, move |files, data_dir| crate::cli_hooks::set_enabled(files, data_dir, &id, enabled)).await
+}
+
+/// Deletes a CLI hook: from its file when on, from Cortex's keeping when off.
+#[tauri::command]
+pub async fn remove_cli_hook(
+    state: State<'_, CoreState>,
+    id: String,
+) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, move |files, data_dir| crate::cli_hooks::remove(files, data_dir, &id)).await
+}
+
 /// With `fingerprint` (the one the listing showed) enables the skill,
 /// approving that version and content, which also settles a `changed` skill;
 /// without it disables the skill. The folder is never touched.
@@ -3851,7 +3939,8 @@ mod tests {
         assert_eq!(listed.skills.len(), 1, "{listed:?}");
         let skill = &listed.skills[0];
         assert_eq!(skill.skill_id, "global/review");
-        assert_eq!(skill.state, "disabled");
+        // Skills are on by default (WIT-61).
+        assert_eq!(skill.state, "enabled");
         assert_eq!(skill.approved_version, None);
         assert_eq!(
             (skill.scope.kind, skill.scope.target.as_deref()),

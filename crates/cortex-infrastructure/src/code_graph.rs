@@ -10,7 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use cortex_domain::code_graph::{
-    CodeGraphPort, GraphBuild, GraphQuestion, GraphStatus, MAX_QUERY_BUDGET, parse_build,
+    CodeGraphPort, GraphBuild, GraphQuestion, GraphStatus, MAX_QUERY_BUDGET, parse_benchmark,
+    parse_build,
 };
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::CorrelationId;
@@ -31,6 +32,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A first build of a large project reads every file once.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+const BENCHMARK_TIMEOUT: Duration = Duration::from_secs(180);
 /// The most an answer keeps: a query is bounded by its token budget anyway.
 const MAX_ANSWER_CHARS: usize = 64 * 1024;
 const INSTALL: &str = "uv tool install graphifyy";
@@ -69,7 +71,7 @@ impl GraphifyCli {
                 CortexError::new(
                     "graph.tool_missing",
                     ErrorCategory::Integration,
-                    "Graphify is not installed: no graphify.exe on PATH or in ~/.local/bin",
+                    "The code graph tool is not installed (no graphify.exe on PATH or in ~/.local/bin)",
                     correlation_id,
                 )
                 .with_remediation(format!(
@@ -112,17 +114,17 @@ impl GraphifyCli {
 
 fn ended(outcome: &CommandOutcome, what: &str, correlation_id: &CorrelationId) -> CortexError {
     let (code, message) = if outcome.cancelled {
-        ("graph.cancelled", format!("Graphify {what} was cancelled"))
+        ("graph.cancelled", format!("The code graph {what} was cancelled"))
     } else if outcome.timed_out {
         (
             "graph.timeout",
-            format!("Graphify {what} did not end in time"),
+            format!("The code graph {what} did not end in time"),
         )
     } else {
         (
             "graph.update_failed",
             format!(
-                "Graphify {what} failed (exit {}): {}",
+                "The code graph {what} failed (exit {}): {}",
                 outcome
                     .exit_code
                     .map_or_else(|| "none".to_owned(), |code| code.to_string()),
@@ -163,7 +165,21 @@ impl CodeGraphPort for GraphifyCli {
         if !outcome.succeeded() {
             return Err(ended(&outcome, "update", correlation_id));
         }
-        Ok(parse_build(&lines))
+        let mut build = parse_build(&lines);
+        // How many tokens the graph spares an agent, measured once per update: a
+        // failed measure leaves the figures out and the update stands.
+        let graph = Self::graph_file(root);
+        let graph_arg = graph.to_string_lossy();
+        if let Ok((measured, output)) = self.run(
+            &["benchmark", &graph_arg],
+            BENCHMARK_TIMEOUT,
+            cancel,
+            correlation_id,
+        ) && measured.succeeded()
+        {
+            (build.corpus_tokens, build.query_tokens) = parse_benchmark(&output);
+        }
+        Ok(build)
     }
 
     fn ask(

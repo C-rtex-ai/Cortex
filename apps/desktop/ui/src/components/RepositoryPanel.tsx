@@ -1,17 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronRight, FileDiff as FileDiffIcon, GitBranch, GitCommitHorizontal, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
 import { toErrorDto } from "../api/errors";
-import type {
-  ChangeKind,
-  ChangedFileDto,
-  CommitDto,
-  ErrorDto,
-  FileDiffDto,
-  ProjectGitHubDto,
-  RemoteRepositoryDto,
-  RepositoryChangesDto,
-} from "../api/types";
+import type { ChangeKind, ChangedFileDto, CommitDto, ErrorDto, FileDiffDto, RepositoryChangesDto } from "../api/types";
+import { accentOf } from "../feed";
 import { useGitHub } from "../state/GitHubProvider";
+import { formatAge } from "../usageFormat";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./RepositoryPanel.module.css";
@@ -59,16 +53,43 @@ const NO_REPOSITORY: Record<string, string> = {
   "repository.git_missing": "Git was not found on this computer, so Cortex cannot read the repository. Install Git, then press Refresh.",
 };
 
-function branchLine(changes: RepositoryChangesDto): string {
-  const where = changes.detached
-    ? `Detached HEAD${changes.head ? ` at ${changes.head}` : ""}`
-    : changes.branch
-      ? `Branch ${changes.branch}`
-      : "No branch yet";
-  if (!changes.upstream) return `${where}, no upstream`;
-  const counts =
-    changes.ahead !== null && changes.behind !== null ? ` (${changes.ahead} ahead, ${changes.behind} behind)` : "";
-  return `${where}, upstream ${changes.upstream}${counts}`;
+/** The letter of a change, as Git's short status shows it. */
+const KIND_LETTER: Record<ChangeKind, string> = {
+  added: "A",
+  modified: "M",
+  deleted: "D",
+  renamed: "R",
+  copied: "C",
+  type_changed: "T",
+  untracked: "U",
+  conflicted: "!",
+};
+
+function BranchChips({ changes }: { changes: RepositoryChangesDto }) {
+  const where = changes.detached ? `detached${changes.head ? ` at ${changes.head}` : ""}` : (changes.branch ?? "no branch yet");
+  return (
+    <>
+      <span className={styles.chip} title="Branch">
+        <GitBranch size={13} aria-hidden="true" />
+        {where}
+      </span>
+      {changes.upstream ? (
+        <span className={styles.chip} title={`Upstream ${changes.upstream}`}>
+          {changes.ahead !== null && changes.behind !== null ? (
+            <>
+              <ArrowUp size={12} aria-label="ahead" />
+              {changes.ahead}
+              <ArrowDown size={12} aria-label="behind" />
+              {changes.behind}
+            </>
+          ) : null}
+          <span className={styles.muted}>{changes.upstream}</span>
+        </span>
+      ) : (
+        <span className={`${styles.chip} ${styles.muted}`}>no upstream</span>
+      )}
+    </>
+  );
 }
 
 function lineKind(line: string): "hunk" | "add" | "del" | "ctx" {
@@ -134,12 +155,23 @@ function FileDiff({ projectId, file, generation }: { projectId: string; file: Ch
 
 function ChangeRow({ file, selected, onSelect }: { file: ChangedFileDto; selected: boolean; onSelect: () => void }) {
   const renamed = file.original_path !== null && (file.kind === "renamed" || file.kind === "copied");
+  const slash = file.display_path.lastIndexOf("/");
   return (
     <li>
       <button type="button" className={styles.change} aria-expanded={selected} onClick={onSelect}>
-        <span className={styles.kind}>{KIND_TEXT[file.kind]}</span>
+        <span className={styles.kind} data-kind={file.kind} title={KIND_TEXT[file.kind]}>
+          {KIND_LETTER[file.kind]}
+          <span className={styles.srOnly}>{` ${KIND_TEXT[file.kind]}`}</span>
+        </span>
         <span className={styles.changePath}>
-          {renamed ? `${safe(file.original_path ?? "")} → ${file.display_path}` : file.display_path}
+          {renamed ? (
+            `${safe(file.original_path ?? "")} → ${file.display_path}`
+          ) : (
+            <>
+              <span className={styles.muted}>{file.display_path.slice(0, slash + 1)}</span>
+              {file.display_path.slice(slash + 1)}
+            </>
+          )}
         </span>
         <span className={styles.marks}>
           {file.staged ? <span>staged</span> : null}
@@ -150,379 +182,59 @@ function ChangeRow({ file, selected, onSelect }: { file: ChangedFileDto; selecte
   );
 }
 
+/** Two letters for an author, and a colour of their own that stays the same across lists. */
+const AUTHOR_COLORS = ["var(--info)", "var(--violet)", "var(--teal)", "var(--rose)", "var(--warning)", "var(--healthy)"];
+function initials(name: string): string {
+  const words = safe(name).trim().split(/[\s._-]+/).filter(Boolean);
+  return ((words[0]?.[0] ?? "?") + (words[1]?.[0] ?? "")).toUpperCase();
+}
+
 function Commits({ commits }: { commits: CommitDto[] }) {
+  const now = Date.now();
   return (
-    <>
-      <h3 className={styles.subtitle}>Recent commits</h3>
+    <section className={styles.block} aria-label="Recent commits">
+      <h3 className={styles.blockTitle}>
+        <GitCommitHorizontal size={15} aria-hidden="true" />
+        Recent commits
+      </h3>
       {commits.length === 0 ? (
         <p className={styles.line}>No commits yet</p>
       ) : (
         <ul className={styles.list}>
           {commits.map((commit) => (
             <li key={commit.id} className={styles.commit}>
-              <span className={styles.mono}>{commit.short_id}</span>
-              <span className={styles.commitSubject}>{commit.subject}</span>
-              <span className={styles.muted}>{`${commit.author} · ${commit.date.slice(0, 10)}`}</span>
+              <span
+                className={styles.avatar}
+                style={{ background: AUTHOR_COLORS[accentOf(commit.author, AUTHOR_COLORS.length)] }}
+                title={safe(commit.author)}
+                aria-hidden="true"
+              >
+                {initials(commit.author)}
+              </span>
+              <span className={styles.commitText}>
+                <span className={styles.commitSubject}>{safe(commit.subject)}</span>
+                <span className={styles.muted}>{`${safe(commit.author)} · ${formatAge(commit.date, now) ?? commit.date.slice(0, 10)}`}</span>
+              </span>
+              <code className={styles.sha} title={commit.id}>
+                {commit.short_id}
+              </code>
             </li>
           ))}
         </ul>
       )}
-    </>
-  );
-}
-
-/** One line of what GitHub says about the linked branch, next to what Git says: the two are never merged. */
-function RemoteLine({ status }: { status: ProjectGitHubDto }) {
-  const branch = status.link?.branch ?? "";
-  switch (status.remote.state) {
-    case "same":
-      return <p className={styles.line}>{`Local HEAD is at the tip of ${branch} on GitHub`}</p>;
-    case "differs":
-      return (
-        <p className={styles.line}>{`Local HEAD differs from the tip of ${branch} on GitHub (nothing was fetched)`}</p>
-      );
-    case "no_local_commit":
-      return <p className={styles.line}>{`This repository has no commit yet, so it cannot be compared with ${branch} on GitHub.`}</p>;
-    default:
-      return null;
-  }
-}
-
-function BranchStep({
-  projectId,
-  repository,
-  onBack,
-  onLinked,
-  onClose,
-}: {
-  projectId: string;
-  repository: RemoteRepositoryDto;
-  onBack: (() => void) | null;
-  onLinked: () => void;
-  onClose: () => void;
-}) {
-  const { reads } = useGitHub();
-  const [attempt, setAttempt] = useState(0);
-  const load = useCallback(() => reads.branches(repository.full_name), [reads, repository.full_name, attempt]);
-  const state = useLoad(load);
-  const [picked, setPicked] = useState<string | null>(null);
-  const [linking, setLinking] = useState(false);
-  const [problem, setProblem] = useState<ErrorDto | null>(null);
-  const selectId = useId();
-
-  const names = state.status === "ready" ? state.value.branches.map((branch) => branch.name) : [];
-  const branch = picked ?? (names.includes(repository.default_branch) ? repository.default_branch : (names[0] ?? ""));
-
-  const link = async () => {
-    setLinking(true);
-    setProblem(null);
-    try {
-      await reads.setLink(projectId, repository.id, repository.full_name, branch);
-      onLinked();
-    } catch (reason) {
-      setProblem(toErrorDto(reason));
-      setLinking(false);
-    }
-  };
-
-  return (
-    <div className={styles.picker}>
-      <p className={styles.line}>
-        Branch of <strong>{repository.full_name}</strong>
-      </p>
-      {state.status === "loading" ? <p className={styles.line}>Reading the branches…</p> : null}
-      {state.status === "failed" ? (
-        <>
-          <ErrorNotice error={state.error} />
-          <div className={styles.actions}>
-            <Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
-              Retry
-            </Button>
-          </div>
-        </>
-      ) : null}
-      {state.status === "ready" ? (
-        <>
-          <label htmlFor={selectId} className={styles.label}>
-            Branch
-          </label>
-          <select id={selectId} className={styles.select} value={branch} onChange={(event) => setPicked(event.target.value)}>
-            {names.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-          {state.value.truncated ? (
-            <p className={styles.warning} role="status">
-              List cut: more branches exist than shown
-            </p>
-          ) : null}
-        </>
-      ) : null}
-      {problem ? <ErrorNotice error={problem} /> : null}
-      <div className={styles.actions}>
-        <Button size="sm" variant="primary" disabled={linking || branch === ""} onClick={() => void link()}>
-          {linking ? "Linking…" : "Link"}
-        </Button>
-        {onBack ? (
-          <Button size="sm" disabled={linking} onClick={onBack}>
-            Back
-          </Button>
-        ) : null}
-        <Button size="sm" disabled={linking} onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function RepositoryStep({ onChoose, onClose }: { onChoose: (repository: RemoteRepositoryDto) => void; onClose: () => void }) {
-  const { reads } = useGitHub();
-  const [attempt, setAttempt] = useState(0);
-  const load = useCallback(() => reads.repositories(), [reads, attempt]);
-  const state = useLoad(load);
-  const [query, setQuery] = useState("");
-  const [problem, setProblem] = useState<ErrorDto | null>(null);
-  const searchId = useId();
-
-  const openInstall = () => {
-    setProblem(null);
-    reads.openPage("install").catch((reason) => setProblem(toErrorDto(reason)));
-  };
-
-  let body = null;
-  if (state.status === "loading") {
-    body = <p className={styles.line}>Reading the repositories…</p>;
-  } else if (state.status === "failed") {
-    body = (
-      <>
-        <ErrorNotice error={state.error} />
-        <div className={styles.actions}>
-          <Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
-            Retry
-          </Button>
-        </div>
-      </>
-    );
-  } else if (state.value.repositories.length === 0) {
-    body = (
-      <>
-        <p className={styles.line}>
-          {state.value.installations === 0
-            ? "The Cortex GitHub App is not installed on any repository yet"
-            : "The Cortex GitHub App can see no repository yet"}
-        </p>
-        <div className={styles.actions}>
-          <Button size="sm" onClick={openInstall}>
-            Choose repositories on GitHub
-          </Button>
-        </div>
-      </>
-    );
-  } else {
-    const needle = query.trim().toLowerCase();
-    const shown = state.value.repositories.filter((repository) => repository.full_name.toLowerCase().includes(needle));
-    body = (
-      <>
-        <label htmlFor={searchId} className={styles.label}>
-          Search repositories
-        </label>
-        <input id={searchId} className={styles.input} type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
-        {state.value.truncated ? (
-          <p className={styles.warning} role="status">
-            List cut: more repositories exist than shown
-          </p>
-        ) : null}
-        {shown.length === 0 ? (
-          <p className={styles.line}>No repository matches your search.</p>
-        ) : (
-          <ul className={styles.list} aria-label="Repositories">
-            {shown.map((repository) => (
-              <li key={repository.id}>
-                <button type="button" className={styles.change} onClick={() => onChoose(repository)}>
-                  <span className={styles.changePath}>{repository.full_name}</span>
-                  {repository.private ? <span className={styles.kind}>private</span> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </>
-    );
-  }
-
-  return (
-    <div className={styles.picker}>
-      {body}
-      {problem ? <ErrorNotice error={problem} onDismiss={() => setProblem(null)} /> : null}
-      <div className={styles.actions}>
-        <Button size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** The GitHub side of the project: its link, the remote branch next to the local one, and the picker that makes or changes the link. */
-function GitHubLink({ projectId, generation }: { projectId: string; generation: number }) {
-  const { github, reads } = useGitHub();
-  const [attempt, setAttempt] = useState(0);
-  const connection = github?.state ?? "not_connected";
-  // The connection moves (connected, disconnected, expired): GitHub is asked again.
-  const load = useCallback(() => reads.projectGithub(projectId), [reads, projectId, generation, attempt, connection]);
-  const state = useLoad(load);
-  const [picking, setPicking] = useState<{ repository: RemoteRepositoryDto | null } | null>(null);
-  const [problem, setProblem] = useState<ErrorDto | null>(null);
-
-  const unlink = async () => {
-    setProblem(null);
-    try {
-      await reads.clearLink(projectId);
-      setAttempt((count) => count + 1);
-    } catch (reason) {
-      setProblem(toErrorDto(reason));
-    }
-  };
-
-  let status = null;
-  if (state.status === "failed") {
-    status = (
-      <>
-        <ErrorNotice error={state.error} />
-        <div className={styles.actions}>
-          <Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
-            Retry
-          </Button>
-        </div>
-      </>
-    );
-  } else if (state.status === "ready") {
-    const { link, remote } = state.value;
-    const removed = remote.state === "failed" && remote.error?.code === "github.branch_not_found";
-    status = (
-      <>
-        {link ? (
-          <>
-            <p className={styles.line}>{`Local branch: ${state.value.local_branch ?? "detached HEAD"} (from Git)`}</p>
-            <p className={styles.line}>{`Linked GitHub branch: ${link.full_name} ${link.branch} (from GitHub)`}</p>
-            <RemoteLine status={state.value} />
-          </>
-        ) : null}
-        {state.value.local_error ? <ErrorNotice error={state.value.local_error} /> : null}
-        {remote.state === "failed" && remote.error ? (
-          <>
-            {removed ? (
-              <p className={styles.warning} role="status">
-                The branch was removed on GitHub
-              </p>
-            ) : (
-              <ErrorNotice error={remote.error} />
-            )}
-            <div className={styles.actions}>
-              {removed && link ? (
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    setPicking({
-                      repository: { id: link.repository_id, full_name: link.full_name, private: false, default_branch: "", html_url: "" },
-                    })
-                  }
-                >
-                  Choose another branch
-                </Button>
-              ) : (
-                <Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
-                  Retry
-                </Button>
-              )}
-            </div>
-          </>
-        ) : null}
-        {connection === "connected" ? null : (
-          <p className={styles.line}>
-            {connection === "expired"
-              ? "GitHub no longer accepts the saved authorization. Reconnect in Settings > My Account to link a repository."
-              : "Connect GitHub in Settings > My Account to link a repository."}
-          </p>
-        )}
-        {connection === "connected" && picking === null ? (
-          <div className={styles.actions}>
-            <Button size="sm" onClick={() => setPicking({ repository: null })}>
-              {link ? "Change repository" : "Link a repository"}
-            </Button>
-            {link ? (
-              <Button size="sm" onClick={() => void unlink()}>
-                Unlink
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </>
-    );
-  }
-
-  const close = () => setPicking(null);
-  return (
-    <>
-      <h3 className={styles.subtitle}>GitHub</h3>
-      {state.status === "loading" ? <p className={styles.line}>Reading the link…</p> : null}
-      {status}
-      {problem ? <ErrorNotice error={problem} onDismiss={() => setProblem(null)} /> : null}
-      {picking ? (
-        <PickRepository
-          key={picking.repository?.full_name ?? ""}
-          projectId={projectId}
-          initial={picking.repository}
-          onLinked={() => {
-            close();
-            setAttempt((count) => count + 1);
-          }}
-          onClose={close}
-        />
-      ) : null}
-      <p className={styles.note}>Cortex never clones or changes your folder.</p>
-    </>
-  );
-}
-
-/** Choosing a repository, then one of its branches: the repository step is skipped when the branch of a link is replaced. */
-function PickRepository({
-  projectId,
-  initial,
-  onLinked,
-  onClose,
-}: {
-  projectId: string;
-  initial: RemoteRepositoryDto | null;
-  onLinked: () => void;
-  onClose: () => void;
-}) {
-  const [chosen, setChosen] = useState<RemoteRepositoryDto | null>(initial);
-  return chosen ? (
-    <BranchStep
-      projectId={projectId}
-      repository={chosen}
-      onBack={initial ? null : () => setChosen(null)}
-      onLinked={onLinked}
-      onClose={onClose}
-    />
-  ) : (
-    <RepositoryStep onChoose={setChosen} onClose={onClose} />
+    </section>
   );
 }
 
 /**
- * What Git says about the project's repository (changes, recent commits, the diff of a file) and what GitHub says
- * about the branch it follows. Read-only: the diff shows here and goes nowhere; nothing is read until the screen is
- * open, and Refresh and Retry are the person's own clicks. Give it a `key` of the project: it keeps nothing across projects.
+ * What Git says about the project's repository: its branch, the local changes (folded until opened), the diff of a
+ * file and the recent commits. Read-only: the diff shows here and goes nowhere. Give it a `key` of the project.
  */
 export function RepositoryPanel({ projectId }: { projectId: string }) {
   const { reads } = useGitHub();
   const [generation, setGeneration] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   const load = useCallback(
     () =>
       Promise.all([reads.changes(projectId), reads.history(projectId)]).then(([changes, commits]) => ({ changes, commits })),
@@ -530,17 +242,12 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
   );
   const state = useLoad(load);
   const refresh = () => setGeneration((count) => count + 1);
-  // GitHub is asked only once Git showed a repository; a Refresh afterwards keeps the GitHub part (and its picker) in place.
-  const found = useRef(false);
-  if (state.status === "ready") found.current = true;
 
   let body = null;
-  let hasRepository = true;
   if (state.status === "loading") {
     body = <p className={styles.line}>Reading the repository…</p>;
   } else if (state.status === "failed") {
     const plain = NO_REPOSITORY[state.error.code];
-    hasRepository = plain === undefined;
     body = plain ? (
       <p className={styles.line}>{plain}</p>
     ) : (
@@ -556,29 +263,51 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
   } else {
     const { changes, commits } = state.value;
     const file = changes.files.find((candidate) => candidate.path === selected);
+    const count = changes.files.length;
+    const tally = (kinds: ChangeKind[]) => changes.files.filter((candidate) => kinds.includes(candidate.kind)).length;
+    const added = tally(["added", "untracked", "copied"]);
+    const modified = tally(["modified", "renamed", "type_changed", "conflicted"]);
+    const deleted = tally(["deleted"]);
     body = (
       <>
-        <p className={styles.line}>{branchLine(changes)}</p>
-        {changes.clean && changes.files.length === 0 ? (
-          <p className={styles.line}>No local changes</p>
-        ) : (
-          <ul className={styles.list} aria-label="Changed files">
-            {changes.files.map((candidate) => (
-              <ChangeRow
-                key={candidate.path}
-                file={candidate}
-                selected={candidate.path === selected}
-                onSelect={() => setSelected(candidate.path === selected ? null : candidate.path)}
-              />
-            ))}
-          </ul>
-        )}
-        {changes.truncated ? (
-          <p className={styles.warning} role="status">
-            List cut: more files changed than shown
-          </p>
-        ) : null}
-        {file ? <FileDiff key={file.path} projectId={projectId} file={file} generation={generation} /> : null}
+        <section className={styles.block} aria-label="Local changes">
+          {count === 0 ? (
+            <h3 className={styles.blockTitle}>
+              <FileDiffIcon size={15} aria-hidden="true" />
+              No local changes
+            </h3>
+          ) : (
+            <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+              <ChevronRight size={15} className={styles.chevron} data-open={open || undefined} aria-hidden="true" />
+              <FileDiffIcon size={15} aria-hidden="true" />
+              <span className={styles.blockTitleText}>Local changes</span>
+              <span className={styles.count}>{`${count}${changes.truncated ? "+" : ""} ${count === 1 ? "file" : "files"}`}</span>
+              <span className={styles.tally}>
+                {added > 0 ? <span data-kind="added">{`+${added}`}</span> : null}
+                {modified > 0 ? <span data-kind="modified">{`~${modified}`}</span> : null}
+                {deleted > 0 ? <span data-kind="deleted">{`−${deleted}`}</span> : null}
+              </span>
+            </button>
+          )}
+          {open && count > 0 ? (
+            <ul className={`${styles.list} ${styles.changes}`} aria-label="Changed files">
+              {changes.files.map((candidate) => (
+                <ChangeRow
+                  key={candidate.path}
+                  file={candidate}
+                  selected={candidate.path === selected}
+                  onSelect={() => setSelected(candidate.path === selected ? null : candidate.path)}
+                />
+              ))}
+            </ul>
+          ) : null}
+          {open && changes.truncated ? (
+            <p className={styles.warning} role="status">
+              List cut: more files changed than shown
+            </p>
+          ) : null}
+          {open && file ? <FileDiff key={file.path} projectId={projectId} file={file} generation={generation} /> : null}
+        </section>
         <Commits commits={commits} />
       </>
     );
@@ -586,14 +315,20 @@ export function RepositoryPanel({ projectId }: { projectId: string }) {
 
   return (
     <div className={styles.panel}>
-      <div className={styles.head}>
-        <h3 className={styles.subtitle}>Local changes</h3>
-        <Button size="sm" disabled={state.status === "loading"} onClick={refresh}>
-          Refresh
-        </Button>
+      <div className={styles.chips}>
+        {state.status === "ready" ? <BranchChips changes={state.value.changes} /> : null}
+        <button
+        type="button"
+        className={styles.refresh}
+        aria-label="Refresh"
+        title="Refresh"
+        disabled={state.status === "loading"}
+        onClick={refresh}
+      >
+          <RefreshCw size={14} aria-hidden="true" />
+        </button>
       </div>
       {body}
-      {hasRepository && found.current ? <GitHubLink projectId={projectId} generation={generation} /> : null}
     </div>
   );
 }

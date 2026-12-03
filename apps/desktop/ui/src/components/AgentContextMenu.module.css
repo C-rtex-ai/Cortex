@@ -130,3 +130,41 @@
     opacity: 0;
   }
 }
+
+/* A message's menu opens with the emoji to react with (WIT-61). */
+.emojiRow {
+  display: flex;
+  gap: 2px;
+  padding: 2px 2px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.emoji {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.emoji:hover,
+.emoji:focus {
+  background: color-mix(in srgb, var(--text) 8%, var(--elevated));
+  outline: none;
+}
+
+.emoji:active {
+  transform: scale(0.9);
+}
+
+.emoji[aria-checked="true"] {
+  background: color-mix(in srgb, var(--info) 22%, var(--elevated));
+}

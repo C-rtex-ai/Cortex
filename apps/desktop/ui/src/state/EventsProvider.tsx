@@ -34,6 +34,11 @@ export interface RecordedEvent {
   exitCode: number | null;
   /** The topic of a message between agents (`message.sent`). */
   topic: string | null;
+  /** The agent that wrote a message to another and the agent that reads it (`message.sent`); the Agents page draws it. */
+  senderId: string | null;
+  readerId: string | null;
+  /** The group post a `group.posted` event stored: its correlation ties the deliveries and reads to it (WIT-61). */
+  postSequence: number | null;
   /** A failed turn, classified (`agent.error_reported`, WIT-58); the runtime's own message is not kept. */
   error: RecordedError | null;
 }
@@ -111,6 +116,16 @@ export function EventsProvider({ client, children }: { client: CortexClient; chi
           code: optionalId(event.payload.cause_code) ?? optionalId(event.payload.failure_code),
           exitCode: typeof event.payload.exit_code === "number" ? event.payload.exit_code : null,
           topic: optionalId(event.payload.topic),
+          senderId:
+            event.event_type === "message.sent" ? optionalId(Object(event.payload.sender).agent_id) : null,
+          readerId:
+            event.event_type === "message.sent" || event.event_type === "message.acked"
+              ? optionalId(event.payload.reader_agent_id)
+              : null,
+          postSequence:
+            event.event_type === "group.posted" && typeof event.payload.sequence === "number"
+              ? event.payload.sequence
+              : null,
           error: event.event_type === "agent.error_reported" ? recordedError(event.payload) : null,
         };
         setEvents((held) => [recorded, ...held].slice(0, EVENT_LIMIT));

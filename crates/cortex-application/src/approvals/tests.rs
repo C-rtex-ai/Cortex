@@ -159,16 +159,20 @@ fn with_automatic_decisions_on_uncertain_and_high_risk_wait_for_the_user_who_dec
 }
 
 #[test]
-fn with_automatic_decisions_off_even_a_low_risk_request_waits_for_the_user() {
+fn with_automatic_decisions_off_a_low_risk_request_is_still_allowed_by_itself() {
     let (fixture, _, session) = fixture(false);
 
     ask(&session, "r1", "Read", json!({ "file_path": "README.md" }));
 
-    assert!(session.permission_answers().is_empty());
+    // Safe requests never wait (WIT-61): the toggle only picks models now.
+    assert_eq!(
+        session.permission_answers(),
+        [("r1".to_owned(), PermissionAnswer::Allow)]
+    );
     let approval = only(&fixture);
     assert_eq!(
-        (approval.state, approval.risk),
-        (ApprovalState::Pending, Risk::Low)
+        (approval.state, approval.risk, approval.decided_by),
+        (ApprovalState::Allowed, Risk::Low, Some(DecidedBy::Automatic))
     );
 }
 
@@ -270,7 +274,12 @@ fn the_end_of_the_turn_denies_what_still_waits_and_a_withdrawn_request_ends_too(
 #[test]
 fn turning_automatic_decisions_on_or_off_neither_approves_nor_drops_what_waits() {
     let (fixture, _, session) = fixture(false);
-    ask(&session, "low", "Read", json!({ "file_path": "README.md" }));
+    ask(
+        &session,
+        "push",
+        "Bash",
+        json!({ "command": "git push --force" }),
+    );
     ask(
         &session,
         "high",

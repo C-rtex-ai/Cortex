@@ -2,40 +2,38 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
+  background: var(--elevated);
+  color: var(--text);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .md {
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
 }
 
 .sm {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 11px;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
 }
 
 .secondary:hover:not(:disabled) {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.sm.secondary:hover:not(:disabled) {
-  background: var(--elevated);
+  background: var(--selected);
+  border-color: color-mix(in srgb, var(--text) 18%, var(--border));
 }
 
 .primary {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-text);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .primary:hover:not(:disabled) {

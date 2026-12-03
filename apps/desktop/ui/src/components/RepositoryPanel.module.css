@@ -1,70 +1,194 @@
-/* The repository facts of a project: what Git and GitHub say, each under its own heading. Inside the Repository section of Projects. */
+/* What Git says about a project's repository, inside the Repository card of Projects. */
 .panel {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.head {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 8px;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.subtitle {
-  margin: 12px 0 6px;
+/* Refresh closes the row of branch chips. */
+.refresh {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out), color var(--dur-fast) ease;
+}
+
+.refresh:hover {
+  color: var(--text);
+}
+
+.refresh:active {
+  transform: scale(0.95);
+}
+
+.refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--elevated);
+  font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.head .subtitle {
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.blockTitle,
+.fold {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.fold {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold:hover {
+  background: var(--elevated);
+}
+
+.fold:focus-visible,
+.change:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: -2px;
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-disabled);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+.count {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.tally {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+[data-kind="added"],
+[data-kind="untracked"],
+[data-kind="copied"] {
+  color: var(--healthy);
+}
+
+[data-kind="modified"],
+[data-kind="type_changed"] {
+  color: var(--warning);
+}
+
+[data-kind="deleted"],
+[data-kind="conflicted"] {
+  color: var(--failure);
+}
+
+[data-kind="renamed"] {
+  color: var(--info);
 }
 
 .line {
-  margin: 4px 0;
-  font-size: 12px;
+  margin: 0;
+  font-size: 13px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
 .note {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-disabled);
 }
 
 .muted {
   color: var(--text-secondary);
-}
-
-.mono {
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-weight: 400;
 }
 
 .list {
-  margin: 4px 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-/* A changed file or a repository to choose: the whole row is the button. */
+.changes {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  animation: fade-in var(--dur) ease both;
+}
+
+/* A changed file: the whole row opens its diff. */
 .change {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 4px 6px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-bottom: 1px solid var(--surface);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -74,56 +198,89 @@
   background: var(--selected);
 }
 
-.change:focus-visible {
-  outline: 2px solid var(--primary-hover);
-  outline-offset: -2px;
-}
-
 .kind {
   flex: none;
-  min-width: 76px;
+  width: 18px;
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .changePath {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .marks {
   flex: none;
   display: flex;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-disabled);
 }
 
 .commit {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  padding: 3px 0;
-  border-bottom: 1px solid var(--surface);
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.commit:last-child {
+  border-bottom: 0;
+}
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.commitText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   font-size: 12px;
 }
 
-.commit .mono {
-  flex: none;
-  color: var(--text-secondary);
-}
-
 .commitSubject {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 13px;
 }
 
-.commit .muted {
+.sha {
   flex: none;
-  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .diff {
@@ -187,50 +344,4 @@
   flex-wrap: wrap;
   gap: 6px;
   margin: 6px 0;
-}
-
-/* The repository and branch choice, set apart from the status it changes. */
-.picker {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  max-width: 420px;
-  margin: 8px 0;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.picker > * {
-  max-width: 100%;
-}
-
-.picker .list {
-  align-self: stretch;
-  max-height: 200px;
-  overflow: auto;
-}
-
-.label {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.input,
-.select {
-  width: 100%;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12px;
-  outline: none;
-}
-
-.input:focus,
-.select:focus {
-  border-color: var(--primary-hover);
 }

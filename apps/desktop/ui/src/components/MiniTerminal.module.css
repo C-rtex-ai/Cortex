@@ -1,45 +1,141 @@
 .terminal {
   flex: 1;
   min-height: 0;
-  margin: 8px 12px 0;
+  margin: 8px 12px 12px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  gap: 6px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.line {
-  display: flex;
-  gap: 8px;
+/* A new step rises in once; the ones already there stay put. */
+.step {
   flex: none;
-  white-space: nowrap;
+  min-width: 0;
+  animation: rise var(--dur) var(--ease-out) both;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.icon {
+  flex: none;
+  color: var(--text-disabled);
+}
+
+.verb {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.target {
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 
-.stderr .text {
+.thinking .text {
+  font-style: italic;
+  color: var(--text-disabled);
+}
+
+.thinking .icon {
+  color: var(--violet);
+}
+
+.error,
+.error .text {
   color: var(--failure);
 }
 
-.tag {
+.ok {
   flex: none;
+  margin-left: auto;
+  color: var(--healthy);
+}
+
+.bad {
+  flex: none;
+  margin-left: auto;
   color: var(--failure);
+}
+
+.spinner {
+  flex: none;
+  margin-left: auto;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--healthy);
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+.code {
+  margin: 4px 0 0 20px;
+  padding: 6px 8px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre;
+}
+
+.more {
+  color: var(--text-disabled);
 }
 
 .empty {
   flex: none;
   color: var(--text-disabled);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step {
+    animation: none;
+  }
+
+  .spinner {
+    animation-duration: 2s;
+  }
 }

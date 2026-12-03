@@ -293,7 +293,7 @@ export function Tour({
           }}
           onClose={() => setConfirming(false)}
         >
-          <p>You can take it again at any time from Settings, under Getting started. Answers you gave are kept.</p>
+          <p>You can take it again at any time from Settings › Help. Answers you gave are kept.</p>
         </ConfirmDialog>
       ) : null}
     </div>,

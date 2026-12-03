@@ -649,6 +649,7 @@ fn boot(
         mcp: mcp_access,
         hooks,
         behaviors,
+        policy_storage: storage.clone(),
         verification: loaded
             .config
             .verification

@@ -100,55 +100,81 @@
   color: var(--text);
 }
 
-/* The person's message: the strongest thing in the feed, set apart from the one before it. */
-.userRow {
+/* The person's messages sit right, the agent's left: one bubble each, as in the group (WIT-61). */
+.userRow,
+.agentRow {
   display: flex;
-  flex-direction: column;
   align-items: flex-end;
-  gap: 2px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  gap: 6px;
+  margin-top: 6px;
 }
 
-.item:first-child > .userRow {
+.userRow {
+  justify-content: flex-end;
+}
+
+.item:first-child > .userRow,
+.item:first-child > .agentRow {
   margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 
-.bubble {
-  max-width: 88%;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--elevated);
-  color: var(--text);
-}
-
-.userRow .time {
-  margin-left: 0;
-}
-
+.bubble,
 .incoming,
 .response {
   display: flex;
   flex-direction: column;
-  padding-left: 8px;
-  border-left: 2px solid var(--accent, var(--border));
+  width: fit-content;
+  min-width: 64px;
+  max-width: min(78%, 680px);
+  padding: 7px 11px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+  color: var(--text);
+  animation: page-enter var(--dur) var(--ease-out);
+}
+
+.bubble {
+  border-color: color-mix(in srgb, var(--healthy) 45%, var(--border));
+  background: color-mix(in srgb, var(--healthy) 18%, var(--surface));
+}
+
+.incoming,
+.response {
+  border-color: color-mix(in srgb, var(--accent, var(--border)) 30%, var(--border));
+  background: var(--elevated);
 }
 
 .incoming {
   gap: 2px;
-  color: var(--text);
 }
 
-.response {
-  color: var(--text);
-}
-
-.response .time {
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
   margin-top: 2px;
+}
+
+.foot .time {
+  margin-left: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.edited {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .incoming,
+  .response {
+    animation: none;
+  }
 }
 
 .stderr {

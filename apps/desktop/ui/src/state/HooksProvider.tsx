@@ -14,6 +14,8 @@ interface HooksApi {
   error: ErrorDto | null;
   /** Reads now; resolves when that read is done. Its identity never changes. */
   refresh(): Promise<void>;
+  /** The agent CLIs' own hooks (WIT-61), read and changed in their settings files. Its identity never changes. */
+  cli: Pick<CortexClient, "listCliHooks" | "setCliHookEnabled" | "removeCliHook">;
 }
 
 const HooksContext = createContext<HooksApi | null>(null);
@@ -80,6 +82,14 @@ export function HooksProvider({ client, children }: { client: CortexClient; chil
     };
   }, [client, refresh]);
 
-  const api = useMemo<HooksApi>(() => ({ ...snapshot, refresh }), [snapshot, refresh]);
+  const cli = useMemo<HooksApi["cli"]>(
+    () => ({
+      listCliHooks: () => client.listCliHooks(),
+      setCliHookEnabled: (id, enabled) => client.setCliHookEnabled(id, enabled),
+      removeCliHook: (id) => client.removeCliHook(id),
+    }),
+    [client],
+  );
+  const api = useMemo<HooksApi>(() => ({ ...snapshot, refresh, cli }), [snapshot, refresh, cli]);
   return <HooksContext.Provider value={api}>{children}</HooksContext.Provider>;
 }

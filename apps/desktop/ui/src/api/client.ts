@@ -16,6 +16,7 @@ import type {
   GroupReadDto,
   ApprovalDto,
   BehavioursDto,
+  CliHooksDto,
   BranchListDto,
   CollaborationDto,
   CommitDto,
@@ -249,6 +250,19 @@ export interface CortexClient {
    * `agentId` the answer also has what they decide for that Agent; rejects with `agent.not_found` for an unknown Agent.
    */
   listBehaviours(agentId: string | null): Promise<BehavioursDto>;
+  /** Turns a behaviour on or off; it applies at once. Rejects with `behavior.not_found`. */
+  setBehaviourEnabled(name: string, enabled: boolean): Promise<BehavioursDto>;
+  /**
+   * Adds `entry`, shaped like an entry of `behaviors.json`, or replaces the behaviour of its name. Rejects with
+   * `behavior.invalid` (and writes nothing) when it is not valid.
+   */
+  saveBehaviour(entry: Record<string, unknown>): Promise<BehavioursDto>;
+  removeBehaviour(name: string): Promise<BehavioursDto>;
+  /** The hooks of the agent CLIs, global and of each Project (WIT-61). */
+  listCliHooks(): Promise<CliHooksDto>;
+  /** Off keeps a copy of the entry in Cortex and takes it out of the CLI's file; on puts it back. */
+  setCliHookEnabled(id: string, enabled: boolean): Promise<CliHooksDto>;
+  removeCliHook(id: string): Promise<CliHooksDto>;
   /** The agent CLIs and the install job (ADR 0015). A CLI never checked is checked in the background: read again to see the result. */
   runtimeSetup(): Promise<RuntimeSetupDto>;
   /** Checks every CLI again in the background. */

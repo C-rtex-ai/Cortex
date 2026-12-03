@@ -252,6 +252,7 @@ impl CortexApi {
             // (TODO 11.3); the Task's own `max_retries` is more specific.
             let policy = self
                 .behaviors
+                .current()
                 .resolve(Some(&request.project_id), task.assigned_agent_id.as_ref())
                 .retry_policy();
             tasks.push(TaskDraft {
@@ -919,7 +920,7 @@ impl CortexApi {
             &candidates,
             self.orchestrator.limits(),
             self.clock.now(),
-            |task| routing_policy(&self.behaviors, task),
+            |task| routing_policy(&self.behaviors.current(), task),
             correlation_id,
         )
         .into_iter()
@@ -1247,7 +1248,7 @@ pub(crate) struct Orchestration {
     pub(crate) claiming: Mutex<()>,
     pub(crate) signal: Arc<Signal>,
     /// For the routing policy of each Task (TODO 11.3, S12).
-    pub(crate) behaviors: Arc<BehaviorCatalog>,
+    pub(crate) behaviors: Arc<crate::LiveBehaviors>,
     /// The last known health of each runtime, a hard filter of the Router.
     pub(crate) health: Arc<RuntimeHealthBoard>,
     /// The verifications of attempts whose turn ended well (ADR 0020).
@@ -1530,7 +1531,7 @@ impl Orchestration {
             &candidates,
             self.orchestrator.limits(),
             now,
-            |task| routing_policy(&self.behaviors, task),
+            |task| routing_policy(&self.behaviors.current(), task),
             &correlation_id,
         ) {
             let Decision::Dispatch(assignment) = decided.decision else {
@@ -1727,7 +1728,7 @@ impl Orchestration {
                     &self.health,
                     held,
                 );
-                let policy = routing_policy(&self.behaviors, task);
+                let policy = routing_policy(&self.behaviors.current(), task);
                 if let Some(exclusion) = routing::recheck(task, &now, route.mode, &policy) {
                     return Err(stale_candidate(task_id, &exclusion, correlation_id));
                 }

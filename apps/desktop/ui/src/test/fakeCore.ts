@@ -35,6 +35,7 @@ import type {
   AgentSkillsDto,
   AgentWorkDto,
   BehavioursDto,
+  CliHooksDto,
   CollaborationDto,
   HooksDto,
   AgentState,
@@ -418,7 +419,7 @@ export function makeSkill(overrides: Partial<SkillDto> = {}): SkillDto {
     origin: { kind: "global", project_id: null },
     runtimes: [],
     content_path: `C:/skills/skill-${skillCounter}/SKILL.md`,
-    state: "disabled",
+    state: "enabled",
     approved_version: null,
     ...overrides,
   };
@@ -1006,6 +1007,8 @@ export class FakeCore implements CortexClient {
             duration_ms: null,
             nodes: null,
             edges: null,
+            corpus_tokens: null,
+            query_tokens: null,
             error_code: null,
             error: null,
           },
@@ -1623,6 +1626,71 @@ export class FakeCore implements CortexClient {
           ? null
           : (this.effectiveBehaviours.get(agentId) ?? { agent_id: agentId, review_enforced: false, settings: [] }),
     });
+  }
+
+  /** Like the Core: the file changes and applies at once. */
+  async setBehaviourEnabled(name: string, enabled: boolean): Promise<BehavioursDto> {
+    this.record("setBehaviourEnabled", name, enabled);
+    const held = this.behaviours.behaviors.find((behaviour) => behaviour.name === name);
+    if (!held) throw errorDto("behavior.not_found", `There is no behavior named ${name}.`);
+    held.enabled = enabled;
+    return this.listBehaviours(null);
+  }
+
+  /** Like the Core, without its validation: the settings shown are the entry's fields as they came. */
+  async saveBehaviour(entry: Record<string, unknown>): Promise<BehavioursDto> {
+    this.record("saveBehaviour", entry);
+    const name = String(entry.name ?? "");
+    if (name === "") throw errorDto("behavior.invalid", "A behavior needs a name.");
+    const scope = entry.scope;
+    const settings = Object.entries(entry)
+      .filter(([key]) => !["name", "scope", "enabled"].includes(key))
+      .flatMap(([group, value]) =>
+        Object.entries(value as Record<string, unknown>).map(([field, setting]) => ({ field: `${group}.${field}`, value: String(setting) })),
+      );
+    const behaviour = {
+      name,
+      scope:
+        typeof scope === "object" && scope !== null
+          ? { kind: Object.keys(scope)[0] as "project" | "agent", target: String(Object.values(scope)[0]) }
+          : { kind: "global" as const, target: null },
+      enabled: entry.enabled !== false,
+      settings,
+    };
+    this.behaviours.behaviors = [...this.behaviours.behaviors.filter((held) => held.name !== name), behaviour];
+    return this.listBehaviours(null);
+  }
+
+  /** The hooks of the agent CLIs (WIT-61): what the files hold and what Cortex keeps turned off. */
+  cliHooks: CliHooksDto = { hooks: [], problems: [] };
+
+  async listCliHooks(): Promise<CliHooksDto> {
+    this.record("listCliHooks");
+    return structuredClone(this.cliHooks);
+  }
+
+  async setCliHookEnabled(id: string, enabled: boolean): Promise<CliHooksDto> {
+    this.record("setCliHookEnabled", id, enabled);
+    const hook = this.cliHooks.hooks.find((candidate) => candidate.id === id);
+    if (!hook) throw errorDto("cli_hook.not_found", `No hook ${id}`);
+    hook.enabled = enabled;
+    return structuredClone(this.cliHooks);
+  }
+
+  async removeCliHook(id: string): Promise<CliHooksDto> {
+    this.record("removeCliHook", id);
+    if (!this.cliHooks.hooks.some((hook) => hook.id === id)) throw errorDto("cli_hook.not_found", `No hook ${id}`);
+    this.cliHooks.hooks = this.cliHooks.hooks.filter((hook) => hook.id !== id);
+    return structuredClone(this.cliHooks);
+  }
+
+  async removeBehaviour(name: string): Promise<BehavioursDto> {
+    this.record("removeBehaviour", name);
+    if (!this.behaviours.behaviors.some((behaviour) => behaviour.name === name)) {
+      throw errorDto("behavior.not_found", `There is no behavior named ${name}.`);
+    }
+    this.behaviours.behaviors = this.behaviours.behaviors.filter((behaviour) => behaviour.name !== name);
+    return this.listBehaviours(null);
   }
 
   /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */

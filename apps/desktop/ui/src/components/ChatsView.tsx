@@ -1,27 +1,41 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
-import { isReplying } from "../agentActions";
+import { agentActions, isReplying } from "../agentActions";
 import type { AgentDto, GroupPostDto, VoiceClipDto } from "../api/types";
 import { agentTone, splitBlocks } from "../chatPresentation";
 import { referenceKey, useReferenceFinder, type ReferenceChoice } from "../chatReferences";
 import { expandSkillCalls, slashCommands } from "../skillCommands";
 import { useAgents } from "../state/AgentsProvider";
 import { useConversations } from "../state/ConversationsProvider";
+import { useEvents } from "../state/EventsProvider";
 import { useGroup } from "../state/GroupProvider";
 import { useSkills } from "../state/SkillsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { hostedTask } from "../taskView";
 import { recall, remember } from "../windowMemory";
-import { CHATS_INTRO_KEY, markSeen, seen } from "../whatsNew";
 import { ActivityIndicator } from "./ActivityIndicator";
 import { AgentConsole } from "./AgentConsole";
 import { AgentConversation } from "./AgentConversation";
 import { AgentAvatar, GroupAvatar } from "./Avatar";
-import { Button } from "./Button";
 import { Composer } from "./Composer";
+import { ContextMenu, useContextMenu } from "./ContextMenu";
 import { ConsoleTasks } from "./ConsoleTasks";
 import { ErrorNotice } from "./ErrorNotice";
 import { Markdown } from "./Markdown";
+import {
+  CopyButton,
+  EditingBar,
+  messageHost,
+  messageMenu,
+  quote,
+  REACTION_CHOICES,
+  Reactions,
+  Receipt,
+  correctionOf,
+  correctionText,
+  useReactions,
+  type ReceiptState,
+} from "./MessageKit";
 import { StateIndicator } from "./StateIndicator";
 import { VoicePlayer } from "./VoicePlayer";
 import { WorkingHint } from "./WorkingHint";
@@ -59,9 +73,12 @@ export function ChatsView({ onOpenTasks }: { onOpenTasks: () => void }) {
   // The direct chat is the selected Agent's, so the cards and the chat agree on who it is; without one, the group.
   const direct = chat === "direct" ? state.agents.find((agent) => agent.agent_id === state.selectedId) : undefined;
 
-  const openDirect = (agentId: string) => {
+  // "Reply privately" in the group opens the direct chat with the quote in its field (WIT-61).
+  const [seed, setSeed] = useState<{ agentId: string; text: string; id: number } | null>(null);
+  const openDirect = (agentId: string, quoted?: string) => {
     selectAgent(agentId);
     setChat("direct");
+    if (quoted) setSeed((held) => ({ agentId, text: quoted, id: (held?.id ?? 0) + 1 }));
   };
   const openAgents = (pair?: [string, string]) => {
     if (pair) conversations.show(pair[0], pair[1]);
@@ -170,10 +187,10 @@ export function ChatsView({ onOpenTasks }: { onOpenTasks: () => void }) {
       {agentsOpen ? (
         <AgentConversation />
       ) : !direct ? (
-        <GroupChat onOpenTasks={onOpenTasks} />
+        <GroupChat onOpenTasks={onOpenTasks} onReplyPrivately={openDirect} />
       ) : (
         <section className={styles.direct} aria-label={`Chat with ${direct.display_name}`}>
-          <AgentConsole onOpenTasks={onOpenTasks} />
+          <AgentConsole onOpenTasks={onOpenTasks} seed={seed} />
         </section>
       )}
     </div>
@@ -211,7 +228,26 @@ function opensRun(post: GroupPostDto, previous: GroupPostDto | undefined): boole
   );
 }
 
-function Post({ post, agents, first }: { post: GroupPostDto; agents: AgentDto[]; first: boolean }) {
+/** A post as the chat shows it: an edit the person sent is applied to the post it corrects. */
+type ShownPost = GroupPostDto & { edited: boolean };
+
+function Post({
+  post,
+  agents,
+  first,
+  receipt,
+  reactions,
+  onReact,
+  onMenu,
+}: {
+  post: ShownPost;
+  agents: AgentDto[];
+  first: boolean;
+  receipt: ReceiptState | null;
+  reactions: string[];
+  onReact: (emoji: string) => void;
+  onMenu: (event: MouseEvent<HTMLElement>) => void;
+}) {
   const mine = post.author_kind === "user";
   const author = agents.find((agent) => agent.agent_id === post.author_agent_id);
   // The orchestrator coordinates: its posts read apart from the workers' (WIT-58).
@@ -220,12 +256,15 @@ function Post({ post, agents, first }: { post: GroupPostDto; agents: AgentDto[];
   const names = post.mentions
     .map((id) => agents.find((agent) => agent.agent_id === id)?.display_name)
     .filter((name): name is string => name !== undefined);
+  const copy = <CopyButton text={post.text} />;
   return (
     <li
-      className={`${styles.row} ${mine ? styles.mineRow : ""} ${first ? styles.firstOfRun : ""}`}
+      className={`${styles.row} ${messageHost} ${mine ? styles.mineRow : ""} ${first ? styles.firstOfRun : ""}`}
       aria-label={`${post.author_name}${post.to_name ? ` to ${post.to_name}` : ""}`}
     >
-      {mine ? null : (
+      {mine ? (
+        copy
+      ) : (
         <span className={styles.face}>
           {first ? (
             <AgentAvatar agent={author ?? { display_name: post.author_name, runtime_id: "" }} size={30} />
@@ -237,6 +276,7 @@ function Post({ post, agents, first }: { post: GroupPostDto; agents: AgentDto[];
           orchestrator ? styles.orchestratorPost : ""
         }`}
         style={tone ? { ["--agent-tone" as string]: tone } : undefined}
+        onContextMenu={onMenu}
       >
         {first ? (
           <div className={styles.meta}>
@@ -276,56 +316,35 @@ function Post({ post, agents, first }: { post: GroupPostDto; agents: AgentDto[];
             ))}
           </ul>
         ) : null}
-        <time className={styles.time} dateTime={post.at}>
-          {time(post.at)}
-        </time>
+        <Reactions list={reactions} onToggle={onReact} />
+        <span className={styles.foot}>
+          {post.edited ? <span className={styles.edited}>edited</span> : null}
+          <time className={styles.time} dateTime={post.at}>
+            {time(post.at)}
+          </time>
+          {receipt ? <Receipt state={receipt} /> : null}
+        </span>
       </div>
+      {mine ? null : copy}
     </li>
   );
 }
 
-/** What changed in Chats, said once (WIT-48): shown until the person dismisses it. */
-function ChatsIntro() {
-  const [open, setOpen] = useState(() => !seen(CHATS_INTRO_KEY));
-  if (!open) return null;
-  return (
-    <section className={styles.intro} aria-label="New in Chats">
-      <div className={styles.introHead}>
-        <h3 className={styles.introTitle}>New: Chats</h3>
-        <Button
-          size="sm"
-          onClick={() => {
-            markSeen(CHATS_INTRO_KEY);
-            setOpen(false);
-          }}
-        >
-          Got it
-        </Button>
-      </div>
-      <ul className={styles.introList}>
-        <li>
-          <strong>Main group</strong>: every running agent sees each post and answers when it has to; <code>@Name</code>{" "}
-          asks one directly. Agents talk to each other here too.
-        </li>
-        <li>
-          <strong>Direct chats</strong>: one per agent, in the list on the left.
-        </li>
-        <li>
-          <strong><code>@</code> and <code>/</code></strong>: point at an agent, task or file; run a skill.
-        </li>
-        <li>
-          <strong>Voice</strong>: dictate with the microphone. The text is cleaned up for you to review, and the clip
-          plays back in the chat.
-        </li>
-      </ul>
-    </section>
-  );
-}
-
 /** The main group: its conversation, who is working now, the Objectives that run, and the field to write to it. */
-function GroupChat({ onOpenTasks }: { onOpenTasks: () => void }) {
+function GroupChat({
+  onOpenTasks,
+  onReplyPrivately,
+}: {
+  onOpenTasks: () => void;
+  onReplyPrivately: (agentId: string, quoted: string) => void;
+}) {
   const { posts, loaded, error, post, dismissError } = useGroup();
   const { state } = useAgents();
+  const { events } = useEvents();
+  const reactions = useReactions();
+  const menu = useContextMenu<ShownPost>();
+  // The post an edit replaces, while its text is in the field.
+  const [editing, setEditing] = useState<ShownPost | null>(null);
   const { skills, refresh: refreshSkills } = useSkills();
   const findReferences = useReferenceFinder();
   const [draft, setDraft] = useState("");
@@ -344,6 +363,55 @@ function GroupChat({ onOpenTasks }: { onOpenTasks: () => void }) {
     [skills, state.projects],
   );
   const busy = state.agents.filter((agent) => working(agent, state.work[agent.agent_id] ?? agent.work));
+  const running = state.agents.some((agent) => agentActions(agent.state).canSend);
+
+  // The person's corrections apply to the posts they name and do not show on their own.
+  const shown = useMemo<ShownPost[]>(() => {
+    const edits = new Map<number, string>();
+    const hidden = new Set<number>();
+    for (const item of posts) {
+      const fix = item.author_kind === "user" ? correctionOf(item.text) : null;
+      if (fix?.sequence == null) continue;
+      edits.set(fix.sequence, fix.text);
+      hidden.add(item.sequence);
+    }
+    return posts
+      .filter((item) => !hidden.has(item.sequence))
+      .map((item) => {
+        const text = item.author_kind === "user" ? edits.get(item.sequence) : undefined;
+        return text === undefined ? { ...item, edited: false } : { ...item, text, edited: true };
+      });
+  }, [posts]);
+
+  // Deliveries and reads the Core announced since the window opened, by post: they share the post's correlation.
+  const tracked = useMemo(() => {
+    const byCorrelation = new Map<string, number>();
+    for (const event of events) {
+      if (event.type === "group.posted" && event.postSequence !== null) byCorrelation.set(event.correlationId, event.postSequence);
+    }
+    const delivered = new Set<number>();
+    const read = new Set<number>();
+    for (const event of events) {
+      const sequence = byCorrelation.get(event.correlationId);
+      if (sequence === undefined) continue;
+      if (event.type === "message.sent") delivered.add(sequence);
+      if (event.type === "message.acked") read.add(sequence);
+    }
+    return { delivered, read };
+  }, [events]);
+
+  let lastAnswer = -1;
+  shown.forEach((item, index) => {
+    if (item.author_kind !== "user") lastAnswer = index;
+  });
+  // Older posts than the window's events read their ticks from the answers that followed them.
+  const receiptOf = (item: ShownPost, index: number): ReceiptState => {
+    const answered = index < lastAnswer;
+    if (answered && busy.length === 0) return "executed";
+    if (answered || tracked.read.has(item.sequence)) return "read";
+    if (tracked.delivered.has(item.sequence) || running) return "delivered";
+    return "sent";
+  };
 
   useEffect(() => {
     // jsdom has no layout: nothing to scroll there.
@@ -355,15 +423,21 @@ function GroupChat({ onOpenTasks }: { onOpenTasks: () => void }) {
     const sent = draft;
     const pointed = references;
     const spoken = clip;
+    const corrected = editing;
     setSending(true);
-    // A `/skill` names the files to read, as in a direct chat.
-    const ok = await post(
-      expandSkillCalls(sent, commands),
-      pointed.map((choice) => choice.reference),
-      spoken ?? undefined,
-    );
+    // A `/skill` names the files to read, as in a direct chat; an edit goes out as the correction of its post.
+    const ok = corrected
+      ? await post(correctionText(sent, corrected.sequence), [])
+      : await post(
+          expandSkillCalls(sent, commands),
+          pointed.map((choice) => choice.reference),
+          spoken ?? undefined,
+        );
     setSending(false);
-    if (ok) {
+    if (ok && corrected) {
+      setEditing(null);
+      setDraft((held) => (held === sent ? "" : held));
+    } else if (ok) {
       setDraft((held) => (held === sent ? "" : held));
       setReferences((held) => (held === pointed ? [] : held));
       setClip((held) => (held === spoken ? null : held));
@@ -391,21 +465,67 @@ function GroupChat({ onOpenTasks }: { onOpenTasks: () => void }) {
           <ErrorNotice error={error} onDismiss={dismissError} />
         </div>
       ) : null}
-      <ChatsIntro />
       {posts.length === 0 ? (
         <p className={styles.empty} role="status">
           {loaded ? GROUP_EMPTY_TEXT : "Loading messages…"}
         </p>
       ) : (
         <ol className={styles.posts} aria-label="Messages" aria-live="polite">
-          {posts.map((item, index) => (
-            <Post key={item.sequence} post={item} agents={state.agents} first={opensRun(item, posts[index - 1])} />
+          {shown.map((item, index) => (
+            <Post
+              key={item.sequence}
+              post={item}
+              agents={state.agents}
+              first={opensRun(item, shown[index - 1])}
+              receipt={item.author_kind === "user" ? receiptOf(item, index) : null}
+              reactions={reactions.of(`group:${item.sequence}`)}
+              onReact={(emoji) => reactions.toggle(`group:${item.sequence}`, emoji)}
+              onMenu={(event) => menu.openAt(event, item)}
+            />
           ))}
           <li ref={end} className={styles.end} aria-hidden="true" />
         </ol>
       )}
+      {menu.open ? (
+        <ContextMenu
+          key={menu.open.id}
+          anchor={menu.open.at}
+          label="Message"
+          onClose={menu.close}
+          reactions={{
+            choices: REACTION_CHOICES,
+            chosen: reactions.of(`group:${menu.open.target.sequence}`),
+            onPick: (emoji) => reactions.toggle(`group:${menu.open?.target.sequence}`, emoji),
+          }}
+          items={(() => {
+            const target = menu.open.target;
+            const author = target.author_agent_id;
+            return messageMenu({
+              text: target.text,
+              onReply: () => setDraft((held) => quote(target.text) + held),
+              onReplyPrivately: author ? () => onReplyPrivately(author, quote(target.text)) : undefined,
+              onEdit:
+                target.author_kind === "user"
+                  ? () => {
+                      setEditing(target);
+                      setDraft(target.text);
+                    }
+                  : undefined,
+            });
+          })()}
+        />
+      ) : null}
       <ConsoleTasks onOpenTasks={onOpenTasks} />
       <ActivityIndicator agents={state.agents} />
+      {editing ? (
+        <EditingBar
+          text={editing.text}
+          onCancel={() => {
+            setEditing(null);
+            setDraft("");
+          }}
+        />
+      ) : null}
       <Composer
         context="main group"
         label="Message for the main group"

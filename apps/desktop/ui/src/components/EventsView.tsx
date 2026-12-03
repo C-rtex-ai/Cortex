@@ -1,10 +1,23 @@
-import { useId, useState } from "react";
+import {
+  Bot,
+  CircleAlert,
+  Cpu,
+  GitBranch,
+  ListChecks,
+  MessageSquare,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Webhook,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { useAgents } from "../state/AgentsProvider";
-import { EVENT_LIMIT, useEvents, type RecordedEvent } from "../state/EventsProvider";
+import { useEvents, type RecordedEvent } from "../state/EventsProvider";
 import { useTasks } from "../state/TasksProvider";
 import { agentName } from "../taskView";
-import { Details, Fact } from "./Details";
+import { formatAge } from "../usageFormat";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./EventsView.module.css";
 
@@ -49,6 +62,7 @@ const LABELS: Record<string, string> = {
   "delegation.created": "Delegation created",
   "delegation.finished": "Delegation finished",
   "message.sent": "Message sent",
+  "group.posted": "Group message",
   "message.acked": "Message acknowledged",
   "message.expired": "Message expired",
   "agent.error_reported": "Agent error",
@@ -80,11 +94,26 @@ function errorFacts(event: RecordedEvent): string | null {
     .join(" · ");
 }
 
-/** Local date and time of an RFC 3339 instant; the raw value stays in the tooltip. */
-function formatTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("sv-SE");
-}
+/** Announcements that only say something moved on: they would bury what happened (WIT-61). */
+const QUIET = new Set(["agent.progress_changed", "agent.phase_changed", "message.acked", "agent.terminal_prompt"]);
+
+/** The picture of each kind of event, by the part of its type before the dot. */
+const ICONS: Record<string, LucideIcon> = {
+  agent: Bot,
+  process: Cpu,
+  task: ListChecks,
+  objective: ListChecks,
+  verification: ListChecks,
+  handoff: GitBranch,
+  approval: ShieldCheck,
+  mcp: ShieldCheck,
+  message: MessageSquare,
+  group: MessageSquare,
+  collaboration: MessageSquare,
+  delegation: MessageSquare,
+  hook: Webhook,
+  settings: Settings2,
+};
 
 /** States an event can move something into that mean it needs a look. */
 const TROUBLE_STATES = new Set(["FAILED", "CRASHED", "BLOCKED"]);
@@ -118,14 +147,13 @@ export function EventsView() {
   const { events, error } = useEvents();
   const { state } = useAgents();
   const { objectives } = useTasks();
-  const [agentFilter, setAgentFilter] = useState("");
   const [troubleOnly, setTroubleOnly] = useState(false);
-  const agentFieldId = useId();
-  // The agents the held events name, so the filter offers only what can match.
-  const named = [...new Set(events.map((event) => event.agentId).filter((id): id is string => id !== null))];
-  const shown = events.filter(
-    (event) => (agentFilter === "" || event.agentId === agentFilter) && (!troubleOnly || isTrouble(event)),
-  );
+  // The ages ("2 min ago") move on by themselves.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const taskTitle = (taskId: string): string | null => {
     for (const objective of objectives ?? []) {
@@ -142,6 +170,17 @@ export function EventsView() {
     return [agent, task].filter((part): part is string => part !== null).join(" · ");
   };
 
+  // One row for a run of the same thing about the same subject, with how many times it happened.
+  const rows: { event: RecordedEvent; times: number }[] = [];
+  for (const event of events) {
+    if (QUIET.has(event.type) || (troubleOnly && !isTrouble(event))) continue;
+    const last = rows[rows.length - 1];
+    if (last && last.event.type === event.type && last.event.agentId === event.agentId && last.event.taskId === event.taskId)
+      last.times += 1;
+    else rows.push({ event, times: 1 });
+  }
+  const problems = events.filter(isTrouble).length;
+
   return (
     <div className={styles.area}>
       {error ? (
@@ -149,62 +188,56 @@ export function EventsView() {
           <ErrorNotice error={error} />
         </div>
       ) : null}
-      {events.length > 0 ? (
-        <div className={styles.filters} role="group" aria-label="Filter events">
-          <label htmlFor={agentFieldId}>Agent</label>
-          <select id={agentFieldId} value={agentFilter} onChange={(event) => setAgentFilter(event.target.value)}>
-            <option value="">All agents</option>
-            {named.map((id) => (
-              <option key={id} value={id}>
-                {agentName(id, state.agents, state.loaded)}
-              </option>
-            ))}
-          </select>
-          <label className={styles.check}>
-            <input type="checkbox" checked={troubleOnly} onChange={(event) => setTroubleOnly(event.target.checked)} />
-            Problems only
-          </label>
-          <span className={styles.count}>
-            {shown.length === events.length ? null : `${shown.length} of ${events.length} shown`}
-          </span>
+      <div className={styles.filters} role="tablist" aria-label="Show">
+        <button type="button" role="tab" aria-selected={!troubleOnly} className={styles.filter} onClick={() => setTroubleOnly(false)}>
+          Everything
+        </button>
+        <button type="button" role="tab" aria-selected={troubleOnly} className={styles.filter} onClick={() => setTroubleOnly(true)}>
+          Problems{problems > 0 ? <span className={styles.badge}>{problems}</span> : null}
+        </button>
+      </div>
+      {rows.length === 0 ? (
+        <div className={styles.empty}>
+          <Sparkles size={20} strokeWidth={1.6} aria-hidden="true" />
+          <p>
+            {error
+              ? "This window cannot hear the Core's events."
+              : troubleOnly
+                ? "No problems."
+                : "Quiet for now. What agents and tasks do shows up here."}
+          </p>
         </div>
-      ) : null}
-      {events.length > 0 && shown.length === 0 ? (
-        <p className={styles.empty}>No event matches these filters.</p>
-      ) : null}
-      {events.length === 0 ? (
-        <p className={styles.empty}>
-          {error
-            ? "This window cannot hear the Core's events, so none show here."
-            : "No events yet. They appear here as agents, tasks and permissions change."}
-        </p>
       ) : (
         <ul className={styles.list} aria-label="Events">
-          {shown.map((event) => (
-            <li key={event.seq} className={styles.row}>
-              <span className={styles.time} title={event.timestamp}>
-                {formatTime(event.timestamp)}
-              </span>
-              <span className={`${styles.what} ${isTrouble(event) ? styles.trouble : ""}`}>
-                {LABELS[event.type] ?? event.type}
-              </span>
-              <span className={styles.subject} title={subject(event)}>
-                {subject(event)}
-              </span>
-              {facts(event) ? <span className={styles.facts}>{facts(event)}</span> : null}
-              <div className={styles.details}>
-                <Details>
-                  <Fact label="Event">{event.type}</Fact>
-                  <Fact label="Correlation ID">{event.correlationId}</Fact>
-                </Details>
-              </div>
-            </li>
-          ))}
+          {rows.map(({ event, times }) => {
+            const trouble = isTrouble(event);
+            const Icon = trouble ? CircleAlert : (ICONS[event.type.split(".")[0]] ?? Sparkles);
+            const about = subject(event);
+            const detail = facts(event);
+            return (
+              <li key={event.seq} className={styles.row} data-trouble={trouble || undefined}>
+                <span className={styles.icon}>
+                  <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
+                </span>
+                <span className={styles.text}>
+                  <span className={styles.what}>
+                    {LABELS[event.type] ?? event.type}
+                    {times > 1 ? <span className={styles.times}>×{times}</span> : null}
+                  </span>
+                  {about || detail ? (
+                    <span className={styles.subject} title={[about, detail].filter(Boolean).join(" · ")}>
+                      {[about, detail].filter(Boolean).join(" · ")}
+                    </span>
+                  ) : null}
+                </span>
+                <time className={styles.time} dateTime={event.timestamp} title={new Date(event.timestamp).toLocaleString()}>
+                  {formatAge(event.timestamp, now) ?? ""}
+                </time>
+              </li>
+            );
+          })}
         </ul>
       )}
-      <p className={styles.note}>
-        {`Only what arrived while this window was open, the latest ${EVENT_LIMIT}. The log has the full record: Settings › General › Diagnostics › Open logs folder.`}
-      </p>
     </div>
   );
 }

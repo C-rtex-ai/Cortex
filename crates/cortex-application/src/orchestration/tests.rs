@@ -1918,6 +1918,43 @@ fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent() {
     );
 }
 
+#[test]
+fn the_behaviours_screen_turns_off_adds_and_removes_a_behavior_at_once() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "global-retry", "scope": "global", "retry": { "max_retries": 2 } }
+    ]));
+    let max_retries = |view: &crate::BehaviorsView| {
+        view.behaviors
+            .iter()
+            .filter(|behavior| behavior.enabled())
+            .count()
+    };
+
+    let off = fixture.api.set_behavior_enabled("global-retry", false).unwrap();
+    assert_eq!(max_retries(&off), 0, "turned off, it applies no more");
+    assert!(!off.behaviors[0].enabled());
+
+    let added = fixture
+        .api
+        .save_behavior(serde_json::json!({ "name": "review", "scope": "global", "review": { "required": true } }))
+        .unwrap();
+    assert_eq!(added.behaviors.len(), 2);
+
+    let refused = fixture
+        .api
+        .save_behavior(serde_json::json!({ "name": "too-many", "scope": "global", "retry": { "max_retries": 9 } }))
+        .unwrap_err();
+    assert_eq!(refused.code(), "behavior.invalid");
+    assert_eq!(fixture.api.list_behaviors(None).unwrap().behaviors.len(), 2, "nothing written");
+
+    let removed = fixture.api.remove_behavior("global-retry").unwrap();
+    assert_eq!(removed.behaviors.len(), 1);
+    assert_eq!(
+        fixture.api.remove_behavior("global-retry").unwrap_err().code(),
+        "behavior.not_found"
+    );
+}
+
 mod verification {
     //! The verification of a Task's completion (ADR 0020) through the real
     //! Core components; the fake Process Manager plays the command.
@@ -3332,7 +3369,7 @@ fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_rese
         ),
         orchestration.orchestrator.limits(),
         fixture.clock.now(),
-        |task| routing_policy(&orchestration.behaviors, task),
+        |task| routing_policy(&orchestration.behaviors.current(), task),
         &cid(),
     );
     let assignment = decided
@@ -3422,7 +3459,7 @@ fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_de
         ),
         orchestration.orchestrator.limits(),
         fixture.clock.now(),
-        |task| routing_policy(&orchestration.behaviors, task),
+        |task| routing_policy(&orchestration.behaviors.current(), task),
         &cid(),
     );
     let assignment = decided

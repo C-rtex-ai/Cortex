@@ -2809,6 +2809,7 @@ impl CodeGraphPort for FakeCodeGraph {
             None => Ok(GraphBuild {
                 nodes: Some(3),
                 edges: Some(2),
+                ..GraphBuild::default()
             }),
         }
     }
@@ -3719,5 +3720,47 @@ mod tests {
         assert_eq!(error.code(), expected.code());
         assert_eq!(error.message(), expected.message());
         assert_eq!(error.remediation(), expected.remediation());
+    }
+}
+
+/// A [`StoragePort`](crate::ports::StoragePort) kept in memory: records by key,
+/// each with the `schema_version` it was written with.
+#[derive(Default)]
+pub struct InMemoryStorage {
+    records: Mutex<BTreeMap<String, (u32, serde_json::Value)>>,
+}
+
+impl crate::ports::StoragePort for InMemoryStorage {
+    fn read_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<serde_json::Value>, CortexError> {
+        let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        match records.get(key) {
+            None => Ok(None),
+            Some((version, fields)) if *version == schema_version => Ok(Some(fields.clone())),
+            Some((version, _)) => Err(CortexError::new(
+                "storage.schema_mismatch",
+                ErrorCategory::Internal,
+                format!("record {key} has schema_version {version}, not {schema_version}"),
+                correlation_id,
+            )),
+        }
+    }
+
+    fn write_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        fields: &serde_json::Value,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned(), (schema_version, fields.clone()));
+        Ok(())
     }
 }

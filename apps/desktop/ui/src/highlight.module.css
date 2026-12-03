@@ -1,0 +1,20 @@
+.comment {
+  color: var(--text-disabled);
+  font-style: italic;
+}
+
+.string {
+  color: var(--teal);
+}
+
+.number {
+  color: var(--warning);
+}
+
+.tag {
+  color: var(--info);
+}
+
+.keyword {
+  color: var(--violet);
+}

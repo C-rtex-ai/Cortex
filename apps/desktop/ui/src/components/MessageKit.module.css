@@ -1,0 +1,148 @@
+.receipt {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  color: var(--text-disabled);
+  transition: color var(--dur) var(--ease-out);
+}
+.receipt[data-state="read"] {
+  color: var(--info);
+}
+.receipt[data-state="executed"] {
+  color: var(--healthy);
+}
+
+.host {
+  position: relative;
+}
+
+/* Out of the way until the pointer or the focus is on the message. */
+.copy {
+  flex: none;
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+.host:hover .copy,
+.host:focus-within .copy,
+.copy[data-copied] {
+  opacity: 1;
+}
+.copy:hover {
+  border-color: var(--border);
+  background: var(--elevated);
+  color: var(--text);
+}
+.copy:active {
+  transform: scale(0.94);
+}
+.copy[data-copied] {
+  color: var(--healthy);
+}
+.copy:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--primary-hover);
+  outline-offset: 1px;
+}
+
+.reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.reaction {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  animation: pop var(--dur) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out);
+}
+.reaction:hover {
+  border-color: var(--text-disabled);
+}
+.reaction:active {
+  transform: scale(0.94);
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
+
+.editing {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--info);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--info);
+  animation: rise var(--dur) var(--ease-out);
+}
+.editingText {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.editingTitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+.editingQuote {
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.editingCancel {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.editingCancel:hover {
+  border-color: var(--text-disabled);
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction,
+  .editing {
+    animation: none;
+  }
+}

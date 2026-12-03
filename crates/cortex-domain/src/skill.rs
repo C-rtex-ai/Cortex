@@ -534,7 +534,9 @@ impl SkillState {
                     }
                 }
             }
-            _ => Self::Disabled,
+            Some(_) => Self::Disabled,
+            // Skills are on until the person turns one off (WIT-61): a skill folder is the person's own choice.
+            None => Self::Enabled,
         }
     }
 

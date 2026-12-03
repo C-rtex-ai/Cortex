@@ -63,19 +63,30 @@
   visibility: visible;
 }
 
-.selected {
+.face:hover {
+  border-color: color-mix(in srgb, var(--text) 16%, var(--border));
+}
+
+.selected,
+.selected:hover {
   border-color: var(--primary);
   box-shadow: inset 0 0 0 1px var(--primary);
 }
 
 .head {
-  height: 34px;
+  height: 40px;
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
+}
+
+/* The header moves the card on the grid. */
+.grab {
+  cursor: grab;
+  touch-action: none;
 }
 
 .name {
@@ -157,14 +168,18 @@
 .track {
   flex: 1;
   min-width: 0;
-  height: 3px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
   background: var(--border);
 }
 
 .fill {
   display: block;
-  height: 3px;
-  background: var(--primary-hover);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--healthy);
+  transition: width var(--dur-slow) var(--ease-out);
 }
 
 .step {

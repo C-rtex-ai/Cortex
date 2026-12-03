@@ -37,7 +37,6 @@ use cortex_domain::session::SessionRegistry;
 use cortex_domain::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::settings::SettingsBoard;
 use crate::threads::os_thread;
 use crate::{Access, CortexApi};
 
@@ -130,7 +129,6 @@ pub(crate) struct Approvals {
     timeout: Mutex<Duration>,
     /// YOLO: never saved, so a start of Cortex always begins without it.
     yolo: AtomicBool,
-    pub(crate) settings: Arc<SettingsBoard>,
     pub(crate) agents: Arc<AgentManager>,
     pub(crate) projects: Arc<dyn ProjectRepository>,
     pub(crate) sessions: Arc<SessionRegistry>,
@@ -144,7 +142,6 @@ pub(crate) struct Approvals {
 
 /// What [`Approvals::new`] is built over.
 pub(crate) struct ApprovalsDeps {
-    pub(crate) settings: Arc<SettingsBoard>,
     pub(crate) agents: Arc<AgentManager>,
     pub(crate) projects: Arc<dyn ProjectRepository>,
     pub(crate) sessions: Arc<SessionRegistry>,
@@ -162,7 +159,6 @@ impl Approvals {
             changed: Condvar::new(),
             timeout: Mutex::new(Duration::from_secs(APPROVAL_TIMEOUT_SECS)),
             yolo: AtomicBool::new(false),
-            settings: deps.settings,
             agents: deps.agents,
             projects: deps.projects,
             sessions: deps.sessions,
@@ -201,14 +197,13 @@ impl Approvals {
             .map(|api| api.readable_folders(agent_id))
             .unwrap_or_default();
         let assessment = assess_reading(&request, &self.roots(agent_id, correlation_id), &readable);
-        let automatic = self.settings.current().automatic_decisions;
         let now = self.clock.now();
         let timeout = *lock(&self.timeout);
-        // The `cortex` command of collaboration and its skill need no click,
-        // with Automatic Decisions on or off: the command asks Cortex, which
-        // checks each call, and the skill is text Cortex wrote.
-        let by_rule =
-            is_cortex_bridge(assessment.reason) || (automatic && assessment.risk == Risk::Low);
+        // The `cortex` command of collaboration and its skill need no click:
+        // the command asks Cortex, which checks each call, and the skill is
+        // text Cortex wrote. A low-risk request (reading, editing inside the
+        // project) is allowed too, with Automatic Decisions on or off (WIT-61).
+        let by_rule = is_cortex_bridge(assessment.reason) || assessment.risk == Risk::Low;
         let allowed = by_rule || self.yolo();
         let view = ApprovalView {
             approval_id: format!("approval-{}", self.ids.new_id()),

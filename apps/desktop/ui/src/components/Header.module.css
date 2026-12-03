@@ -1,10 +1,10 @@
 .header {
-  height: 40px;
+  height: 48px;
   flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 16px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -17,7 +17,7 @@
 .group {
   flex: none;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 
@@ -33,22 +33,31 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .title:focus {
   outline: none;
 }
 
+/* A quiet pill beside the title; empty, it takes no room. */
 .count {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--elevated);
   font-size: 11px;
-  color: var(--text-disabled);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.count:empty {
+  display: none;
 }
 
 .actions {

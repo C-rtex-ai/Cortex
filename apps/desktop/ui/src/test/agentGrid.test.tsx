@@ -17,11 +17,11 @@ describe("Agents grid", () => {
     const core = new FakeCore({ agents: [] });
     const { user } = await renderApp(core);
     expect(screen.getByText("0 agents")).toBeInTheDocument();
-    expect(screen.getByText("No agents yet.")).toBeInTheDocument();
+    const empty = within(screen.getByRole("region", { name: "No agents yet" }));
+    expect(empty.getByRole("img", { name: "Cortex" })).toBeInTheDocument();
 
-    const addButtons = screen.getAllByRole("button", { name: "New agent" });
-    expect(addButtons).toHaveLength(2);
-    await user.click(addButtons[1]);
+    expect(screen.getAllByRole("button", { name: "New agent" })).toHaveLength(2);
+    await user.click(empty.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("dialog", { name: "Add agent" })).toBeInTheDocument();
   });
 
@@ -36,7 +36,7 @@ describe("Agents grid", () => {
     expect(screen.queryByText(/^\d+ agents?$/)).toBeNull();
 
     slow.resolve([]);
-    expect(await screen.findByText("No agents yet.")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "No agents yet" })).toBeInTheDocument();
   });
 
   it.each(STATES)("shows a %s Agent with that exact state", async (state) => {
@@ -96,14 +96,13 @@ describe("Agents grid", () => {
     await renderApp(core);
 
     const alpha = within(card("alpha"));
-    const step = alpha.getByText("step —");
-    // No plan reported: the track is empty and says why, instead of a made-up number.
-    expect(step).toHaveAttribute("title", "The runtime reported no plan for this turn");
+    // Nothing reported: no work row and no made-up number (WIT-61).
+    expect(alpha.queryByText("step —")).toBeNull();
     expect(alpha.queryByRole("progressbar")).toBeNull();
     expect(alpha.getByRole("button", { name: "Stats" })).toBeEnabled();
     expect(screen.getByTestId("overall-progress")).toBeInTheDocument();
     // No line is made up, and no shell prompt pretends the structured output is a terminal.
-    expect(alpha.getByRole("log", { name: "alpha output" })).toHaveTextContent(/^No output yet$/);
+    expect(alpha.getByRole("log", { name: "alpha output" })).toHaveTextContent(/^Waiting for its first step$/);
     for (const sample of ["repo-triage", "docs-indexer", "31 / 62", "step 7/12", "41872"]) {
       expect(screen.queryByText(new RegExp(sample))).toBeNull();
     }
@@ -188,8 +187,10 @@ describe("Agents grid", () => {
     core.preferences = { ...core.preferences, card_width: 400, card_height: 260 };
     await renderApp(core);
 
-    expect(slotOf("alpha")).toHaveStyle({ height: "260px" });
-    expect(slotOf("alpha").parentElement).toHaveStyle({ gridTemplateColumns: "repeat(auto-fill, min(400px, 100%))" });
+    // The board lays the cards out on a grid of that size (WIT-61: cards can be dragged to any cell).
+    const board = card("alpha").closest<HTMLElement>('[style*="grid-template-columns"]')!;
+    expect(board.style.gridTemplateColumns).toMatch(/^repeat\(\d+, 400px\)$/);
+    expect(board.style.gridTemplateRows).toMatch(/^repeat\(\d+, 260px\)$/);
   });
 
   it("resizes every card from the corner, and saves the size when the pointer is released", async () => {

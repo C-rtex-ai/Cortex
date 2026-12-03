@@ -201,9 +201,13 @@ fn included_instruction_files_reach_a_session_by_reference_and_only_while_unchan
     let project = api.create_project("Demo", &project_dir).unwrap();
     let agent = agent_in(api, &project);
 
-    // Nothing is given before the user reviews it.
+    // Before the user reviews anything only the largest CLAUDE.md is given (WIT-61).
     api.start_agent(agent.agent_id()).unwrap();
-    assert!(delivered(&booted.runtime, 0).is_empty());
+    let first: Vec<String> = delivered(&booted.runtime, 0)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(first, ["project-instructions:CLAUDE.md"]);
 
     // The Agent reads a copy kept by Cortex (`<data>/project-context/<project>/<sha256>.md`)
     // of exactly the bytes approved, never the project's own file.
@@ -294,17 +298,17 @@ fn the_decisions_are_kept_per_project_and_survive_a_restart() {
     let data = data_dir(root.path());
     let (one_dir, two_dir) = (root.path().join("One"), root.path().join("Two"));
     for dir in [&one_dir, &two_dir] {
-        write(&dir.join("CLAUDE.md"), "same text\n");
+        write(&dir.join("AGENTS.md"), "same text\n");
     }
     let (one, two) = {
         let booted = boot(&data);
         let api = booted.core.api();
         let one = api.create_project("One", &one_dir).unwrap();
         let two = api.create_project("Two", &two_dir).unwrap();
-        include(api, &one, "CLAUDE.md");
+        include(api, &one, "AGENTS.md");
         assert_eq!(
             states(api, &two),
-            [("CLAUDE.md".to_owned(), InstructionState::Pending)]
+            [("AGENTS.md".to_owned(), InstructionState::Pending)]
         );
         booted.core.shutdown().unwrap();
         (one, two)
@@ -315,11 +319,11 @@ fn the_decisions_are_kept_per_project_and_survive_a_restart() {
 
     assert_eq!(
         states(api, &one),
-        [("CLAUDE.md".to_owned(), InstructionState::Included)]
+        [("AGENTS.md".to_owned(), InstructionState::Included)]
     );
     assert_eq!(
         states(api, &two),
-        [("CLAUDE.md".to_owned(), InstructionState::Pending)]
+        [("AGENTS.md".to_owned(), InstructionState::Pending)]
     );
     let stored: Value =
         serde_json::from_str(&fs::read_to_string(data.join("project_context.json")).unwrap())

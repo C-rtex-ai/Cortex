@@ -1,0 +1,57 @@
+.empty {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  text-align: center;
+}
+
+/* The mark in characters: a soft gradient from the text colour to the accent, revealed top to bottom once. */
+.logo {
+  margin: 0 0 6px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: clamp(8px, 1.1vw, 14px);
+  line-height: 1.08;
+  letter-spacing: 0;
+  background: linear-gradient(160deg, var(--text) 20%, var(--healthy) 95%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: logo-in 900ms var(--ease-out) both;
+}
+
+.text {
+  margin: 0;
+  max-width: 560px;
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1.5;
+  animation: page-enter var(--dur-slow) var(--ease-out) 200ms both;
+}
+
+.empty > :last-child {
+  animation: page-enter var(--dur-slow) var(--ease-out) 300ms both;
+}
+
+@keyframes logo-in {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo,
+  .text,
+  .empty > :last-child {
+    animation: none;
+  }
+}

@@ -24,19 +24,17 @@ describe("Approvals", () => {
     const push = core.askApproval({ summary: "git push --force", risk: "high", reason: "approval.dangerous_command" });
     core.approvals.push(makeApproval({ state: "allowed", decided_by: "automatic", tool: "Read", summary: "src/a.rs", risk: "low" }));
     const { user } = await renderApp(core);
-    await openPage(user, "Approvals");
+    await openPage(user, "Control");
     await screen.findByText("2 waiting");
 
     const waiting = within(screen.getByRole("region", { name: "Waiting for you" }));
     const pushRow = within(waiting.getByRole("listitem", { name: "Bash git push --force" }));
     expect(pushRow.getByText("high risk")).toBeInTheDocument();
-    // Why it is risky is said in words; the rule's code and the agent's id are behind Show details.
+    // Why it is risky is said in words, never as the rule's code (WIT-61: no details, no logs).
     expect(pushRow.getByText(/Looks like a dangerous command/)).toBeInTheDocument();
-    expect(pushRow.queryByText("approval.dangerous_command")).toBeNull();
-    await user.click(pushRow.getByRole("button", { name: "Show details" }));
-    expect(pushRow.getByText("approval.dangerous_command")).toBeInTheDocument();
+    expect(pushRow.queryByText(/approval\.dangerous_command/)).toBeNull();
     const decided = within(screen.getByRole("region", { name: "Decided" }));
-    expect(decided.getByText(/allowed by Automatic Decisions/)).toBeInTheDocument();
+    expect(decided.getByText("allowed · automatically")).toBeInTheDocument();
 
     await user.click(pushRow.getByRole("button", { name: "Deny" }));
     await user.click(within(waiting.getByRole("listitem", { name: "Bash cargo test" })).getByRole("button", { name: "Allow" }));
@@ -45,7 +43,7 @@ describe("Approvals", () => {
       [push.approval_id, false],
       [shell.approval_id, true],
     ]);
-    expect(await screen.findByText("No agent is waiting for a permission.")).toBeInTheDocument();
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
     expect(decided.getAllByText(/by you/)).toHaveLength(2);
   });
 
@@ -60,7 +58,7 @@ describe("Approvals", () => {
     const notices = within(await screen.findByRole("log", { name: "Notices" }));
     expect(notices.getByText("WebFetch waits for your approval")).toBeInTheDocument();
     await user.click(notices.getByRole("button", { name: "Review" }));
-    expect(await screen.findByRole("heading", { name: "Approvals" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Control" })).toBeInTheDocument();
     expect(screen.queryByRole("log", { name: "Notices" })).toBeNull();
   });
 
@@ -126,15 +124,13 @@ describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
     const { core } = held();
     core.askApproval({ summary: "cargo test" });
     const { user } = await renderApp(core);
-    await openPage(user, "Approvals");
+    await openPage(user, "Control");
 
     expect(await screen.findByText("2 waiting")).toBeInTheDocument();
-    // The group is open, so the count is on its page, once.
     expect(await screen.findAllByRole("img", { name: "2 pending approval requests" })).toHaveLength(1);
     const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
     expect(row.getByText(/The check for this task failed\./)).toBeInTheDocument();
     expect(row.getByText("Slug · alpha")).toBeInTheDocument();
-    expect(row.getByText("Verification · npm test exit 1 (expected 0)")).toBeInTheDocument();
     expect(group().queryByText("Other")).toBeNull();
     expect(group().queryByText("Busy")).toBeNull();
   });
@@ -142,7 +138,7 @@ describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
   it("does nothing until a person decides, and Approve goes through the Core for the attempt shown", async () => {
     const { core, task } = held();
     const { user } = await renderApp(core);
-    await openPage(user, "Approvals");
+    await openPage(user, "Control");
     const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
     expect(core.callsTo("approveTask")).toEqual([]);
     expect(core.callsTo("retryTask")).toEqual([]);
@@ -151,27 +147,30 @@ describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
     await user.click(row.getByRole("button", { name: "Approve task Fix the slug" }));
 
     expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
-    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
     expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
   });
 
   it("offers Retry as well, through the Core", async () => {
     const { core, task } = held();
     const { user } = await renderApp(core);
-    await openPage(user, "Approvals");
+    await openPage(user, "Control");
     const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
 
     await user.click(row.getByRole("button", { name: "Retry task Fix the slug" }));
 
     expect(core.callsTo("retryTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
-    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
   });
 
-  it("says so when no task waits for a decision", async () => {
+  it("says all is clear when nothing waits for a decision", async () => {
     const { user } = await renderApp(new FakeCore());
-    await openPage(user, "Approvals");
+    await openPage(user, "Control");
 
-    expect(await group().findByText("No task is waiting for a verification decision.")).toBeInTheDocument();
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
     expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
   });
 });

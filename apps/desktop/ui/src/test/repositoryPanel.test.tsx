@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { ChangedFileDto, FileDiffDto, GitHubDto, RemoteRepositoryDto } from "../api/types";
+import type { ChangedFileDto, FileDiffDto, GitHubDto } from "../api/types";
 import {
   FakeCore,
   connectedGitHub,
@@ -9,7 +9,6 @@ import {
   makeChanges,
   makeInsights,
   makeProject,
-  makeProjectGitHub,
 } from "./fakeCore";
 import { openPage, renderApp } from "./renderApp";
 
@@ -27,28 +26,6 @@ function file(path: string, overrides: Partial<ChangedFileDto> = {}): ChangedFil
   };
 }
 
-const WIDGETS: RemoteRepositoryDto = {
-  id: 11,
-  full_name: "acme/widgets",
-  private: true,
-  default_branch: "trunk",
-  html_url: "https://github.com/acme/widgets",
-};
-const SITE: RemoteRepositoryDto = {
-  id: 12,
-  full_name: "acme/site",
-  private: false,
-  default_branch: "main",
-  html_url: "https://github.com/acme/site",
-};
-const TOOL: RemoteRepositoryDto = {
-  id: 13,
-  full_name: "other/tool",
-  private: false,
-  default_branch: "main",
-  html_url: "https://github.com/other/tool",
-};
-
 /** A Core with `cortex` in a readable Git folder; GitHub is connected only when a test says so. */
 function seed(github: GitHubDto | null = null) {
   const core = new FakeCore({ projects: [PROJECT] });
@@ -57,21 +34,24 @@ function seed(github: GitHubDto | null = null) {
   return core;
 }
 
-/** Opens the Projects screen and waits until the panel read the repository and GitHub's side of the project. */
+/** Opens the Projects screen and waits until the panel read the repository. */
 async function openPanel(core: FakeCore) {
   const rendered = await renderApp(core);
   await openPage(rendered.user, "Projects");
-  await screen.findByRole("heading", { name: "Local changes" });
-  await screen.findByRole("heading", { name: "GitHub" });
+  await screen.findByRole("heading", { name: "Repository" });
   await waitFor(() => expect(screen.queryByText("Reading the repository…")).toBeNull());
-  await waitFor(() => expect(screen.queryByText("Reading the link…")).toBeNull());
   return rendered;
+}
+
+/** The local changes are folded until opened (WIT-61). */
+async function unfold(user: { click(element: Element): Promise<void> }) {
+  await user.click(screen.getByRole("button", { name: /^Local changes/ }));
 }
 
 const changed = () => within(screen.getByRole("list", { name: "Changed files" }));
 
 describe("Repository panel: changes and history", () => {
-  it("lists each changed file with its kind and marks, a rename as old to new, and the branch line", async () => {
+  it("lists each changed file with its kind and marks, a rename as old to new, and the branch chips", async () => {
     const core = seed();
     core.changes.set(
       PROJECT.project_id,
@@ -89,9 +69,19 @@ describe("Repository panel: changes and history", () => {
         ],
       }),
     );
-    await openPanel(core);
+    const { user } = await openPanel(core);
 
-    expect(screen.getByText("Branch feature, upstream origin/feature (2 ahead, 1 behind)")).toBeInTheDocument();
+    expect(screen.getByTitle("Branch")).toHaveTextContent("feature");
+    // 2 ahead, 1 behind its upstream.
+    const upstream = screen.getByTitle("Upstream origin/feature");
+    expect(upstream.textContent).toBe("21origin/feature");
+    expect(within(upstream).getByLabelText("ahead")).toBeInTheDocument();
+    const fold = screen.getByRole("button", { name: /^Local changes/ });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(fold).toHaveTextContent("4 files");
+    expect(screen.queryByRole("list", { name: "Changed files" })).toBeNull();
+    await unfold(user);
+
     const rows = changed().getAllByRole("listitem");
     expect(rows).toHaveLength(4);
     expect(rows[0]).toHaveTextContent("Modified");
@@ -115,18 +105,21 @@ describe("Repository panel: changes and history", () => {
     ]);
     await openPanel(core);
 
-    expect(screen.getByText("No local changes")).toBeInTheDocument();
-    expect(screen.getByText("Branch main, no upstream")).toBeInTheDocument();
-    expect(screen.getByText("aaaaaaa")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "No local changes" })).toBeInTheDocument();
+    expect(screen.getByTitle("Branch")).toHaveTextContent("main");
+    expect(screen.getByText("no upstream")).toBeInTheDocument();
+    expect(screen.getByText("aaaaaaa")).toHaveAttribute("title", "a".repeat(40));
     expect(screen.getByText("Add the panel")).toBeInTheDocument();
-    expect(screen.getByText("Ada Tester · 2026-10-03")).toBeInTheDocument();
+    expect(screen.getByText(/^Ada Tester · /)).toBeInTheDocument();
     expect(screen.getByText("Start the project")).toBeInTheDocument();
   });
 
   it("warns when the list of files was cut", async () => {
     const core = seed();
     core.changes.set(PROJECT.project_id, makeChanges({ clean: false, truncated: true, files: [file("a.txt")] }));
-    await openPanel(core);
+    const { user } = await openPanel(core);
+    expect(screen.getByRole("button", { name: /^Local changes/ })).toHaveTextContent("1+ file");
+    await unfold(user);
 
     expect(screen.getByText("List cut: more files changed than shown")).toBeInTheDocument();
   });
@@ -143,7 +136,9 @@ describe("Repository panel: changes and history", () => {
 
     await user.click(screen.getByRole("button", { name: "Refresh" }));
 
-    expect(await screen.findByText("later.txt")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Local changes/ })).toHaveTextContent("1 file");
+    await unfold(user);
+    expect(screen.getByText("later.txt")).toBeInTheDocument();
     expect(core.callsTo("repositoryChanges")).toHaveLength(2);
   });
 
@@ -186,6 +181,7 @@ describe("Repository panel: the diff of a file", () => {
   async function openDiff(core: FakeCore, path = "src/app.ts") {
     core.changes.set(PROJECT.project_id, makeChanges({ clean: false, files: [file(path, { display_path: `${path} (shown)` })] }));
     const rendered = await openPanel(core);
+    await unfold(rendered.user);
     await rendered.user.click(changed().getByRole("button", { name: /shown/ }));
     return rendered;
   }
@@ -259,227 +255,5 @@ describe("Repository panel: the diff of a file", () => {
 
     await user.click(changed().getByRole("button", { name: /shown/ }));
     expect(screen.queryByLabelText("Diff lines")).toBeNull();
-  });
-});
-
-describe("Repository panel: GitHub", () => {
-  it("asks to connect in Settings when GitHub is not connected, and asks GitHub nothing", async () => {
-    const core = seed();
-    await openPanel(core);
-
-    expect(screen.getByText("Connect GitHub in Settings > My Account to link a repository.")).toBeInTheDocument();
-    expect(screen.getByText("Cortex never clones or changes your folder.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Link a repository" })).toBeNull();
-    for (const method of ["githubRepositories", "githubBranches", "setProjectGithubLink"]) {
-      expect(core.callsTo(method), method).toEqual([]);
-    }
-  });
-
-  it("picks a repository by search, then a branch (the default one first), links, and unlinks", async () => {
-    const core = seed(connectedGitHub());
-    core.githubRepos = { repositories: [WIDGETS, SITE, TOOL], installations: 1, truncated: false };
-    core.githubBranchLists.set("acme/widgets", {
-      branches: [
-        { name: "develop", head: "d".repeat(40) },
-        { name: "trunk", head: "e".repeat(40) },
-      ],
-      truncated: false,
-    });
-    const { user } = await openPanel(core);
-
-    await user.click(screen.getByRole("button", { name: "Link a repository" }));
-    const list = await screen.findByRole("list", { name: "Repositories" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
-    expect(within(list).getByRole("button", { name: /acme\/widgets/ })).toHaveTextContent("private");
-    expect(within(list).getByRole("button", { name: /acme\/site/ })).not.toHaveTextContent("private");
-
-    await user.type(screen.getByRole("searchbox", { name: "Search repositories" }), "WIDG");
-    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-    await user.clear(screen.getByRole("searchbox", { name: "Search repositories" }));
-    await user.type(screen.getByRole("searchbox", { name: "Search repositories" }), "nothing like this");
-    expect(screen.getByText("No repository matches your search.")).toBeInTheDocument();
-    await user.clear(screen.getByRole("searchbox", { name: "Search repositories" }));
-    await user.type(screen.getByRole("searchbox", { name: "Search repositories" }), "acme/w");
-    await user.click(within(screen.getByRole("list", { name: "Repositories" })).getByRole("button", { name: /acme\/widgets/ }));
-
-    expect(core.callsTo("githubBranches")).toEqual([["acme/widgets"]]);
-    const branch = await screen.findByRole("combobox", { name: "Branch" });
-    expect(branch).toHaveValue("trunk");
-    await user.selectOptions(branch, "develop");
-    await user.click(screen.getByRole("button", { name: "Link" }));
-
-    expect(core.callsTo("setProjectGithubLink")).toEqual([["project-1", 11, "acme/widgets", "develop"]]);
-    expect(await screen.findByText("Local branch: main (from Git)")).toBeInTheDocument();
-    expect(screen.getByText("Linked GitHub branch: acme/widgets develop (from GitHub)")).toBeInTheDocument();
-    expect(screen.getByText("Local HEAD is at the tip of develop on GitHub")).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Branch" })).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Unlink" }));
-
-    expect(core.callsTo("clearProjectGithubLink")).toEqual([["project-1"]]);
-    await waitFor(() => expect(screen.queryByText("Linked GitHub branch: acme/widgets develop (from GitHub)")).toBeNull());
-    expect(screen.getByRole("button", { name: "Link a repository" })).toBeInTheDocument();
-  });
-
-  it("shows the Core's message when the folder was not cloned from the repository, and links nothing", async () => {
-    const core = seed(connectedGitHub());
-    core.githubRepos = { repositories: [SITE], installations: 1, truncated: false };
-    core.githubFailures.set(
-      "setProjectGithubLink",
-      errorDto("github.remote_mismatch", "No remote of this project's folder points to that repository", {
-        remediation: "Choose the repository this folder was cloned from, or clone it yourself first.",
-      }),
-    );
-    const { user } = await openPanel(core);
-
-    await user.click(screen.getByRole("button", { name: "Link a repository" }));
-    await user.click(await screen.findByRole("button", { name: /acme\/site/ }));
-    await screen.findByRole("combobox", { name: "Branch" });
-    await user.click(screen.getByRole("button", { name: "Link" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("No remote of this project's folder points to that repository");
-    expect(screen.getByText("Choose the repository this folder was cloned from, or clone it yourself first.")).toBeInTheDocument();
-    expect(screen.queryByText(/Linked GitHub branch/)).toBeNull();
-    expect(screen.getByRole("combobox", { name: "Branch" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Link" })).toBeEnabled();
-  });
-
-  it("explains an App installed nowhere, with a button to the install page, and a cut list", async () => {
-    const core = seed(connectedGitHub());
-    core.githubRepos = { repositories: [], installations: 0, truncated: false };
-    const { user } = await openPanel(core);
-
-    await user.click(screen.getByRole("button", { name: "Link a repository" }));
-
-    expect(await screen.findByText("The Cortex GitHub App is not installed on any repository yet")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Choose repositories on GitHub" }));
-    expect(core.callsTo("githubOpenPage")).toEqual([["install"]]);
-
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    core.githubRepos = { repositories: [SITE], installations: 1, truncated: true };
-    await user.click(screen.getByRole("button", { name: "Link a repository" }));
-    expect(await screen.findByText("List cut: more repositories exist than shown")).toBeInTheDocument();
-  });
-
-  it("shows a failed repository list with Retry, which reads it again only when pressed", async () => {
-    const core = seed(connectedGitHub());
-    core.githubRepos = { repositories: [SITE], installations: 1, truncated: false };
-    core.githubFailures.set("githubRepositories", errorDto("github.rate_limited", "GitHub is limiting requests for now", { category: "integration" }));
-    const { user } = await openPanel(core);
-
-    await user.click(screen.getByRole("button", { name: "Link a repository" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("GitHub is limiting requests for now");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(core.callsTo("githubRepositories")).toHaveLength(1);
-
-    core.githubFailures.clear();
-    const picker = screen.getByRole("alert").parentElement as HTMLElement;
-    await user.click(within(picker).getByRole("button", { name: "Retry" }));
-
-    expect(await screen.findByRole("button", { name: /acme\/site/ })).toBeInTheDocument();
-    expect(core.callsTo("githubRepositories")).toHaveLength(2);
-  });
-
-  it.each([
-    ["differs", "Local HEAD differs from the tip of main on GitHub (nothing was fetched)"],
-    ["same", "Local HEAD is at the tip of main on GitHub"],
-    ["no_local_commit", "This repository has no commit yet, so it cannot be compared with main on GitHub."],
-  ] as const)("says what GitHub reports when the check is %s, next to what Git reports", async (state, sentence) => {
-    const core = seed(connectedGitHub());
-    core.projectGithubs.set(
-      PROJECT.project_id,
-      makeProjectGitHub({
-        link: { repository_id: 12, full_name: "acme/site", branch: "main" },
-        local_branch: "wip",
-        remote: { state, head: "f".repeat(40), error: null },
-      }),
-    );
-    await openPanel(core);
-
-    expect(screen.getByText("Local branch: wip (from Git)")).toBeInTheDocument();
-    expect(screen.getByText("Linked GitHub branch: acme/site main (from GitHub)")).toBeInTheDocument();
-    expect(screen.getByText(sentence)).toBeInTheDocument();
-  });
-
-  it("says the branch was removed on GitHub and lets the person choose another one", async () => {
-    const core = seed(connectedGitHub());
-    core.githubRepos = { repositories: [SITE], installations: 1, truncated: false };
-    core.projectGithubs.set(
-      PROJECT.project_id,
-      makeProjectGitHub({
-        link: { repository_id: 12, full_name: "acme/site", branch: "gone" },
-        remote: {
-          state: "failed",
-          head: null,
-          error: errorDto("github.branch_not_found", "The branch no longer exists on GitHub", { remediation: "Choose another branch." }),
-        },
-      }),
-    );
-    const { user } = await openPanel(core);
-
-    expect(screen.getByText("The branch was removed on GitHub")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Choose another branch" }));
-    const branch = await screen.findByRole("combobox", { name: "Branch" });
-    expect(core.callsTo("githubBranches")).toEqual([["acme/site"]]);
-    expect(core.callsTo("githubRepositories")).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-    await user.selectOptions(branch, "develop");
-    await user.click(screen.getByRole("button", { name: "Link" }));
-
-    expect(core.callsTo("setProjectGithubLink")).toEqual([["project-1", 12, "acme/site", "develop"]]);
-    expect(await screen.findByText("Linked GitHub branch: acme/site develop (from GitHub)")).toBeInTheDocument();
-    expect(screen.queryByText("The branch was removed on GitHub")).toBeNull();
-  });
-
-  it("shows another failure of the remote check with a Retry that asks again only when pressed", async () => {
-    const core = seed(connectedGitHub());
-    core.projectGithubs.set(
-      PROJECT.project_id,
-      makeProjectGitHub({
-        link: { repository_id: 12, full_name: "acme/site", branch: "main" },
-        remote: {
-          state: "failed",
-          head: null,
-          error: errorDto("github.unreachable", "GitHub cannot be reached", { category: "integration" }),
-        },
-      }),
-    );
-    const { user } = await openPanel(core);
-
-    expect(screen.getByRole("alert")).toHaveTextContent("GitHub cannot be reached");
-    expect(screen.getByText("Local branch: main (from Git)")).toBeInTheDocument();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(core.callsTo("projectGithub")).toHaveLength(1);
-
-    core.projectGithubs.set(
-      PROJECT.project_id,
-      makeProjectGitHub({
-        link: { repository_id: 12, full_name: "acme/site", branch: "main" },
-        remote: { state: "same", head: "f".repeat(40), error: null },
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-
-    expect(await screen.findByText("Local HEAD is at the tip of main on GitHub")).toBeInTheDocument();
-    expect(core.callsTo("projectGithub")).toHaveLength(2);
-  });
-
-  it("keeps showing the link, with the way to reconnect, when GitHub is not connected any more", async () => {
-    const core = seed();
-    core.projectGithubs.set(
-      PROJECT.project_id,
-      makeProjectGitHub({
-        link: { repository_id: 12, full_name: "acme/site", branch: "main" },
-        remote: { state: "not_connected", head: null, error: null },
-      }),
-    );
-    await openPanel(core);
-
-    expect(screen.getByText("Linked GitHub branch: acme/site main (from GitHub)")).toBeInTheDocument();
-    expect(screen.getByText("Connect GitHub in Settings > My Account to link a repository.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Unlink" })).toBeNull();
   });
 });

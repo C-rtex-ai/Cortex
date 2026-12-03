@@ -4,8 +4,8 @@ import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CoreStatusDto } from "../api/types";
-import { OPEN_GROUPS_KEY, Sidebar } from "../components/Sidebar";
-import type { PageId } from "../navigation";
+import { Sidebar } from "../components/Sidebar";
+import { AREAS, type PageId } from "../navigation";
 
 const READY: CoreStatusDto = {
   version: "0.1.0",
@@ -38,149 +38,88 @@ function Collapsible({ onNavigate = () => {} }: { onNavigate?: (page: PageId) =>
 }
 
 const nav = () => within(screen.getByRole("navigation", { name: "Primary" }));
-const header = (name: string) => nav().getByRole("button", { name: new RegExp(`^${name}`) });
-const pagesOf = (name: string) => within(nav().getByRole("group", { name: `${name} pages` }));
-const names = (buttons: HTMLElement[]) => buttons.map((button) => button.textContent);
+const section = (name: string) => within(nav().getByRole("group", { name }));
+const item = (name: string) => nav().getByRole("button", { name: new RegExp(`^${name}`) });
 
-const GROUPS = ["Workspace", "Chats", "Activity", "Control", "Extensions", "Settings"];
 const WIDE = window.innerWidth;
 
 afterEach(() => {
   window.innerWidth = WIDE;
 });
 
-describe("Sidebar groups", () => {
-  it("lists the six groups in order, Settings last, and nothing of the design's sample sections", () => {
+describe("Sidebar pages (WIT-61)", () => {
+  it("lists every page in two sections, Settings at the foot, and nothing of the design's sample sections", () => {
     renderSidebar();
-    const headers = [...document.querySelectorAll("[data-group] > button")];
-    expect(headers.map((item) => item.querySelector("span")?.textContent)).toEqual(GROUPS);
-    for (const label of ["CORE", "SYSTEM", "EXTENSIONS", "GLOBALS", "Configuration"]) {
+    for (const area of AREAS.filter((spec) => spec.id !== "settings")) {
+      expect(section(area.label).getAllByRole("button").map((button) => button.getAttribute("data-tour"))).toEqual([
+        ...area.pages,
+      ]);
+    }
+    expect(item("Settings")).toHaveAttribute("data-tour", "area-settings");
+    for (const label of ["CORE", "SYSTEM", "GLOBALS", "Configuration"]) {
       expect(screen.queryByText(label)).toBeNull();
     }
     expect(screen.getByText("CORTEX")).toBeInTheDocument();
   });
 
-  it.each([
-    ["workspace/agents", "Workspace", ["Agents", "CLI usage", "Tasks", "Projects"]],
-    ["activity/events", "Activity", ["Processes", "Events"]],
-    ["control/approvals", "Control", ["Approvals", "Permissions"]],
-    ["extensions/hooks", "Extensions", ["MCP", "Skills", "Hooks", "Behaviours", "Ponytail", "Browser"]],
-    ["settings/general", "Settings", ["General", "Runtimes", "Models", "Account", "Apps"]],
-  ] as const)("on %s opens only that group, marks it and the page, and lists its pages in order", (page, group, pages) => {
-    renderSidebar({ page });
-    expect(names(pagesOf(group).getAllByRole("button"))).toEqual(pages);
-    expect(nav().getAllByRole("group", { name: /pages$/ })).toHaveLength(1);
-    expect(header(group)).toHaveAttribute("aria-expanded", "true");
-    expect(header(group)).toHaveAttribute("aria-current", "true");
-    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
-    expect(document.querySelector('[aria-current="page"]')).toHaveAttribute("data-tour", page);
-    for (const other of GROUPS.filter((name) => name !== group)) expect(header(other)).not.toHaveAttribute("aria-current");
+  it.each(["workspace/agents", "chats/main", "control/approvals", "extensions/hooks"] as const)(
+    "marks %s and no other page",
+    (page) => {
+      renderSidebar({ page });
+      const marked = nav()
+        .getAllByRole("button")
+        .filter((button) => button.getAttribute("aria-current") === "page");
+      expect(marked.map((button) => button.getAttribute("data-tour"))).toEqual([page]);
+    },
+  );
+
+  it("opens a page with one click, and Settings on its General section", async () => {
+    const onNavigate = vi.fn();
+    renderSidebar({ onNavigate });
+    await userEvent.click(item("Hooks"));
+    await userEvent.click(item("Settings"));
+    expect(onNavigate.mock.calls).toEqual([["extensions/hooks"], ["settings/general"]]);
   });
 
-  it("opens and closes a group without going anywhere, and keeps what was left open", async () => {
-    const { onNavigate, unmount } = renderSidebar();
-
-    await userEvent.click(header("Control"));
-    expect(header("Control")).toHaveAttribute("aria-expanded", "true");
-    expect(header("Control")).toHaveAttribute("aria-controls", nav().getByRole("group", { name: "Control pages" }).id);
-    // Opening one group does not close another: nothing under the pointer jumps away.
-    expect(header("Workspace")).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(header("Workspace"));
-    expect(nav().queryByRole("group", { name: "Workspace pages" })).toBeNull();
-    // Closed, the group of the page on screen still says it holds it.
-    expect(header("Workspace")).toHaveAttribute("aria-current", "true");
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(localStorage.getItem(OPEN_GROUPS_KEY)).toBe("control");
-
-    unmount();
-    renderSidebar({ page: "chats/main" });
-    expect(header("Control")).toHaveAttribute("aria-expanded", "true");
-    expect(header("Workspace")).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("opens the group of a page reached from elsewhere", () => {
-    const { rerender } = renderSidebar();
-    rerender(<Sidebar core={READY} page="settings/runtimes" onNavigate={vi.fn()} />);
-    expect(pagesOf("Settings").getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
-  });
-
-  it("opens a page with one click, and the group of one page is that page", async () => {
-    const { onNavigate } = renderSidebar();
-    await userEvent.click(pagesOf("Workspace").getByRole("button", { name: "Tasks" }));
-    expect(onNavigate).toHaveBeenLastCalledWith("workspace/tasks");
-
-    expect(header("Chats")).not.toHaveAttribute("aria-expanded");
-    await userEvent.click(header("Chats"));
-    expect(onNavigate).toHaveBeenLastCalledWith("chats/main");
-  });
-
-  it("ignores kept groups it does not know", () => {
-    localStorage.setItem(OPEN_GROUPS_KEY, "somewhere,constructor,control");
+  it("gives every page an icon", () => {
     renderSidebar();
-    expect(nav().getAllByRole("group", { name: /pages$/ })).toHaveLength(2);
-  });
-
-  it("gives every group an icon and anchors the tour on groups and pages", () => {
-    renderSidebar({ page: "settings/general" });
-    for (const name of GROUPS) {
-      expect(header(name).querySelector("svg path")).toHaveAttribute("d");
-      expect(header(name)).toHaveAttribute("data-tour", `area-${name.toLowerCase()}`);
+    for (const button of nav().getAllByRole("button").filter((button) => button.hasAttribute("data-nav-item"))) {
+      expect(button.querySelector("svg")).not.toBeNull();
     }
-    expect(pagesOf("Settings").getByRole("button", { name: "Runtimes" })).toHaveAttribute("data-tour", "settings/runtimes");
   });
 
   describe("badges", () => {
     it("show nothing while nothing waits", () => {
       renderSidebar();
       expect(screen.queryByRole("img")).toBeNull();
-      expect(header("Control")).not.toHaveTextContent(/\d/);
-      expect(header("Extensions")).not.toHaveTextContent(/\d/);
+      expect(item("Control")).not.toHaveTextContent(/\d/);
     });
 
-    it("count on a closed group, from any page", () => {
-      renderSidebar({ page: "activity/processes", pendingApprovals: 3, pendingAuthorizations: 2 });
+    it("count on Control, from any page", () => {
+      renderSidebar({ page: "extensions/skills", pendingApprovals: 3 });
       expect(nav().getByRole("button", { name: "Control 3 pending approval requests" })).toHaveTextContent("3");
-      expect(nav().getByRole("button", { name: "Extensions 2 pending authorization requests" })).toHaveTextContent("2");
-      expect(header("Settings")).not.toHaveTextContent(/\d/);
-    });
-
-    it("move to the page once its group is open, so each count shows once", async () => {
-      renderSidebar({ pendingApprovals: 3 });
-      await userEvent.click(header("Control"));
-      expect(nav().getByRole("button", { name: "Approvals 3 pending approval requests" })).toBeInTheDocument();
-      expect(screen.getAllByRole("img")).toHaveLength(1);
-      expect(header("Control")).not.toHaveTextContent(/\d/);
     });
 
     it("say request in the singular for one", () => {
-      renderSidebar({ pendingApprovals: 1, pendingAuthorizations: 1 });
+      renderSidebar({ pendingApprovals: 1 });
       expect(screen.getByRole("img", { name: "1 pending approval request" })).toBeInTheDocument();
-      expect(screen.getByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
     });
   });
 });
 
 describe("Sidebar keyboard", () => {
-  it("walks groups and pages with the arrows, opening and closing groups", async () => {
+  it("walks the pages with the arrows, Home and End, going nowhere", async () => {
     const { onNavigate } = renderSidebar();
-    header("Workspace").focus();
+    item("Agents").focus();
 
     await userEvent.keyboard("{ArrowDown}");
-    expect(pagesOf("Workspace").getByRole("button", { name: "Agents" })).toHaveFocus();
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(header("Workspace")).toHaveFocus();
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(header("Workspace")).toHaveAttribute("aria-expanded", "false");
-    await userEvent.keyboard("{ArrowDown}");
-    expect(header("Chats")).toHaveFocus();
-    await userEvent.keyboard("{ArrowUp}{ArrowRight}");
-    expect(header("Workspace")).toHaveAttribute("aria-expanded", "true");
-    await userEvent.keyboard("{ArrowRight}");
-    expect(pagesOf("Workspace").getByRole("button", { name: "Agents" })).toHaveFocus();
+    expect(item("Chats")).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(item("Agents")).toHaveFocus();
     await userEvent.keyboard("{End}");
-    expect(header("Settings")).toHaveFocus();
+    expect(item("Behaviours")).toHaveFocus();
     await userEvent.keyboard("{Home}");
-    expect(header("Workspace")).toHaveFocus();
+    expect(item("Agents")).toHaveFocus();
     expect(onNavigate).not.toHaveBeenCalled();
   });
 
@@ -208,50 +147,15 @@ describe("Sidebar keyboard", () => {
 });
 
 describe("Sidebar rail", () => {
-  const trigger = () => nav().getByRole("button", { name: "Collapse sidebar" });
-
-  it("opens a group's pages beside its icon, and goes to the one picked", async () => {
+  it("shows only the icons, each page named by its tooltip", async () => {
     const onNavigate = vi.fn();
     render(<Collapsible onNavigate={onNavigate} />);
-    await userEvent.click(trigger());
+    await userEvent.click(nav().getByRole("button", { name: "Collapse sidebar" }));
 
-    expect(nav().queryByRole("group", { name: /pages$/ })).toBeNull();
-    expect(header("Extensions")).toHaveAttribute("title", "Extensions");
-    await userEvent.click(header("Extensions"));
-    expect(names(pagesOf("Extensions").getAllByRole("button"))).toEqual(["MCP", "Skills", "Hooks", "Behaviours", "Ponytail", "Browser"]);
-    expect(pagesOf("Extensions").getByRole("button", { name: "MCP" })).toHaveFocus();
-
-    await userEvent.click(pagesOf("Extensions").getByRole("button", { name: "Hooks" }));
+    expect(screen.getByRole("navigation", { name: "Primary" })).toHaveAttribute("data-rail");
+    expect(item("Hooks")).toHaveAttribute("title", "Hooks");
+    await userEvent.click(item("Hooks"));
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith("extensions/hooks");
-    expect(nav().queryByRole("group", { name: /pages$/ })).toBeNull();
-  });
-
-  it("puts the focus on the current page of the menu, wherever it is in the list", async () => {
-    renderSidebar({ page: "workspace/tasks", collapsed: true });
-    await userEvent.click(header("Workspace"));
-    expect(pagesOf("Workspace").getByRole("button", { name: "Tasks" })).toHaveFocus();
-  });
-
-  it("closes on Escape, on a click outside and when the focus leaves", async () => {
-    render(<Collapsible />);
-    await userEvent.click(trigger());
-
-    await userEvent.click(header("Workspace"));
-    expect(pagesOf("Workspace").getByRole("button", { name: "Agents" })).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
-    expect(nav().queryByRole("group", { name: /pages$/ })).toBeNull();
-    expect(header("Workspace")).toHaveFocus();
-
-    await userEvent.keyboard("{ArrowRight}");
-    expect(header("Workspace")).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(document.body);
-    expect(nav().queryByRole("group", { name: /pages$/ })).toBeNull();
-
-    await userEvent.click(header("Workspace"));
-    pagesOf("Workspace").getByRole("button", { name: "Projects" }).focus();
-    await userEvent.tab();
-    expect(header("Chats")).toHaveFocus();
-    expect(nav().queryByRole("group", { name: /pages$/ })).toBeNull();
   });
 
   it("is what a narrow window shows, whatever was chosen, with no button to widen it", () => {
@@ -276,7 +180,7 @@ describe("Sidebar footer", () => {
     const account = screen.getByText("Tester");
     const following = Node.DOCUMENT_POSITION_FOLLOWING;
 
-    expect(header("Settings").compareDocumentPosition(feedback) & following).toBeTruthy();
+    expect(item("Settings").compareDocumentPosition(feedback) & following).toBeTruthy();
     expect(restore.compareDocumentPosition(workspace) & following).toBeTruthy();
     expect(workspace.compareDocumentPosition(account) & following).toBeTruthy();
     const actions = feedback.parentElement!;

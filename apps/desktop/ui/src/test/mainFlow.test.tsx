@@ -19,14 +19,17 @@ async function openDialog(core: FakeCore) {
   return { ...rendered, dialog: within(await screen.findByRole("dialog", { name: "New task" })) };
 }
 
-/** The cells of the row that holds `text`. */
-function row(text: string): HTMLElement {
-  const found = within(screen.getByRole("table", { name: "Tasks" }))
-    .getAllByRole("row")
-    .find((candidate) => within(candidate).queryByText(text) !== null);
-  if (!found) throw new Error(`no row with ${text}`);
-  return found;
+/** The row of the list named `title`. */
+const row = (title: string) => within(screen.getByRole("table", { name: "Tasks" })).getByRole("row", { name: title });
+
+/** Opens the page of the task named `title` with a click on its row (WIT-61). */
+async function openTask(user: { click(element: Element): Promise<void> }, title: string) {
+  await user.click(await within(screen.getByRole("table", { name: "Tasks" })).findByRole("row", { name: title }));
+  await screen.findByRole("heading", { level: 1, name: title });
 }
+
+/** Who the open task's page says takes it. */
+const assignee = () => screen.getByText("Assignee", { selector: "dt" }).nextElementSibling?.textContent;
 
 describe("Main flow: choosing the project", () => {
   it("offers to connect a folder when there is no project, and the task can then be created in it", async () => {
@@ -99,7 +102,7 @@ describe("Main flow: who takes the task", () => {
 });
 
 describe("Main flow: following a task that waits", () => {
-  it("offers to start the stopped agent from the row of a waiting task, and says who takes it", async () => {
+  it("offers to start the stopped agent from the page of a waiting task, and says who takes it", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "CRASHED" });
     const core = new FakeCore({ agents: [alpha] });
     core.objectives = [
@@ -122,11 +125,10 @@ describe("Main flow: following a task that waits", () => {
       ),
     ];
     const { user } = await openTasks(core);
+    await openTask(user, "Write the docs");
 
-    expect(within(row("Write the docs")).getByText("0 · alpha")).toBeInTheDocument();
-    const start = screen.getAllByRole("button", { name: "Start alpha" });
-    expect(start).toHaveLength(2);
-    await user.click(start[0]);
+    expect(assignee()).toBe("alpha");
+    await user.click(screen.getByRole("button", { name: "Start alpha" }));
 
     await waitFor(() => expect(core.callsTo("startAgent")).toEqual([[alpha.agent_id]]));
   });
@@ -138,9 +140,10 @@ describe("Main flow: following a task that waits", () => {
         { title: "Later", status: "CREATED", waiting: { code: "waiting.dependencies", message: "Waiting for Earlier", excluded: [] } },
       ]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Later");
 
-    expect(within(row("Later")).getByText("0 · automatic")).toBeInTheDocument();
+    expect(assignee()).toBe("Automatic");
     expect(screen.queryByRole("button", { name: "Start alpha" })).toBeNull();
   });
 
@@ -189,7 +192,8 @@ describe("Main flow: reviewing the result", () => {
         },
       ]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Isolated change");
 
     expect(
       screen.getByText(
@@ -214,12 +218,13 @@ describe("Main flow: reviewing the result", () => {
         },
       ]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Integrated change");
 
     expect(screen.getByText("Integrated into the project folder: 2 files staged, not committed.")).toBeInTheDocument();
   });
 
-  it("narrows the table to one project when there are several, and names the project on each row", async () => {
+  it("narrows the list to one project when there are several, and marks the project on each row", async () => {
     const core = new FakeCore({ projects: [makeProject(), makeProject({ project_id: "project-2", name: "shop" })] });
     core.objectives = [
       makeObjective([{ title: "Site task", status: "COMPLETED" }], { title: "Site", project_id: "project-1" }),
@@ -227,8 +232,11 @@ describe("Main flow: reviewing the result", () => {
     ];
     const { user } = await openTasks(core);
 
-    expect(screen.getByText("shop · Shop")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Project filter" }), "shop");
+    // Each row carries the key of its project: SHO-1 for shop.
+    expect(await within(await waitFor(() => row("Shop task"))).findByText("SHO-1")).toBeInTheDocument();
+    const filter = within(screen.getByRole("tablist", { name: "Project filter" }));
+    expect(filter.getByRole("tab", { name: "All projects" })).toHaveAttribute("aria-selected", "true");
+    await user.click(filter.getByRole("tab", { name: "shop" }));
 
     expect(screen.queryByText("Site task")).toBeNull();
     expect(screen.getByText("Shop task")).toBeInTheDocument();
@@ -239,7 +247,7 @@ describe("Main flow: reviewing the result", () => {
     core.objectives = [makeObjective([{ title: "Only task", status: "COMPLETED" }], { title: "Only" })];
     await openTasks(core);
 
-    expect(screen.queryByRole("combobox", { name: "Project filter" })).toBeNull();
-    expect(screen.getByText("Only")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: "Only task" })).toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "Project filter" })).toBeNull();
   });
 });

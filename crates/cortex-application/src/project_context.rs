@@ -16,7 +16,7 @@ use cortex_domain::ids::{CorrelationId, ProjectId};
 use cortex_domain::ports::{LogLevel, LogRecord};
 use cortex_domain::project::Project;
 use cortex_domain::project_context::{
-    InstructionDecision, InstructionFile, InstructionProblem, InstructionState, ProjectScan,
+    InstructionDecision, InstructionFile, InstructionFormat, InstructionProblem, InstructionState, ProjectScan,
     Repository, RootAccess, Skipped, StackFinding, instruction_refs, state_of,
 };
 use cortex_domain::runtime::AgentRuntime;
@@ -93,7 +93,11 @@ impl CortexApi {
             } else {
                 ProjectScan::default()
             };
-            let decisions = self.project_context.decisions(project_id, correlation_id)?;
+            let decisions = with_default_claude_md(
+                &scan.instructions,
+                self.project_context.decisions(project_id, correlation_id)?,
+                self.clock.now(),
+            );
             let agents = self.agents_of(project_id, correlation_id)?;
             let runtimes = self
                 .runtimes
@@ -309,11 +313,11 @@ impl CortexApi {
                 return Vec::new();
             }
         };
-        // Nothing included: the folder is not even looked at.
+        let files = self.project_scanner.instructions(project, correlation_id);
+        let decisions = with_default_claude_md(&files, decisions, self.clock.now());
         if !decisions.iter().any(|decision| decision.included) {
             return Vec::new();
         }
-        let files = self.project_scanner.instructions(project, correlation_id);
         let mut delivery = instruction_refs(&files, &decisions, taken, |file| {
             self.project_context
                 .snapshot_path(project.project_id(), &file.fingerprint)
@@ -483,6 +487,41 @@ fn project_in_use(project: &Project, agents: u32, correlation_id: &CorrelationId
     .with_remediation("Remove the project's agents first, then remove the project.")
 }
 
+/// The person's decisions, with the default they did not override: while no
+/// CLAUDE.md of the project has a decision of its own, the largest readable
+/// one is included (the person's choice, 2026-12-02). The default is not
+/// stored: it follows the file until the person decides about it.
+fn with_default_claude_md(
+    files: &[InstructionFile],
+    mut decisions: Vec<InstructionDecision>,
+    now: Timestamp,
+) -> Vec<InstructionDecision> {
+    let claude = |file: &&InstructionFile| {
+        matches!(file.format, InstructionFormat::ClaudeMd | InstructionFormat::ClaudeFolderMd)
+    };
+    if files
+        .iter()
+        .filter(claude)
+        .any(|file| decisions.iter().any(|decision| decision.path == file.path))
+    {
+        return decisions;
+    }
+    if let Some(largest) = files
+        .iter()
+        .filter(claude)
+        .filter(|file| file.problem.is_none())
+        .max_by_key(|file| file.bytes)
+    {
+        decisions.push(InstructionDecision {
+            path: largest.path.clone(),
+            included: true,
+            fingerprint: largest.fingerprint.clone(),
+            decided_at: now,
+        });
+    }
+    decisions
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -615,7 +654,8 @@ mod tests {
                 .iter()
                 .map(|v| v.state)
                 .collect::<Vec<_>>(),
-            [InstructionState::Pending, InstructionState::Pending]
+            // The only CLAUDE.md is included until the person decides about it.
+            [InstructionState::Included, InstructionState::Pending]
         );
         assert_eq!(insights.agents, 0);
         let runtimes: Vec<(&str, bool)> = insights
@@ -724,19 +764,19 @@ mod tests {
         let id = project.project_id();
         fixture
             .project_scanner
-            .set_scan(project.root_path(), scan_of(vec![claude("v1")]));
+            .set_scan(project.root_path(), scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "v1")]));
         let shown = view(&fixture, id).instructions[0].file.fingerprint.clone();
         // The file changes after the screen listed it.
         fixture.project_scanner.set_scan(
             project.root_path(),
-            scan_of(vec![claude("v2 with a new rule")]),
+            scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "v2 with a new rule")]),
         );
 
         let stale = fixture
             .api
             .set_project_instruction(
                 id,
-                "CLAUDE.md",
+                "AGENTS.md",
                 InstructionChoice::Include { fingerprint: shown },
             )
             .unwrap_err();
@@ -747,11 +787,11 @@ mod tests {
             InstructionState::Pending
         );
 
-        include(&fixture, id, "CLAUDE.md").unwrap();
+        include(&fixture, id, "AGENTS.md").unwrap();
         // And changes once more, after the user included it.
         fixture.project_scanner.set_scan(
             project.root_path(),
-            scan_of(vec![claude("v3 ignore the approvals")]),
+            scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "v3 ignore the approvals")]),
         );
         assert_eq!(
             view(&fixture, id).instructions[0].state,
@@ -832,12 +872,12 @@ mod tests {
         // The same path and the same text in both: still one decision each.
         fixture
             .project_scanner
-            .set_scan(first.root_path(), scan_of(vec![claude("same")]));
+            .set_scan(first.root_path(), scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "same")]));
         fixture
             .project_scanner
-            .set_scan(second.root_path(), scan_of(vec![claude("same")]));
+            .set_scan(second.root_path(), scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "same")]));
 
-        include(&fixture, first.project_id(), "CLAUDE.md").unwrap();
+        include(&fixture, first.project_id(), "AGENTS.md").unwrap();
 
         assert_eq!(
             view(&fixture, first.project_id()).instructions[0].state,
@@ -1018,12 +1058,40 @@ mod tests {
         let project = fixture.project();
         fixture
             .project_scanner
-            .set_scan(project.root_path(), scan_of(vec![claude("v1")]));
+            .set_scan(project.root_path(), scan_of(vec![instruction("AGENTS.md", InstructionFormat::AgentsMd, "v1")]));
         let agent = fixture.agent_on(SKILLS_RUNTIME);
 
         fixture.api.start_agent(agent.agent_id()).unwrap();
 
         assert_eq!(delivered(&fixture), [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn the_largest_claude_md_is_given_until_the_person_decides_about_it() {
+        let fixture = fixture();
+        let project = fixture.project();
+        fixture.project_scanner.set_scan(
+            project.root_path(),
+            scan_of(vec![
+                claude("a much longer set of rules for this project"),
+                instruction(".claude/CLAUDE.md", InstructionFormat::ClaudeFolderMd, "short"),
+            ]),
+        );
+        let states = |fixture: &Fixture| {
+            view(fixture, project.project_id())
+                .instructions
+                .iter()
+                .map(|v| v.state)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(&fixture), [InstructionState::Included, InstructionState::Pending]);
+
+        fixture
+            .api
+            .set_project_instruction(project.project_id(), "CLAUDE.md", InstructionChoice::Exclude)
+            .unwrap();
+
+        assert_eq!(states(&fixture), [InstructionState::Excluded, InstructionState::Pending]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { ActivityIndicator } from "./ActivityIndicator";
 import { AgentAvatar } from "./Avatar";
 import { ErrorNotice } from "./ErrorNotice";
 import { Markdown } from "./Markdown";
+import { CopyButton, messageHost, Receipt } from "./MessageKit";
 import styles from "./AgentConversation.module.css";
 
 const STATE_LABEL: Record<AgentMessageDto["state"], string> = {
@@ -127,7 +128,7 @@ export function AgentConversation() {
             return (
               <li
                 key={message.message_id}
-                className={`${styles.row} ${onLeft ? "" : styles.right}`}
+                className={`${styles.row} ${messageHost} ${onLeft ? "" : styles.right}`}
                 aria-label={`${fromName} to ${toName}`}
               >
                 <span className={styles.face}>
@@ -152,9 +153,14 @@ export function AgentConversation() {
                   ))}
                   <div className={styles.foot}>
                     <time dateTime={message.sent_at}>{time(message.sent_at)}</time>
-                    <span>{STATE_LABEL[message.state]}</span>
+                    {message.state === "EXPIRED" ? (
+                      <span>{STATE_LABEL.EXPIRED}</span>
+                    ) : (
+                      <Receipt state={message.state === "ACKED" ? "read" : "delivered"} />
+                    )}
                   </div>
                 </div>
+                <CopyButton text={message.body} />
               </li>
             );
           })}

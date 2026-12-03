@@ -99,7 +99,7 @@ mod verification;
 pub use accounts::{ACCOUNT_TICK, AccountsDeps, CliAccountView, CliAccountsView};
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
-pub use behaviors::{AgentBehaviors, BehaviorsView};
+pub use behaviors::{AgentBehaviors, BehaviorsView, LiveBehaviors};
 pub use code_graph::CodeGraphView;
 pub use cortex_domain::accounts::{
     Account, AccountDriver, AccountProbe, AccountRepository, AccountSettings, AuthState, Strategy,
@@ -291,6 +291,9 @@ pub struct ApiDependencies {
     pub hooks: HookCatalog,
     /// The behaviors of `behaviors.json` (TODO 11.3), valid or not.
     pub behaviors: BehaviorCatalog,
+    /// Where `behaviors.json` is kept: the Behaviours screen writes it, and
+    /// what it writes applies at once.
+    pub policy_storage: Arc<dyn cortex_domain::ports::StoragePort>,
     /// Each project's verification, from `config.json` (ADR 0020); a project
     /// without one has its Tasks wait for a person's approval.
     pub verification: HashMap<ProjectId, VerificationSpec>,
@@ -400,7 +403,8 @@ pub struct CortexApi {
     runtime_setup: Arc<RuntimeSetupBoard>,
     setup_record: Arc<dyn SetupRecordRepository>,
     /// The policies of `behaviors.json`, read by the use cases they affect.
-    behaviors: Arc<BehaviorCatalog>,
+    behaviors: Arc<LiveBehaviors>,
+    policy_storage: Arc<dyn cortex_domain::ports::StoragePort>,
     /// Keeps the hooks fed with events for the life of the API.
     _hook_trigger: Subscription,
     /// Runs the hooks while the Core is `READY` (ADR 0016).
@@ -481,7 +485,7 @@ impl CortexApi {
             &deps.hooks,
             &deps.behaviors,
         );
-        let behaviors = Arc::new(deps.behaviors);
+        let behaviors = Arc::new(LiveBehaviors::new(deps.behaviors));
         let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
         let feed = deps.events.subscribe(agent_events.clone());
         let delegation_feed = deps.events.subscribe(Arc::new(DelegationFeed {
@@ -519,7 +523,6 @@ impl CortexApi {
             api: me.clone(),
         });
         let approvals = Approvals::new(ApprovalsDeps {
-            settings: Arc::clone(&settings),
             agents: Arc::clone(&deps.agents),
             projects: Arc::clone(&deps.projects),
             sessions: Arc::clone(&deps.sessions),
@@ -585,7 +588,9 @@ impl CortexApi {
             deps.clock.clone(),
         );
         let hook_trigger = deps.events.subscribe(Arc::new(hooks.trigger()));
+        // shortcut: an idle behavior added later on the Behaviours screen needs a restart to start the monitor.
         let idle_enabled = behaviors
+            .current()
             .behaviors()
             .iter()
             .any(|behavior| behavior.enabled() && behavior.idle().is_some());
@@ -640,6 +645,7 @@ impl CortexApi {
             runtime_setup,
             setup_record: deps.setup_record,
             behaviors,
+            policy_storage: deps.policy_storage,
             _hook_trigger: hook_trigger,
             hooks,
             _idle_wake: idle_wake,

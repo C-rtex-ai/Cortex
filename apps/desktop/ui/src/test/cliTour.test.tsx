@@ -151,7 +151,8 @@ describe("The steps of the tour", () => {
     await press(user, "Open Runtimes");
 
     expect(await screen.findByRole("heading", { name: "Set up agent CLIs" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Runtimes opens in the Settings window (WIT-61); the tour itself is gone.
+    expect(screen.getAllByRole("dialog").map((dialog) => dialog.getAttribute("aria-label"))).toEqual(["Settings"]);
     expect(core.onboarding.parts.guide, "going there does not mark the step").toBe("open");
     expect(updates(core)).toEqual([]);
   });
@@ -311,7 +312,7 @@ describe("When the tour opens by itself", () => {
     pinned.setup = { first_run: true, installing: false, runtimes: [makeSetupItem({ runtime_id: "claude-code" })] };
     render(<App client={pinned} />);
     expect(await screen.findByRole("heading", { name: "Set up agent CLIs" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("dialog").map((dialog) => dialog.getAttribute("aria-label"))).toEqual(["Settings"]);
   });
 });
 

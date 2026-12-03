@@ -43,13 +43,13 @@ describe("Agent card: phase and progress", () => {
     expect(front().getByText("Working")).toBeInTheDocument();
   });
 
-  it("shows a dash for an Agent that has not worked yet", async () => {
+  // Nothing to say about the work: the row stays out instead of showing dashes (WIT-61).
+  it("shows no work row for an Agent that has not worked yet", async () => {
     const { core } = seeded({});
     await renderApp(core);
 
-    expect(front().getByText("—")).toBeInTheDocument();
-    expect(front().getByRole("group", { name: "Phase: none" })).toBeInTheDocument();
-    expect(front().getByText("step —")).toBeInTheDocument();
+    expect(front().queryByRole("group", { name: "Phase: none" })).toBeNull();
+    expect(front().queryByText("step —")).toBeNull();
   });
 
   it("shows no stale phase once the Agent is STOPPED", async () => {
@@ -59,22 +59,20 @@ describe("Agent card: phase and progress", () => {
     });
     await renderApp(core);
 
-    expect(front().getByText("—")).toBeInTheDocument();
     expect(front().queryByText("Writing code")).toBeNull();
-    expect(front().getByRole("group", { name: "Phase: none" })).toBeInTheDocument();
+    expect(front().queryByRole("group", { name: "Phase: none" })).toBeNull();
   });
 
-  it("reports nothing for a terminal-mode Agent and says why", async () => {
+  it("reports nothing for a terminal-mode Agent", async () => {
     const { core } = seeded({
       interaction: "terminal",
       work: makeWork({ revision: 2, turn: "running", phase: "reviewing", progress: { completed: 1, total: 2 } }),
     });
     await renderApp(core);
 
-    expect(front().getByText("—")).toHaveAttribute("title", "Not reported in terminal mode");
     expect(front().queryByText("Reviewing")).toBeNull();
     expect(front().queryByRole("progressbar")).toBeNull();
-    expect(front().getByText("step —")).toHaveAttribute("title", "Not reported in terminal mode");
+    expect(front().queryByText("step —")).toBeNull();
   });
 
   it.each([
@@ -107,7 +105,7 @@ describe("Agent card: work from the Core's events", () => {
   it("follows agent.phase_changed then agent.progress_changed without reading the Agent again", async () => {
     const { alpha, core } = seeded({});
     await renderApp(core);
-    expect(front().getByText("step —")).toBeInTheDocument();
+    expect(front().queryByText("step —")).toBeNull();
 
     await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "running", phase: "planning" }));
     expect(front().getByText("Planning")).toBeInTheDocument();

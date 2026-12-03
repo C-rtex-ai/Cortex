@@ -538,7 +538,7 @@ describe("account menu", () => {
     expect(within(row()).queryByText("Account error")).toBeNull();
   });
 
-  it("opens Settings › Account from Manage account, with the focus on its title", async () => {
+  it("opens Settings › Account from Manage account, with the focus in the Settings window", async () => {
     const core = new FakeCore();
     const { user } = await renderApp(core);
     await user.click(row());
@@ -546,9 +546,13 @@ describe("account menu", () => {
     await user.click(item("Manage account"));
 
     expect(await screen.findByRole("region", { name: "My Account" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Account" })).toHaveFocus());
-    const pages = within(screen.getByRole("group", { name: "Settings pages" }));
-    expect(pages.getByRole("button", { name: "Account" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { level: 1, name: "Account" })).toBeInTheDocument();
+    // Settings is a window over the page (WIT-61): the focus moves into it.
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Settings" })).toContainElement(document.activeElement as HTMLElement),
+    );
+    const pages = within(screen.getByRole("navigation", { name: "Settings sections" }));
+    expect(pages.getByRole("button", { name: /^Account/ })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("group", { name: "Account" })).toBeNull();
   });
 });

@@ -48,21 +48,7 @@ describe("The dominant action of a screen", () => {
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
   });
 
-  it.each([["Processes", "Refresh"]] as const)("is not the refresh button of %s", async (screenName, refresh) => {
-    const { user } = await renderApp(new FakeCore());
-    await openPage(user, screenName);
-    await screen.findByRole("heading", { name: screenName });
-
-    const header = within(screen.getByRole("banner"));
-    expect(isPrimary(header.getByRole("button", { name: refresh }))).toBe(false);
-    expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(0);
-  });
-
-  it.each([
-    ["MCP", "Refresh"],
-    ["Skills", "Rescan"],
-    ["Hooks", "Refresh"],
-  ] as const)("is not the refresh button of %s in Extensions", async (section, refresh) => {
+  it.each([["Skills", "Rescan"]] as const)("is not the refresh button of %s in Extensions", async (section, refresh) => {
     const { user } = await renderApp(new FakeCore());
     await openPage(user, section);
     await screen.findByRole("heading", { name: section });
@@ -72,11 +58,14 @@ describe("The dominant action of a screen", () => {
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(0);
   });
 
-  it("offers no refresh on Behaviours: nothing it could re-read changes before a restart", async () => {
+  // Behaviours: nothing it could re-read changes before a restart. Hooks: opening the page reads the CLIs' files again.
+  it.each(["Behaviours", "Hooks"])("offers no refresh on %s, and no dominant action", async (page) => {
     const { user } = await renderApp(new FakeCore());
-    await openPage(user, "Behaviours");
-    await screen.findByRole("heading", { name: "Behaviours" });
+    await openPage(user, page);
+    await screen.findByRole("heading", { level: 1, name: page });
 
-    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "Refresh" })).toBeNull();
+    const header = within(screen.getByRole("banner"));
+    expect(header.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(header.queryAllByRole("button").filter(isPrimary)).toHaveLength(0);
   });
 });

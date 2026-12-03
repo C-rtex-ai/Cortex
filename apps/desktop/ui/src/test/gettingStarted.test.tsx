@@ -54,17 +54,16 @@ describe("When the app opens on the guide", () => {
     expect(writes(core), "looking at the guide saves nothing").toEqual([]);
   });
 
-  it("leaves an install that already exists alone, with the guide one click away in Settings", async () => {
+  it("leaves an install that already exists alone, with the guide one click away in Settings › Help", async () => {
     const core = keptCore();
     const { user } = open(core);
     expect(await screen.findByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Welcome to Cortex" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resume guide" })).not.toBeInTheDocument();
 
-    await openPage(user, "General");
-    const section = (await screen.findByRole("heading", { name: "Getting started" })).closest("section")!;
-    expect(within(section).getByText("Not started.")).toBeInTheDocument();
-    await user.click(within(section).getByRole("button", { name: "Start the guide" }));
+    // The guide is in Settings › Help now (WIT-61).
+    await openPage(user, "Help");
+    await user.click(await screen.findByRole("button", { name: "Start the tour" }));
 
     expect(await screen.findByRole("heading", { name: "Welcome to Cortex" })).toBeInTheDocument();
     expect(writes(core)).toEqual([]);
@@ -264,8 +263,8 @@ describe("Closing and reopening", () => {
     await screen.findByText("Question 2 of 3");
     const before = writes(core).length;
 
-    await openPage(user, "Processes");
-    expect(await screen.findByRole("heading", { level: 1, name: "Processes" })).toBeInTheDocument();
+    await openPage(user, "Tasks");
+    expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
     await openPage(user, "Agents");
     expect(writes(core)).toHaveLength(before);
 
@@ -326,10 +325,8 @@ describe("When keeping the progress fails", () => {
     const { user } = open(core);
     await screen.findByRole("heading", { level: 1, name: "Agents" });
 
-    await openPage(user, "General");
-    const section = (await screen.findByRole("heading", { name: "Getting started" })).closest("section")!;
-    expect(within(section).getByText("Its progress could not be read.")).toBeInTheDocument();
-    await user.click(within(section).getByRole("button", { name: "Start the guide" }));
+    await openPage(user, "Help");
+    await user.click(await screen.findByRole("button", { name: "Start the tour" }));
 
     expect(await screen.findByText(/could not read the saved progress/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Try again" }));

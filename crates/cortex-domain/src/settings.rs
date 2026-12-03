@@ -17,10 +17,9 @@ pub const DEFAULT_MODEL: &str = "sonnet";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoreSettings {
-    /// Automatic Decisions: the router picks the model of a Task's turns, and
-    /// a low-risk permission request is allowed without a person. Off by
-    /// default: every request waits for the user and Tasks run on the
-    /// Default Model.
+    /// Automatic Decisions: the router picks the model of a Task's turns. Off
+    /// by default: Tasks run on the Default Model. A low-risk permission
+    /// request is allowed without a person either way (WIT-61).
     pub automatic_decisions: bool,
     /// The model a Task runs on when Automatic Decisions is off, and when the
     /// router cannot decide.

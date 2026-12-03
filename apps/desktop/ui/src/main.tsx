@@ -16,6 +16,8 @@ import { storedTheme } from "./theme";
 
 // `theme-boot.js` applied it before the first paint; this keeps it applied should that script not have run.
 document.documentElement.dataset.theme = storedTheme();
+// An app, not a web page: right-click opens no browser menu. The few menus Cortex has draw themselves.
+document.addEventListener("contextmenu", (event) => event.preventDefault());
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");

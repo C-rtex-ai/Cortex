@@ -1,10 +1,11 @@
 /**
- * The navigation of the window (ADR 0044, ADR 0054): one sidebar with every area as a group, and its pages inside it.
+ * The navigation of the window (ADR 0044, ADR 0054, WIT-61): one flat sidebar of pages in two sections, and Settings,
+ * which opens as a window over the page instead of being a page itself.
  * There is no URL router: the Shell keeps the current page. A route carries no action and no decision: opening a page
  * never changes anything in the Core.
  */
 
-export type AreaId = "workspace" | "chats" | "activity" | "control" | "extensions" | "settings";
+export type AreaId = "workspace" | "extensions" | "settings";
 
 export type PageId =
   | "workspace/agents"
@@ -12,75 +13,52 @@ export type PageId =
   | "workspace/tasks"
   | "workspace/projects"
   | "chats/main"
-  | "activity/processes"
-  | "activity/events"
   | "control/approvals"
-  | "control/permissions"
-  | "extensions/mcp"
   | "extensions/skills"
   | "extensions/hooks"
   | "extensions/behaviours"
-  | "extensions/ponytail"
-  | "extensions/browser"
   | "settings/general"
   | "settings/runtimes"
   | "settings/models"
   | "settings/account"
-  | "settings/apps";
+  | "settings/help";
 
 export interface AreaSpec {
   id: AreaId;
   label: string;
-  /** In sidebar order. An area of one page is that page: it has nothing to open or close. */
+  /** In sidebar order. */
   pages: readonly PageId[];
 }
 
 export const AREAS = [
-  { id: "workspace", label: "Workspace", pages: ["workspace/agents", "workspace/usage", "workspace/tasks", "workspace/projects"] },
-  { id: "chats", label: "Chats", pages: ["chats/main"] },
-  { id: "activity", label: "Activity", pages: ["activity/processes", "activity/events"] },
-  { id: "control", label: "Control", pages: ["control/approvals", "control/permissions"] },
   {
-    id: "extensions",
-    label: "Extensions",
-    pages: [
-      "extensions/mcp",
-      "extensions/skills",
-      "extensions/hooks",
-      "extensions/behaviours",
-      "extensions/ponytail",
-      "extensions/browser",
-    ],
+    id: "workspace",
+    label: "Workspace",
+    pages: ["workspace/agents", "chats/main", "workspace/tasks", "workspace/usage", "workspace/projects", "control/approvals"],
   },
+  { id: "extensions", label: "Extensions", pages: ["extensions/skills", "extensions/hooks", "extensions/behaviours"] },
   {
     id: "settings",
     label: "Settings",
-    pages: ["settings/general", "settings/runtimes", "settings/models", "settings/account", "settings/apps"],
+    pages: ["settings/general", "settings/models", "settings/runtimes", "settings/account", "settings/help"],
   },
 ] as const satisfies readonly AreaSpec[];
 
-/** The name of each page: the same names the screens had, so messages, the guide and the docs stay true. */
 export const PAGE_LABELS: Record<PageId, string> = {
   "workspace/agents": "Agents",
-  "workspace/usage": "CLI usage",
+  "workspace/usage": "Usage",
   "workspace/tasks": "Tasks",
   "workspace/projects": "Projects",
   "chats/main": "Chats",
-  "activity/processes": "Processes",
-  "activity/events": "Events",
-  "control/approvals": "Approvals",
-  "control/permissions": "Permissions",
-  "extensions/mcp": "MCP",
+  "control/approvals": "Control",
   "extensions/skills": "Skills",
   "extensions/hooks": "Hooks",
   "extensions/behaviours": "Behaviours",
-  "extensions/ponytail": "Ponytail",
-  "extensions/browser": "Browser",
   "settings/general": "General",
   "settings/runtimes": "Runtimes",
   "settings/models": "Models",
   "settings/account": "Account",
-  "settings/apps": "Apps",
+  "settings/help": "Help",
 };
 
 /** The screen ids from before the areas. Every caller that still names one lands on the page that holds it now. */
@@ -102,15 +80,17 @@ export const LEGACY_SCREEN = {
   agents: "workspace/agents",
   tasks: "workspace/tasks",
   projects: "workspace/projects",
-  processes: "activity/processes",
+  // The processes are on each agent's card now.
+  processes: "workspace/agents",
   approvals: "control/approvals",
-  mcp: "extensions/mcp",
+  // The MCP server runs by itself; what a person can fix about the agent CLIs is in Runtimes.
+  mcp: "settings/runtimes",
   skills: "extensions/skills",
   hooks: "extensions/hooks",
   behaviours: "extensions/behaviours",
   settings: "settings/general",
   runtimes: "settings/runtimes",
-  apps: "settings/apps",
+  apps: "settings/general",
 } as const satisfies Record<Screen, PageId>;
 
 export const HOME: PageId = "workspace/agents";
@@ -121,7 +101,12 @@ export function pendingLabel(count: number, what: string): string {
 }
 
 export function areaOf(page: PageId): AreaId {
-  return page.split("/")[0] as AreaId;
+  return (AREAS as readonly AreaSpec[]).find((area) => area.pages.includes(page))!.id;
+}
+
+/** Settings opens over the page, as its own window; it is never the page on screen. */
+export function isSettingsPage(page: PageId): boolean {
+  return areaOf(page) === "settings";
 }
 
 /** The page a target names: a page as it is, an old screen id through `LEGACY_SCREEN`. */
@@ -140,5 +125,5 @@ export function storedRoute(page: PageId): string {
 export function parseRoute(stored: string | null): PageId | null {
   if (stored === null || !stored.startsWith(`${ROUTE_VERSION}:`)) return null;
   const page = stored.slice(ROUTE_VERSION.length + 1);
-  return Object.hasOwn(PAGE_LABELS, page) ? (page as PageId) : null;
+  return Object.hasOwn(PAGE_LABELS, page) && !isSettingsPage(page as PageId) ? (page as PageId) : null;
 }

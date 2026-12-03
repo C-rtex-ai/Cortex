@@ -47,6 +47,12 @@ async function openTasks(core: FakeCore) {
   return rendered;
 }
 
+/** Opens the page of the task named `title` with a click on its row (WIT-61). */
+async function openTask(user: { click(element: Element): Promise<void> }, title: string) {
+  await user.click(await within(screen.getByRole("table", { name: "Tasks" })).findByRole("row", { name: title }));
+  await screen.findByRole("heading", { level: 1, name: title });
+}
+
 const created = (core: FakeCore) =>
   core.callsTo("createObjective").map(([request]) => request as CreateObjectiveRequest);
 
@@ -241,9 +247,10 @@ describe("First task: following it", () => {
     return { core, alpha, attempt };
   }
 
-  it("shows a permission request of its turn as it arrives, and allows it from the row", async () => {
+  it("shows a permission request of its turn as it arrives, and allows it from the task's page", async () => {
     const { core, alpha } = running();
     const { user } = await openTasks(core);
+    await openTask(user, "Write the parser");
     expect(screen.queryByText(/Waiting for your permission/)).toBeNull();
 
     // A request of another session is not this task's.
@@ -263,7 +270,8 @@ describe("First task: following it", () => {
 
   it("shows the phase and the steps the agent reported, and nothing made up before it reports", async () => {
     const { core, alpha } = running();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Write the parser");
     expect(screen.queryByText(/^Now:/)).toBeNull();
 
     const task = core.objectives[0].tasks[0];
@@ -299,9 +307,10 @@ describe("First task: review", () => {
         },
       ]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Fix the login");
 
-    expect(await screen.findByText(/The project has no verification configured/)).toBeInTheDocument();
+    expect(screen.getByText(/The project has no verification configured/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve task Fix the login" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry task Fix the login" })).toBeInTheDocument();
   });
@@ -330,7 +339,7 @@ describe("First task: review", () => {
       ]),
     ];
     const { user } = await openTasks(core);
-    await user.click(await screen.findByRole("button", { name: "Show the details of task Fix the login" }));
+    await openTask(user, "Fix the login");
 
     expect(await screen.findByText("The agent worked in the project's folder. Cortex did not commit anything.")).toBeInTheDocument();
     expect(core.callsTo("inspectProject")).toHaveLength(0);
@@ -350,7 +359,7 @@ describe("First task: review", () => {
       throw errorDto("project.not_found", "Project project-1 does not exist");
     };
     const { user } = await openTasks(core);
-    await user.click(await screen.findByRole("button", { name: "Show the details of task Fix it" }));
+    await openTask(user, "Fix it");
 
     await user.click(await screen.findByRole("button", { name: "Check the folder" }));
     expect(await screen.findByText(/does not exist|no longer|not found/i)).toBeInTheDocument();

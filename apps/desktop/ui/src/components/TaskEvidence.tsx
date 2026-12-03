@@ -119,6 +119,8 @@ export function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto
     decisions.length > 0 ? `${decisions.length} decision${decisions.length === 1 ? "" : "s"}` : null,
     reassignments.length > 0 ? `${reassignments.length} move${reassignments.length === 1 ? "" : "s"}` : null,
   ].filter((part): part is string => part !== null);
+  // Nothing recorded yet: an empty disclosure would only be a stray arrow.
+  if (summary.length === 0 && !workspace) return null;
 
   return (
     // Open while a person must decide: what the agent said and what the check did come before Approve.

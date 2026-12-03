@@ -1,6 +1,7 @@
 // Release builds are GUI applications without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli_hooks;
 mod commands;
 mod dto;
 mod events;
@@ -226,6 +227,12 @@ fn main() -> ExitCode {
                 commands::set_collaboration,
                 commands::list_hooks,
                 commands::list_behaviors,
+                commands::set_behavior_enabled,
+                commands::save_behavior,
+                commands::remove_behavior,
+                commands::list_cli_hooks,
+                commands::set_cli_hook_enabled,
+                commands::remove_cli_hook,
                 commands::runtime_setup,
                 commands::usage_snapshot,
                 commands::refresh_usage,

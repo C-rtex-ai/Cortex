@@ -4,7 +4,7 @@ import { StrictMode } from "react";
 
 import type { DesktopWindow } from "../api/client";
 import { App } from "../App";
-import { AREAS, PAGE_LABELS, areaOf, type PageId } from "../navigation";
+import { PAGE_LABELS, type PageId, isSettingsPage } from "../navigation";
 import { FakeCore } from "./fakeCore";
 
 interface RenderOptions {
@@ -24,18 +24,17 @@ export async function renderApp(core: FakeCore, options: RenderOptions = {}) {
   return { user, ...view };
 }
 
-/** Opens a page the way a person does: its group in the sidebar, if closed, then the page inside it (ADR 0054). */
+/** Opens a page the way a person does: its button in the sidebar, or Settings and then its section (WIT-61). */
 export async function openPage(user: ReturnType<typeof userEvent.setup>, label: string) {
   const page = (Object.keys(PAGE_LABELS) as PageId[]).find((id) => PAGE_LABELS[id] === label);
   if (!page) throw new Error(`No page is named ${label}`);
-  const area = AREAS.find((spec) => spec.id === areaOf(page))!;
   const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-  const group = primary.getByRole("button", { name: new RegExp(`^${area.label}`) });
-  // An area of one page has no page list: choosing it opens it.
-  if (area.pages.length === 1) return user.click(group);
-  if (group.getAttribute("aria-expanded") !== "true") await user.click(group);
-  const pages = within(primary.getByRole("group", { name: `${area.label} pages` }));
-  await user.click(pages.getByRole("button", { name: new RegExp(`^${label}`) }));
+  if (isSettingsPage(page)) {
+    if (!screen.queryByRole("dialog", { name: "Settings" })) await user.click(primary.getByRole("button", { name: /^Settings/ }));
+    const sections = within(await screen.findByRole("navigation", { name: "Settings sections" }));
+    return user.click(sections.getByRole("button", { name: new RegExp(`^${label}`) }));
+  }
+  await user.click(primary.getByRole("button", { name: new RegExp(`^${label}`) }));
 }
 
 /** Opens the direct chat with an Agent in Chats (WIT-47), the place that took over from the Agent console. */

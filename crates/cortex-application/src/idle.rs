@@ -319,6 +319,7 @@ impl CortexApi {
         {
             let Some(limit_secs) = self
                 .behaviors
+                .current()
                 .resolve(Some(agent.project_id()), Some(agent.agent_id()))
                 .idle_limit_secs()
             else {

@@ -790,6 +790,7 @@ impl Fixture {
             Policies {
                 hooks: HookCatalog::parse(hooks),
                 behaviors: BehaviorCatalog::parse(behaviors),
+                behavior_fields: Some(behaviors.clone()),
             },
             DEFAULT_LIMITS,
             Routing::default(),
@@ -930,6 +931,17 @@ impl Fixture {
         let bus = Arc::new(RecordingEventBus::new());
         let projects = Arc::new(InMemoryProjectRepository::new());
         let clock = Arc::new(FakeClock::new(1_000));
+        let policy_storage = Arc::new(cortex_domain::testing::InMemoryStorage::default());
+        if let Some(fields) = &policies.behavior_fields {
+            cortex_domain::ports::StoragePort::write_record(
+                policy_storage.as_ref(),
+                "behaviors",
+                cortex_domain::behavior::SCHEMA_VERSION,
+                fields,
+                &CorrelationId::generate(&SequentialIds::new("policies")),
+            )
+            .expect("an in-memory record is always written");
+        }
         let ids = Arc::new(SequentialIds::new("id"));
         let agents = Arc::new(AgentManager::new(
             Arc::new(InMemoryAgentRepository::new()),
@@ -1019,6 +1031,7 @@ impl Fixture {
             setup_record: setup_record.clone(),
             hooks: policies.hooks,
             behaviors: policies.behaviors,
+            policy_storage,
             verification: std::collections::HashMap::new(),
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
@@ -1101,6 +1114,8 @@ impl Fixture {
 struct Policies {
     hooks: HookCatalog,
     behaviors: BehaviorCatalog,
+    /// What `behaviors.json` holds, for the screen that edits it.
+    behavior_fields: Option<Value>,
 }
 
 fn standard_runtimes() -> FakeRuntimeRegistry {

@@ -74,6 +74,12 @@ pub struct GraphStatus {
     pub nodes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edges: Option<u64>,
+    /// What reading the whole project would cost an agent, in tokens, and what
+    /// one question to the graph costs on average (`graphify benchmark`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +96,8 @@ impl GraphStatus {
             duration_ms: None,
             nodes: None,
             edges: None,
+            corpus_tokens: None,
+            query_tokens: None,
             error_code: None,
             error: None,
         }
@@ -107,6 +115,9 @@ pub struct GraphBuild {
     /// `None` when nothing had changed and the graph was left as it was.
     pub nodes: Option<u64>,
     pub edges: Option<u64>,
+    /// The token measure taken after the update; `None` when it could not be taken.
+    pub corpus_tokens: Option<u64>,
+    pub query_tokens: Option<u64>,
 }
 
 /// A question to a project's graph.
@@ -173,7 +184,28 @@ pub fn parse_build(output: &str) -> GraphBuild {
     GraphBuild {
         nodes: count("nodes"),
         edges: count("edges"),
+        ..GraphBuild::default()
     }
+}
+
+/// The two token figures of `graphify benchmark`: what the whole corpus costs
+/// (`Corpus: 856,800 words -> ~1,142,400 tokens (naive)`) and what one query
+/// to the graph costs on average (`Avg query cost:  ~1,615 tokens`).
+pub fn parse_benchmark(output: &str) -> (Option<u64>, Option<u64>) {
+    let tokens_on = |label: &str| {
+        let line = output
+            .lines()
+            .find(|line| line.trim_start().starts_with(label))?;
+        let before = line.split("tokens").next()?;
+        let number: String = before
+            .rsplit('~')
+            .next()?
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        number.parse().ok()
+    };
+    (tokens_on("Corpus:"), tokens_on("Avg query cost:"))
 }
 
 #[cfg(test)]
@@ -189,10 +221,19 @@ mod tests {
             GraphBuild {
                 nodes: Some(5),
                 edges: Some(6),
+                ..GraphBuild::default()
             }
         );
         let unchanged = "[graphify watch] No relevant changes; graphify-out left untouched.";
         assert_eq!(parse_build(unchanged), GraphBuild::default());
+    }
+
+    #[test]
+    fn the_token_figures_of_a_benchmark_are_read() {
+        let output = "graphify token reduction benchmark\n  Corpus:          856,800 words \u{2192} ~1,142,400 tokens (naive)\n\
+                      Graph:           17,136 nodes, 54,562 edges\n  Avg query cost:  ~1,615 tokens\n";
+        assert_eq!(parse_benchmark(output), (Some(1_142_400), Some(1_615)));
+        assert_eq!(parse_benchmark("nothing here"), (None, None));
     }
 
     #[test]

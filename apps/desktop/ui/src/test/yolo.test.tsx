@@ -7,8 +7,8 @@ import { openPage, renderApp } from "./renderApp";
 describe("YOLO mode", () => {
   async function openYolo(core: FakeCore) {
     const { user } = await renderApp(core);
-    await openPage(user, "Permissions");
-    const box = await screen.findByRole("checkbox", { name: "Allow every command without asking" });
+    await openPage(user, "Control");
+    const box = await screen.findByRole("checkbox", { name: /^Allow every command without asking/ });
     return { user, box };
   }
 
@@ -18,7 +18,7 @@ describe("YOLO mode", () => {
 
     expect(box).not.toBeChecked();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText(/It turns itself off when Cortex restarts/)).toBeInTheDocument();
+    expect(screen.getByText(/Off again when Cortex restarts/)).toBeInTheDocument();
   });
 
   it("asks first: Cancel changes nothing", async () => {
@@ -27,7 +27,7 @@ describe("YOLO mode", () => {
 
     await user.click(box);
     const dialog = await screen.findByRole("alertdialog", { name: "Turn on YOLO mode?" });
-    expect(within(dialog).getByText(/nothing will ask you first/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/will be allowed at once/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     expect(screen.queryByRole("alertdialog")).toBeNull();

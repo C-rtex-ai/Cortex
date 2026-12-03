@@ -11,7 +11,7 @@ import styles from "./ThemeDialog.module.css";
  * An abstract Cortex window drawn with the tokens of `theme` (its `data-theme` scopes them): a sidebar, a header,
  * agent cards with their status, and the side panel. No screenshot: it is the real palette on light blocks.
  */
-function ThemePreview({ theme }: { theme: ThemeId }) {
+export function ThemePreview({ theme }: { theme: ThemeId }) {
   return (
     <span className={styles.preview} data-theme={theme} aria-hidden="true">
       <span className={styles.sidebar}>

@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FakeCore, makeAgent, makeAttempt, makeObjective, makeWork } from "./fakeCore";
@@ -55,12 +55,12 @@ describe("Agent card › current Task", () => {
   });
 });
 
-describe("Activity › Events › diagnosis", () => {
+describe("Control › Recent activity › diagnosis", () => {
   it("shows the states, reason, code and exit code an event carried, and nothing else of its payload", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
     const core = new FakeCore({ agents: [alpha] });
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
       core.emit("agent.state_changed", {
@@ -74,17 +74,17 @@ describe("Activity › Events › diagnosis", () => {
     });
 
     const list = within(await screen.findByRole("list", { name: "Events" }));
-    expect(list.getByText("BUSY → CRASHED · process exited · runtime.crashed")).toBeInTheDocument();
-    expect(list.getByText("exit 3")).toBeInTheDocument();
+    expect(list.getByText(/BUSY → CRASHED · process exited · runtime\.crashed/)).toBeInTheDocument();
+    expect(list.getByText(/exit 3/)).toBeInTheDocument();
     expect(list.queryByText(/secret/)).toBeNull();
   });
 
-  it("filters by agent and to problems only", async () => {
+  it("narrows the list to the problems", async () => {
     const alpha = makeAgent({ display_name: "alpha" });
     const beta = makeAgent({ display_name: "beta" });
     const core = new FakeCore({ agents: [alpha, beta] });
     const { user } = await renderApp(core);
-    await openPage(user, "Events");
+    await openPage(user, "Control");
 
     act(() => {
       core.emit("agent.state_changed", { agent_id: alpha.agent_id, from: "READY", to: "BUSY", reason: "task" });
@@ -92,23 +92,13 @@ describe("Activity › Events › diagnosis", () => {
       core.emit("message.sent", { agent_id: alpha.agent_id, topic: "blocker" });
     });
     const rows = () => within(screen.getByRole("list", { name: "Events" })).getAllByRole("listitem");
-    expect(await screen.findByText("3 events")).toBeInTheDocument();
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(within(rows()[0]).getByText(/topic blocker/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("checkbox", { name: "Problems only" }));
+    await user.click(screen.getByRole("tab", { name: /^Problems/ }));
     expect(rows()).toHaveLength(2);
-    expect(screen.getByText("2 of 3 shown")).toBeInTheDocument();
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "alpha");
-    expect(rows()).toHaveLength(1);
-    expect(within(rows()[0]).getByText("topic blocker")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("checkbox", { name: "Problems only" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "beta");
-    expect(rows()).toHaveLength(1);
-    await user.click(screen.getByRole("checkbox", { name: "Problems only" }));
-    expect(rows()).toHaveLength(1);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "All agents");
-    expect(rows()).toHaveLength(2);
+    await user.click(screen.getByRole("tab", { name: "Everything" }));
+    expect(rows()).toHaveLength(3);
   });
 });
 

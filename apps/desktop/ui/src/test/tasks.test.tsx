@@ -30,22 +30,34 @@ async function openTasks(core: FakeCore) {
 const orchestrator = () => within(screen.getByRole("region", { name: "Main group" }));
 const tasksStrip = () => orchestrator().getByRole("region", { name: "Tasks" });
 
-/** The buttons a task row offers besides opening its details. */
+/** The buttons a task's page offers to decide on it. */
 const ACTIONS = /^(Approve|Retry|Move|Cancel) task /;
 
-/** Opens the details of the task named `title` (closed by default, WIT-58). */
-async function showTaskDetails(user: { click(element: Element): Promise<void> }, title: string) {
-  await user.click(screen.getByRole("button", { name: `Show the details of task ${title}` }));
+type User = { click(element: Element): Promise<void> };
+
+/** The row of the list named `title`: a Task, or an Objective whose Tasks sit under it. */
+const row = (title: string) => within(screen.getByRole("table", { name: "Tasks" })).getByRole("row", { name: title });
+
+/** The titles of the rows in one group of the list (In progress, In review, Backlog, Done), sorted. */
+const titles = (group: string) =>
+  within(screen.getByRole("region", { name: group }))
+    .getAllByRole("row")
+    .map((candidate) => candidate.getAttribute("aria-label"))
+    .sort();
+
+/** Opens the page of the task named `title` with a click on its row (WIT-61), the way an issue opens. */
+async function openTask(user: User, title: string) {
+  await user.click(await within(screen.getByRole("table", { name: "Tasks" })).findByRole("row", { name: title }));
+  await screen.findByRole("heading", { level: 1, name: title });
 }
 
-/** The cells of the row that holds `text`. */
-function row(text: string): HTMLElement {
-  const found = within(screen.getByRole("table", { name: "Tasks" }))
-    .getAllByRole("row")
-    .find((candidate) => within(candidate).queryByText(text) !== null);
-  if (!found) throw new Error(`no row with ${text}`);
-  return found;
+/** Back from a task's page to the list. */
+async function backToList(user: User) {
+  await user.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Tasks" }));
 }
+
+/** The status the open task's page writes out. */
+const statusWord = () => screen.getByText("Status", { selector: "dt" }).nextElementSibling?.textContent;
 
 function seed() {
   const alpha = makeAgent({ display_name: "alpha", state: "BUSY" });
@@ -106,75 +118,63 @@ function seed() {
 }
 
 describe("Tasks screen", () => {
-  it("is reached from the sidebar and lists every Task with its status, attempts and detail", async () => {
+  it("is reached from the sidebar and lists every Task in its group, a parent with how many of its Tasks are done", async () => {
     const { core } = seed();
     await openTasks(core);
 
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(await screen.findByText("6 tasks")).toBeInTheDocument();
-    expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
-      "",
-      "Task",
-      "Status",
-      "Attempts",
-      "Detail",
-      "",
-    ]);
-    expect(screen.getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    // No panel beside the screen any more (WIT-47).
+    // No panel beside the list (WIT-47).
     expect(screen.queryByRole("complementary")).toBeNull();
 
-    // Tasks sit under their Objective, which says how many are done (WIT-58).
-    expect(within(row("Parser")).getByText("0 of 2 done")).toBeInTheDocument();
-    const running = within(row("Write the parser"));
-    expect(running.getByText("RUNNING")).toBeInTheDocument();
-    expect(running.getByText("1 · RUNNING · alpha")).toBeInTheDocument();
-
-    const waiting = within(row("Document the parser"));
-    expect(waiting.getByText("CREATED")).toBeInTheDocument();
-    // Before its first attempt the column says who takes it.
-    expect(waiting.getByText("0 · automatic")).toBeInTheDocument();
-    // The tooltip repeats the plain text; the code is not there, it is behind Show details.
-    expect(waiting.getByText("Waiting for Write the parser")).toHaveAttribute("title", "Waiting for Write the parser");
-
-    const completed = within(row("Fix the login"));
-    expect(completed.getByText("COMPLETED")).toBeInTheDocument();
-    expect(completed.getByText("1 · COMPLETED · alpha")).toBeInTheDocument();
-    // A result is shortened to one line; the full text stays in the tooltip.
-    expect(completed.getByText("Fixed in auth.rs Tests pass")).toHaveAttribute("title", "Fixed in auth.rs\nTests pass");
-
-    const failed = within(row("Migrate the database"));
-    expect(failed.getByText("FAILED")).toBeInTheDocument();
-    // The last attempt ran on an Agent the Core no longer lists.
-    expect(failed.getByText("2 · FAILED · removed agent")).toBeInTheDocument();
-    expect(failed.getByText("The runtime failed twice")).toBeInTheDocument();
-
-    const cancelled = within(row("Archive the old tables"));
-    expect(cancelled.getByText("CANCELLED")).toBeInTheDocument();
-    expect(cancelled.getByText("A dependency failed")).toBeInTheDocument();
-
-    expect(within(row("Index the docs")).getByText("No agent is ready to take it")).toBeInTheDocument();
+    // An Objective sits where its most urgent Task does, with its Tasks under it (WIT-61).
+    expect(titles("In progress")).toEqual(["Document the parser", "Parser", "Write the parser"]);
+    expect(titles("Backlog")).toEqual(["Index the docs"]);
+    expect(titles("Done")).toEqual(["Archive the old tables", "Database", "Fix the login", "Migrate the database"]);
+    expect(screen.queryByRole("region", { name: "In review" })).toBeNull();
+    expect(within(row("Parser")).getByText("0/2")).toHaveAttribute("title", "0 of 2 done");
+    expect(row("Parser")).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("shortens a long result and says when the Core truncated it", async () => {
+  it("opens a Task on a click with why it waits or ended, and goes back to the list", async () => {
+    const { core } = seed();
+    const { user } = await openTasks(core);
+
+    await openTask(user, "Index the docs");
+    expect(screen.getByText("No agent is ready to take it")).toBeInTheDocument();
+    expect(statusWord()).toBe("Ready");
+
+    await backToList(user);
+    await openTask(user, "Migrate the database");
+    expect(screen.getByText("The runtime failed twice")).toBeInTheDocument();
+    expect(statusWord()).toBe("Failed");
+
+    await backToList(user);
+    await openTask(user, "Fix the login");
+    expect(screen.getByText(/^Fixed in auth\.rs/)).toBeInTheDocument();
+    expect(statusWord()).toBe("Done");
+  });
+
+  it("shows a long result in full and says when the Core truncated it", async () => {
     const core = new FakeCore();
     core.objectives = [
       makeObjective([{ title: "Long one", status: "COMPLETED", result: { execution_id: "e", text: "x".repeat(400), truncated: true } }]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Long one");
 
-    const cell = within(row("Long one")).getByText(/^x+… \(truncated\)$/);
-    expect(cell.textContent!.length).toBeLessThan(160);
-    expect(cell).toHaveAttribute("title", "x".repeat(400));
+    expect(screen.getByText("x".repeat(400))).toBeInTheDocument();
+    expect(screen.getByText("(truncated)")).toBeInTheDocument();
   });
 
   it("says when a completed Task reported no final message", async () => {
     const core = new FakeCore();
     core.objectives = [makeObjective([{ title: "Silent", status: "COMPLETED", result: { execution_id: "e", text: null, truncated: false } }])];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Silent");
 
-    expect(within(row("Silent")).getByText("Finished without a final message.")).toBeInTheDocument();
+    expect(screen.getByText("Finished without a final message.")).toBeInTheDocument();
   });
 
   it("shows an empty state with the next action", async () => {
@@ -198,7 +198,7 @@ describe("Tasks screen", () => {
     expect(within(screen.getByRole("table", { name: "Tasks" })).getByText("Write the parser")).toBeInTheDocument();
   });
 
-  it("follows the Core without polling: a Task that moves updates its row", async () => {
+  it("follows the Core without polling: a Task that moves changes group", async () => {
     const { core, alpha } = seed();
     await openTasks(core);
     await within(screen.getByRole("table", { name: "Tasks" })).findByText("Index the docs");
@@ -213,39 +213,55 @@ describe("Tasks screen", () => {
       }),
     );
 
-    await waitFor(() => expect(within(row("Index the docs")).getByText("1 · RUNNING · alpha")).toBeInTheDocument());
+    await waitFor(() => expect(titles("In progress")).toContain("Index the docs"));
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
     expect(core.callsTo("listObjectives").length).toBe(reads + 1);
   });
 
   describe("Cancel", () => {
     it("is offered only for Tasks that have not ended, named after the Task", async () => {
       const { core } = seed();
-      await openTasks(core);
+      const { user } = await openTasks(core);
+
+      for (const title of ["Write the parser", "Document the parser", "Index the docs"]) {
+        await openTask(user, title);
+        expect(screen.getByRole("button", { name: `Cancel task ${title}` })).toBeInTheDocument();
+        await backToList(user);
+      }
+      for (const title of ["Fix the login", "Migrate the database", "Archive the old tables"]) {
+        await openTask(user, title);
+        expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull();
+        await backToList(user);
+      }
+    });
+
+    it("is in the right-click menu of a Task that has not ended", async () => {
+      const { core } = seed();
+      const { user } = await openTasks(core);
       await screen.findByText("6 tasks");
 
-      const names = screen.getAllByRole("button", { name: /^Cancel task / }).map((button) => button.getAttribute("aria-label"));
-      expect(names).toEqual([
-        "Cancel task Write the parser",
-        "Cancel task Document the parser",
-        "Cancel task Index the docs",
-      ]);
-      expect(within(row("Fix the login")).queryByRole("button", { name: ACTIONS })).toBeNull();
-      expect(within(row("Migrate the database")).queryByRole("button", { name: ACTIONS })).toBeNull();
-      expect(within(row("Archive the old tables")).queryByRole("button", { name: ACTIONS })).toBeNull();
+      fireEvent.contextMenu(row("Index the docs"));
+      expect(await screen.findByRole("menuitem", { name: "Cancel" })).toBeInTheDocument();
+      fireEvent.contextMenu(row("Fix the login"));
+      expect(await screen.findByRole("menu", { name: "Actions for Fix the login" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "Cancel" })).toBeNull();
+
+      await user.click(screen.getByRole("menuitem", { name: "Open" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Fix the login" })).toBeInTheDocument();
     });
 
     it("cancels through the Core and shows the Task cancelled", async () => {
       const { core } = seed();
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
       const target = core.objectives[3].tasks[0];
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
 
       expect(core.callsTo("cancelTask")).toEqual([[target.task_id]]);
-      await waitFor(() => expect(within(row("Index the docs")).getByText("CANCELLED")).toBeInTheDocument());
-      expect(within(row("Index the docs")).getByText("Cancelled by the user")).toBeInTheDocument();
-      expect(within(row("Index the docs")).queryByRole("button", { name: ACTIONS })).toBeNull();
+      await waitFor(() => expect(statusWord()).toBe("Cancelled"));
+      expect(screen.getByText("Cancelled by the user")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull();
     });
 
     it("is disabled while the cancellation is in flight", async () => {
@@ -257,16 +273,13 @@ describe("Tasks screen", () => {
         return cancelTask(taskId);
       };
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
-      const button = screen.getByRole("button", { name: "Cancel task Index the docs" });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("title", "Cancelling…");
-      expect(screen.getByRole("button", { name: "Cancel task Write the parser" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Cancel task Index the docs" })).toBeDisabled();
 
       answer.resolve();
-      await waitFor(() => expect(within(row("Index the docs")).queryByRole("button", { name: ACTIONS })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull());
     });
 
     it("shows the Core's refusal and lets it be dismissed", async () => {
@@ -275,7 +288,7 @@ describe("Tasks screen", () => {
         throw errorDto("task.state_conflict", "The task already completed", { remediation: "Nothing to cancel." });
       };
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
 
@@ -611,36 +624,32 @@ describe("Tasks screen: routing decisions", () => {
     return { core, alpha, beta };
   }
 
-  const routingRows = () =>
-    within(screen.getByRole("table", { name: "Tasks" }))
-      .getAllByRole("row")
-      .filter((candidate) => within(candidate).queryByText(/^Attempt \d+$/) !== null);
+  /** The routing decisions on the open task's page, one disclosure per attempt that has one. */
+  const decisions = () => screen.queryAllByText(/^Attempt \d+$/).map((attempt) => attempt.closest("details") as HTMLElement);
 
   it("shows the mode, the selected Agent and runtime and the rule applied, only for an attempt that has a decision", async () => {
     const { core } = routed();
     const { user } = await openTasks(core);
-    // Closed by default: the table shows one line per task (WIT-58).
-    expect(routingRows()).toHaveLength(0);
-    await showTaskDetails(user, "Route me");
-    await showTaskDetails(user, "Old attempt");
+    // The list shows one line per task; the decision is on the task's page.
+    await openTask(user, "Old attempt");
+    expect(decisions()).toHaveLength(0);
+    await backToList(user);
+    await openTask(user, "Route me");
 
-    const rows = routingRows();
-    expect(rows).toHaveLength(1);
-    const decision = within(rows[0]);
+    expect(decisions()).toHaveLength(1);
+    const decision = within(decisions()[0]);
     expect(decision.getByText("Attempt 1")).toBeInTheDocument();
     expect(decision.getByText("auto")).toBeInTheDocument();
     expect(decision.getByText("alpha")).toBeInTheDocument();
     expect(decision.getByText("Claude Code")).toBeInTheDocument();
     expect(decision.getByText("rule prefer-idle")).toBeInTheDocument();
-    // The attempt without a decision keeps its row as it was.
-    expect(within(row("Old attempt")).getByText("1 · COMPLETED · alpha")).toBeInTheDocument();
   });
 
   it("keeps the fallbacks, the exclusions and the reasons behind a disclosure", async () => {
     const { core } = routed();
     const { user } = await openTasks(core);
-    await showTaskDetails(user, "Route me");
-    const decision = within(routingRows()[0]);
+    await openTask(user, "Route me");
+    const decision = within(decisions()[0]);
     const excluded = decision.getByText(/The runtime has no interactive terminal/);
     expect(excluded).not.toBeVisible();
 
@@ -683,20 +692,21 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
-    await showTaskDetails(user, "Needs a heartbeat");
-    await showTaskDetails(user, "Plain wait");
+    await openTask(user, "Plain wait");
+    expect(screen.queryByText(/^Router excluded/)).toBeNull();
+    await backToList(user);
+    await openTask(user, "Needs a heartbeat");
 
-    const table = within(screen.getByRole("table", { name: "Tasks" }));
-    expect(table.getAllByText(/^Router excluded/)).toHaveLength(1);
-    const summary = table.getByText("Router excluded 1 agent");
-    const reason = table.getByText(/runtime codex does not declare heartbeat/);
+    const summary = screen.getByText("Router excluded 1 agent");
+    const exclusions = within(summary.closest("details") as HTMLElement);
+    const reason = exclusions.getByText(/runtime codex does not declare heartbeat/);
     expect(reason).not.toBeVisible();
 
     await user.click(summary);
 
     expect(reason).toBeVisible();
-    expect(table.getByText("routing.capability_missing")).toBeVisible();
-    expect(table.getByText("beta")).toBeVisible();
+    expect(exclusions.getByText("routing.capability_missing")).toBeVisible();
+    expect(exclusions.getByText("beta")).toBeVisible();
   });
 
   it("says when the Router selected nobody, and still shows a Task that waits because nothing is routable", async () => {
@@ -727,14 +737,10 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
-    await showTaskDetails(user, "Nobody fits");
+    await openTask(user, "Nobody fits");
 
-    const waiting = within(row("Nobody fits"));
-    expect(waiting.getByText("No agent can take it: none has the git capability")).toHaveAttribute(
-      "title",
-      "No agent can take it: none has the git capability",
-    );
-    const decision = within(routingRows()[0]);
+    expect(screen.getByText("No agent can take it: none has the git capability")).toBeInTheDocument();
+    const decision = within(decisions()[0]);
     expect(decision.getByText("policy")).toBeInTheDocument();
     expect(decision.getByText("No agent selected")).toBeInTheDocument();
     expect(decision.queryByText(/^rule /)).toBeNull();
@@ -753,36 +759,38 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
     return core;
   }
 
-  it("shows why it is blocked and lets a person approve it through the Core", async () => {
+  it("sits under In review, shows why it is blocked and lets a person approve it through the Core", async () => {
     const core = blocked("verification.failed", "`npm test` exited with 1 (expected 0)");
     const { user } = await openTasks(core);
-    const cells = within(await waitFor(() => row("Fix the slug")));
-    expect(cells.getByText("BLOCKED")).toBeInTheDocument();
+    await waitFor(() => expect(titles("In review")).toEqual(["Fix the slug"]));
+    // The list offers the approval at once, beside the row.
+    expect(within(row("Fix the slug")).getByRole("button", { name: "Approve task Fix the slug" })).toBeInTheDocument();
+    await openTask(user, "Fix the slug");
+    expect(statusWord()).toBe("In review");
     // The Core's sentence is a command line: the plain one shows, and the command is behind Show details.
-    expect(cells.getByText(/The check for this task failed\./)).toBeInTheDocument();
-    const table = within(screen.getByRole("table", { name: "Tasks" }));
-    expect(table.queryByText("`npm test` exited with 1 (expected 0)")).toBeNull();
-    await user.click(table.getByRole("button", { name: "Show details" }));
-    expect(table.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
-    expect(cells.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
-    expect(cells.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
+    expect(screen.getByText(/The check for this task failed\./)).toBeInTheDocument();
+    expect(screen.queryByText("`npm test` exited with 1 (expected 0)")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
 
-    await user.click(cells.getByRole("button", { name: "Approve task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Approve task Fix the slug" }));
 
     expect(core.callsTo("approveTask")).toHaveLength(1);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
   });
 
   it("offers only a retry when something other than the verification blocks it", async () => {
     const core = blocked("runtime.turn_failed", "The runtime said no");
     const { user } = await openTasks(core);
-    const cells = within(await waitFor(() => row("Fix the slug")));
-    expect(cells.queryByRole("button", { name: "Approve task Fix the slug" })).toBeNull();
+    await openTask(user, "Fix the slug");
+    expect(screen.queryByRole("button", { name: "Approve task Fix the slug" })).toBeNull();
 
-    await user.click(cells.getByRole("button", { name: "Retry task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Retry task Fix the slug" }));
 
     expect(core.callsTo("retryTask")).toHaveLength(1);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("READY")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Ready"));
   });
 
   /** A Task blocked by a failed `npm test`, with the attempt that ran it. */
@@ -810,18 +818,19 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
   it("shows what the check did and the agent reported, and approves the attempt it showed", async () => {
     const { core, task } = failed();
     const { user } = await openTasks(core);
+    await openTask(user, "Fix the slug");
     // A BLOCKED task waits for the person: what the check did and the agent said are open before Approve.
-    await screen.findByText("Verification · npm test exit 1 (expected 0)");
+    expect(screen.getByText("Verification · npm test exit 1 (expected 0)")).toBeInTheDocument();
 
     expect(screen.getByText("npm test (expected exit 0, timeout 120 s)")).toBeVisible();
     expect(screen.getByText("failed · 1.9 s")).toBeVisible();
     expect(screen.getByText("AssertionError: 'ação-rápida' == 'acao-rapida'")).toBeVisible();
     expect(screen.getByText("I changed slug.js")).toBeVisible();
 
-    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Approve task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Approve task Fix the slug" }));
 
     expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
     expect(await screen.findByText("Verification · npm test exit 1 (expected 0) · 1 decision")).toBeInTheDocument();
     await user.click(screen.getByText(/1 decision/));
     expect(screen.getByText(/^approve · desktop · user · /)).toBeInTheDocument();
@@ -830,11 +839,11 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
   it("shows the Core's refusal when the task moved on from the attempt shown, and decides nothing", async () => {
     const { core, task } = failed();
     const { user } = await openTasks(core);
-    await screen.findByText("Verification · npm test exit 1 (expected 0)");
+    await openTask(user, "Fix the slug");
     // The Core got a newer attempt that the screen has not read yet.
     core.objectives[0].tasks[0].attempts.push(makeAttempt(task.attempts[0].agent_id, { attempt_number: 2 }));
 
-    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Retry task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Retry task Fix the slug" }));
 
     expect(await screen.findByText("The task has moved on from the attempt you looked at")).toBeInTheDocument();
     expect(core.objectives[0].tasks[0].decisions).toEqual([]);
@@ -850,7 +859,8 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
       return approveTask(taskId, executionId);
     };
     const { user } = await openTasks(core);
-    const button = await screen.findByRole("button", { name: "Approve task Fix the slug" });
+    await openTask(user, "Fix the slug");
+    const button = screen.getByRole("button", { name: "Approve task Fix the slug" });
 
     await user.click(button);
 
@@ -858,7 +868,7 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
     expect(screen.getByRole("button", { name: "Retry task Fix the slug" })).toBeDisabled();
     await user.click(button);
     answer.resolve();
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
     expect(core.callsTo("approveTask")).toHaveLength(1);
   });
 });

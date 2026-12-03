@@ -125,7 +125,7 @@ export interface AgentMessageDto {
   sent_at: string;
 }
 
-/** A project's code graph (WIT-58): what Graphify last built, and whether an update waits or runs. */
+/** A project's code graph (WIT-58): what the graph tool last built, and whether an update waits or runs. */
 export type CodeGraphState = "missing" | "queued" | "running" | "ready" | "failed" | "tool_missing";
 
 export interface CodeGraphDto {
@@ -139,6 +139,10 @@ export interface CodeGraphDto {
   duration_ms: number | null;
   nodes: number | null;
   edges: number | null;
+  /** What reading the whole project would cost an Agent, in tokens, as the latest benchmark measured it. */
+  corpus_tokens: number | null;
+  /** What one question to the graph costs on average, in tokens. */
+  query_tokens: number | null;
   error_code: string | null;
   error: string | null;
 }
@@ -1672,4 +1676,27 @@ export interface BrowserViewDto {
   max_sessions: number;
   idle_minutes: number;
   installing: boolean;
+}
+
+/** A hook of an agent CLI (Claude Code, Codex, Cursor, Gemini), from its own settings file (WIT-61). */
+export interface CliHookDto {
+  id: string;
+  /** The runtime id whose CLI reads the file: `claude-code`, `codex`, `cursor`, `antigravity`. */
+  runtime: string;
+  /** The Project the file belongs to; `null` for the person's global file. */
+  project: string | null;
+  file: string;
+  event: string;
+  matcher: string | null;
+  commands: string[];
+  /** Off: Cortex keeps the entry out of the file until it is turned on again. */
+  enabled: boolean;
+  /** The entry as the file holds it, as JSON. */
+  preview: string;
+}
+
+export interface CliHooksDto {
+  hooks: CliHookDto[];
+  /** Files that could not be read. */
+  problems: { file: string; problem: string }[];
 }

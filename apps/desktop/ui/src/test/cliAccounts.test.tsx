@@ -26,7 +26,7 @@ function accounts(core: FakeCore) {
 
 async function usagePage(core: FakeCore) {
   const rendered = await renderApp(core);
-  await openPage(rendered.user, "CLI usage");
+  await openPage(rendered.user, "Usage");
   await screen.findByRole("region", { name: "Accounts" });
   return rendered;
 }
@@ -104,7 +104,7 @@ describe("the accounts of the CLIs", () => {
   it("shows nothing for a Core that manages no accounts", async () => {
     const { user } = await renderApp(new FakeCore());
 
-    await openPage(user, "CLI usage");
+    await openPage(user, "Usage");
 
     expect(screen.queryByRole("region", { name: "Accounts" })).toBeNull();
   });

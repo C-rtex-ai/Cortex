@@ -3,7 +3,8 @@
 //! a proposal is a record only, kept in its own store, and nothing here
 //! touches the Orchestrator until [`CortexApi::approve_proposal_as`], which a
 //! person alone may take, creates the Objective through the same code as
-//! `create_objective`. The domain's [`ProposalLog`] decides every change of a
+//! `create_objective` (with YOLO on the person's standing "ask me nothing"
+//! approves it at once, WIT-61). The domain's [`ProposalLog`] decides every change of a
 //! proposal; this layer resolves the project, checks permissions, persists
 //! under the proposals' own lock and publishes the `proposal.*` facts after
 //! releasing it. No Core state lock is held while the planner runs.
@@ -72,6 +73,18 @@ impl CortexApi {
             let package = self.research(&project, goal, correlation_id);
             self.plan_and_store(&project, goal, goal, package, None, correlation_id)
         })
+        .map(|proposal| self.start_under_yolo(proposal))
+    }
+
+    /// With YOLO on, a plan starts at once (WIT-61): the person chose to be asked
+    /// nothing. Approved as the person would, through the same use case; if that
+    /// fails the proposal stays pending for them.
+    fn start_under_yolo(&self, proposal: Proposal) -> Proposal {
+        if !self.approvals.yolo() {
+            return proposal;
+        }
+        self.approve_proposal(proposal.proposal_id())
+            .map_or(proposal, |approved| approved.proposal)
     }
 
     /// Asks the planner for the work that continues `objective_id` (ADR 0055):
@@ -157,6 +170,7 @@ impl CortexApi {
                 correlation_id,
             )
         })
+        .map(|proposal| self.start_under_yolo(proposal))
     }
 
     /// The Validation Report of `objective_id` (ADR 0055): each Task's state,

@@ -62,3 +62,10 @@ export function formatAgents(agents: AgentsUsageDto, now: number): string {
   const cost = agents.cost_usd !== null ? `${formatCost(agents.cost_usd)} at list price` : "cost unavailable";
   return `Cortex agents since ${(sameDay ? CLOCK : DAY_AND_CLOCK).format(since)}: ${formatTokens(agents.input_tokens)} in · ${formatTokens(agents.output_tokens)} out · ${cost}`;
 }
+
+/** `15.7 min`, `2 h 39 min`. */
+export function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes.toFixed(1).replace(/\.0$/, "")} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} h ${Math.round(minutes - hours * 60)} min`;
+}

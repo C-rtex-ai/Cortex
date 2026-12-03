@@ -400,6 +400,8 @@ impl CodeGraphs {
                 // Nothing changed: the counts of the graph left in place stay.
                 status.nodes = build.nodes.or(status.nodes);
                 status.edges = build.edges.or(status.edges);
+                status.corpus_tokens = build.corpus_tokens.or(status.corpus_tokens);
+                status.query_tokens = build.query_tokens.or(status.query_tokens);
                 status.error_code = None;
                 status.error = None;
             }

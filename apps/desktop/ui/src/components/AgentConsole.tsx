@@ -17,7 +17,8 @@ import { Button } from "./Button";
 import { Composer } from "./Composer";
 import { ConsoleTasks } from "./ConsoleTasks";
 import { ErrorNotice } from "./ErrorNotice";
-import { Feed } from "./Feed";
+import { Feed, type FeedChat } from "./Feed";
+import { correctionText, EditingBar } from "./MessageKit";
 import { StateIndicator } from "./StateIndicator";
 import { WorkingHint } from "./WorkingHint";
 import styles from "./AgentConsole.module.css";
@@ -67,11 +68,26 @@ function useStateChanges(agent: AgentDto | null): FeedStatus[] {
  * The right panel: the feed of the selected Agent, the Objectives that run with their decisions, and the instruction
  * field of the Agent. A new task is made on the Tasks screen, which the "New task" button opens.
  */
-export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
+export function AgentConsole({
+  onOpenTasks,
+  seed,
+}: {
+  onOpenTasks: () => void;
+  /** A quote "Reply privately" in the group puts in this Agent's field (WIT-61). */
+  seed?: { agentId: string; text: string; id: number } | null;
+}) {
   const { state, sendInstruction, dismissCommandError } = useAgents();
   const { approvals } = useSettings();
   const { skills, refresh: refreshSkills } = useSkills();
   const [drafts, setDrafts] = useState<Drafts>({});
+  // The message an edit replaces, by Agent, while its text is in the field.
+  const [editing, setEditing] = useState<Record<string, string>>({});
+  const seeded = useRef(0);
+  useEffect(() => {
+    if (!seed || seed.id === seeded.current) return;
+    seeded.current = seed.id;
+    setDrafts((held) => ({ ...held, [seed.agentId]: seed.text + (held[seed.agentId] ?? "") }));
+  }, [seed]);
   // The files and tasks each Agent's instruction points at, kept like its draft.
   const [references, setReferences] = useState<Record<string, ReferenceChoice[]>>({});
   // The clip each Agent's instruction was dictated from (WIT-48), kept like its draft.
@@ -124,8 +140,10 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   const submit = async () => {
     if (!agent || !canSubmit) return;
     const sent = draft;
-    // A terminal-mode Agent types `/skill` into its own TUI; a structured one is told which files to read.
-    const text = terminalMode ? sent : expandSkillCalls(sent, commands);
+    const corrects = editing[agent.agent_id] !== undefined;
+    // A terminal-mode Agent types `/skill` into its own TUI; a structured one is told which files to read. An edit goes
+    // out as the correction of the person's previous message.
+    const text = corrects ? correctionText(sent) : terminalMode ? sent : expandSkillCalls(sent, commands);
     // A terminal has no way to take them: its field offers no `#`.
     const pointed = terminalMode ? [] : (references[agent.agent_id] ?? []);
     const spoken = terminalMode ? null : (clips[agent.agent_id] ?? null);
@@ -138,6 +156,7 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
         spoken ?? undefined,
       )
     ) {
+      if (corrects) setEditing(({ [agent.agent_id]: _done, ...rest }) => rest);
       // Keep whatever was typed while the Core was answering.
       setDrafts((held) => (held[agent.agent_id] === sent ? { ...held, [agent.agent_id]: "" } : held));
       setReferences((held) => (held[agent.agent_id] === pointed ? { ...held, [agent.agent_id]: [] } : held));
@@ -158,6 +177,24 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
               : draft.trim() === ""
                 ? "Type an instruction first"
                 : undefined;
+
+  const chat = useMemo<FeedChat | undefined>(
+    () =>
+      agent && !terminalMode
+        ? {
+            alive: canSend,
+            working: replying || agent.state === "BUSY",
+            onReply: (quoted) => setDrafts((held) => ({ ...held, [agent.agent_id]: quoted + (held[agent.agent_id] ?? "") })),
+            onEdit: canSend
+              ? (text) => {
+                  setEditing((held) => ({ ...held, [agent.agent_id]: text }));
+                  setDrafts((held) => ({ ...held, [agent.agent_id]: text }));
+                }
+              : undefined,
+          }
+        : undefined,
+    [agent, terminalMode, canSend, replying],
+  );
 
   const composer = agent
     ? {
@@ -257,6 +294,7 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
               // The chat shows what is said; the commands and thinking show on `working…`.
               items={said}
               agentId={agent.agent_id}
+              chat={chat}
               dropped={state.output[agent.agent_id]?.dropped ?? 0}
               emptyText={isProducingOutput(agent.state) ? "No output yet." : "Start the agent to see its output."}
             />
@@ -264,6 +302,15 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
         </>
       )}
       <ConsoleTasks onOpenTasks={onOpenTasks} />
+      {agent && editing[agent.agent_id] !== undefined ? (
+        <EditingBar
+          text={editing[agent.agent_id]}
+          onCancel={() => {
+            setEditing(({ [agent.agent_id]: _done, ...rest }) => rest);
+            setDrafts((held) => ({ ...held, [agent.agent_id]: "" }));
+          }}
+        />
+      ) : null}
       <Composer
         // One field per agent: a recording never carries over to another agent's instruction.
         key={id ?? ""}

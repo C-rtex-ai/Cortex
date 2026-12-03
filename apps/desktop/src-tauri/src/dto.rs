@@ -337,6 +337,9 @@ pub struct CodeGraphDto {
     pub duration_ms: Option<u64>,
     pub nodes: Option<u64>,
     pub edges: Option<u64>,
+    /// What reading the whole project costs in tokens, and one question to the graph on average.
+    pub corpus_tokens: Option<u64>,
+    pub query_tokens: Option<u64>,
     pub error_code: Option<String>,
     pub error: Option<String>,
 }
@@ -353,6 +356,8 @@ impl From<&cortex_application::CodeGraphView> for CodeGraphDto {
             duration_ms: status.duration_ms,
             nodes: status.nodes,
             edges: status.edges,
+            corpus_tokens: status.corpus_tokens,
+            query_tokens: status.query_tokens,
             error_code: status.error_code.clone(),
             error: status.error.clone(),
         }

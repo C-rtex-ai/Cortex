@@ -183,7 +183,8 @@ describe("Terminal in the card front", () => {
     core.terminalOutput(agents[0].agent_id, Uint8Array.of(0xac, 0x1b, 0x5b));
     await waitFor(() => expect(shown(term)).toBe(`${hostile}€\x1b[`));
     expect(term.writes.every((data) => data instanceof Uint8Array)).toBe(true);
-    expect(card("alpha").querySelector("img, script")).toBeNull();
+    // The card has images of its own (the CLI's mark); the hostile one never becomes one.
+    expect(card("alpha").querySelector('img[src="x"], script')).toBeNull();
     expect(card("alpha")).not.toHaveTextContent("onerror");
   });
 

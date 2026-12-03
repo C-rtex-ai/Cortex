@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type { ApprovalDto, ErrorDto } from "../api/types";
@@ -8,8 +8,21 @@ import { useAgents } from "../state/AgentsProvider";
 import { useSettings } from "../state/SettingsProvider";
 import { shortId } from "./AgentCard";
 import { Button } from "./Button";
+import { ContextMenu, useContextMenu } from "./ContextMenu";
 import { ErrorNotice } from "./ErrorNotice";
 import { Markdown } from "./Markdown";
+import {
+  CopyButton,
+  correctionOf,
+  messageHost,
+  messageMenu,
+  quote,
+  REACTION_CHOICES,
+  Reactions,
+  Receipt,
+  useReactions,
+  type ReceiptState,
+} from "./MessageKit";
 import { StateIndicator } from "./StateIndicator";
 import { VoicePlayer } from "./VoicePlayer";
 import styles from "./Feed.module.css";
@@ -292,44 +305,69 @@ function Event({ item }: { item: Extract<FeedItem, { type: "event" }> }) {
   }
 }
 
-function Item({ item, agentId }: { item: FeedItem; agentId: string }) {
+/** What a chat adds to a message (WIT-61): its ticks, its edit mark, its reactions and its right-click menu. */
+interface ChatMarks {
+  receipt?: ReceiptState;
+  edited: boolean;
+  reactions: string[];
+  onReact: (emoji: string) => void;
+  onMenu: (event: MouseEvent<HTMLElement>) => void;
+}
+
+function Item({ item, agentId, marks }: { item: FeedItem; agentId: string; marks?: ChatMarks }) {
   switch (item.type) {
     case "message": {
       const { from } = item;
       if (from.type === "user") {
         return (
-          <div className={styles.userRow}>
-            <div className={styles.bubble}>
+          <div className={`${styles.userRow} ${messageHost}`}>
+            {marks ? <CopyButton text={item.text} /> : null}
+            <div className={styles.bubble} onContextMenu={marks?.onMenu}>
               <RichText text={item.text} />
               {item.voice ? (
                 <div className={styles.voice}>
                   <VoicePlayer clip={item.voice} />
                 </div>
               ) : null}
+              {marks ? <Reactions list={marks.reactions} onToggle={marks.onReact} /> : null}
+              <span className={styles.foot}>
+                {marks?.edited ? <span className={styles.edited}>edited</span> : null}
+                <Time at={item.at} />
+                {marks?.receipt ? <Receipt state={marks.receipt} /> : null}
+              </span>
             </div>
-            <Time at={item.at} />
           </div>
         );
       }
       return (
-        <div className={`${styles.incoming} ${from.type === "agent" ? accentClass(from.agent_id) : ""}`}>
-          <div className={styles.head}>
-            {from.type === "agent" ? (
-              <Peer agentId={from.agent_id} name={from.name} />
-            ) : (
-              <span className={styles.verb}>Task{from.title ? `: ${from.title}` : ""}</span>
-            )}
-            <Time at={item.at} />
+        <div className={`${styles.agentRow} ${messageHost}`}>
+          <div className={`${styles.incoming} ${from.type === "agent" ? accentClass(from.agent_id) : ""}`} onContextMenu={marks?.onMenu}>
+            <div className={styles.head}>
+              {from.type === "agent" ? (
+                <Peer agentId={from.agent_id} name={from.name} />
+              ) : (
+                <span className={styles.verb}>Task{from.title ? `: ${from.title}` : ""}</span>
+              )}
+              <Time at={item.at} />
+            </div>
+            <Markdown text={item.text} />
+            {marks ? <Reactions list={marks.reactions} onToggle={marks.onReact} /> : null}
           </div>
-          <Markdown text={item.text} />
+          {marks ? <CopyButton text={item.text} /> : null}
         </div>
       );
     }
     case "response":
       return (
-        <div className={`${styles.response} ${accentClass(agentId)}`}>
-          <Markdown text={item.text} />
-          <Time at={item.at} />
+        <div className={`${styles.agentRow} ${messageHost}`}>
+          <div className={`${styles.response} ${accentClass(agentId)}`} onContextMenu={marks?.onMenu}>
+            <Markdown text={item.text} />
+            {marks ? <Reactions list={marks.reactions} onToggle={marks.onReact} /> : null}
+            <span className={styles.foot}>
+              <Time at={item.at} />
+            </span>
+          </div>
+          {marks ? <CopyButton text={item.text} /> : null}
         </div>
       );
     case "error":
@@ -367,6 +405,58 @@ function Item({ item, agentId }: { item: FeedItem; agentId: string }) {
   }
 }
 
+/** A direct chat's own: what it can tell of the Agent and what its menu does. */
+export interface FeedChat {
+  /** The Agent takes instructions now: what is sent reaches it. */
+  alive: boolean;
+  /** It answers now. */
+  working: boolean;
+  onReply: (quoted: string) => void;
+  /** Edits the person's latest message; absent while nothing can be sent. */
+  onEdit?: (text: string) => void;
+}
+
+type UserMessage = Extract<FeedItem, { type: "message" }>;
+const fromUser = (item: FeedItem): item is UserMessage => item.type === "message" && item.from.type === "user";
+
+/** The person's corrections ("edit and tell") applied to the message before them, and not shown on their own. */
+function applyCorrections(items: FeedItem[]): { items: FeedItem[]; edited: Set<string> } {
+  const out: FeedItem[] = [];
+  const edited = new Set<string>();
+  let last = -1;
+  for (const item of items) {
+    if (fromUser(item)) {
+      const fix = correctionOf(item.text);
+      if (fix && fix.sequence === null && last >= 0) {
+        out[last] = { ...(out[last] as UserMessage), text: fix.text };
+        edited.add(out[last].key);
+        continue;
+      }
+      last = out.length;
+    }
+    out.push(item);
+  }
+  return { items: out, edited };
+}
+
+/** The ticks of each of the person's messages, read from what followed it. */
+function receipts(items: FeedItem[], alive: boolean, working: boolean): Map<string, ReceiptState> {
+  const out = new Map<string, ReceiptState>();
+  const mine = items.flatMap((item, index) => (fromUser(item) ? [index] : []));
+  mine.forEach((start, order) => {
+    const end = mine[order + 1] ?? items.length;
+    const after = items.slice(start + 1, end);
+    const latest = end === items.length;
+    const answered = after.some((item) => item.type === "response");
+    const taken = answered || after.some((item) => item.type !== "status") || (latest && working);
+    out.set(
+      items[start].key,
+      answered && (!latest || !working) ? "executed" : taken ? "read" : alive ? "delivered" : "sent",
+    );
+  });
+  return out;
+}
+
 interface FeedProps {
   items: FeedItem[];
   /** The Agent whose feed it is: its replies take its accent. */
@@ -374,6 +464,8 @@ interface FeedProps {
   /** Output lines the Core let go of before the first one held. */
   dropped: number;
   emptyText: string;
+  /** Given in a direct chat: the messages take ticks, a copy button and a right-click menu (WIT-61). */
+  chat?: FeedChat;
 }
 
 /**
@@ -403,7 +495,26 @@ export function ProcessList({ items, agentId }: { items: FeedItem[]; agentId: st
   );
 }
 
-export function Feed({ items, agentId, dropped, emptyText }: FeedProps) {
+export function Feed({ items: given, agentId, dropped, emptyText, chat }: FeedProps) {
+  const { items, edited } = useMemo(() => (chat ? applyCorrections(given) : { items: given, edited: new Set<string>() }), [given, chat]);
+  const ticks = useMemo(() => (chat ? receipts(items, chat.alive, chat.working) : null), [items, chat]);
+  const reactions = useReactions();
+  const menu = useContextMenu<FeedItem>();
+  let lastMine: string | undefined;
+  for (const item of items) if (fromUser(item)) lastMine = item.key;
+  const opened = menu.open?.target;
+  const said = opened && (opened.type === "message" || opened.type === "response") ? opened : null;
+  const reactionId = (item: FeedItem) => `${agentId}:${item.key}:${item.at ?? ""}`;
+  const marksOf = (item: FeedItem): ChatMarks | undefined =>
+    chat && (item.type === "message" || item.type === "response")
+      ? {
+          receipt: ticks?.get(item.key),
+          edited: edited.has(item.key),
+          reactions: reactions.of(reactionId(item)),
+          onReact: (emoji) => reactions.toggle(reactionId(item), emoji),
+          onMenu: (event) => menu.openAt(event, item),
+        }
+      : undefined;
   const container = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   // How many items had been seen when the reader last was at the end.
@@ -459,10 +570,28 @@ export function Feed({ items, agentId, dropped, emptyText }: FeedProps) {
         {items.length === 0 ? <p className={styles.empty}>{emptyText}</p> : null}
         {visible.map((item) => (
           <div key={item.key} className={styles.item} data-type={item.type}>
-            <Item item={item} agentId={agentId} />
+            <Item item={item} agentId={agentId} marks={marksOf(item)} />
           </div>
         ))}
       </div>
+      {chat && menu.open && said ? (
+        <ContextMenu
+          key={menu.open.id}
+          anchor={menu.open.at}
+          label="Message"
+          onClose={menu.close}
+          reactions={{
+            choices: REACTION_CHOICES,
+            chosen: reactions.of(reactionId(said)),
+            onPick: (emoji) => reactions.toggle(reactionId(said), emoji),
+          }}
+          items={messageMenu({
+            text: said.text,
+            onReply: () => chat.onReply(quote(said.text)),
+            onEdit: chat.onEdit && said.key === lastMine ? () => chat.onEdit?.(said.text) : undefined,
+          })}
+        />
+      ) : null}
       {unseen > 0 ? (
         <button type="button" className={styles.pill} title="Jump to the latest" onClick={jumpToEnd}>
           {unseen} new
