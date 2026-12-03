@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { expandSkillCalls, matchCommands, slashCommands, slashToken } from "../skillCommands";
+import { triggerToken } from "../chatReferences";
+import { expandSkillCalls, matchCommands, slashCommands } from "../skillCommands";
 import { FakeCore, makeAgent, makeProject, makeSkill } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { chatPane, openChat, renderApp } from "./renderApp";
 
 describe("skill commands", () => {
   const commands = slashCommands(
@@ -21,11 +22,11 @@ describe("skill commands", () => {
   });
 
   it("finds a / at the start of a word only, up to the caret", () => {
-    expect(slashToken("/gr", 3)).toEqual({ start: 0, query: "gr" });
-    expect(slashToken("use /th", 7)).toEqual({ start: 4, query: "th" });
-    expect(slashToken("a/b", 3)).toBeNull();
-    expect(slashToken("/gr then", 8)).toBeNull();
-    expect(slashToken("/", 1)).toEqual({ start: 0, query: "" });
+    expect(triggerToken("/gr", 3, ["/"])).toEqual({ trigger: "/", start: 0, query: "gr" });
+    expect(triggerToken("use /th", 7, ["/"])).toEqual({ trigger: "/", start: 4, query: "th" });
+    expect(triggerToken("a/b", 3, ["/"])).toBeNull();
+    expect(triggerToken("/gr then", 8, ["/"])).toBeNull();
+    expect(triggerToken("/", 1, ["/"])).toEqual({ trigger: "/", start: 0, query: "" });
   });
 
   it("matches names that start with the query before those that only contain it", () => {
@@ -52,8 +53,8 @@ describe("the / menu of the instruction field", () => {
       makeSkill({ name: "think-fable", description: "Careful method" }),
     ];
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    await openChat(user, "alpha");
+    const panel = within(chatPane());
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
     return { core, user, panel, box };
   }

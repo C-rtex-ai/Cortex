@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cortex_application::CoreSettings;
 use cortex_application::GitHubPage;
 use cortex_application::Provider;
+use cortex_application::{AccountSettings, CliAccountsView, CoreSettings};
 use cortex_application::{
     Agent, AgentId, AgentRole, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
     CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InstructionChoice, InteractionMode,
@@ -19,6 +19,9 @@ use cortex_bootstrap::{AppPreferences, OnboardingChange, OnboardingView};
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
+use crate::dto::CliAccountsDto;
+use crate::dto::{FileMatchDto, GroupPostDto, GroupReadDto};
+use cortex_application::{Reference, VoiceClip};
 use crate::dto::{AccountDto, ErrorCategoryDto, RestoredProjectDto, SnapshotDto, UsageDto};
 use crate::dto::{
     AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, CollaborationDto, ConnectedClientDto,
@@ -290,6 +293,105 @@ pub async fn remove_project(
 ) -> Result<(), ErrorDto> {
     let project_id = ProjectId::from_string(project_id);
     state.call(move |api| api.remove_project(&project_id)).await
+}
+
+/// A call on the accounts of the CLIs (ADR 0059); every one of them answers
+/// the accounts as they are after it.
+async fn cli_accounts_call(
+    state: &State<'_, CoreState>,
+    run: impl FnOnce(&CortexApi) -> Result<CliAccountsView, CortexError> + Send + 'static,
+) -> Result<CliAccountsDto, ErrorDto> {
+    state
+        .call(move |api| run(api).map(|view| CliAccountsDto::from(&view)))
+        .await
+}
+
+#[tauri::command]
+pub async fn list_cli_accounts(state: State<'_, CoreState>) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, CortexApi::list_accounts).await
+}
+
+/// Adds an account and opens the CLI's own sign-in window for it.
+#[tauri::command]
+pub async fn add_cli_account(
+    state: State<'_, CoreState>,
+    runtime_id: String,
+    label: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.add_account(&runtime_id, &label)).await
+}
+
+#[tauri::command]
+pub async fn sign_in_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.sign_in_account(&account_id)?;
+        api.list_accounts()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.remove_account(&account_id)).await
+}
+
+#[tauri::command]
+pub async fn set_cli_account_enabled(
+    state: State<'_, CoreState>,
+    account_id: String,
+    enabled: bool,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.set_account_enabled(&account_id, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn select_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.select_account(&account_id)).await
+}
+
+/// Ties an Agent to one account; `account_id` `null` unties it.
+#[tauri::command]
+pub async fn pin_cli_account(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    account_id: Option<String>,
+) -> Result<CliAccountsDto, ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    cli_accounts_call(&state, move |api| {
+        api.pin_account(&agent_id, account_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn refresh_cli_accounts(
+    state: State<'_, CoreState>,
+    account_id: Option<String>,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.refresh_accounts(account_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_cli_account_settings(
+    state: State<'_, CoreState>,
+    settings: AccountSettings,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.set_account_settings(settings)).await
 }
 
 /// The registered runtimes; their health is never checked on this call.
@@ -729,10 +831,14 @@ pub async fn send_to_agent(
     state: State<'_, CoreState>,
     agent_id: String,
     input: String,
+    references: Option<Vec<Reference>>,
+    voice: Option<VoiceClip>,
 ) -> Result<(), ErrorDto> {
     let agent_id = AgentId::from_string(agent_id);
     state
-        .call(move |api| api.send_to_agent(&agent_id, &input))
+        .call(move |api| {
+            api.send_to_agent_with_references(&agent_id, &input, references.unwrap_or_default(), voice)
+        })
         .await
 }
 
@@ -1232,7 +1338,14 @@ pub async fn store_beta_access_token(
     state: State<'_, CoreState>,
     token: String,
 ) -> Result<(), ErrorDto> {
-    state.store_beta_access_token(token.trim())
+    let state = state.inner().clone();
+    let token = token.trim().to_owned();
+    // The beta service is asked over the network: off the window's thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        state.activate_beta(&token, cortex_bootstrap::verify_beta_access_token)
+    })
+    .await
+    .map_err(|error| ErrorDto::task_failed(&error))?
 }
 
 /// Set by the first question of a launch. Every later question, from a Core switch or a window reload within the same
@@ -1934,6 +2047,37 @@ mod tests {
         block_on(cancel_runtime_install(harness.state())).unwrap();
         block_on(check_runtime_setup(harness.state())).unwrap();
         assert!(!block_on(runtime_setup(harness.state())).unwrap().installing);
+    }
+
+    #[test]
+    fn the_accounts_of_a_core_without_a_home_are_empty_and_unknown_ids_are_refused() {
+        let harness = Harness::start();
+
+        let accounts = block_on(list_cli_accounts(harness.state())).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&accounts).unwrap(),
+            serde_json::json!({
+                "settings": {
+                    "auto_switch": true,
+                    "threshold_pct": 90.0,
+                    "hysteresis_pct": 10.0,
+                    "cooldown_seconds": 300,
+                    "strategy": "best",
+                },
+                "runtimes": [],
+                "accounts": [],
+            })
+        );
+        let error = block_on(select_cli_account(harness.state(), "nope".to_owned())).unwrap_err();
+        assert_eq!(error.code, "accounts.not_found");
+        let error = block_on(add_cli_account(
+            harness.state(),
+            "claude-code".to_owned(),
+            "Work".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "accounts.unsupported_runtime");
     }
 
     #[test]
@@ -3187,8 +3331,9 @@ mod tests {
                 "startup_error": null,
                 "data_dir": data_dir,
                 "data_dir_display": format!("~{}Cortex Data", std::path::MAIN_SEPARATOR),
-                // The Harness turns the MCP server off.
+                // The Harness turns the MCP server off: nothing to report about it.
                 "mcp": null,
+                "mcp_notice": null,
             })
         );
 
@@ -3901,7 +4046,7 @@ mod tests {
         .err()
         .expect("a second instance cannot take the data directory");
         let app = tauri::test::mock_app();
-        app.manage(CoreState::unavailable(&startup_error));
+        app.manage(CoreState::unavailable(&startup_error, None));
         let state = || app.state::<CoreState>();
 
         let status = block_on(core_status(state())).unwrap();
@@ -3944,7 +4089,7 @@ mod tests {
             .map(drop),
             block_on(cancel_task(state(), "t".to_owned())).map(drop),
             block_on(cancel_objective(state(), "o".to_owned())).map(drop),
-            block_on(send_to_agent(state(), "a".to_owned(), "hi".to_owned())),
+            block_on(send_to_agent(state(), "a".to_owned(), "hi".to_owned(), None, None)),
             block_on(agent_output(state(), "a".to_owned(), None)).map(drop),
             block_on(agent_terminal(state(), "a".to_owned())).map(drop),
             block_on(read_terminal(state(), "a".to_owned(), "s".to_owned(), None)).map(drop),
@@ -4135,7 +4280,7 @@ mod tests {
         harness.state().shutdown().unwrap();
         assert_eq!(harness.state().status().phase, Some("STOPPED"));
         for data_dir in [harness.data_dir(), second.join(".cortex")] {
-            let core = cortex_bootstrap::start(BootOptions {
+            let core = cortex_bootstrap::start_isolated(BootOptions {
                 data_dir: Some(data_dir),
             })
             .expect("the workspace is free");
@@ -4230,7 +4375,18 @@ mod tests {
         assert_eq!(harness.state().beta_access_token().unwrap(), None);
 
         let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
-        harness.state().store_beta_access_token(code).unwrap();
+        // QA S-01: a code the beta service refuses is not kept.
+        let refused = harness.state().activate_beta(code, |_| {
+            Err(CortexError::new(
+                "beta.code_rejected",
+                cortex_application::ErrorCategory::User,
+                "refused",
+                &cortex_bootstrap::new_correlation_id(),
+            ))
+        });
+        assert_eq!(refused.unwrap_err().code, "beta.code_rejected");
+        assert_eq!(harness.state().beta_access_token().unwrap(), None);
+        harness.state().activate_beta(code, |_| Ok(())).unwrap();
         assert_eq!(
             harness.state().beta_access_token().unwrap().as_deref(),
             Some(code)
@@ -4626,4 +4782,52 @@ mod github_tests {
         let after = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
         assert_eq!(after["files"].as_array().unwrap().len(), 1);
     }
+}
+
+/// The main group's posts after `after`, oldest first; without it, the newest
+/// ones (WIT-47).
+#[tauri::command]
+pub async fn read_group(
+    state: State<'_, CoreState>,
+    after: Option<u64>,
+) -> Result<GroupReadDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.read_group(after)
+                .map(|read| GroupReadDto::from(&read))
+        })
+        .await
+}
+
+/// Posts in the main group as the person: every running agent is told and
+/// answers only if it has to; the ones it mentions as `@Name` are asked
+/// (WIT-47). The files and tasks it points at go with it.
+#[tauri::command]
+pub async fn post_to_group(
+    state: State<'_, CoreState>,
+    text: String,
+    references: Option<Vec<Reference>>,
+    voice: Option<VoiceClip>,
+) -> Result<GroupPostDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.post_to_group(text, references.unwrap_or_default(), voice)
+                .map(|post| GroupPostDto::from(&post))
+        })
+        .await
+}
+
+/// The files of the projects whose path holds `query`, for the `@` of a
+/// message.
+#[tauri::command]
+pub async fn search_project_files(
+    state: State<'_, CoreState>,
+    query: String,
+) -> Result<Vec<FileMatchDto>, ErrorDto> {
+    state
+        .call(move |api| {
+            api.search_project_files(&query, None)
+                .map(|files| files.iter().map(FileMatchDto::from).collect())
+        })
+        .await
 }

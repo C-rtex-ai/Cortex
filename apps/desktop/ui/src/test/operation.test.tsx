@@ -10,13 +10,20 @@ import {
   makeAttempt,
   makeObjective,
 } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp as renderWindow } from "./renderApp";
 
-const orchestrator = () => within(screen.getByRole("complementary", { name: "Agent console" }));
+/** The window on Chats, whose main group shows the Objectives that run (WIT-47: the console is gone). */
+async function renderApp(...args: Parameters<typeof renderWindow>) {
+  const rendered = await renderWindow(...args);
+  await openPage(rendered.user, "Chats");
+  return rendered;
+}
+
+const orchestrator = () => within(screen.getByRole("region", { name: "Main group" }));
 const log = () => orchestrator().getByRole("region", { name: "Tasks" });
 
 async function openTasks(core: FakeCore) {
-  const rendered = await renderApp(core);
+  const rendered = await renderWindow(core);
   await rendered.user.click(screen.getByRole("button", { name: "Tasks" }));
   await screen.findByRole("heading", { name: "Tasks" });
   return rendered;

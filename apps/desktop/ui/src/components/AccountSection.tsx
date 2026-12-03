@@ -41,7 +41,7 @@ export function AccountSection() {
       ) : null}
 
       {account === null && !loaded ? (
-        <p className={styles.hint}>Loading…</p>
+        <p className={styles.hint} data-loading>Loading…</p>
       ) : profile ? (
         <>
           <dl className={styles.facts}>

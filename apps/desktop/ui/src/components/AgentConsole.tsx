@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { REPLYING_NOTE, TERMINAL_QUESTION_NOTE, agentActions, isReplying } from "../agentActions";
-import type { AgentDto } from "../api/types";
-import { buildFeed, type FeedStatus } from "../feed";
+import type { AgentDto, VoiceClipDto } from "../api/types";
+import { useReferenceFinder, type ReferenceChoice } from "../chatReferences";
+import { buildFeed, isProcess, type FeedStatus } from "../feed";
 import { runtimeLabel } from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { useSettings } from "../state/SettingsProvider";
@@ -11,12 +12,14 @@ import { isProducingOutput, useAgentOutput } from "../state/useAgentOutput";
 import { expandSkillCalls, slashCommands } from "../skillCommands";
 import { shortId } from "./AgentCard";
 import { AgentControls, BUSY_REASON } from "./AgentControls";
+import { AgentAvatar } from "./Avatar";
 import { Button } from "./Button";
 import { Composer } from "./Composer";
 import { ConsoleTasks } from "./ConsoleTasks";
 import { ErrorNotice } from "./ErrorNotice";
 import { Feed } from "./Feed";
 import { StateIndicator } from "./StateIndicator";
+import { WorkingHint } from "./WorkingHint";
 import styles from "./AgentConsole.module.css";
 
 /** What the console says in place of the output and the instruction field of a terminal-mode Agent. */
@@ -69,6 +72,11 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
   const { approvals } = useSettings();
   const { skills, refresh: refreshSkills } = useSkills();
   const [drafts, setDrafts] = useState<Drafts>({});
+  // The files and tasks each Agent's instruction points at, kept like its draft.
+  const [references, setReferences] = useState<Record<string, ReferenceChoice[]>>({});
+  // The clip each Agent's instruction was dictated from (WIT-48), kept like its draft.
+  const [clips, setClips] = useState<Record<string, VoiceClipDto | null>>({});
+  const findReferences = useReferenceFinder();
   const agent = state.agents.find((candidate) => candidate.agent_id === state.selectedId) ?? null;
   // A terminal-mode Agent has no structured output to read: its terminal is in its card.
   useAgentOutput(agent?.interaction === "terminal" ? null : agent);
@@ -85,6 +93,7 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
     [lines, changes, approvals, id],
   );
 
+  const said = useMemo(() => items.filter((item) => !isProcess(item)), [items]);
   const terminalMode = agent?.interaction === "terminal";
   const commands = useMemo(
     () =>
@@ -117,9 +126,22 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
     const sent = draft;
     // A terminal-mode Agent types `/skill` into its own TUI; a structured one is told which files to read.
     const text = terminalMode ? sent : expandSkillCalls(sent, commands);
-    if (await sendInstruction(agent.agent_id, text, terminalMode)) {
+    // A terminal has no way to take them: its field offers no `#`.
+    const pointed = terminalMode ? [] : (references[agent.agent_id] ?? []);
+    const spoken = terminalMode ? null : (clips[agent.agent_id] ?? null);
+    if (
+      await sendInstruction(
+        agent.agent_id,
+        text,
+        terminalMode,
+        pointed.map((choice) => choice.reference),
+        spoken ?? undefined,
+      )
+    ) {
       // Keep whatever was typed while the Core was answering.
       setDrafts((held) => (held[agent.agent_id] === sent ? { ...held, [agent.agent_id]: "" } : held));
+      setReferences((held) => (held[agent.agent_id] === pointed ? { ...held, [agent.agent_id]: [] } : held));
+      setClips((held) => (held[agent.agent_id] === spoken ? { ...held, [agent.agent_id]: null } : held));
     }
   };
   const sendTitle =
@@ -157,6 +179,19 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
         commands,
         // Its identity never changes: the field reads the skills once per `/` typed, not once per render.
         onCommandsOpen: refreshSkills,
+        ...(terminalMode
+          ? {}
+          : {
+              references: references[agent.agent_id] ?? [],
+              onReferencesChange: (picked: ReferenceChoice[]) =>
+                setReferences((held) => ({ ...held, [agent.agent_id]: picked })),
+              findReferences,
+              voice: {
+                clip: clips[agent.agent_id] ?? null,
+                onClipChange: (clip: VoiceClipDto | null) => setClips((held) => ({ ...held, [agent.agent_id]: clip })),
+                agents: state.agents.map((candidate) => candidate.display_name),
+              },
+            }),
       }
     : {
         context: "workspace",
@@ -174,12 +209,17 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
       {agent ? (
         <>
           <div className={styles.head}>
+            <AgentAvatar agent={agent} size={22} />
             <h2 className={styles.name} title={agent.display_name}>
               {agent.display_name}
             </h2>
             <span className={styles.state}>
               <StateIndicator state={agent.state} label />
-              {replying ? <span className={styles.replying}>Replying…</span> : null}
+              {replying || agent.state === "BUSY" ? (
+                <span className={styles.replying}>
+                  <WorkingHint agent={agent} />
+                </span>
+              ) : null}
             </span>
           </div>
           <div className={styles.actions}>
@@ -214,7 +254,8 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
           {!terminalMode || items.length > 0 ? (
             <Feed
               key={agent.agent_id}
-              items={items}
+              // The chat shows what is said; the commands and thinking show on `working…`.
+              items={said}
               agentId={agent.agent_id}
               dropped={state.output[agent.agent_id]?.dropped ?? 0}
               emptyText={isProducingOutput(agent.state) ? "No output yet." : "Start the agent to see its output."}
@@ -224,6 +265,8 @@ export function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void }) {
       )}
       <ConsoleTasks onOpenTasks={onOpenTasks} />
       <Composer
+        // One field per agent: a recording never carries over to another agent's instruction.
+        key={id ?? ""}
         {...composer}
         destination={
           <div className={styles.newTask}>

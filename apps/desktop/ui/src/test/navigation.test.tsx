@@ -16,22 +16,22 @@ import {
   type Screen,
 } from "../navigation";
 import { FakeCore, errorDto, makeAgent, makeApproval, makePending, makeSetupItem } from "./fakeCore";
-import { inConsole, openPage, renderApp } from "./renderApp";
+import { inConsole, openChat, openPage, renderApp } from "./renderApp";
 
-const AREA_LABELS = ["Workspace", "Activity", "Control", "Extensions", "Settings"];
+const AREA_LABELS = ["Workspace", "Chats", "Activity", "Control", "Extensions", "Settings"];
 const primary = () => within(screen.getByRole("navigation", { name: "Primary" }));
-const pagesOf = (area: string) => within(screen.getByRole("navigation", { name: `${area} pages` }));
+const pagesOf = (area: string) => within(screen.getByRole("group", { name: `${area} pages` }));
 const title = () => screen.getByRole("heading", { level: 1 });
 
 /** Every page of the window, as a person reaches it. */
 const ALL_PAGES = Object.keys(PAGE_LABELS) as PageId[];
 
-describe("The navigation contract (ADR 0044)", () => {
-  it("puts each of the nineteen pages in exactly one of the five areas", () => {
+describe("The navigation contract (ADR 0044, ADR 0054)", () => {
+  it("puts each of the twenty pages in exactly one of the six areas", () => {
     expect(AREAS.map((area) => area.label)).toEqual(AREA_LABELS);
     const listed = AREAS.flatMap((area) => [...area.pages]);
     expect([...listed].sort()).toEqual([...ALL_PAGES].sort());
-    expect(new Set(listed).size).toBe(19);
+    expect(new Set(listed).size).toBe(20);
     for (const area of AREAS) {
       for (const page of area.pages) expect(areaOf(page)).toBe(area.id);
     }
@@ -58,23 +58,52 @@ describe("The navigation contract (ADR 0044)", () => {
 });
 
 describe("Navigation", () => {
-  it("shows the five areas and nothing else as a destination of the main sidebar", async () => {
+  it("holds the six groups in one sidebar, with no second one, and only the current group open", async () => {
     await renderApp(new FakeCore());
 
     const names = primary()
       .getAllByRole("button")
-      .map((button) => button.textContent ?? "")
+      // What is hidden from assistive technology (the "New" tag of Chats, WIT-48) is no part of the name.
+      .map((button) =>
+        [...button.childNodes]
+          .filter((node) => !(node instanceof Element && node.getAttribute("aria-hidden") === "true"))
+          .map((node) => node.textContent ?? "")
+          .join("")
+          .trim(),
+      )
       .filter((text) => AREA_LABELS.includes(text));
     expect(names).toEqual(AREA_LABELS);
-    // The pages are inside their areas, and what was never real stays out.
-    for (const gone of ["Agents", "Tasks", "Approvals", "Processes", "Runtimes", "Apps", "MCP", "Skills", "Projects", "Configuration", "Context", "Resources", "Events", "Tools"]) {
+    // The pages of a closed group are out of sight, and what was never real stays out.
+    for (const gone of ["Approvals", "Processes", "Runtimes", "Apps", "MCP", "Skills", "Configuration", "Context", "Resources", "Tools"]) {
       expect(primary().queryByRole("button", { name: gone })).toBeNull();
     }
+    expect(primary().getAllByRole("group", { name: /pages$/ })).toHaveLength(1);
+    expect(screen.getAllByRole("navigation")).toHaveLength(1);
+  });
+
+  it("opens and closes a group without leaving the page, and keeps the open groups across a start", async () => {
+    const { user, unmount } = await renderApp(new FakeCore());
+    const extensions = () => primary().getByRole("button", { name: "Extensions" });
+
+    await user.click(extensions());
+    expect(extensions()).toHaveAttribute("aria-expanded", "true");
+    expect(pagesOf("Extensions").getByRole("button", { name: "Hooks" })).toBeInTheDocument();
+    // Looking inside a group goes nowhere, and the group of the page stays open beside it.
+    expect(title()).toHaveTextContent("Agents");
+    expect(pagesOf("Workspace").getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+    unmount();
+    sessionStorage.clear();
+
+    const again = await renderApp(new FakeCore());
+    expect(extensions()).toHaveAttribute("aria-expanded", "true");
+    await again.user.click(extensions());
+    expect(primary().queryByRole("group", { name: "Extensions pages" })).toBeNull();
+    expect(localStorage.getItem("cortex.nav.groups")).toBe("workspace");
   });
 
   it("opens on Workspace › Agents and says where the person is", async () => {
     await renderApp(new FakeCore());
-    expect(primary().getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-current", "page");
+    expect(primary().getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-current", "true");
     expect(pagesOf("Workspace").getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(title()).toHaveTextContent("Agents");
   });
@@ -87,28 +116,34 @@ describe("Navigation", () => {
 
       expect(await screen.findByRole("heading", { level: 1, name: label })).toBeInTheDocument();
       const area = AREAS.find((spec) => spec.id === areaOf(page))!;
-      expect(primary().getByRole("button", { name: new RegExp(`^${area.label}`) })).toHaveAttribute("aria-current", "page");
+      expect(primary().getByRole("button", { name: new RegExp(`^${area.label}`) })).toHaveAttribute(
+        "aria-current",
+        area.pages.length > 1 ? "true" : "page",
+      );
+      // The header says where the person is: the group, then the title (a group of one page says it once).
+      expect(within(screen.getByRole("banner")).queryByText(area.label, { selector: "span" }) !== null).toBe(
+        area.pages.length > 1,
+      );
       for (const other of AREA_LABELS.filter((name) => name !== area.label)) {
         expect(primary().getByRole("button", { name: new RegExp(`^${other}`) })).not.toHaveAttribute("aria-current");
       }
       if (area.pages.length > 1) {
         expect(pagesOf(area.label).getByRole("button", { name: new RegExp(`^${label}`) })).toHaveAttribute("aria-current", "page");
       } else {
-        expect(screen.queryByRole("navigation", { name: `${area.label} pages` })).toBeNull();
+        expect(screen.queryByRole("group", { name: `${area.label} pages` })).toBeNull();
+        expect(primary().getByRole("button", { name: new RegExp(`^${area.label}`) })).not.toHaveAttribute("aria-expanded");
       }
     },
   );
 
-  it("comes back to the last page of an area, and moves the focus to the page's title", async () => {
+  it("reaches a page of an open group in one click, and moves the focus to the page's title", async () => {
     const { user } = await renderApp(new FakeCore());
     await openPage(user, "Hooks");
-    await openPage(user, "Tasks");
+    await user.click(pagesOf("Workspace").getByRole("button", { name: "Tasks" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toHaveFocus();
 
-    await user.click(primary().getByRole("button", { name: "Extensions" }));
+    await user.click(pagesOf("Extensions").getByRole("button", { name: "Hooks" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Hooks" })).toHaveFocus();
-    await user.click(primary().getByRole("button", { name: "Workspace" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   });
 
   it("keeps the page across a reload of the window", async () => {
@@ -134,7 +169,7 @@ describe("Navigation", () => {
     first.setup = { first_run: true, installing: false, runtimes: [makeSetupItem({ runtime_id: "claude-code" })] };
     render(<App client={first} />);
     expect(await screen.findByRole("heading", { name: "Set up agent CLIs" })).toBeInTheDocument();
-    expect(primary().getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(primary().getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "true");
     expect(pagesOf("Settings").getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
   });
 
@@ -153,18 +188,16 @@ describe("Navigation", () => {
     await openPage(user, "Agents");
     expect(core.callsTo("decideApproval")).toEqual([]);
     expect(core.callsTo("decideAuthorization")).toEqual([]);
+    // An open group leaves the count on its page; closed, it counts for it again.
+    expect(primary().getByRole("button", { name: "Approvals 2 pending approval requests" })).toBeInTheDocument();
+    await user.click(primary().getByRole("button", { name: "Control" }));
     expect(primary().getByRole("button", { name: "Control 2 pending approval requests" })).toBeInTheDocument();
   });
 
-  it("starts with the Console closed in a window narrower than 1280 pixels", async () => {
-    window.innerWidth = 1100;
-    try {
-      await renderApp(new FakeCore());
-      expect(screen.queryByRole("complementary", { name: "Agent console" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Show console" })).toBeInTheDocument();
-    } finally {
-      window.innerWidth = 1280;
-    }
+  it("has no console panel beside the pages: Chats took its place (WIT-47)", async () => {
+    await renderApp(new FakeCore());
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.queryByRole("button", { name: /console/i })).toBeNull();
   });
 });
 
@@ -178,7 +211,7 @@ describe("One-click fixes in an error", () => {
       });
     };
     const { user } = await renderApp(core);
-    await user.click(screen.getByRole("group", { name: "alpha" }));
+    await openChat(user, "alpha");
     await user.click(inConsole("Start"));
 
     const notice = await screen.findByRole("alert");
@@ -197,13 +230,13 @@ describe("One-click fixes in an error", () => {
       });
     };
     const { user } = await renderApp(core);
-    await user.click(screen.getByRole("group", { name: "alpha" }));
+    await openChat(user, "alpha");
     await user.click(inConsole("Start"));
 
     const notice = await screen.findByRole("alert");
     await user.click(within(notice).getByRole("button", { name: "See what is running" }));
 
     expect(await screen.findByRole("heading", { name: "Processes" })).toBeInTheDocument();
-    expect(primary().getByRole("button", { name: "Activity" })).toHaveAttribute("aria-current", "page");
+    expect(primary().getByRole("button", { name: "Activity" })).toHaveAttribute("aria-current", "true");
   });
 });

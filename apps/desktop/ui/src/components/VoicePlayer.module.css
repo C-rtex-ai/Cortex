@@ -1,0 +1,63 @@
+.player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 160px;
+  max-width: 280px;
+}
+
+.toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.toggle:hover:not(:disabled) {
+  border-color: var(--primary-hover);
+}
+
+.toggle:focus-visible {
+  outline: 1px solid var(--primary-hover);
+  outline-offset: 1px;
+}
+
+.toggle:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.track {
+  flex: 1;
+  height: 3px;
+  min-width: 48px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  background: var(--primary-hover);
+}
+
+.time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.failure {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-disabled);
+}

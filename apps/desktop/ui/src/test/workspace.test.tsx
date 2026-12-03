@@ -178,13 +178,13 @@ describe("Workspace switch", () => {
 
   it("has no switch button unless the shell wires one", async () => {
     const core = new FakeCore();
-    const { unmount } = render(<Sidebar core={core.status} page="workspace/agents" onOpenArea={vi.fn()} onNavigate={vi.fn()} />);
+    const { unmount } = render(<Sidebar core={core.status} page="workspace/agents" onNavigate={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /Switch workspace/ })).toBeNull();
     expect(screen.getByTitle("C:\\Users\\tester\\AppData\\Local\\Cortex")).toHaveTextContent("~\\AppData\\Local\\Cortex");
     unmount();
 
     const onSwitchWorkspace = vi.fn();
-    render(<Sidebar core={core.status} page="workspace/agents" onOpenArea={vi.fn()} onNavigate={vi.fn()} onSwitchWorkspace={onSwitchWorkspace} />);
+    render(<Sidebar core={core.status} page="workspace/agents" onNavigate={vi.fn()} onSwitchWorkspace={onSwitchWorkspace} />);
     // The path itself is the control, and its name says both what it does and the current workspace.
     const button = screen.getByRole("button", { name: "Switch workspace: ~\\AppData\\Local\\Cortex" });
     expect(within(button).getByTitle("C:\\Users\\tester\\AppData\\Local\\Cortex")).toHaveTextContent(

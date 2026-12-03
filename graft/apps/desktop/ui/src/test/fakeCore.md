@@ -1,147 +1,187 @@
 # apps/desktop/ui/src/test/fakeCore.ts
 
-- tick · function · L64-L67 — function tick(): string
-- errorDto · function · L69-L79 — function errorDto(code: string, message: string, extra: Partial<ErrorDto> = {}): ErrorDto
-- makeProject · function · L81-L89 — function makeProject(overrides: Partial<ProjectDto> = {}): ProjectDto
-- makeRepository · function · L92-L105 — function makeRepository(overrides: Partial<RepositoryDto> = {}): RepositoryDto
-- makeInstruction · function · L109-L126 — function makeInstruction(overrides: Partial<InstructionDto> = {}): InstructionDto
-- makeInsights · function · L129-L145 — function makeInsights(project: ProjectDto, overrides: Partial<ProjectInsightsDto> = {}): ProjectInsightsDto
-- makeWork · function · L148-L160 — function makeWork(overrides: Partial<AgentWorkDto> = {}): AgentWorkDto
-- makeAgent · function · L163-L183 — function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto
-- makeTask · function · L187-L218 — function makeTask(overrides: Partial<TaskDto> = {}): TaskDto
-- makeAttempt · function · L221-L241 — function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}): AttemptDto
-- makeVerification · function · L244-L256 — function makeVerification(overrides: Partial<VerificationDto> = {}): VerificationDto
-- makeFlow · function · L266-L268 — function makeFlow(overrides: Partial<FlowDto> = {}): FlowDto
-- objectiveStatus · function · L271-L281 — function objectiveStatus(tasks: TaskDto[], paused = false): ObjectiveStatus
-- makeObjective · function · L285-L300 — function makeObjective(tasks: Partial<TaskDto>[], overrides: Partial<ObjectiveDto> = {}): ObjectiveDto
-- makeProcess · function · L304-L318 — function makeProcess(agentId: string, overrides: Partial<ProcessDto> = {}): ProcessDto
-- makePending · function · L325-L336 — function makePending(overrides: Partial<PendingAuthorizationDto> = {}): PendingAuthorizationDto
-- makeConnectedClient · function · L339-L348 — function makeConnectedClient(overrides: Partial<ConnectedClientDto> = {}): ConnectedClientDto
-- makeSkill · function · L352-L368 — function makeSkill(overrides: Partial<SkillDto> = {}): SkillDto
-- makeEffectiveSkill · function · L371-L381 — function makeEffectiveSkill(skill: SkillDto, overrides: Partial<EffectiveSkillDto> = {}): EffectiveSkillDto
-- makeSetupItem · function · L418-L436 — function makeSetupItem(overrides: Partial<RuntimeSetupItemDto> = {}): RuntimeSetupItemDto
-- makeInstallTask · function · L439-L445 — function makeInstallTask( state: RuntimeInstallTaskDto["state"], overrides: Partial<RuntimeInstallTaskDto> = {}, ): RuntimeInstallTaskDto
-- base64 · function · L448-L451 — function base64(data: string | Uint8Array): string
-- FakeTerminalSession · interface · L454-L460 — interface FakeTerminalSession
-- signedOutAccount · function · L463-L465 — function signedOutAccount(overrides: Partial<AccountDto> = {}): AccountDto
-- signedInAccount · function · L468-L481 — function signedInAccount(providers: ProviderId[] = ["google"], overrides: Partial<AccountDto> = {}): AccountDto
-- FakeCore · class · L488-L1846 — class FakeCore implements CortexClient
-- constructor · method · L573-L576 — constructor(seed: { projects?: ProjectDto[]; agents?: AgentDto[] } = {})
-- listenerCount · method · L578-L580 — get listenerCount(): number
-- callsTo · method · L582-L584 — callsTo(method: string): unknown[][]
-- record · method · L586-L588 — private record(method: string, ...args: unknown[])
-- snapshot · method · L590-L594 — snapshot(agentId: string): AgentDto
-- emit · method · L596-L599 — emit(eventType: string, payload: CortexEventDto["payload"])
-- transition · method · L602-L608 — transition(agentId: string, to: AgentState, patch: Partial<AgentDto> = {})
-- reportWork · method · L614-L640 — reportWork( agentId: string, event: "agent.phase_changed" | "agent.progress_changed", change: Partial<AgentWorkDto>, )
-- coreStatus · method · L642-L645 — async coreStatus()
-- resetConfiguration · method · L647-L654 — async resetConfiguration()
-- pickWorkspaceFolder · method · L656-L659 — async pickWorkspaceFolder()
-- listWorkspaces · method · L661-L664 — async listWorkspaces()
-- switchWorkspace · method · L670-L689 — async switchWorkspace(path: string): Promise<WorkspaceSwitchDto>
-- listProjects · method · L691-L694 — async listProjects()
-- listRuntimes · method · L696-L699 — async listRuntimes()
-- createProject · method · L701-L710 — async createProject(request: CreateProjectRequest)
-- pickProjectFolder · method · L712-L715 — async pickProjectFolder()
-- projectOf · method · L717-L721 — private projectOf(projectId: string): ProjectDto
-- insightsOf · method · L724-L732 — private insightsOf(projectId: string): ProjectInsightsDto
-- inspectProject · method · L735-L743 — async inspectProject(projectId: string): Promise<ProjectInsightsDto>
-- setProjectInstruction · method · L749-L762 — async setProjectInstruction(projectId: string, path: string, include: boolean, fingerprint: string)
-- removeProject · method · L765-L776 — async removeProject(projectId: string)
-- listAgents · method · L778-L781 — async listAgents()
-- getAgent · method · L783-L786 — async getAgent(agentId: string)
-- checkRole · method · L789-L802 — private checkRole(runtimeId: string, role: AgentRole, interaction: InteractionMode)
-- createAgent · method · L804-L819 — async createAgent(request: CreateAgentRequest)
-- updateAgentConfig · method · L822-L847 — async updateAgentConfig(agentId: string, request: UpdateAgentRequest)
-- startAgent · method · L849-L855 — async startAgent(agentId: string)
-- stopAgent · method · L857-L863 — async stopAgent(agentId: string)
-- pauseAgent · method · L869-L890 — async pauseAgent(agentId: string)
-- resumeAgent · method · L893-L904 — async resumeAgent(agentId: string)
-- listRuntimeModels · method · L910-L916 — async listRuntimeModels(runtimeId: string)
-- removeAgent · method · L919-L931 — async removeAgent(agentId: string)
-- restartAgent · method · L934-L946 — async restartAgent(agentId: string)
-- listProcesses · method · L948-L951 — async listProcesses()
-- listObjectives · method · L953-L956 — async listObjectives()
-- listConversations · method · L958-L961 — async listConversations()
-- createConversation · method · L964-L972 — async createConversation()
-- createObjective · method · L975-L1000 — async createObjective(request: CreateObjectiveRequest)
-- cancelTask · method · L1003-L1013 — async cancelTask(taskId: string)
-- approveTask · method · L1016-L1031 — async approveTask(taskId: string, executionId?: string | null)
-- retryTask · method · L1034-L1048 — async retryTask(taskId: string, executionId?: string | null)
-- decided · method · L1051-L1053 — private decided(task: TaskDto, kind: "approve" | "retry", executionId?: string | null): boolean
-- checkSeen · method · L1056-L1063 — private checkSeen(task: TaskDto, executionId?: string | null)
-- decision · method · L1065-L1074 — private decision(kind: "approve" | "retry", task: TaskDto): DecisionDto
-- cancelObjective · method · L1077-L1087 — async cancelObjective(objectiveId: string)
-- findObjective · method · L1089-L1093 — private findObjective(objectiveId: string): ObjectiveDto
-- decided_flow · method · L1096-L1103 — private decided_flow(objective: ObjectiveDto, patch: Partial<FlowDto>): FlowDto
-- pauseObjective · method · L1109-L1149 — async pauseObjective(objectiveId: string, policy: PausePolicy = "drain", note?: string)
-- resumeObjective · method · L1152-L1166 — async resumeObjective(objectiveId: string, note?: string)
-- reassignTask · method · L1169-L1194 — async reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string)
-- updateTask · method · L1197-L1204 — updateTask(taskId: string, patch: Partial<TaskDto>)
-- findTask · method · L1206-L1212 — private findTask(taskId: string): TaskDto
-- announceAuthorization · method · L1215-L1219 — announceAuthorization(request: PendingAuthorizationDto = makePending()): PendingAuthorizationDto
-- listPendingAuthorizations · method · L1221-L1224 — async listPendingAuthorizations()
-- decideAuthorization · method · L1230-L1257 — async decideAuthorization(requestId: string, approve: boolean, userCode?: string)
-- normalize · function · L1239-L1239 — normalize = (code: string)
-- listMcpClients · method · L1259-L1262 — async listMcpClients()
-- revokeMcpClient · method · L1264-L1274 — async revokeMcpClient(clientId: string)
-- mcpOn · method · L1276-L1282 — private mcpOn()
-- localTokenStatus · method · L1284-L1288 — async localTokenStatus()
-- setLocalTokenEnabled · method · L1290-L1295 — async setLocalTokenEnabled(enabled: boolean)
-- regenerateLocalToken · method · L1297-L1303 — async regenerateLocalToken()
-- revealLocalToken · method · L1305-L1309 — async revealLocalToken()
-- listHooks · method · L1311-L1314 — async listHooks(): Promise<HooksDto>
-- listBehaviours · method · L1317-L1327 — async listBehaviours(agentId: string | null): Promise<BehavioursDto>
-- listSkills · method · L1330-L1342 — async listSkills(agentId: string | null): Promise<SkillsDto>
-- setSkillEnabled · method · L1348-L1362 — async setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string)
-- collaborationOf · method · L1365-L1393 — private collaborationOf(projectId: string): CollaborationDto
-- running · function · L1370-L1370 — running = (state: AgentState)
-- getCollaboration · method · L1395-L1398 — async getCollaboration(projectId: string): Promise<CollaborationDto>
-- setCollaboration · method · L1401-L1410 — async setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto>
-- runtimeSetup · method · L1412-L1415 — async runtimeSetup(): Promise<RuntimeSetupDto>
-- checkRuntimeSetup · method · L1418-L1422 — async checkRuntimeSetup()
-- installRuntimes · method · L1428-L1441 — async installRuntimes(runtimeIds: string[])
-- cancelRuntimeInstall · method · L1443-L1445 — async cancelRuntimeInstall()
-- finishRuntimeSetup · method · L1447-L1450 — async finishRuntimeSetup()
-- updateSetupItem · method · L1453-L1457 — updateSetupItem(runtimeId: string, patch: Partial<RuntimeSetupItemDto>)
-- endInstall · method · L1460-L1466 — endInstall(results: Record<string, Partial<RuntimeSetupItemDto>>)
-- sendToAgent · method · L1468-L1470 — async sendToAgent(agentId: string, input: string)
-- agentOutput · method · L1472-L1476 — async agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>
-- openTerminal · method · L1479-L1484 — openTerminal(agentId: string, size: { cols: number; rows: number } = { cols: 80, rows: 24 }): string
-- terminalOutput · method · L1487-L1492 — terminalOutput(agentId: string, data: string | Uint8Array)
-- endTerminal · method · L1495-L1499 — endTerminal(agentId: string)
-- openTerminalIfTerminalMode · method · L1501-L1503 — private openTerminalIfTerminalMode(agentId: string)
-- wakeTerminalReaders · method · L1505-L1509 — private wakeTerminalReaders()
-- ownedTerminal · method · L1511-L1517 — private ownedTerminal(agentId: string, sessionId: string): FakeTerminalSession
-- agentTerminal · method · L1519-L1523 — async agentTerminal(agentId: string): Promise<TerminalInfoDto | null>
-- readTerminal · method · L1526-L1549 — async readTerminal(agentId: string, sessionId: string, after: number | null): Promise<TerminalSliceDto>
-- writeTerminal · method · L1551-L1554 — async writeTerminal(agentId: string, sessionId: string, data: string)
-- resizeTerminal · method · L1556-L1559 — async resizeTerminal(agentId: string, sessionId: string, cols: number, rows: number)
-- betaAccessToken · method · L1578-L1581 — async betaAccessToken()
-- storeBetaAccessToken · method · L1583-L1587 — async storeBetaAccessToken(token: string)
-- getSettings · method · L1606-L1609 — async getSettings()
-- updateSettings · method · L1611-L1619 — async updateSettings(automaticDecisions: boolean, defaultModel: string)
-- askApproval · method · L1622-L1627 — askApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto
-- listApprovals · method · L1629-L1632 — async listApprovals()
-- decideApproval · method · L1634-L1642 — async decideApproval(approvalId: string, allow: boolean)
-- feedbackInvitationDue · method · L1644-L1650 — async feedbackInvitationDue()
-- recordFeedbackSubmitted · method · L1652-L1656 — async recordFeedbackSubmitted()
-- getPreferences · method · L1658-L1661 — async getPreferences()
-- updatePreferences · method · L1663-L1675 — async updatePreferences(update: PreferencesUpdate)
-- getOnboarding · method · L1691-L1695 — async getOnboarding()
-- updateOnboarding · method · L1698-L1737 — async updateOnboarding(change: OnboardingChange)
-- accountStatus · method · L1747-L1752 — async accountStatus()
-- accountAvatar · method · L1757-L1760 — async accountAvatar()
-- throughBrowser · method · L1763-L1773 — private async throughBrowser(method: string, done: () => void): Promise<AccountDto>
-- browserOpen · method · L1776-L1778 — get browserOpen(): boolean
-- finishBrowser · method · L1781-L1785 — finishBrowser()
-- signIn · method · L1787-L1792 — async signIn(provider: ProviderId)
-- cancelSignIn · method · L1794-L1799 — async cancelSignIn()
-- linkIdentity · method · L1801-L1807 — async linkIdentity(provider: ProviderId)
-- unlinkIdentity · method · L1809-L1821 — async unlinkIdentity(identityId: string)
-- signOut · method · L1824-L1830 — async signOut()
-- openLogsFolder · method · L1832-L1834 — async openLogsFolder()
-- openDownloadUrl · method · L1836-L1838 — async openDownloadUrl(url: string)
-- onEvent · method · L1840-L1845 — async onEvent(handler: (event: CortexEventDto) => void)
-- deferred · function · L1848-L1856 — function deferred<T>()
-- makeApproval · function · L1861-L1878 — function makeApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto
+- tick · function · L83-L86 — function tick(): string
+- errorDto · function · L88-L98 — function errorDto(code: string, message: string, extra: Partial<ErrorDto> = {}): ErrorDto
+- makeProject · function · L100-L108 — function makeProject(overrides: Partial<ProjectDto> = {}): ProjectDto
+- makeRepository · function · L111-L124 — function makeRepository(overrides: Partial<RepositoryDto> = {}): RepositoryDto
+- makeInstruction · function · L128-L145 — function makeInstruction(overrides: Partial<InstructionDto> = {}): InstructionDto
+- makeInsights · function · L148-L164 — function makeInsights(project: ProjectDto, overrides: Partial<ProjectInsightsDto> = {}): ProjectInsightsDto
+- makeWork · function · L167-L179 — function makeWork(overrides: Partial<AgentWorkDto> = {}): AgentWorkDto
+- makeAgent · function · L182-L202 — function makeAgent(overrides: Partial<AgentDto> = {}): AgentDto
+- makeTask · function · L206-L237 — function makeTask(overrides: Partial<TaskDto> = {}): TaskDto
+- makeAttempt · function · L240-L260 — function makeAttempt(agentId: string, overrides: Partial<AttemptDto> = {}): AttemptDto
+- makeVerification · function · L263-L275 — function makeVerification(overrides: Partial<VerificationDto> = {}): VerificationDto
+- makeFlow · function · L285-L287 — function makeFlow(overrides: Partial<FlowDto> = {}): FlowDto
+- objectiveStatus · function · L290-L300 — function objectiveStatus(tasks: TaskDto[], paused = false): ObjectiveStatus
+- makeObjective · function · L304-L319 — function makeObjective(tasks: Partial<TaskDto>[], overrides: Partial<ObjectiveDto> = {}): ObjectiveDto
+- makeProcess · function · L323-L337 — function makeProcess(agentId: string, overrides: Partial<ProcessDto> = {}): ProcessDto
+- makePending · function · L344-L355 — function makePending(overrides: Partial<PendingAuthorizationDto> = {}): PendingAuthorizationDto
+- makeConnectedClient · function · L358-L367 — function makeConnectedClient(overrides: Partial<ConnectedClientDto> = {}): ConnectedClientDto
+- makeSkill · function · L371-L387 — function makeSkill(overrides: Partial<SkillDto> = {}): SkillDto
+- makeEffectiveSkill · function · L390-L400 — function makeEffectiveSkill(skill: SkillDto, overrides: Partial<EffectiveSkillDto> = {}): EffectiveSkillDto
+- makeSetupItem · function · L437-L455 — function makeSetupItem(overrides: Partial<RuntimeSetupItemDto> = {}): RuntimeSetupItemDto
+- makeInstallTask · function · L458-L464 — function makeInstallTask( state: RuntimeInstallTaskDto["state"], overrides: Partial<RuntimeInstallTaskDto> = {}, ): RuntimeInstallTaskDto
+- base64 · function · L467-L470 — function base64(data: string | Uint8Array): string
+- FakeTerminalSession · interface · L473-L479 — interface FakeTerminalSession
+- signedOutAccount · function · L482-L484 — function signedOutAccount(overrides: Partial<AccountDto> = {}): AccountDto
+- signedInAccount · function · L487-L499 — function signedInAccount(providers: ProviderId[] = ["google"], overrides: Partial<AccountDto> = {}): AccountDto
+- notConnectedGitHub · function · L502-L512 — function notConnectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto
+- connectedGitHub · function · L514-L516 — function connectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto
+- makeChanges · function · L519-L532 — function makeChanges(overrides: Partial<RepositoryChangesDto> = {}): RepositoryChangesDto
+- makeProjectGitHub · function · L535-L544 — function makeProjectGitHub(overrides: Partial<ProjectGitHubDto> = {}): ProjectGitHubDto
+- FakeCore · class · L551-L2249 — class FakeCore implements CortexClient
+- constructor · method · L640-L643 — constructor(seed: { projects?: ProjectDto[]; agents?: AgentDto[] } = {})
+- listenerCount · method · L645-L647 — get listenerCount(): number
+- callsTo · method · L649-L651 — callsTo(method: string): unknown[][]
+- record · method · L653-L655 — private record(method: string, ...args: unknown[])
+- snapshot · method · L657-L661 — snapshot(agentId: string): AgentDto
+- emit · method · L663-L666 — emit(eventType: string, payload: CortexEventDto["payload"])
+- transition · method · L669-L675 — transition(agentId: string, to: AgentState, patch: Partial<AgentDto> = {})
+- reportWork · method · L681-L707 — reportWork( agentId: string, event: "agent.phase_changed" | "agent.progress_changed", change: Partial<AgentWorkDto>, )
+- coreStatus · method · L709-L712 — async coreStatus()
+- resetConfiguration · method · L714-L721 — async resetConfiguration()
+- pickWorkspaceFolder · method · L723-L726 — async pickWorkspaceFolder()
+- listWorkspaces · method · L728-L731 — async listWorkspaces()
+- switchWorkspace · method · L737-L756 — async switchWorkspace(path: string): Promise<WorkspaceSwitchDto>
+- listProjects · method · L758-L761 — async listProjects()
+- listRuntimes · method · L763-L766 — async listRuntimes()
+- createProject · method · L768-L777 — async createProject(request: CreateProjectRequest)
+- pickProjectFolder · method · L779-L782 — async pickProjectFolder()
+- projectOf · method · L784-L788 — private projectOf(projectId: string): ProjectDto
+- insightsOf · method · L791-L799 — private insightsOf(projectId: string): ProjectInsightsDto
+- inspectProject · method · L802-L810 — async inspectProject(projectId: string): Promise<ProjectInsightsDto>
+- setProjectInstruction · method · L816-L829 — async setProjectInstruction(projectId: string, path: string, include: boolean, fingerprint: string)
+- removeProject · method · L832-L843 — async removeProject(projectId: string)
+- listAgents · method · L845-L848 — async listAgents()
+- getAgent · method · L850-L853 — async getAgent(agentId: string)
+- checkRole · method · L856-L869 — private checkRole(runtimeId: string, role: AgentRole, interaction: InteractionMode)
+- createAgent · method · L871-L886 — async createAgent(request: CreateAgentRequest)
+- updateAgentConfig · method · L889-L914 — async updateAgentConfig(agentId: string, request: UpdateAgentRequest)
+- startAgent · method · L916-L922 — async startAgent(agentId: string)
+- stopAgent · method · L924-L930 — async stopAgent(agentId: string)
+- pauseAgent · method · L936-L957 — async pauseAgent(agentId: string)
+- resumeAgent · method · L960-L971 — async resumeAgent(agentId: string)
+- listRuntimeModels · method · L977-L983 — async listRuntimeModels(runtimeId: string)
+- removeAgent · method · L986-L998 — async removeAgent(agentId: string)
+- restartAgent · method · L1001-L1013 — async restartAgent(agentId: string)
+- listProcesses · method · L1015-L1018 — async listProcesses()
+- listObjectives · method · L1020-L1023 — async listObjectives()
+- listConversations · method · L1025-L1028 — async listConversations()
+- createConversation · method · L1031-L1039 — async createConversation()
+- createObjective · method · L1042-L1073 — async createObjective(request: CreateObjectiveRequest)
+- cancelTask · method · L1076-L1086 — async cancelTask(taskId: string)
+- approveTask · method · L1089-L1104 — async approveTask(taskId: string, executionId?: string | null)
+- retryTask · method · L1107-L1121 — async retryTask(taskId: string, executionId?: string | null)
+- decided · method · L1124-L1126 — private decided(task: TaskDto, kind: "approve" | "retry", executionId?: string | null): boolean
+- checkSeen · method · L1129-L1136 — private checkSeen(task: TaskDto, executionId?: string | null)
+- decision · method · L1138-L1147 — private decision(kind: "approve" | "retry", task: TaskDto): DecisionDto
+- cancelObjective · method · L1150-L1160 — async cancelObjective(objectiveId: string)
+- findObjective · method · L1162-L1166 — private findObjective(objectiveId: string): ObjectiveDto
+- decided_flow · method · L1169-L1176 — private decided_flow(objective: ObjectiveDto, patch: Partial<FlowDto>): FlowDto
+- pauseObjective · method · L1182-L1222 — async pauseObjective(objectiveId: string, policy: PausePolicy = "drain", note?: string)
+- resumeObjective · method · L1225-L1239 — async resumeObjective(objectiveId: string, note?: string)
+- reassignTask · method · L1242-L1267 — async reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string)
+- updateTask · method · L1270-L1277 — updateTask(taskId: string, patch: Partial<TaskDto>)
+- findTask · method · L1279-L1285 — private findTask(taskId: string): TaskDto
+- announceAuthorization · method · L1288-L1292 — announceAuthorization(request: PendingAuthorizationDto = makePending()): PendingAuthorizationDto
+- listPendingAuthorizations · method · L1294-L1297 — async listPendingAuthorizations()
+- decideAuthorization · method · L1303-L1330 — async decideAuthorization(requestId: string, approve: boolean, userCode?: string)
+- normalize · function · L1312-L1312 — normalize = (code: string)
+- listMcpClients · method · L1332-L1335 — async listMcpClients()
+- revokeMcpClient · method · L1337-L1347 — async revokeMcpClient(clientId: string)
+- mcpOn · method · L1349-L1355 — private mcpOn()
+- localTokenStatus · method · L1357-L1361 — async localTokenStatus()
+- setLocalTokenEnabled · method · L1363-L1368 — async setLocalTokenEnabled(enabled: boolean)
+- regenerateLocalToken · method · L1370-L1376 — async regenerateLocalToken()
+- revealLocalToken · method · L1378-L1382 — async revealLocalToken()
+- listHooks · method · L1384-L1387 — async listHooks(): Promise<HooksDto>
+- listBehaviours · method · L1390-L1400 — async listBehaviours(agentId: string | null): Promise<BehavioursDto>
+- listSkills · method · L1403-L1415 — async listSkills(agentId: string | null): Promise<SkillsDto>
+- setSkillEnabled · method · L1421-L1435 — async setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string)
+- collaborationOf · method · L1438-L1466 — private collaborationOf(projectId: string): CollaborationDto
+- running · function · L1443-L1443 — running = (state: AgentState)
+- readGroup · method · L1471-L1475 — async readGroup(after?: number): Promise<GroupReadDto>
+- postToGroup · method · L1477-L1500 — async postToGroup(text: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<GroupPostDto>
+- speechStatus · method · L1511-L1514 — async speechStatus(): Promise<SpeechStatusDto>
+- installWhisper · method · L1516-L1519 — async installWhisper()
+- hear · method · L1521-L1524 — private hear(): string
+- transcribeVoice · method · L1526-L1529 — async transcribeVoice(wav: Uint8Array, vocabulary: string[]): Promise<string>
+- startDictation · method · L1531-L1534 — async startDictation()
+- stopDictation · method · L1536-L1539 — async stopDictation(): Promise<string>
+- cancelDictation · method · L1541-L1543 — async cancelDictation()
+- saveVoiceClip · method · L1545-L1550 — async saveVoiceClip(audio: Uint8Array): Promise<string>
+- readVoiceClip · method · L1552-L1557 — async readVoiceClip(id: string): Promise<ArrayBuffer>
+- searchProjectFiles · method · L1562-L1566 — async searchProjectFiles(query: string): Promise<FileMatchDto[]>
+- addGroupPost · method · L1569-L1587 — addGroupPost(post: Pick<GroupPostDto, "author_kind" | "author_agent_id" | "author_name" | "text"> & Partial<GroupPostDto>)
+- getCollaboration · method · L1589-L1592 — async getCollaboration(projectId: string): Promise<CollaborationDto>
+- setCollaboration · method · L1595-L1604 — async setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto>
+- runtimeSetup · method · L1606-L1609 — async runtimeSetup(): Promise<RuntimeSetupDto>
+- usageSnapshot · method · L1611-L1615 — async usageSnapshot(): Promise<UsageDto>
+- refreshUsage · method · L1617-L1621 — async refreshUsage(): Promise<UsageDto>
+- checkRuntimeSetup · method · L1624-L1628 — async checkRuntimeSetup()
+- installRuntimes · method · L1634-L1647 — async installRuntimes(runtimeIds: string[])
+- cancelRuntimeInstall · method · L1649-L1651 — async cancelRuntimeInstall()
+- finishRuntimeSetup · method · L1653-L1656 — async finishRuntimeSetup()
+- updateSetupItem · method · L1659-L1663 — updateSetupItem(runtimeId: string, patch: Partial<RuntimeSetupItemDto>)
+- endInstall · method · L1666-L1672 — endInstall(results: Record<string, Partial<RuntimeSetupItemDto>>)
+- sendToAgent · method · L1674-L1682 — async sendToAgent(agentId: string, input: string, references?: ReferenceInput[], voice?: VoiceClipDto)
+- agentOutput · method · L1684-L1688 — async agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>
+- openTerminal · method · L1691-L1696 — openTerminal(agentId: string, size: { cols: number; rows: number } = { cols: 80, rows: 24 }): string
+- terminalOutput · method · L1699-L1704 — terminalOutput(agentId: string, data: string | Uint8Array)
+- endTerminal · method · L1707-L1711 — endTerminal(agentId: string)
+- openTerminalIfTerminalMode · method · L1713-L1715 — private openTerminalIfTerminalMode(agentId: string)
+- wakeTerminalReaders · method · L1717-L1721 — private wakeTerminalReaders()
+- ownedTerminal · method · L1723-L1729 — private ownedTerminal(agentId: string, sessionId: string): FakeTerminalSession
+- agentTerminal · method · L1731-L1735 — async agentTerminal(agentId: string): Promise<TerminalInfoDto | null>
+- readTerminal · method · L1738-L1761 — async readTerminal(agentId: string, sessionId: string, after: number | null): Promise<TerminalSliceDto>
+- writeTerminal · method · L1763-L1766 — async writeTerminal(agentId: string, sessionId: string, data: string)
+- resizeTerminal · method · L1768-L1771 — async resizeTerminal(agentId: string, sessionId: string, cols: number, rows: number)
+- betaAccessToken · method · L1792-L1795 — async betaAccessToken()
+- storeBetaAccessToken · method · L1797-L1801 — async storeBetaAccessToken(token: string)
+- getSettings · method · L1820-L1823 — async getSettings()
+- updateSettings · method · L1825-L1833 — async updateSettings(automaticDecisions: boolean, defaultModel: string)
+- askApproval · method · L1836-L1841 — askApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto
+- listApprovals · method · L1843-L1846 — async listApprovals()
+- listSnapshots · method · L1848-L1851 — async listSnapshots()
+- restoreSnapshots · method · L1854-L1867 — async restoreSnapshots()
+- getYolo · method · L1869-L1872 — async getYolo()
+- setYolo · method · L1875-L1886 — async setYolo(enabled: boolean)
+- decideApproval · method · L1888-L1896 — async decideApproval(approvalId: string, allow: boolean)
+- feedbackInvitationDue · method · L1898-L1904 — async feedbackInvitationDue()
+- recordFeedbackSubmitted · method · L1906-L1910 — async recordFeedbackSubmitted()
+- getPreferences · method · L1912-L1915 — async getPreferences()
+- updatePreferences · method · L1917-L1929 — async updatePreferences(update: PreferencesUpdate)
+- getOnboarding · method · L1945-L1949 — async getOnboarding()
+- updateOnboarding · method · L1952-L1991 — async updateOnboarding(change: OnboardingChange)
+- accountStatus · method · L2001-L2006 — async accountStatus()
+- accountAvatar · method · L2011-L2014 — async accountAvatar()
+- throughBrowser · method · L2017-L2027 — private async throughBrowser(method: string, done: () => void): Promise<AccountDto>
+- browserOpen · method · L2030-L2032 — get browserOpen(): boolean
+- finishBrowser · method · L2035-L2039 — finishBrowser()
+- signIn · method · L2041-L2046 — async signIn(provider: ProviderId)
+- cancelSignIn · method · L2048-L2053 — async cancelSignIn()
+- linkIdentity · method · L2055-L2061 — async linkIdentity(provider: ProviderId)
+- unlinkIdentity · method · L2063-L2075 — async unlinkIdentity(identityId: string)
+- signOut · method · L2078-L2084 — async signOut()
+- githubFails · method · L2106-L2109 — private githubFails(method: string)
+- githubStatus · method · L2111-L2115 — async githubStatus()
+- githubBeginConnect · method · L2117-L2121 — async githubBeginConnect(): Promise<ConnectPromptDto>
+- githubFinishConnect · method · L2123-L2133 — async githubFinishConnect()
+- githubOpen · method · L2136-L2138 — get githubOpen(): boolean
+- finishGithub · method · L2141-L2145 — finishGithub()
+- githubCancel · method · L2147-L2153 — async githubCancel()
+- githubDisconnect · method · L2155-L2160 — async githubDisconnect()
+- githubOpenPage · method · L2162-L2165 — async githubOpenPage(page: GitHubPage)
+- githubRepositories · method · L2167-L2171 — async githubRepositories()
+- githubBranches · method · L2173-L2180 — async githubBranches(fullName: string)
+- projectGithub · method · L2182-L2190 — async projectGithub(projectId: string)
+- setProjectGithubLink · method · L2192-L2201 — async setProjectGithubLink(projectId: string, repositoryId: number, fullName: string, branch: string): Promise<GitHubLinkDto>
+- clearProjectGithubLink · method · L2203-L2207 — async clearProjectGithubLink(projectId: string)
+- repositoryChanges · method · L2209-L2213 — async repositoryChanges(projectId: string)
+- repositoryHistory · method · L2215-L2219 — async repositoryHistory(projectId: string)
+- repositoryDiff · method · L2221-L2233 — async repositoryDiff(projectId: string, path: string): Promise<FileDiffDto>
+- openLogsFolder · method · L2235-L2237 — async openLogsFolder()
+- openDownloadUrl · method · L2239-L2241 — async openDownloadUrl(url: string)
+- onEvent · method · L2243-L2248 — async onEvent(handler: (event: CortexEventDto) => void)
+- deferred · function · L2251-L2259 — function deferred<T>()
+- makeApproval · function · L2264-L2281 — function makeApproval(overrides: Partial<ApprovalDto> = {}): ApprovalDto

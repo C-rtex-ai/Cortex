@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FINISH_TOUR, SKIP_TOUR, TOUR_STEPS, placeCard, toggledValues } from "../onboarding/tour";
 import { FakeCore, makeSetupItem } from "./fakeCore";
+import { openPage } from "./renderApp";
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -58,14 +59,14 @@ describe("The tour", () => {
     const { user } = await openTour(firstLaunch());
     await walkTo(user, "Extensions");
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    await waitFor(() => expect(primary.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "page"));
+    await waitFor(() => expect(primary.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "true"));
     expect(primary.getByRole("button", { name: "Extensions" })).toHaveAttribute("data-tour", "area-extensions");
     expect(screen.getByRole("heading", { level: 1, name: "MCP" })).toBeInTheDocument();
     await press(user, "Previous step");
     await screen.findByRole("heading", { name: "Runtimes", level: 2 });
     await waitFor(() =>
       expect(
-        within(screen.getByRole("navigation", { name: "Settings pages" })).getByRole("button", { name: "Runtimes" }),
+        within(screen.getByRole("group", { name: "Settings pages" })).getByRole("button", { name: "Runtimes" }),
       ).toHaveAttribute("aria-current", "page"),
     );
   });
@@ -137,7 +138,7 @@ describe("Skipping the tour", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument());
 
     // One button for both: the CLI tour over the guide, then the guided tour, even with its questions settled.
-    await press(user, "Settings");
+    await openPage(user, "General");
     await user.click(await screen.findByRole("button", { name: /^(Start|Resume|Open) the guide$/ }));
     await press(user, "Leave the tour");
     await press(user, "Close");

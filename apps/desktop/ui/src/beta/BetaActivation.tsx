@@ -10,6 +10,9 @@ const FORMAT_TEXT =
   "The activation code has 43 characters: letters, digits, '-' and '_'. Copy it again from the beta page.";
 
 /** The words for a refusal. The code stays in the field, so it can be checked and sent again without retyping. */
+/** The host's own check of the code with the beta service, as opposed to a failure to keep it. */
+const HOST_CHECK_CODES = new Set(["beta.code_rejected", "beta.rate_limited", "beta.unreachable", "beta.service_failed"]);
+
 function refusalText(outcome: Exclude<ActivationOutcome, { kind: "ok" }>): string {
   switch (outcome.kind) {
     case "invalid":
@@ -58,7 +61,13 @@ export function BetaActivation({ client, onActivated }: { client: CortexClient; 
       await client.storeBetaAccessToken(value);
     } catch (reason) {
       setBusy(false);
-      setError(`Cortex could not keep the code on this computer. ${toErrorDto(reason).message}`);
+      const failure = toErrorDto(reason);
+      // The host asks the beta service too (QA S-01): its answer is not a storage problem.
+      setError(
+        HOST_CHECK_CODES.has(failure.code)
+          ? `${failure.message}. ${failure.remediation ?? ""}`.trim()
+          : `Cortex could not keep the code on this computer. ${failure.message}`,
+      );
       return;
     }
     onActivated();

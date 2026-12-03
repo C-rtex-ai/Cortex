@@ -1,6 +1,6 @@
 # apps/desktop/ui/src/components/AgentConsole.tsx
 
-- Drafts · type · L31-L31 — type Drafts = Record<string, string>;
-- useStateChanges · function · L41-L59 — function useStateChanges(agent: AgentDto | null): FeedStatus[]
-- AgentConsole · function · L65-L225 — function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void })
-- submit · function · L103-L110 — submit = async ()
+- Drafts · type · L36-L36 — type Drafts = Record<string, string>;
+- useStateChanges · function · L46-L64 — function useStateChanges(agent: AgentDto | null): FeedStatus[]
+- AgentConsole · function · L70-L285 — function AgentConsole({ onOpenTasks }: { onOpenTasks: () => void })
+- submit · function · L124-L146 — submit = async ()

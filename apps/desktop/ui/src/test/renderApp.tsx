@@ -24,16 +24,33 @@ export async function renderApp(core: FakeCore, options: RenderOptions = {}) {
   return { user, ...view };
 }
 
-/** Opens a page the way a person does: its area in the main sidebar, then the page in the area's sidebar (ADR 0044). */
+/** Opens a page the way a person does: its group in the sidebar, if closed, then the page inside it (ADR 0054). */
 export async function openPage(user: ReturnType<typeof userEvent.setup>, label: string) {
   const page = (Object.keys(PAGE_LABELS) as PageId[]).find((id) => PAGE_LABELS[id] === label);
   if (!page) throw new Error(`No page is named ${label}`);
   const area = AREAS.find((spec) => spec.id === areaOf(page))!;
+  const primary = within(screen.getByRole("navigation", { name: "Primary" }));
+  const group = primary.getByRole("button", { name: new RegExp(`^${area.label}`) });
+  // An area of one page has no page list: choosing it opens it.
+  if (area.pages.length === 1) return user.click(group);
+  if (group.getAttribute("aria-expanded") !== "true") await user.click(group);
+  const pages = within(primary.getByRole("group", { name: `${area.label} pages` }));
+  await user.click(pages.getByRole("button", { name: new RegExp(`^${label}`) }));
+}
+
+/** Opens the direct chat with an Agent in Chats (WIT-47), the place that took over from the Agent console. */
+export async function openChat(user: ReturnType<typeof userEvent.setup>, agentName: string) {
+  await openPage(user, "Chats");
   await user.click(
-    within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: new RegExp(`^${area.label}`) }),
+    within(screen.getByRole("navigation", { name: "Chats" })).getByRole("button", {
+      name: new RegExp(`(^|\\s)${agentName}(\\s|$)`),
+    }),
   );
-  const nav = within(screen.getByRole("navigation", { name: `${area.label} pages` }));
-  await user.click(nav.getByRole("button", { name: new RegExp(`^${label}`) }));
+}
+
+/** The direct chat on screen: the selected Agent, its reports and its instruction field. */
+export function chatPane(): HTMLElement {
+  return screen.getByRole("region", { name: /^Chat with / });
 }
 
 /** Opens "Show details" inside `scope`: the technical side of a message stays closed until a person asks for it. */
@@ -41,9 +58,9 @@ export async function showDetails(user: ReturnType<typeof userEvent.setup>, scop
   await user.click(within(scope).getByRole("button", { name: "Show details" }));
 }
 
-/** A button of the Agent console (the Console tab): the card's own Start, on its front, has the same name. */
+/** A button of the direct chat on screen: the card's own Start, on its front, has the same name. */
 export function inConsole(name: string): HTMLElement {
-  return within(screen.getByRole("complementary", { name: "Agent console" })).getByRole("button", { name });
+  return within(chatPane()).getByRole("button", { name });
 }
 
 export function card(name: string): HTMLElement {

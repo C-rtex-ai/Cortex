@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-application"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-bootstrap"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-application",
  "cortex-domain",
@@ -432,14 +432,14 @@ dependencies = [
 
 [[package]]
 name = "cortex-cli"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "cortex-desktop"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-application",
  "cortex-bootstrap",
@@ -449,11 +449,12 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "cortex-domain"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -461,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-infrastructure"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "native-tls",
@@ -472,13 +473,14 @@ dependencies = [
  "tempfile",
  "ureq",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "zip",
 ]
 
 [[package]]
 name = "cortex-mcp"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-application",
  "serde",
@@ -488,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-antigravity"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -497,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-claude-code"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -506,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-codex"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -515,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-cursor"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -524,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-kilo"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",
@@ -533,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-runtime-opencode"
-version = "0.2.0"
+version = "1.5.0"
 dependencies = [
  "cortex-domain",
  "serde_json",

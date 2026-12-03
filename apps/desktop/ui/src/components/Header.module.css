@@ -13,6 +13,20 @@
   padding-right: 0;
 }
 
+/* Where the page is: its sidebar group, quieter than the title. */
+.group {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.group::after {
+  content: "/";
+  margin-left: 10px;
+  color: var(--text-disabled);
+}
+
 .title {
   min-width: 0;
   margin: 0;

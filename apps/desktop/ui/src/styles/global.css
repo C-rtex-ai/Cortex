@@ -56,3 +56,29 @@ select:focus-visible,
 textarea:focus-visible {
   outline: none;
 }
+
+/* What is still being read says so with one quiet ring before its words, the same on every page. */
+[data-loading]::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--healthy);
+  border-radius: 50%;
+  animation: loading-turn 800ms linear infinite;
+}
+
+@keyframes loading-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-loading]::before {
+    animation: none;
+  }
+}

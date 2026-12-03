@@ -52,7 +52,7 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
     // The command must sit where the Core looks for it before the Core boots.
     let command = common::cortex_command();
 
-    let core = cortex_bootstrap::start(BootOptions {
+    let core = cortex_bootstrap::start_isolated(BootOptions {
         data_dir: Some(data_dir.clone()),
     })
     .unwrap();
@@ -165,7 +165,7 @@ fn real_claude_code_delegates_to_a_real_opencode_agent_which_needs_no_command_to
     common::seed_verified_project(&data_dir, &project_dir);
     common::cortex_command();
 
-    let core = cortex_bootstrap::start(BootOptions {
+    let core = cortex_bootstrap::start_isolated(BootOptions {
         data_dir: Some(data_dir.clone()),
     })
     .unwrap();

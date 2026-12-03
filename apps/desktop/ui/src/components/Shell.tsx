@@ -11,7 +11,6 @@ import {
   pageOf,
   parseRoute,
   storedRoute,
-  type AreaId,
   type PageId,
   type Screen,
 } from "../navigation";
@@ -53,22 +52,18 @@ import { ProcessTable } from "./ProcessTable";
 import { ProjectsView } from "./ProjectsView";
 import { APPS, AppsView } from "./AppsView";
 import { RuntimesView } from "./RuntimesView";
-import { PageNav } from "./PageNav";
 import { SearchBar } from "./SearchBar";
 import { SettingsView, type SettingsPage } from "./SettingsView";
 import { Sidebar } from "./Sidebar";
-import { SidePanel } from "./SidePanel";
 import { SkillsView } from "./SkillsView";
 import { SwitchWorkspaceDialog } from "./SwitchWorkspaceDialog";
 import { TaskTable } from "./TaskTable";
+import { ChatsView } from "./ChatsView";
 import { CliTour } from "./CliTour";
 import { Tour } from "./Tour";
 import { UsageView } from "./UsageView";
 import { recall, remember } from "../windowMemory";
 import styles from "./Shell.module.css";
-
-/** Below this width the Console starts closed: beside a page it would leave the page too narrow (ADR 0044, section 7). */
-const CONSOLE_OPEN_FROM = 1280;
 
 /** The pages drawn by `SettingsView`, each with its own sections. */
 const SETTINGS_PAGES: Partial<Record<PageId, SettingsPage>> = {
@@ -78,11 +73,14 @@ const SETTINGS_PAGES: Partial<Record<PageId, SettingsPage>> = {
   "settings/account": "account",
 };
 
+/** Whether the sidebar is collapsed, kept across starts. */
+const SIDEBAR_KEY = "cortex.sidebar";
+
 function count(total: number | null, singular: string, plural: string): string {
   return total === null ? "—" : `${total} ${total === 1 ? singular : plural}`;
 }
 
-/** The three zones: sidebar, the screen picked in it, and the right panel (the Agent console). */
+/** The zones: the sidebar with every page, and the page picked in it. */
 export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?: string | null }) {
   const { state } = useAgents();
   const { processes, refresh } = useProcesses();
@@ -103,8 +101,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   // The page on screen. A reload of the window comes back to it; a value it cannot read opens the Agents.
   const [initialPage] = useState<PageId>(() => parseRoute(recall(ROUTE_KEY)) ?? HOME);
   const [page, setPage] = useState<PageId>(initialPage);
-  // The last page seen in each area of this window: choosing the area again comes back to it.
-  const lastPages = useRef<Partial<Record<AreaId, PageId>>>({});
+  // The sidebar shows only its icons: a preference, kept across starts.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => recall(SIDEBAR_KEY, true) === "collapsed");
+  useEffect(() => remember(SIDEBAR_KEY, sidebarCollapsed ? "collapsed" : null, true), [sidebarCollapsed]);
   // The page was opened from the navigation: its title takes the focus.
   const focusTitle = useRef(false);
   const main = useRef<HTMLElement>(null);
@@ -138,8 +137,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
   };
   const startup = useRef(true);
   const [query, setQuery] = useState("");
-  // Open by default in a wide window; the visibility outlives the page change and is not kept.
-  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth >= CONSOLE_OPEN_FROM);
   // `true`, or the runtime the guided tour chose for the New agent dialog.
   const [adding, setAdding] = useState<boolean | string>(false);
   const closeDialog = useCallback(() => setAdding(false), []);
@@ -172,13 +169,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
     focusTitle.current = true;
     navigate(next);
   };
-  /** An area opens on its last page in this window, or on its first one. */
-  const openArea = (area: AreaId) =>
-    openPage(lastPages.current[area] ?? AREAS.find((spec) => spec.id === area)!.pages[0]);
-  const togglePanel = () => setPanelOpen((open) => !open);
 
   useEffect(() => {
-    lastPages.current[areaOf(page)] = page;
     remember(ROUTE_KEY, storedRoute(page));
   }, [page]);
 
@@ -218,12 +210,12 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
       setPage("settings/runtimes");
       return;
     }
-    setPage(HOME);
     if (kind === "new-agent") {
+      setPage(HOME);
       setAdding(true);
       return;
     }
-    setPanelOpen(true);
+    setPage("chats/main");
   };
 
   const endFirstRun = () => {
@@ -238,6 +230,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
     navigate(fix === "open-runtimes" ? "runtimes" : fix === "open-mcp" ? "mcp" : "processes");
 
   const area = AREAS.find((spec) => spec.id === areaOf(page))!;
+  // Where the page is, beside its title. A group of one page would only say its name twice.
+  const crumb = area.pages.length > 1 ? area.label : undefined;
   const settingsPage = SETTINGS_PAGES[page];
 
   return (
@@ -248,27 +242,19 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           onSendFeedback={openFeedback}
           core={core}
           page={page}
-          onOpenArea={openArea}
           onNavigate={openPage}
           pendingAuthorizations={mcp.pending?.length ?? 0}
           pendingApprovals={pendingApprovals}
           onSwitchWorkspace={() => setSwitchingWorkspace(true)}
           onRestoreSnapshot={() => setRestoringSnapshot(true)}
           accountName={accountName}
+          collapsed={sidebarCollapsed}
+          onToggleCollapsed={() => setSidebarCollapsed((held) => !held)}
         />
-        {area.pages.length > 1 && !guideOpen ? (
-          <PageNav
-            area={area}
-            page={page}
-            onNavigate={openPage}
-            pendingAuthorizations={mcp.pending?.length ?? 0}
-            pendingApprovals={pendingApprovals}
-          />
-        ) : null}
         <main className={styles.main} ref={main}>
           {guideOpen ? (
             <>
-              <Header title="Getting started" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header title="Getting started" count="">
                 {null}
               </Header>
               <GettingStarted
@@ -284,10 +270,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "workspace/agents" ? (
             <>
               <Header
+                group={crumb}
                 title="Agents"
                 count={count(state.loaded ? state.agents.length : null, "agent", "agents")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 {tourInProgress || (onboarding.onboarding?.started && !onboarding.onboarding.finished) ? (
                   <Button
@@ -321,6 +306,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "workspace/tasks" ? (
             <>
               <Header
+                group={crumb}
                 title="Tasks"
                 count={count(
                   tasks.objectives === null
@@ -329,8 +315,6 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
                   "task",
                   "tasks",
                 )}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void tasks.refresh()}>
                   Refresh
@@ -343,18 +327,24 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           ) : page === "workspace/usage" ? (
             <>
-              <Header title="CLI usage" count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header group={crumb} title="CLI usage" count="">
                 {null}
               </Header>
-              <UsageView />
+              <UsageView client={mcp.client} />
+            </>
+          ) : page === "chats/main" ? (
+            <>
+              <Header group={crumb} title="Chats" count={count(state.loaded ? state.agents.length : null, "agent", "agents")}>
+                {null}
+              </Header>
+              <ChatsView onOpenTasks={() => navigate("tasks")} />
             </>
           ) : page === "control/approvals" ? (
             <>
               <Header
+                group={crumb}
                 title="Approvals"
                 count={approvals === null ? "—" : `${pendingApprovals} waiting`}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 {null}
               </Header>
@@ -362,7 +352,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           ) : settingsPage ? (
             <>
-              <Header title={PAGE_LABELS[page]} count="" panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header group={crumb} title={PAGE_LABELS[page]} count="">
                 {null}
               </Header>
               <SettingsView
@@ -378,10 +368,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "activity/processes" ? (
             <>
               <Header
+                group={crumb}
                 title="Processes"
                 count={count(processes === null ? null : processes.length, "process", "processes")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void refresh()}>
                   Refresh
@@ -398,10 +387,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "activity/events" ? (
             <>
               <Header
+                group={crumb}
                 title="Events"
                 count={count(events.events.length, "event", "events")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={events.clear} disabled={events.events.length === 0}>
                   Clear
@@ -412,10 +400,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "settings/runtimes" ? (
             <>
               <Header
+                group={crumb}
                 title="Runtimes"
                 count={count(runtimeSetup.setup ? runtimeSetup.setup.runtimes.length : null, "CLI", "CLIs")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button
                   onClick={() => void runtimeSetup.check()}
@@ -429,7 +416,7 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             </>
           ) : page === "settings/apps" ? (
             <>
-              <Header title="Apps" count={count(APPS.length, "app", "apps")} panelOpen={panelOpen} onTogglePanel={togglePanel}>
+              <Header group={crumb} title="Apps" count={count(APPS.length, "app", "apps")}>
                 {null}
               </Header>
               <AppsView />
@@ -437,10 +424,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "extensions/skills" ? (
             <>
               <Header
+                group={crumb}
                 title="Skills"
                 count={count(skills.skills ? skills.skills.skills.length : null, "skill", "skills")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void skills.refresh()}>
                   Rescan
@@ -451,10 +437,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "extensions/hooks" ? (
             <>
               <Header
+                group={crumb}
                 title="Hooks"
                 count={count(hooks.hooks ? hooks.hooks.hooks.length : null, "hook", "hooks")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void hooks.refresh()}>
                   Refresh
@@ -465,14 +450,13 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "extensions/behaviours" ? (
             <>
               <Header
+                group={crumb}
                 title="Behaviours"
                 count={count(
                   behaviours.behaviours ? behaviours.behaviours.behaviors.length : null,
                   "behaviour",
                   "behaviours",
                 )}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 {/* No Refresh: the file is read at start-up and the Core announces no change, so a re-read shows the same. */}
                 {null}
@@ -496,10 +480,9 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : page === "workspace/projects" ? (
             <>
               <Header
+                group={crumb}
                 title="Projects"
                 count={count(state.loaded ? state.projects.length : null, "project", "projects")}
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void projects.refresh()} disabled={projects.projectId === null}>
                   Look again
@@ -518,24 +501,22 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
           ) : (
             <>
               <Header
+                group={crumb}
                 title="MCP"
                 count={
                   mcp.pending && mcp.clients
                     ? `${mcp.pending.length} pending · ${mcp.clients.length} ${mcp.clients.length === 1 ? "client" : "clients"}`
                     : "—"
                 }
-                panelOpen={panelOpen}
-                onTogglePanel={togglePanel}
               >
                 <Button onClick={() => void mcp.refresh()}>
                   Refresh
                 </Button>
               </Header>
-              <McpView mcp={core.mcp} />
+              <McpView mcp={core.mcp} notice={core.mcp_notice ?? null} />
             </>
           )}
         </main>
-        {panelOpen ? <SidePanel onOpenTasks={() => navigate("tasks")} onClose={togglePanel} /> : null}
         {tourOpen ? (
           <CliTour
             at={tourAt}
@@ -544,8 +525,8 @@ export function Shell({ core, accountName }: { core: CoreStatusDto; accountName?
             onAction={(kind) => {
               setTourOpen(false);
               guideAction(kind);
-              // The Console is the end of the first steps: the guided tour takes over from there.
-              if (kind === "open-console") followGuide();
+              // Chats is the end of the first steps: the guided tour takes over from there.
+              if (kind === "open-chats") followGuide();
             }}
           />
         ) : null}

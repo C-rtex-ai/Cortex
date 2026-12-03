@@ -11,7 +11,7 @@ import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { trapFocus, useModalFocus } from "./AddAgentDialog";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./ConfirmDialog";
-import type { PageId } from "../navigation";
+import { areaOf, type PageId } from "../navigation";
 import styles from "./Tour.module.css";
 
 // shortcut: icons and brand marks load from the Iconify API at run time, so they are blank offline; bundle them if that matters.
@@ -110,7 +110,10 @@ export function Tour({
   // Measured once the screen under it has rendered (two frames), and again whenever the window changes size.
   useLayoutEffect(() => {
     const measure = () => {
-      const element = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`);
+      // A page of a closed group, or of the collapsed sidebar, is out of sight: its group is pointed at instead.
+      const element =
+        document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`) ??
+        document.querySelector<HTMLElement>(`[data-tour="area-${areaOf(step.screen)}"]`);
       const rect = element?.getBoundingClientRect();
       const next = rect && rect.width > 0 ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height } : null;
       setTarget((held) => (sameBox(held, next) ? held : next));

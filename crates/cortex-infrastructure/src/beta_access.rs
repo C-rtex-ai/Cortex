@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::CorrelationId;
@@ -60,14 +61,7 @@ impl BetaAccessStore {
     pub fn save(&self, token: &str) -> Result<(), CortexError> {
         let correlation_id = &CorrelationId::generate(&UuidV7Ids);
         if !well_formed(token) {
-            return Err(CortexError::new(
-                "beta.token_invalid",
-                ErrorCategory::User,
-                format!(
-                    "The activation code must be {TOKEN_CHARS} characters of letters, digits, '-' and '_'"
-                ),
-                correlation_id,
-            ));
+            return Err(malformed(correlation_id));
         }
         let sealed = dpapi::seal(token).map_err(|error| {
             CortexError::new(
@@ -86,6 +80,78 @@ impl BetaAccessStore {
             correlation_id,
         )
     }
+}
+
+/// Where the beta service checks an activation code (the activation screen asks the same).
+pub const BETA_ACCESS_URL: &str = "https://eooxtbkemotkrgvalman.supabase.co/functions/v1/beta/access";
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Asks the beta service whether `token` is an activation code it issued. The host asks before it keeps a code: the
+/// check of the activation screen alone let any code of the right form open the app (QA S-01). Only the activation
+/// asks; a start does not, so a beta user who is offline keeps working.
+pub fn verify_with_service(token: &str) -> Result<(), CortexError> {
+    verify_at(BETA_ACCESS_URL, token)
+}
+
+fn verify_at(url: &str, token: &str) -> Result<(), CortexError> {
+    let correlation_id = &CorrelationId::generate(&UuidV7Ids);
+    if !well_formed(token) {
+        return Err(malformed(correlation_id));
+    }
+    let refused = |code: &'static str, message: String, remediation: &str| {
+        CortexError::new(code, ErrorCategory::User, message, correlation_id).with_remediation(remediation)
+    };
+    match crate::supabase_auth::agent(VERIFY_TIMEOUT)
+        .post(url)
+        .send_json(json!({ "token": token }))
+    {
+        Ok(response) => {
+            let body = response.into_json::<serde_json::Value>().unwrap_or_default();
+            if body["ok"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err(refused(
+                    "beta.code_rejected",
+                    "The beta service did not accept this activation code".to_owned(),
+                    "Copy the code again from the beta page, or ask for a new one.",
+                ))
+            }
+        }
+        Err(ureq::Error::Status(401, _)) => Err(refused(
+            "beta.code_rejected",
+            "The beta service did not accept this activation code".to_owned(),
+            "Copy the code again from the beta page, or ask for a new one.",
+        )),
+        Err(ureq::Error::Status(429, _)) => Err(refused(
+            "beta.rate_limited",
+            "The beta service is asked too often right now".to_owned(),
+            "Wait a minute, then try again.",
+        )),
+        Err(ureq::Error::Status(status, _)) => Err(CortexError::new(
+            "beta.service_failed",
+            ErrorCategory::Integration,
+            format!("The beta service answered with HTTP {status}"),
+            correlation_id,
+        )
+        .with_remediation("Try again in a few minutes.")),
+        Err(ureq::Error::Transport(transport)) => Err(CortexError::new(
+            "beta.unreachable",
+            ErrorCategory::Integration,
+            "Cortex could not reach the beta service to check the activation code",
+            correlation_id,
+        )
+        .with_remediation("Check the internet connection, then try again.")
+        .with_cause(std::io::Error::other(transport.to_string()))),
+    }
+}
+
+fn malformed(correlation_id: &CorrelationId) -> CortexError {
+    CortexError::new(
+        "beta.token_invalid",
+        ErrorCategory::User,
+        format!("The activation code must be {TOKEN_CHARS} characters of letters, digits, '-' and '_'"),
+        correlation_id,
+    )
 }
 
 fn well_formed(token: &str) -> bool {
@@ -176,5 +242,50 @@ mod tests {
 
         assert_eq!(store(dir.path()).load().unwrap_err().code(), CORRUPT_RECORD);
         assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    /// A one-request HTTP server that answers `status` and `body`; its URL, and what it was sent.
+    fn beta_service(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/access", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"token\"") {
+                let read = socket.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (url, served)
+    }
+
+    #[test]
+    fn the_service_must_accept_a_code_before_it_counts() {
+        let (url, served) = beta_service(200, r#"{"ok":true}"#);
+        verify_at(&url, TOKEN).unwrap();
+        assert!(served.join().unwrap().contains(TOKEN), "the code is what is checked");
+
+        let (url, served) = beta_service(401, r#"{"ok":false}"#);
+        assert_eq!(verify_at(&url, TOKEN).unwrap_err().code(), "beta.code_rejected");
+        served.join().unwrap();
+
+        let (url, served) = beta_service(200, r#"{"ok":false}"#);
+        assert_eq!(verify_at(&url, TOKEN).unwrap_err().code(), "beta.code_rejected");
+        served.join().unwrap();
+
+        let (url, served) = beta_service(503, "{}");
+        assert_eq!(verify_at(&url, TOKEN).unwrap_err().code(), "beta.service_failed");
+        served.join().unwrap();
     }
 }

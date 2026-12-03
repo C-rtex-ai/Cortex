@@ -17,14 +17,15 @@ const snapshot = (overrides: Partial<SnapshotDto> = {}): SnapshotDto => ({
 });
 
 describe("Restore snapshot", () => {
-  it("sits in the sidebar footer above Settings", async () => {
+  it("sits in the sidebar footer, below every group", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
     await renderApp(core);
 
     const nav = within(screen.getByRole("navigation", { name: "Primary" }));
     const restore = nav.getByRole("button", { name: "Restore snapshot" });
     const settings = nav.getByRole("button", { name: /^Settings/ });
-    expect(restore.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settings.compareDocumentPosition(restore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(restore.closest("div[class*='footer']")).not.toBeNull();
   });
 
   it("says there is nothing to restore before any snapshot, and offers no Restore", async () => {

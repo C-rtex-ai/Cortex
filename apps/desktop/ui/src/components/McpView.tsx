@@ -1,7 +1,13 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { toErrorDto } from "../api/errors";
-import type { ConnectedClientDto, ErrorDto, McpStatusDto, PendingAuthorizationDto } from "../api/types";
+import type {
+  ConnectedClientDto,
+  ErrorDto,
+  McpNoticeDto,
+  McpStatusDto,
+  PendingAuthorizationDto,
+} from "../api/types";
 import { useMcp } from "../state/McpProvider";
 import { Button } from "./Button";
 import { Details, Fact } from "./Details";
@@ -42,7 +48,7 @@ function formatAuthorized(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("sv-SE");
 }
 
-function Server({ mcp }: { mcp: McpStatusDto | null }) {
+function Server({ mcp, notice }: { mcp: McpStatusDto | null; notice: McpNoticeDto | null }) {
   return (
     <section className={styles.section} aria-labelledby="mcp-server">
       <div className={styles.sectionHead}>
@@ -52,7 +58,7 @@ function Server({ mcp }: { mcp: McpStatusDto | null }) {
       </div>
       <dl className={styles.facts}>
         <dt>Status</dt>
-        <dd>{mcp ? "Running" : "Off"}</dd>
+        <dd>{mcp ? "Running" : notice ? "Not running" : "Off"}</dd>
         {mcp ? (
           <>
             <dt>Local endpoint</dt>
@@ -66,7 +72,17 @@ function Server({ mcp }: { mcp: McpStatusDto | null }) {
           </>
         ) : null}
       </dl>
-      {mcp ? null : (
+      {notice ? (
+        <>
+          <p role="status" className={styles.warning}>
+            {notice.message}.
+          </p>
+          <Details>
+            {notice.remediation ? <Fact label="What to do">{notice.remediation}</Fact> : null}
+            <Fact label="Code">{notice.code}</Fact>
+          </Details>
+        </>
+      ) : mcp ? null : (
         <>
           <p className={styles.hint}>
             The MCP server is off, so other tools cannot connect to Cortex. Turn it on in Cortex&apos;s config file,
@@ -363,7 +379,7 @@ function ClientRow({ client, confirming, revoking, onAsk, onCancel, onConfirm }:
 }
 
 /** The MCP screen body: the server's addresses, the requests waiting for the user, and the clients already approved. */
-export function McpView({ mcp }: { mcp: McpStatusDto | null }) {
+export function McpView({ mcp, notice = null }: { mcp: McpStatusDto | null; notice?: McpNoticeDto | null }) {
   const { pending, clients, error, refresh, decide, revoke } = useMcp();
   const [deciding, setDeciding] = useState<Record<string, "approve" | "deny">>({});
   const [decisionError, setDecisionError] = useState<ErrorDto | null>(null);
@@ -426,7 +442,7 @@ export function McpView({ mcp }: { mcp: McpStatusDto | null }) {
           <ErrorNotice error={error} />
         </div>
       ) : null}
-      <Server mcp={mcp} />
+      <Server mcp={mcp} notice={notice} />
       {mcp ? <LocalToken /> : null}
 
       <section className={styles.section} aria-labelledby="mcp-requests">
@@ -443,7 +459,7 @@ export function McpView({ mcp }: { mcp: McpStatusDto | null }) {
         ) : null}
         {pending === null ? (
           error ? null : (
-            <p className={styles.empty}>Loading requests…</p>
+            <p className={styles.empty} data-loading>Loading requests…</p>
           )
         ) : pending.length === 0 ? (
           <p className={styles.empty}>No authorization requests. They appear here when a remote client asks to connect.</p>
@@ -483,7 +499,7 @@ export function McpView({ mcp }: { mcp: McpStatusDto | null }) {
         ) : null}
         {clients === null ? (
           error ? null : (
-            <p className={styles.empty}>Loading clients…</p>
+            <p className={styles.empty} data-loading>Loading clients…</p>
           )
         ) : clients.length === 0 ? (
           <p className={styles.empty}>No connected clients. A client is listed here after you approve it.</p>

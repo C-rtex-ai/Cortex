@@ -1629,3 +1629,170 @@ fn the_shutdown_ends_a_paused_agent_with_the_others() {
     );
     assert_eq!(state(&fixture, &agent), AgentState::Stopped);
 }
+
+/// An instruction dictated in the direct chat keeps its clip in the feed
+/// (WIT-48); the runtime gets the text only, and a forged clip is refused.
+#[test]
+fn a_dictated_input_keeps_its_voice_clip_in_the_feed_only() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    let clip = cortex_domain::voice::VoiceClip {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        duration_ms: 3_000,
+    };
+
+    fixture
+        .api
+        .send_to_agent_with_references(id, "run the tests", Vec::new(), Some(clip.clone()))
+        .unwrap();
+
+    let lines = fixture.api.agent_output(id, None).unwrap().lines;
+    let message = entry(&lines[0].text);
+    assert_eq!(message["kind"], "message");
+    assert_eq!(message["text"], "run the tests");
+    assert_eq!(message["voice"]["id"], clip.id);
+    assert_eq!(message["voice"]["duration_ms"], 3_000);
+    let forged = cortex_domain::voice::VoiceClip {
+        id: "nope".to_owned(),
+        duration_ms: 3_000,
+    };
+    let refused = fixture
+        .api
+        .send_to_agent_with_references(id, "again", Vec::new(), Some(forged))
+        .unwrap_err();
+    assert_eq!(refused.code(), "voice.invalid_clip");
+}
+
+#[test]
+fn an_adapter_that_panics_while_starting_fails_the_start_and_frees_its_session() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    runtime(&fixture).set_start(FakeStart::PanicDuringStartup);
+
+    let error = fixture.api.start_agent(id).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.adapter_panicked");
+    let failed = fixture.api.get_agent(id).unwrap();
+    assert_eq!(failed.state(), AgentState::Failed);
+    assert_eq!(
+        failed.last_failure().unwrap().code(),
+        "runtime.adapter_panicked"
+    );
+    assert_eq!(runtime(&fixture).sessions()[0].aborts(), 1);
+    assert_eq!(runtime(&fixture).running(), 0, "no process is left behind");
+    assert_eq!(fixture.slots.in_use(), 0, "the slot went with the session");
+    runtime(&fixture).set_start(FakeStart::Ready);
+    assert_eq!(
+        fixture.api.start_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+#[test]
+fn an_adapter_that_panics_while_stopping_leaves_the_agent_crashed_and_its_session_freed() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    runtime(&fixture).sessions()[0].panic_on_stop(true);
+
+    let error = fixture.api.stop_agent(id).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.adapter_panicked");
+    assert_eq!(state(&fixture, &agent), AgentState::Crashed);
+    assert_eq!(fixture.slots.in_use(), 0);
+    assert_eq!(
+        fixture.api.stop_agent(id).unwrap().state(),
+        AgentState::Crashed,
+        "stopping again is harmless"
+    );
+    assert_eq!(
+        fixture.api.start_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+/// Starts `agent` on a handshake that never comes, on a thread of `scope`, and
+/// returns once the Core waits for it.
+fn start_that_hangs<'scope, 'env>(
+    scope: &'scope thread::Scope<'scope, 'env>,
+    fixture: &'env Fixture,
+    agent: &'env Agent,
+) -> (
+    thread::ScopedJoinHandle<'scope, Result<Agent, CortexError>>,
+    Arc<FakeRuntimeSession>,
+) {
+    runtime(fixture).set_start(FakeStart::Hang);
+    let start = scope.spawn(move || fixture.api.start_agent(agent.agent_id()));
+    loop {
+        if let Some(session) = runtime(fixture).sessions().first()
+            && session.is_awaiting_ready()
+        {
+            return (start, Arc::clone(session));
+        }
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn a_stop_whose_session_does_not_end_in_time_fails_instead_of_waiting_for_ever() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.set_stop_wait(Duration::from_millis(200));
+
+    thread::scope(|scope| {
+        let (start, session) = start_that_hangs(scope, &fixture, &agent);
+        session.fail_stops(true);
+
+        let error = fixture.api.stop_agent(id).unwrap_err();
+
+        assert_eq!(error.code(), "runtime.stop_timed_out");
+        let crashed = fixture.api.get_agent(id).unwrap();
+        assert_eq!(crashed.state(), AgentState::Crashed);
+        assert_eq!(
+            crashed.last_failure().unwrap().code(),
+            "runtime.stop_timed_out"
+        );
+        assert_eq!(fixture.slots.in_use(), 1, "its start still owns it");
+        assert_eq!(
+            fixture.api.start_agent(id).unwrap_err().code(),
+            "agent.state_conflict",
+            "no second session while the first is open"
+        );
+        // The start gives up, and the session goes with it.
+        session.exit_by_itself(1);
+        start.join().unwrap().unwrap_err();
+    });
+    assert_eq!(fixture.slots.in_use(), 0);
+    assert_eq!(state(&fixture, &agent), AgentState::Crashed);
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(id).unwrap();
+}
+
+#[test]
+fn a_stop_during_a_start_whose_process_cannot_be_ended_never_reports_stopped() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+
+    thread::scope(|scope| {
+        let (start, session) = start_that_hangs(scope, &fixture, &agent);
+        session.fail_stops(true);
+        let stop = scope.spawn(|| fixture.api.stop_agent(id));
+        while session.aborts() == 0 {
+            thread::yield_now();
+        }
+
+        // The handshake gives up while the process cannot be ended.
+        session.exit_by_itself(1);
+
+        assert_eq!(stop.join().unwrap().unwrap().state(), AgentState::Crashed);
+        start.join().unwrap().unwrap_err();
+    });
+    let crashed = fixture.api.get_agent(id).unwrap();
+    assert_eq!(crashed.state(), AgentState::Crashed);
+    assert_eq!(
+        crashed.last_failure().unwrap().code(),
+        "process.kill_failed"
+    );
+    assert_eq!(fixture.slots.in_use(), 0);
+}

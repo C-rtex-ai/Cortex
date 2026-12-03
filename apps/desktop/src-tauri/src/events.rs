@@ -51,6 +51,7 @@ pub fn is_forwarded(event_type: &str) -> bool {
             | "verification.finished"
             | "approval.requested"
             | "approval.decided"
+            | "group.posted"
             | "settings.changed"
             | "mcp.authorization_requested"
             | "mcp.authorization_decided"

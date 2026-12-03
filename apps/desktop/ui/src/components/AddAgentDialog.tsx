@@ -32,8 +32,8 @@ const NEW_PROJECT_VALUE = "";
 const MAX_NAME_CHARS = 64;
 /** What each interaction mode gives the operator (ADR 0006). */
 export const INTERACTION_HINTS: Record<InteractionMode, string> = {
-  structured: "A console in the right panel: send instructions and read the structured output.",
-  terminal: "The runtime's own terminal in the agent's card, with its own input. Console instructions are typed into it.",
+  structured: "A chat in Chats: send instructions and read the structured output.",
+  terminal: "The runtime's own terminal in the agent's card, with its own input. Chat instructions are typed into it.",
 };
 const FOCUSABLE = "button, input, select, textarea";
 

@@ -562,15 +562,22 @@ impl SessionRegistry {
         })
     }
 
-    /// Blocks until the session is no longer registered.
-    pub fn wait_until_finished(&self, agent_id: &AgentId, session_id: &SessionId) {
+    /// Blocks until the session is no longer registered, at most `timeout`;
+    /// whether it is gone.
+    pub fn wait_until_finished(
+        &self,
+        agent_id: &AgentId,
+        session_id: &SessionId,
+        timeout: Duration,
+    ) -> bool {
         let registry = self.lock();
-        let _released = self
+        let (_released, waited) = self
             .removed
-            .wait_while(registry, |registry| {
+            .wait_timeout_while(registry, timeout, |registry| {
                 current(registry, agent_id, session_id).is_some()
             })
             .unwrap_or_else(PoisonError::into_inner);
+        !waited.timed_out()
     }
 
     /// The runtime of the Agent's `ACTIVE` session.
@@ -1907,10 +1914,15 @@ mod tests {
         assert_eq!(refused.code(), "agent.state_conflict");
         assert!(!registry.mark_lost(&agent, &session, "exit", &cid()));
 
+        assert!(
+            !registry.wait_until_finished(&agent, &session, Duration::from_millis(10)),
+            "the wait gives up while the session is registered"
+        );
         std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| registry.wait_until_finished(&agent, &session));
+            let waiter = scope
+                .spawn(|| registry.wait_until_finished(&agent, &session, Duration::from_secs(30)));
             registry.finish(&agent, &session, &cid());
-            waiter.join().unwrap();
+            assert!(waiter.join().unwrap());
         });
         assert!(
             bus.published().is_empty(),

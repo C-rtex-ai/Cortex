@@ -1,29 +1,54 @@
 # crates/cortex-infrastructure/src/skills.rs
 
-- PROJECT_SKILLS_DIR · constant · L23-L23 — pub const PROJECT_SKILLS_DIR: [&str; 2] = [".cortex", "skills"];
-- MAX_SKILL_FOLDERS · constant · L25-L25 — const MAX_SKILL_FOLDERS: usize = 256;
-- MAX_FILES_PER_SKILL · constant · L27-L27 — const MAX_FILES_PER_SKILL: usize = 32;
-- MAX_SKILL_BYTES · constant · L28-L28 — const MAX_SKILL_BYTES: u64 = 1024 * 1024;
-- MAX_MANIFEST_BYTES · constant · L29-L29 — const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-- MAX_CONTENT_BYTES · constant · L30-L30 — const MAX_CONTENT_BYTES: usize = 256 * 1024;
-- UTF8_BOM · constant · L31-L31 — const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
-- FileSkillSource · struct · L33-L35 — pub struct FileSkillSource
-- new · function · L39-L41 — pub fn new(global_dir: PathBuf) -> Self
-- discover · function · L45-L67 — fn discover(&self, projects: &[Project]) -> SkillCatalog
-- read_source · function · L72-L147 — fn read_source(dirs: &[PathBuf], source: &SkillSource, catalog: &mut SkillCatalog)
-- read_skill · function · L149-L182 — fn read_skill(folder: &Path, source: &SkillSource) -> Result<SkillDefinition, String>
-- read_files · function · L187-L224 — fn read_files(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, String>
-- is_link · function · L226-L228 — fn is_link(path: &Path) -> bool
-- too_large · function · L230-L232 — fn too_large(name: &str, limit: usize) -> String
-- fingerprint · function · L236-L249 — fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String
-- tests · module · L252-L518 — mod tests
-- write_skill · function · L262-L267 — fn write_skill(dir: &Path, folder: &str, manifest: &serde_json::Value, content: &str)
-- manifest · function · L269-L271 — fn manifest(name: &str, scope: serde_json::Value) -> serde_json::Value
-- project · function · L273-L280 — fn project(root: &Path) -> Project
-- project_skills · function · L282-L284 — fn project_skills(root: &Path) -> PathBuf
-- finds_global_and_project_skills_in_folder_order · function · L287-L329 — fn finds_global_and_project_skills_in_folder_order()
-- missing_skill_folders_have_no_skills · function · L332-L340 — fn missing_skill_folders_have_no_skills()
-- a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog · function · L343-L402 — fn a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog()
-- the_fingerprint_follows_the_content_and_a_bom_is_accepted · function · L405-L424 — fn the_fingerprint_follows_the_content_and_a_bom_is_accepted()
-- every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there · function · L427-L459 — fn every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there()
-- linked_skills_and_skills_folders_are_reported_and_never_read · function · L462-L517 — fn linked_skills_and_skills_folders_are_reported_and_never_read()
+- PROJECT_SKILLS_DIR · constant · L29-L29 — pub const PROJECT_SKILLS_DIR: [&str; 2] = [".cortex", "skills"];
+- MAX_SKILL_FOLDERS · constant · L31-L31 — const MAX_SKILL_FOLDERS: usize = 256;
+- MAX_FILES_PER_SKILL · constant · L33-L33 — const MAX_FILES_PER_SKILL: usize = 32;
+- MAX_SKILL_BYTES · constant · L34-L34 — const MAX_SKILL_BYTES: u64 = 1024 * 1024;
+- MAX_MANIFEST_BYTES · constant · L35-L35 — const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+- MAX_CONTENT_BYTES · constant · L36-L36 — const MAX_CONTENT_BYTES: usize = 256 * 1024;
+- UTF8_BOM · constant · L37-L37 — const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+- FOUND_ROOTS · constant · L42-L47 — const FOUND_ROOTS: [(&str, &[&str]); 4] = [
+- USER_ONLY_ROOT · constant · L49-L49 — const USER_ONLY_ROOT: (&str, &[&str]) = ("opencode-config", &[".config", "opencode", "skills"]);
+- MAX_FOUND_DEPTH · constant · L51-L51 — const MAX_FOUND_DEPTH: usize = 3;
+- MAX_FOUND_FILES · constant · L53-L53 — const MAX_FOUND_FILES: usize = 2_000;
+- MAX_FOUND_BYTES · constant · L54-L54 — const MAX_FOUND_BYTES: u64 = 32 * 1024 * 1024;
+- MAX_TREE_DEPTH · constant · L55-L55 — const MAX_TREE_DEPTH: usize = 8;
+- FileSkillSource · struct · L57-L60 — pub struct FileSkillSource
+- new · function · L64-L69 — pub fn new(global_dir: PathBuf) -> Self
+- with_user_home · function · L73-L76 — pub fn with_user_home(mut self, home: Option<PathBuf>) -> Self
+- found_dirs · function · L79-L88 — fn found_dirs(root: &Path, parts: &[&str]) -> Vec<PathBuf>
+- discover · function · L91-L126 — fn discover(&self, projects: &[Project]) -> SkillCatalog
+- Layout · enum · L131-L137 — enum Layout<'a>
+- read_source · function · L141-L227 — fn read_source(dirs: &[PathBuf], source: &SkillSource, layout: Layout<'_>, catalog: &mut SkillCatalog)
+- read_folder · function · L231-L236 — fn read_folder(folder: &Path, source: &SkillSource) -> Result<SkillDefinition, String>
+- folder_name · function · L238-L243 — fn folder_name(folder: &Path) -> String
+- walk_found · function · L249-L318 — fn walk_found(
+- read_found · function · L322-L358 — fn read_found(
+- first_line · function · L361-L371 — fn first_line(text: &str) -> String
+- FrontMatter · struct · L374-L378 — struct FrontMatter
+- front_matter_end · function · L381-L394 — fn front_matter_end(text: &str) -> Option<usize>
+- front_matter · function · L399-L438 — fn front_matter(text: &str) -> FrontMatter
+- scalar · function · L441-L482 — fn scalar(first: &str, rest: &[&str]) -> String
+- fingerprint_tree · function · L487-L496 — fn fingerprint_tree(folder: &Path) -> Result<String, String>
+- hash_dir · function · L498-L570 — fn hash_dir(
+- read_skill · function · L572-L605 — fn read_skill(folder: &Path, source: &SkillSource) -> Result<SkillDefinition, String>
+- read_files · function · L610-L647 — fn read_files(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, String>
+- is_link · function · L649-L651 — fn is_link(path: &Path) -> bool
+- too_large · function · L653-L655 — fn too_large(name: &str, limit: usize) -> String
+- fingerprint · function · L659-L672 — fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String
+- tests · module · L675-L1073 — mod tests
+- write_skill · function · L685-L690 — fn write_skill(dir: &Path, folder: &str, manifest: &serde_json::Value, content: &str)
+- manifest · function · L692-L694 — fn manifest(name: &str, scope: serde_json::Value) -> serde_json::Value
+- project · function · L696-L703 — fn project(root: &Path) -> Project
+- project_skills · function · L705-L707 — fn project_skills(root: &Path) -> PathBuf
+- a_project_at_the_workspace_data_dir_lists_its_skills_once_as_global · function · L710-L729 — fn a_project_at_the_workspace_data_dir_lists_its_skills_once_as_global()
+- finds_global_and_project_skills_in_folder_order · function · L732-L774 — fn finds_global_and_project_skills_in_folder_order()
+- missing_skill_folders_have_no_skills · function · L777-L785 — fn missing_skill_folders_have_no_skills()
+- a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog · function · L788-L847 — fn a_folder_that_is_not_a_valid_skill_is_reported_and_never_fails_the_catalog()
+- the_fingerprint_follows_the_content_and_a_bom_is_accepted · function · L850-L869 — fn the_fingerprint_follows_the_content_and_a_bom_is_accepted()
+- every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there · function · L872-L904 — fn every_file_of_the_folder_is_approved_with_it_and_nothing_else_may_live_there()
+- linked_skills_and_skills_folders_are_reported_and_never_read · function · L907-L962 — fn linked_skills_and_skills_folders_are_reported_and_never_read()
+- write_plain · function · L964-L968 — fn write_plain(dir: &Path, folder: &str, front: &str)
+- the_front_matter_of_a_skill_is_read_as_plain_quoted_and_block_text · function · L971-L993 — fn the_front_matter_of_a_skill_is_read_as_plain_quoted_and_block_text()
+- skills_of_other_tools_are_found_with_the_id_of_their_folder_and_tool · function · L996-L1036 — fn skills_of_other_tools_are_found_with_the_id_of_their_folder_and_tool()
+- a_change_anywhere_in_a_found_skill_changes_its_fingerprint_and_a_link_refuses_it · function · L1039-L1072 — fn a_change_anywhere_in_a_found_skill_changes_its_fingerprint_and_a_link_refuses_it()

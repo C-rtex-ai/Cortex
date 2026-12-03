@@ -15,7 +15,7 @@ use cortex_application::{
     Agent, AgentState, CortexError, CreateAgentRequest, Event, HealthState, InteractionMode,
     OutputStream, Project, Subscription,
 };
-use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
+use cortex_bootstrap::{BootOptions, RunningCore, start_isolated, start_with};
 use cortex_domain::runtime::AgentRuntime;
 use cortex_domain::testing::{FakeRuntime, FakeStart};
 use serde_json::json;
@@ -208,7 +208,7 @@ fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediati
         .to_string(),
     )
     .unwrap();
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
     let project = core
         .api()
         .create_project("Demo", &setup.project_dir())
@@ -259,7 +259,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
     )
     .unwrap();
 
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
 
     let listed: Vec<String> = core
         .api()
@@ -375,7 +375,7 @@ fn pid_is_running(pid: u32) -> bool {
 }
 
 fn boot_production(setup: &Setup) -> (RunningCore, Project) {
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
     let project = core
         .api()
         .create_project("Demo", &setup.project_dir())
@@ -499,6 +499,25 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
         let slice = core.api().read_terminal(id, &session, None).unwrap();
         String::from_utf8_lossy(&slice.data).contains("Claude")
     });
+    // The test's folder is new to Claude Code, so it first asks whether to
+    // trust it, and while it asks it ignores the console's close: the stop
+    // then has to end it by force (QA B-03). Answered as the start-up probe
+    // does, so the stop below meets the CLI's own interface.
+    let screen = |after: Option<u64>| {
+        let slice = core.api().read_terminal(id, &session, after).unwrap();
+        let text = cortex_domain::redaction::strip_terminal(&String::from_utf8_lossy(&slice.data));
+        (text.to_lowercase().split_whitespace().collect::<String>(), slice.next)
+    };
+    thread::sleep(Duration::from_secs(2));
+    let (shown, next) = screen(None);
+    if shown.contains("trustthisfolder") || shown.contains("trustthefilesinthisfolder") {
+        core.api().write_terminal(id, &session, "\u{1b}[B").unwrap();
+        thread::sleep(Duration::from_millis(400));
+        core.api().write_terminal(id, &session, "\r").unwrap();
+        wait_until("the interface after the trust question", || {
+            screen(Some(next)).0.contains("shortcuts")
+        });
+    }
     core.api().resize_terminal(id, &session, 100, 30).unwrap();
     assert_eq!(
         core.api()

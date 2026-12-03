@@ -17,6 +17,9 @@ import { BehavioursProvider } from "./state/BehavioursProvider";
 import { CollaborationProvider } from "./state/CollaborationProvider";
 import { DesktopWindowProvider } from "./state/DesktopWindowProvider";
 import { EventsProvider } from "./state/EventsProvider";
+import { ConversationsProvider } from "./state/ConversationsProvider";
+import { GroupProvider } from "./state/GroupProvider";
+import { VoiceProvider } from "./state/VoiceProvider";
 import { FeedbackSessionProvider } from "./feedback/FeedbackSession";
 import { FeedbackProvider } from "./state/FeedbackProvider";
 import { HooksProvider } from "./state/HooksProvider";
@@ -176,7 +179,13 @@ export function App({ client, desktopWindow }: { client: CortexClient; desktopWi
                                           <UsageProvider client={client}>
                                             <SnapshotsProvider client={client}>
                                               <EventsProvider client={client}>
-                                                <Shell core={gate.status} accountName={accountName} />
+                                                <GroupProvider client={client}>
+                                                  <ConversationsProvider client={client}>
+                                                    <VoiceProvider client={client}>
+                                                      <Shell core={gate.status} accountName={accountName} />
+                                                    </VoiceProvider>
+                                                  </ConversationsProvider>
+                                                </GroupProvider>
                                               </EventsProvider>
                                             </SnapshotsProvider>
                                           </UsageProvider>

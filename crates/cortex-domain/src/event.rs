@@ -171,6 +171,9 @@ pub mod event_types {
     pub const MESSAGE_ACKED: &str = "message.acked";
     /// A message reached its TTL before its recipient acknowledged it.
     pub const MESSAGE_EXPIRED: &str = "message.expired";
+    /// The main group (WIT-47) stored a post: sequence and author, never the
+    /// text; a window reads the posts after its cursor.
+    pub const GROUP_POSTED: &str = "group.posted";
     /// A plan proposal (ADR 0031) changed: its revision exists, was replaced
     /// by an edit, was approved into an Objective or was rejected. Facts
     /// carry ids and the actor, never the plan's text.

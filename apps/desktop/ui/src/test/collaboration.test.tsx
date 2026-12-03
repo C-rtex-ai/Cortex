@@ -228,7 +228,7 @@ describe("Collaboration skill in Settings › Skills", () => {
     await user.click(section().getByRole("button", { name: "Open the MCP page" }));
 
     expect(
-      within(screen.getByRole("navigation", { name: "Extensions pages" })).getByRole("button", { name: "MCP" }),
+      within(screen.getByRole("group", { name: "Extensions pages" })).getByRole("button", { name: "MCP" }),
     ).toHaveAttribute("aria-current", "page");
   });
 

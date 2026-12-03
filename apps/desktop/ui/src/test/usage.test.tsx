@@ -148,6 +148,16 @@ describe("the CLI usage page", () => {
     expect(core.callsTo("refreshUsage")).toHaveLength(1);
   });
 
+  it("keeps saying Refreshing while a CLI is still being read", async () => {
+    const core = new FakeCore();
+    core.usage = { runtimes: [runtime("claude-code", "Claude Code", { refreshing: true })] };
+    const { user } = await renderApp(core);
+
+    await user.click(screen.getByRole("button", { name: "CLI usage" }));
+
+    expect(screen.getByRole("button", { name: "Refreshing…" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("says why a CLI is unavailable and offers the command to connect it", async () => {
     const core = new FakeCore();
     threeClis(core);

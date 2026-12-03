@@ -180,7 +180,7 @@ function Effective({ agents }: { agents: AgentDto[] }) {
       </p>
     );
   } else if (effective === null) {
-    content = error ? null : <p className={styles.empty}>Loading the effective set…</p>;
+    content = error ? null : <p className={styles.empty} data-loading>Loading the effective set…</p>;
   } else {
     content = (
       <>
@@ -332,7 +332,11 @@ export function SkillsView({ dataDir }: { dataDir: string | null }) {
             />
           ))}
         </div>
-        {empty ? <p className={styles.empty}>{empty}</p> : null}
+        {empty ? (
+          <p className={styles.empty} data-loading={skills === null || undefined}>
+            {empty}
+          </p>
+        ) : null}
       </section>
 
       {skills && skills.invalid.length > 0 ? (

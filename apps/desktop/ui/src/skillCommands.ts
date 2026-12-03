@@ -25,13 +25,6 @@ export function slashCommands(skills: SkillDto[], originOf: (skill: SkillDto) =>
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The `/word` being typed at `cursor`: where it starts, and what follows the slash. `null` while there is none. */
-export function slashToken(text: string, cursor: number): { start: number; query: string } | null {
-  const match = /(^|\s)\/([^\s/]*)$/.exec(text.slice(0, cursor));
-  if (!match) return null;
-  return { start: cursor - match[2].length - 1, query: match[2] };
-}
-
 /** Commands whose name starts with `query` first, then those that only contain it. */
 export function matchCommands(commands: SlashCommand[], query: string): SlashCommand[] {
   const wanted = query.toLowerCase();

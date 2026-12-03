@@ -70,7 +70,7 @@ describe("Edit agent dialog", () => {
       "Structured",
       "Terminal",
     ]);
-    expect(dialog.getByText(/^A console in the right panel/)).toBeInTheDocument();
+    expect(dialog.getByText(/^A chat in Chats/)).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
 
     await user.selectOptions(interaction, "Terminal");

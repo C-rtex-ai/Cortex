@@ -41,7 +41,7 @@ describe("Processes screen", () => {
     core.processes = [makeProcess(alpha.agent_id), makeProcess(alpha.agent_id)];
     await openProcesses(core);
 
-    expect(screen.getByRole("button", { name: "Activity" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Activity" })).toHaveAttribute("aria-current", "true");
     expect(screen.getByRole("button", { name: "Workspace" })).not.toHaveAttribute("aria-current");
     expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
       "PID",
@@ -58,7 +58,7 @@ describe("Processes screen", () => {
     );
     expect(await screen.findByText("2 processes")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
-    expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary")).toBeNull();
   });
 
   it("shows the processes the Core reports, owned by their Agent, with memory as a dash", async () => {

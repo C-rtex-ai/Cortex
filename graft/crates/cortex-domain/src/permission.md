@@ -13,14 +13,14 @@
 - Decision · enum · L275-L278 — pub enum Decision
 - PermissionCheck · interface · L283-L285 — pub trait PermissionCheck: Send + Sync
 - check · function · L284-L284 — fn check(&self, caller: CallerKind, action: Action) -> Decision;
-- BasicPermissions · struct · L298-L298 — pub struct BasicPermissions;
-- ORCHESTRATOR_ACTIONS · constant · L301-L307 — const ORCHESTRATOR_ACTIONS: [Action; 5] = [
-- check · function · L310-L336 — fn check(&self, caller: CallerKind, action: Action) -> Decision
-- tests · module · L340-L627 — mod tests
-- actions_are_named_after_their_use_cases_and_classified · function · L344-L451 — fn actions_are_named_after_their_use_cases_and_classified()
-- the_user_may_do_everything · function · L454-L462 — fn the_user_may_do_everything()
-- an_agent_may_only_read_use_the_message_bus_and_delegate · function · L465-L508 — fn an_agent_may_only_read_use_the_message_bus_and_delegate()
-- an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else · function · L513-L562 — fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else()
-- an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so · function · L565-L572 — fn an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so()
-- a_worker_agent_still_cannot_create_or_reconfigure_agents · function · L575-L588 — fn a_worker_agent_still_cannot_create_or_reconfigure_agents()
-- a_hook_may_read_and_do_only_what_its_actions_need · function · L591-L626 — fn a_hook_may_read_and_do_only_what_its_actions_need()
+- BasicPermissions · struct · L299-L299 — pub struct BasicPermissions;
+- ORCHESTRATOR_ACTIONS · constant · L302-L309 — const ORCHESTRATOR_ACTIONS: [Action; 6] = [
+- check · function · L312-L338 — fn check(&self, caller: CallerKind, action: Action) -> Decision
+- tests · module · L342-L630 — mod tests
+- actions_are_named_after_their_use_cases_and_classified · function · L346-L453 — fn actions_are_named_after_their_use_cases_and_classified()
+- the_user_may_do_everything · function · L456-L464 — fn the_user_may_do_everything()
+- an_agent_may_only_read_use_the_message_bus_and_delegate · function · L467-L510 — fn an_agent_may_only_read_use_the_message_bus_and_delegate()
+- an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else · function · L516-L565 — fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else()
+- an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so · function · L568-L575 — fn an_agent_caller_is_an_orchestrator_exactly_when_its_role_says_so()
+- a_worker_agent_still_cannot_create_or_reconfigure_agents · function · L578-L591 — fn a_worker_agent_still_cannot_create_or_reconfigure_agents()
+- a_hook_may_read_and_do_only_what_its_actions_need · function · L594-L629 — fn a_hook_may_read_and_do_only_what_its_actions_need()

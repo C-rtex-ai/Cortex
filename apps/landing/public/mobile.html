@@ -104,11 +104,31 @@ footer .brand img{width:18px;height:18px}
     </div>
   </section>
 
+  <section id="chats" aria-labelledby="chats-title">
+    <div class="wrap">
+      <p class="label">Chats</p>
+      <h2 id="chats-title">One chat for you and every agent.</h2>
+      <p>Chats is a page of the Cortex window: a Main group that you and every agent share, and a direct chat with each agent. The sidebar collapses to icons when you want the room.</p>
+      <ul class="items">
+        <li><b>Main group.</b> Every running agent sees each post and answers only when it has to. Write @Name to ask one agent directly. Direct messages between agents are mirrored in the group, so you follow every exchange in one place.</li>
+        <li><b>Direct chats.</b> One conversation per agent: its reports, the instructions you send it, and its /skills.</li>
+        <li><b>Agent to agent.</b> Agents message each other through Cortex's message bus, over MCP: post_message to one agent, post_to_group to the Main group. A message is data for its reader and grants no permission.</li>
+        <li><b>Point at things.</b> Type @ for agents, then tasks and project files; type / for skills. A picked task or file becomes a chip sent with the message, and Cortex checks that it exists.</li>
+      </ul>
+      <p>Whether an agent can answer in the group depends on its runtime; the <a href="/docs/user-guide#collaboration-between-agents">user guide</a> lists what each one does today.</p>
+      <p class="label tag">Voice</p>
+      <p>A microphone button sits in the message field of the Main group and of every direct chat. Click to record, click again to stop, Esc to cancel; a clip lasts up to 3 minutes.</p>
+      <p>It is smart dictation, not a literal transcript. Cortex drops hesitations (ahn, hum, mmm, uh, um) and accidental repeats, turns spoken punctuation, in English or Portuguese, into marks (comma, full stop, question mark, new line) and capitalizes sentences. Agent names, file names, task titles, /skills and technical terms keep the spelling Cortex has: "arroba Builder" becomes @Builder.</p>
+      <p>The cleaned text lands in the field for you to edit before you send. The clip is attached as a voice chip you can play or remove, and a sent voice message shows a player in its bubble. Agents receive the text you reviewed, not the audio.</p>
+      <p>Speech is recognised by local Whisper (whisper.cpp, model small), an optional component of the Windows installer, checked by default and downloaded during the install (about 200 MB, SHA-256 verified). It stays on your machine. Without it, Cortex falls back to Windows speech recognition, which needs Online speech recognition turned on in Windows and has Microsoft process the audio. If neither works, Cortex offers Install local Whisper in the app. <a href="/docs/user-guide#voice">Details in the user guide.</a></p>
+    </div>
+  </section>
+
   <section aria-labelledby="status-title">
     <div class="wrap">
       <p class="label">What works today</p>
       <h2 id="status-title">What works today, and what does not yet.</h2>
-      <p>As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on Windows.</p>
+      <p>As of 22 November 2026. An item is listed as available only after its real path has run end to end on Windows.</p>
       <p class="label tag ok">Available</p>
       <ul class="items">
         <li>Agents with an ID, a project and a runtime; definitions persist across restarts</li>
@@ -119,7 +139,10 @@ footer .brand img{width:18px;height:18px}
         <li>A cap on running agents: 6 by default, 1 to 32 in config.json</li>
         <li>Job Object ownership and recovery at startup</li>
         <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
-        <li>MCP server with 14 tools</li>
+        <li>MCP server with 37 tools</li>
+        <li>Chats: a Main group shared with every agent, a direct chat per agent, @ references to agents, tasks and files, / skills, and a collapsible sidebar</li>
+        <li>Messages between agents through the message bus, with direct messages mirrored in the Main group</li>
+        <li>Voice input in chats: local Whisper, with Windows speech recognition as a fallback</li>
         <li>Documentation: installation, user guide, command and MCP tool reference</li>
         <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
       </ul>
@@ -127,7 +150,6 @@ footer .brand img{width:18px;height:18px}
         <summary>Planned</summary>
         <p class="label">Next · v1.5</p>
         <ul class="items">
-          <li>Messages between agents</li>
           <li>Global skills, hooks and behaviours</li>
           <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
           <li>A command-line interface</li>

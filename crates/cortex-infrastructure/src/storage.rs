@@ -12,6 +12,13 @@ pub const UNSUPPORTED_SCHEMA_VERSION: &str = "storage.unsupported_schema_version
 const SCHEMA_VERSION_FIELD: &str = "schema_version";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
+/// Whether `bytes` could be a record: a JSON object, with or without a UTF-8
+/// BOM. Anything else is what `read_record` reports as `CORRUPT_RECORD`.
+pub fn is_json_object(bytes: &[u8]) -> bool {
+    let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    serde_json::from_slice::<Value>(json).is_ok_and(|value| value.is_object())
+}
+
 /// Records stored as one JSON file per key (`<root>/<key>.json`), each written
 /// atomically through the `FilesystemPort` and stamped with `schema_version`.
 pub struct FileStorage {
@@ -69,7 +76,9 @@ impl StoragePort for FileStorage {
                 format!("{} is not a valid record: {reason}", path.display()),
                 correlation_id,
             )
-            .with_remediation("Fix the record by hand or restore it from a backup.")
+            .with_remediation(
+                "Move the file aside to start without it, fix it by hand, or restore it from a backup.",
+            )
         };
         // Windows editors and PowerShell 5.1 often save UTF-8 with a BOM (§47.6).
         let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);

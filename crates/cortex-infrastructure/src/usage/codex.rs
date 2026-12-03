@@ -63,7 +63,20 @@ impl UsageSource for CodexUsage {
         now: Timestamp,
         correlation_id: &CorrelationId,
     ) -> Result<UsageReading, UsageUnavailable> {
+        self.read_in(&[], now, correlation_id)
+    }
+}
+
+impl CodexUsage {
+    /// One read with `environment` added: an account's `CODEX_HOME` (ADR 0059).
+    pub(crate) fn read_in(
+        &self,
+        environment: &[(String, String)],
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<UsageReading, UsageUnavailable> {
         let mut spec = command_for(&self.runtime, &["app-server"], READ_TIMEOUT, correlation_id)?;
+        spec.environment.extend_from_slice(environment);
         spec.stdin = requests();
 
         let cancel = AtomicBool::new(false);

@@ -129,3 +129,4 @@
 - on_event · function · L2029-L2040 — fn on_event(&self, event: RuntimeEvent)
 - stop_waits_for_the_end_of_a_turn_whose_process_just_exited · function · L2046-L2082 — fn stop_waits_for_the_end_of_a_turn_whose_process_just_exited()
 - the_model_list_keeps_the_models_codexs_picker_lists · function · L2085-L2098 — fn the_model_list_keeps_the_models_codexs_picker_lists()
+- yolo_starts_a_terminal_with_the_clis_bypass_flag · function · L2101-L2118 — fn yolo_starts_a_terminal_with_the_clis_bypass_flag()

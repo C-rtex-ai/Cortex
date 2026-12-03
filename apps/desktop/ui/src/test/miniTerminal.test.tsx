@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentState, OutputLineDto } from "../api/types";
 import { FakeCore, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, openChat, openPage, renderApp } from "./renderApp";
 
 function lines(...texts: string[]): OutputLineDto[] {
   return texts.map((text, seq) => ({ seq, stream: "stdout", text, at: null }));
@@ -132,16 +132,17 @@ describe("Mini-terminal on the card front", () => {
     expect(terminal.getByText("compiling").parentElement).not.toContainElement(terminal.getByText("stderr"));
   });
 
-  it("shares the Agent's output with the console without repeating lines", async () => {
+  it("shares the Agent's output with its direct chat without repeating lines", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, lines("one", "two"));
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     const consoleLog = within(await screen.findByRole("log", { name: "Agent output" }));
-    expect(await consoleLog.findByText("two")).toBeInTheDocument();
-    expect(consoleLog.getAllByText("one")).toHaveLength(1);
+    // The chat draws the lines of one reply as one paragraph: each line is in it once.
+    expect((await consoleLog.findByText(/two/)).textContent).toBe("onetwo");
+    await openPage(user, "Agents");
     expect(miniTerminal("alpha").getAllByText("one")).toHaveLength(1);
     expect(miniTerminal("alpha").getAllByText("two")).toHaveLength(1);
   });

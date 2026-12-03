@@ -60,6 +60,7 @@ What the setup does:
 - Adds a Start Menu shortcut "Cortex". The last page offers "Create desktop shortcut" and a box to run Cortex right away. A silent install (`/S`) always creates the desktop shortcut.
 - Registers "Cortex" (version 0.2.0, publisher Cortex) in Settings → Apps → Installed apps, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cortex`.
 - Installs the WebView2 runtime first if it is missing, by downloading Microsoft's bootstrapper.
+- Offers **Install local Whisper for voice dictation** on its first page, ticked by default (passive and silent installs keep it). After copying the files, the setup runs `cortex-desktop.exe --install-whisper`, which downloads whisper.cpp (release `b5907`, CPU build) and the `ggml-small-q5_1` model, about 200 MB in all, into `%LOCALAPPDATA%\Cortex\whisper`. Each file is kept only when its size and SHA-256 match the ones pinned in Cortex. If the download fails, the setup still finishes and says so in its details; Chats then falls back to Windows speech recognition and offers **Install local Whisper** again (see the [user guide](user-guide.md#voice)). Uninstalling Cortex removes that `whisper` folder.
 - Asks you to close Cortex if it is running from the install folder.
 
 > [!WARNING]

@@ -28,4 +28,5 @@
 - settle · function · L155-L155 — settle = ()
 - slot · function · L243-L243 — slot = ()
 - resizes · function · L679-L679 — resizes = (core: FakeCore)
-- mode · function · L843-L846 — mode = (name: string)
+- fromMenu · function · L819-L822 — fromMenu = async (action: string)
+- mode · function · L846-L849 — mode = (name: string)

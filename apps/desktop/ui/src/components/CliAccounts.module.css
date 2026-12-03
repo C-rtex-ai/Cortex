@@ -1,0 +1,124 @@
+.accounts {
+  display: grid;
+  gap: 10px;
+  max-width: 840px;
+  margin-bottom: 20px;
+}
+
+.toolbar,
+.head,
+.row,
+.settings,
+.settings label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.toolbar {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings {
+  gap: 20px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.settings .threshold {
+  width: 64px;
+}
+
+.runtime {
+  display: grid;
+  gap: 8px;
+}
+
+.title,
+.name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.list,
+.windows,
+.pins {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.meta,
+.reset {
+  color: var(--text-disabled);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.badge {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.windows {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 18px;
+}
+
+.windows li {
+  display: grid;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.windows strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.note,
+.warning,
+.error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.warning,
+.error {
+  color: var(--failure);
+}
+
+.row .label {
+  width: 240px;
+}
+
+.agent {
+  width: 180px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

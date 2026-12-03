@@ -170,7 +170,7 @@ export function ApprovalsView() {
       <section className={styles.section} aria-label="Waiting for you">
         <h2 className={styles.title}>Waiting for you</h2>
         {approvals === null ? (
-          <p className={styles.empty}>Loading…</p>
+          <p className={styles.empty} data-loading>Loading…</p>
         ) : pending.length === 0 ? (
           <p className={styles.empty}>No agent is waiting for a permission.</p>
         ) : (
@@ -202,7 +202,7 @@ export function ApprovalsView() {
       <section className={styles.section} aria-label="Task verification">
         <h2 className={styles.title}>Task verification</h2>
         {objectives === null ? (
-          <p className={styles.empty}>Loading…</p>
+          <p className={styles.empty} data-loading>Loading…</p>
         ) : verifications.length === 0 ? (
           <p className={styles.empty}>No task is waiting for a verification decision.</p>
         ) : (

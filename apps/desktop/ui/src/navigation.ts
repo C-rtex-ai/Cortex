@@ -1,16 +1,17 @@
 /**
- * The navigation of the window (ADR 0044): five areas in the main sidebar, the pages of each area beside it. There is
- * no URL router: the Shell keeps the current page. A route carries no action and no decision: opening a page never
- * changes anything in the Core.
+ * The navigation of the window (ADR 0044, ADR 0054): one sidebar with every area as a group, and its pages inside it.
+ * There is no URL router: the Shell keeps the current page. A route carries no action and no decision: opening a page
+ * never changes anything in the Core.
  */
 
-export type AreaId = "workspace" | "activity" | "control" | "extensions" | "settings";
+export type AreaId = "workspace" | "chats" | "activity" | "control" | "extensions" | "settings";
 
 export type PageId =
   | "workspace/agents"
   | "workspace/usage"
   | "workspace/tasks"
   | "workspace/projects"
+  | "chats/main"
   | "activity/processes"
   | "activity/events"
   | "control/approvals"
@@ -30,12 +31,13 @@ export type PageId =
 export interface AreaSpec {
   id: AreaId;
   label: string;
-  /** In sidebar order; the first one opens when the area is chosen for the first time in a window. */
+  /** In sidebar order. An area of one page is that page: it has nothing to open or close. */
   pages: readonly PageId[];
 }
 
 export const AREAS = [
   { id: "workspace", label: "Workspace", pages: ["workspace/agents", "workspace/usage", "workspace/tasks", "workspace/projects"] },
+  { id: "chats", label: "Chats", pages: ["chats/main"] },
   { id: "activity", label: "Activity", pages: ["activity/processes", "activity/events"] },
   { id: "control", label: "Control", pages: ["control/approvals", "control/permissions"] },
   {
@@ -63,6 +65,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   "workspace/usage": "CLI usage",
   "workspace/tasks": "Tasks",
   "workspace/projects": "Projects",
+  "chats/main": "Chats",
   "activity/processes": "Processes",
   "activity/events": "Events",
   "control/approvals": "Approvals",

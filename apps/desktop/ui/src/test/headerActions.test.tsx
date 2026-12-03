@@ -16,13 +16,13 @@ describe("The dominant action of a screen", () => {
     expect(header.getAllByRole("button").filter(isPrimary)).toHaveLength(1);
   });
 
-  // ADR 0044, section 7: the Console toggle closes the row, so the dominant action is never pushed past it.
-  it("comes right before the Console toggle, which is the last action of the header", async () => {
+  // ADR 0044, section 7: the dominant action closes the row of actions (WIT-47 removed the Console toggle after it).
+  it("is the last action of the header", async () => {
     await renderApp(new FakeCore());
     const names = within(screen.getByRole("banner"))
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(names.slice(-2)).toEqual(["New agent", "Hide console"]);
+    expect(names.slice(-1)).toEqual(["New agent"]);
     expect(screen.queryByRole("button", { name: "Agent CLI usage" })?.closest("header")).toBeFalsy();
   });
 

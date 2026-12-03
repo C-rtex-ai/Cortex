@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -20,7 +20,7 @@ export function inDesktopApp(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function call<T>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   if (!inDesktopApp()) {
     // Said plainly, instead of the JavaScript error of a missing bridge (QUAL-009).
     throw {
@@ -33,7 +33,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     };
   }
   try {
-    return await invoke<T>(command, args);
+    return await (options ? invoke<T>(command, args, options) : invoke<T>(command, args));
   } catch (reason) {
     throw toErrorDto(reason);
   }
@@ -100,7 +100,7 @@ export const tauriClient: CortexClient = {
   resumeObjective: (objectiveId, note) => call("resume_objective", { objectiveId, note: note ?? null }),
   reassignTask: (taskId, toAgentId, executionId, note) =>
     call("reassign_task", { taskId, toAgentId, executionId: executionId ?? null, note: note ?? null }),
-  sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
+  sendToAgent: (agentId, input, references, voice) => call("send_to_agent", { agentId, input, references, voice }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
   agentTerminal: (agentId) => call("agent_terminal", { agentId }),
   readTerminal: (agentId, sessionId, after) => call("read_terminal", { agentId, sessionId, after }),
@@ -121,12 +121,34 @@ export const tauriClient: CortexClient = {
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
   getCollaboration: (projectId) => call("get_collaboration", { projectId }),
   setCollaboration: (projectId, enabled) => call("set_collaboration", { projectId, enabled }),
+  readGroup: (after) => call("read_group", { after: after ?? null }),
+  postToGroup: (text, references, voice) => call("post_to_group", { text, references, voice }),
+  speechStatus: () => call("speech_status"),
+  installWhisper: () => call("install_whisper"),
+  // Audio crosses the bridge as raw bytes; the vocabulary rides in a header, which holds ASCII only.
+  transcribeVoice: (wav, vocabulary) =>
+    call("transcribe_voice", wav, { headers: { "cortex-vocabulary": encodeURIComponent(JSON.stringify(vocabulary)) } }),
+  startDictation: () => call("start_dictation"),
+  stopDictation: () => call("stop_dictation"),
+  cancelDictation: () => call("cancel_dictation"),
+  saveVoiceClip: (audio) => call("save_voice_clip", audio),
+  readVoiceClip: (id) => call("read_voice_clip", { id }),
+  searchProjectFiles: (query) => call("search_project_files", { query }),
   listHooks: () => call("list_hooks"),
   listBehaviours: (agentId) => call("list_behaviors", { agentId }),
   runtimeSetup: () => call("runtime_setup"),
   checkRuntimeSetup: () => call("check_runtime_setup"),
   usageSnapshot: () => call("usage_snapshot"),
   refreshUsage: () => call("refresh_usage"),
+  listCliAccounts: () => call("list_cli_accounts"),
+  addCliAccount: (runtimeId, label) => call("add_cli_account", { runtimeId, label }),
+  signInCliAccount: (accountId) => call("sign_in_cli_account", { accountId }),
+  removeCliAccount: (accountId) => call("remove_cli_account", { accountId }),
+  setCliAccountEnabled: (accountId, enabled) => call("set_cli_account_enabled", { accountId, enabled }),
+  selectCliAccount: (accountId) => call("select_cli_account", { accountId }),
+  pinCliAccount: (agentId, accountId) => call("pin_cli_account", { agentId, accountId }),
+  refreshCliAccounts: (accountId) => call("refresh_cli_accounts", { accountId }),
+  setCliAccountSettings: (settings) => call("set_cli_account_settings", { settings }),
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),
   cancelRuntimeInstall: () => call("cancel_runtime_install"),
   ponytailStatus: () => call("ponytail_status"),

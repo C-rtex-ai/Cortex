@@ -13,7 +13,7 @@ describe("Activity › Events (ADR 0045)", () => {
     await openPage(user, "Events");
 
     expect(screen.getByRole("heading", { level: 1, name: "Events" })).toBeInTheDocument();
-    expect(within(screen.getByRole("navigation", { name: "Activity pages" })).getByRole("button", { name: /^Processes/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Activity pages" })).getByRole("button", { name: /^Processes/ })).toBeInTheDocument();
     expect(screen.getByText("No events yet. They appear here as agents, tasks and permissions change.")).toBeInTheDocument();
     expect(screen.getByText("0 events")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear" })).toBeDisabled();

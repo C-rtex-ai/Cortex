@@ -1,10 +1,13 @@
 .sidebar {
-  width: 200px;
+  width: 224px;
   flex: none;
   display: flex;
   flex-direction: column;
-  padding: 0 0 10px;
+  min-height: 0;
+  padding: 0 0 8px;
   border-right: 1px solid var(--border);
+  background: var(--surface);
+  transition: width 140ms ease-out;
 }
 
 /* 40px like the headers beside it: together they are the title bar. */
@@ -14,8 +17,8 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-bottom: 6px;
   padding: 0 14px;
+  border-bottom: 1px solid var(--border);
 }
 
 .mark {
@@ -31,55 +34,188 @@
   letter-spacing: 0.16em;
 }
 
+/* The groups scroll on their own: the brand and the footer stay in place. */
 .sections {
   flex: 1;
-  overflow: auto;
+  min-height: 0;
+  overflow: hidden auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 8px 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
 
-.item {
+.group {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 2px;
+}
+
+/* Settings closes the list, apart from the places of the daily work. */
+.apart {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.item,
+.page {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: calc(100% - 12px);
-  height: 28px;
-  margin: 0 6px;
-  padding: 0 8px;
+  width: 100%;
+  flex: none;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
+  color: var(--text-secondary);
   font-size: 12px;
   text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease-out,
+    color 100ms ease-out;
+}
+
+.item {
+  height: 30px;
+  gap: 10px;
+  padding: 0 8px;
+  font-weight: 500;
+}
+
+/* Lined up with the name of the group above. */
+.page {
+  height: 28px;
+  padding: 0 8px 0 32px;
+}
+
+.item:hover,
+.page:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.item:focus-visible,
+.page:focus-visible,
+.action:focus-visible,
+.workspaceSwitch:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The group that holds the page on screen. */
+.active {
+  color: var(--text);
+}
+
+.active .icon {
+  color: var(--healthy);
+}
+
+/* Closed, or in the rail, the group stands in for its page and is marked like it. */
+.active[aria-expanded="false"],
+.collapsed .active {
+  background: var(--selected);
+  box-shadow: inset 2px 0 0 var(--healthy);
+}
+
+/* The page on screen: the only filled row, with a slim green mark. */
+.selected,
+.selected:hover {
+  background: var(--selected);
+  box-shadow: inset 2px 0 0 var(--healthy);
+  color: var(--text);
+  font-weight: 500;
 }
 
 .icon {
   flex: none;
 }
 
-.selected {
+.label,
+.pageName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.label {
+  flex: 1;
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-disabled);
+  transition: transform 140ms ease-out;
+}
+
+.item[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+.pages {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: reveal 140ms ease-out;
+}
+
+/* The rail's menu of one group, beside its icon. Fixed, so the scrolling list does not clip it. */
+.flyout {
+  position: fixed;
+  z-index: 30;
+  width: 184px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  animation: reveal 120ms ease-out;
+}
+
+.flyout .page {
+  padding-left: 8px;
+}
+
+.flyout .page:hover {
+  background: var(--surface);
+}
+
+.flyout .selected,
+.flyout .selected:hover {
   background: var(--selected);
-  color: var(--text);
-  font-weight: 500;
-  cursor: pointer;
 }
 
-.selected .icon {
-  color: var(--healthy);
+.flyoutTitle {
+  height: 24px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-disabled);
 }
 
-.link {
-  color: var(--text-secondary);
-  cursor: pointer;
+@keyframes reveal {
+  from {
+    opacity: 0;
+  }
 }
 
 /* A count of things waiting for the user; it disappears at zero. */
 .badge {
+  flex: none;
   min-width: 16px;
   height: 16px;
   padding: 0 5px;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: var(--primary);
   color: var(--primary-text);
   font-family: var(--font-mono);
@@ -89,27 +225,59 @@
   text-align: center;
 }
 
-.item .badge {
+.page .badge {
   margin-left: auto;
 }
 
-.settings .badge {
-  margin-left: 6px;
+/* Chats is new (WIT-48): a quiet tag until the area is opened once. */
+.newTag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--primary-hover);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 13px;
+  color: var(--text-secondary);
 }
 
 .footer {
-  position: relative;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 8px 0;
+  padding: 8px 8px 0;
+  border-top: 1px solid var(--border);
 }
 
-/* Settings and feedback sit above the divider, still at the bottom of the sidebar. */
+/* The window's actions in one row: the groups above keep the height. */
 .footerActions {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
+}
+
+.action {
+  width: 32px;
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.action:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.toggle {
+  margin-left: auto;
 }
 
 /* WORKSPACE and the account, below the divider. */
@@ -117,7 +285,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
@@ -136,34 +304,6 @@
 }
 
 /* Spans the padding of `.workspace`, so the path stays aligned with the label above it. */
-/* The whole row is the click area: the icon, then its label to the right. */
-.settings {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  padding-left: 8px;
-  width: 100%;
-  height: 32px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.settings:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.settings[aria-current="page"] {
-  background: var(--selected);
-  color: var(--text);
-}
-
 .workspaceSwitch {
   display: flex;
   align-items: center;
@@ -182,7 +322,7 @@
 }
 
 .workspaceSwitch:hover {
-  background: var(--surface);
+  background: var(--elevated);
 }
 
 .workspaceSwitch:hover .path,
@@ -240,68 +380,108 @@
   color: var(--text-secondary);
 }
 
-.label {
-  min-width: 0;
+/*
+ * The rail, chosen by the person or by a narrow window: icons only, and a group opens its pages beside it. The names
+ * stay in the accessibility tree and in the tooltips; the workspace path waits for a wider rail.
+ */
+.collapsed {
+  width: 48px;
+}
+
+.collapsed .wordmark,
+.collapsed .item .label,
+.collapsed .footerLabel,
+.collapsed .statusText,
+.collapsed .path {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip: rect(0 0 0 0);
   white-space: nowrap;
 }
 
-/*
- * A narrow window (ADR 0044, section 7): a 56px rail of icons. The names stay in the accessibility tree and in the
- * tooltips; the workspace path waits for a wider window.
- */
-@media (max-width: 899px) {
-  .sidebar {
-    width: 56px;
+.collapsed .brand {
+  justify-content: center;
+  padding: 0;
+}
+
+.collapsed .item {
+  justify-content: center;
+  padding: 0;
+}
+
+.collapsed .chevron {
+  display: none;
+}
+
+.collapsed .item .badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  font-size: 8px;
+  line-height: 12px;
+}
+
+.collapsed .newTag {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--primary-hover);
+  font-size: 0;
+}
+
+.collapsed .footer {
+  padding: 8px 6px 0;
+}
+
+.collapsed .footerActions {
+  flex-direction: column;
+}
+
+.collapsed .action {
+  width: 100%;
+}
+
+.collapsed .toggle {
+  margin-left: 0;
+}
+
+.collapsed .workspace {
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+}
+
+.collapsed .workspaceHead {
+  justify-content: center;
+}
+
+.collapsed .workspaceSwitch {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .item,
+  .page,
+  .chevron {
+    transition: none;
   }
 
-  .brand {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .wordmark,
-  .label,
-  .path {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-
-  .item {
-    position: relative;
-    justify-content: center;
-    padding: 0;
-  }
-
-  .item .badge {
-    position: absolute;
-    top: -2px;
-    right: -2px;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    line-height: 14px;
-  }
-
-  .footer {
-    padding: 10px 6px 0;
-  }
-
-  .settings {
-    justify-content: center;
-  }
-
-  .workspaceHead {
-    display: none;
-  }
-
-  .workspaceSwitch {
-    justify-content: center;
-    margin: 0;
+  .pages,
+  .flyout {
+    animation: none;
   }
 }

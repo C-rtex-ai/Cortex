@@ -312,7 +312,7 @@ function NoticesBody({
   };
 
   if (preferences === null) {
-    return error ? <ErrorNotice error={error} /> : <p className={styles.text}>Loading your preferences…</p>;
+    return error ? <ErrorNotice error={error} /> : <p className={styles.text} data-loading>Loading your preferences…</p>;
   }
   return (
     <>

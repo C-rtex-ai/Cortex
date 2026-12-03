@@ -418,7 +418,11 @@ export function TaskTable() {
           );
         })}
       </div>
-      {empty ? <p className={styles.empty}>{empty}</p> : null}
+      {empty ? (
+          <p className={styles.empty} data-loading={objectives === null || undefined}>
+            {empty}
+          </p>
+        ) : null}
     </div>
   );
 }

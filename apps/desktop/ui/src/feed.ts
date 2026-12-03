@@ -1,4 +1,4 @@
-import type { AgentState, ApprovalDto, OutputLineDto } from "./api/types";
+import type { AgentState, ApprovalDto, OutputLineDto, VoiceClipDto } from "./api/types";
 
 /**
  * The Console feed: what an Agent reported, in order. `event` output lines carry one JSON entry each (WIT-30); the
@@ -16,7 +16,7 @@ const TOOL_KINDS: readonly ToolKind[] = ["read", "search", "fetch", "edit", "exe
 
 /** `at` is RFC 3339; a missing one is filled from the output line when the feed is built. */
 export type FeedEntry =
-  | { kind: "message"; at: string | null; from: FeedSource; text: string }
+  | { kind: "message"; at: string | null; from: FeedSource; text: string; voice?: VoiceClipDto }
   | { kind: "tool"; at: string | null; call_id: string; tool: ToolKind; name: string | null; target: string | null }
   | { kind: "tool_end"; at: string | null; call_id: string; ok: boolean; output: string | null }
   | { kind: "plan"; at: string | null; completed: number; total: number }
@@ -67,6 +67,14 @@ function parseSource(value: unknown): FeedSource | null {
 }
 
 /** One entry of an `event` line, or `null` for anything that is not a well-formed entry of a known kind. */
+/** The voice clip of a dictated message (WIT-48), when it is one. */
+function parseVoice(value: unknown): VoiceClipDto | null {
+  const voice = object(value);
+  return voice && typeof voice.id === "string" && typeof voice.duration_ms === "number"
+    ? { id: voice.id, duration_ms: voice.duration_ms }
+    : null;
+}
+
 export function parseFeedEntry(text: string): FeedEntry | null {
   let json: unknown;
   try {
@@ -80,7 +88,9 @@ export function parseFeedEntry(text: string): FeedEntry | null {
   switch (entry.kind) {
     case "message": {
       const from = parseSource(entry.from);
-      return from && typeof entry.text === "string" ? { kind: "message", at, from, text: entry.text } : null;
+      if (!from || typeof entry.text !== "string") return null;
+      const voice = parseVoice(entry.voice);
+      return { kind: "message", at, from, text: entry.text, ...(voice ? { voice } : {}) };
     }
     case "tool": {
       const call_id = filled(entry.call_id);
@@ -154,7 +164,7 @@ export interface FeedStatus {
 }
 
 export type FeedItem =
-  | { type: "message"; key: string; at: string | null; from: FeedSource; text: string }
+  | { type: "message"; key: string; at: string | null; from: FeedSource; text: string; voice?: VoiceClipDto }
   /** Consecutive `stdout` lines of one reply, joined by newlines. */
   | { type: "response"; key: string; at: string | null; text: string }
   | { type: "error"; key: string; at: string | null; text: string }
@@ -248,7 +258,7 @@ export function buildFeed(lines: OutputLineDto[], { statuses = [], approvals = [
     const at = entry.at ?? line.at;
     switch (entry.kind) {
       case "message":
-        items.push({ type: "message", key, at, from: entry.from, text: entry.text });
+        items.push({ type: "message", key, at, from: entry.from, text: entry.text, ...(entry.voice ? { voice: entry.voice } : {}) });
         break;
       case "tool": {
         const known = calls.get(entry.call_id);
@@ -308,6 +318,24 @@ export function buildFeed(lines: OutputLineDto[], { statuses = [], approvals = [
   return feed;
 }
 
+/** The commands, tool calls and thinking of a turn: how an Agent works, not what it says. */
+export function isProcess(item: FeedItem): boolean {
+  return (
+    item.type === "tool" ||
+    item.type === "tools" ||
+    (item.type === "event" && (item.entry.kind === "reasoning" || item.entry.kind === "plan"))
+  );
+}
+
+/** The process of the newest turn: what came after the last message to the Agent. */
+export function currentProcess(items: FeedItem[]): FeedItem[] {
+  let start = 0;
+  items.forEach((item, index) => {
+    if (item.type === "message") start = index + 1;
+  });
+  return items.slice(start).filter(isProcess);
+}
+
 /** A piece of text for display: prose, or the inside of a fenced code block. */
 export interface TextSegment {
   code: boolean;
@@ -316,7 +344,7 @@ export interface TextSegment {
 
 /**
  * Splits text on ``` fences, which are not shown. A fence left open (a reply still being written) keeps the rest as
- * code. This is all the formatting there is: everything is rendered as text.
+ * code. This is all the formatting of text shown as written; what an agent says is drawn by `Markdown`.
  */
 export function splitFences(text: string): TextSegment[] {
   const segments: TextSegment[] = [];

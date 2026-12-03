@@ -59,6 +59,7 @@ use cortex_domain::verification::{Approver, parse_note};
 use cortex_domain::workspace::{Workspace, WorkspacePort};
 
 use crate::CortexApi;
+use crate::accounts::Accounts;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
 use crate::feed::keep;
@@ -909,6 +910,9 @@ impl CortexApi {
             &self.sessions,
             self.runtimes.as_ref(),
             &self.runtime_health,
+            &self.accounts,
+            self.clock.now(),
+            correlation_id,
         );
         let waiting = schedule(
             objectives,
@@ -985,11 +989,17 @@ fn candidates(
     sessions: &SessionRegistry,
     runtimes: &dyn RuntimeRegistryPort,
     health: &RuntimeHealthBoard,
+    accounts: &Accounts,
+    now: Timestamp,
+    correlation_id: &CorrelationId,
 ) -> Vec<Candidate> {
     agents
         .iter()
         .filter(|agent| agent.role() == AgentRole::Worker)
-        .map(|agent| candidate(agent, sessions, runtimes, health))
+        .map(|agent| {
+            let held = accounts.unavailable_reason(agent, now, correlation_id);
+            candidate(agent, sessions, runtimes, health, held)
+        })
         .collect()
 }
 
@@ -1005,6 +1015,8 @@ fn candidate(
     sessions: &SessionRegistry,
     runtimes: &dyn RuntimeRegistryPort,
     health: &RuntimeHealthBoard,
+    // Why its account cannot take work now (ADR 0059).
+    held: Option<String>,
 ) -> Candidate {
     let runtime = runtimes.runtime(agent.runtime_id());
     let capabilities = runtime.as_ref().map(|runtime| runtime.capabilities());
@@ -1031,7 +1043,8 @@ fn candidate(
                     .code
                     .clone()
                     .unwrap_or_else(|| "health check failed".to_owned())
-            }),
+            })
+            .or(held),
     }
 }
 
@@ -1255,6 +1268,9 @@ pub(crate) struct Orchestration {
     /// For the report of a failed turn (WIT-58): its fact and the notice to
     /// the project's coordinator.
     pub(crate) api: Weak<CortexApi>,
+    /// Which account each Agent runs on (WIT-60): one that cannot take work
+    /// leaves the routing.
+    pub(crate) accounts: Arc<Accounts>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1504,6 +1520,9 @@ impl Orchestration {
             &self.sessions,
             self.runtimes.as_ref(),
             &self.health,
+            &self.accounts,
+            now,
+            &correlation_id,
         );
         let mut claimed = Vec::new();
         for decided in schedule(
@@ -1698,7 +1717,16 @@ impl Orchestration {
             "task dispatched",
             correlation_id,
             |agent| {
-                let now = candidate(agent, &self.sessions, self.runtimes.as_ref(), &self.health);
+                let held =
+                    self.accounts
+                        .unavailable_reason(agent, self.clock.now(), correlation_id);
+                let now = candidate(
+                    agent,
+                    &self.sessions,
+                    self.runtimes.as_ref(),
+                    &self.health,
+                    held,
+                );
                 let policy = routing_policy(&self.behaviors, task);
                 if let Some(exclusion) = routing::recheck(task, &now, route.mode, &policy) {
                     return Err(stale_candidate(task_id, &exclusion, correlation_id));
@@ -1928,6 +1956,7 @@ impl Orchestration {
                         .unwrap_or_default(),
                 },
                 text: instruction,
+                voice: None,
             },
         );
         // An adapter that panics refuses the Task like one that errs, so its

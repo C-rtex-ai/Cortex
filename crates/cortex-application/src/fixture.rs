@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use cortex_domain::accounts::{
+    AccountBook, AccountDriver, AccountProbe, AccountRepository, AuthState, QuotaFailure,
+    QuotaFailureKind,
+};
 use cortex_domain::agent::{Agent, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
@@ -39,6 +43,8 @@ use cortex_domain::testing::{
     InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals,
     RecordingEventBus, ScriptedSealer, SequentialIds,
 };
+use cortex_domain::time::Timestamp;
+use cortex_domain::usage::UsageReading;
 use cortex_domain::verification::VerificationSpec;
 
 use serde_json::Value;
@@ -70,6 +76,140 @@ pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
 pub(crate) const USER_TOKEN: &str = "user-token";
 /// The public URL of a fixture built `with_public_mcp`.
 pub(crate) const PUBLIC_URL: &str = "https://cortex.example.dev";
+
+/// The runtime whose accounts the fixture can manage; with none added it
+/// runs as before.
+pub(crate) const ACCOUNT_RUNTIME: &str = TURN_RUNTIME;
+
+/// The accounts record, in memory.
+#[derive(Default)]
+pub(crate) struct FakeAccountBook(Mutex<AccountBook>);
+
+impl AccountRepository for FakeAccountBook {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<AccountBook, CortexError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn save(&self, book: &AccountBook, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        *self.0.lock().unwrap() = book.clone();
+        Ok(())
+    }
+}
+
+/// What the fake provider says of one account.
+#[derive(Clone)]
+pub(crate) struct SimulatedAccount {
+    pub(crate) auth: AuthState,
+    pub(crate) fingerprint: String,
+    pub(crate) quota: Result<UsageReading, QuotaFailure>,
+}
+
+impl Default for SimulatedAccount {
+    fn default() -> Self {
+        Self {
+            auth: AuthState::SignedIn,
+            fingerprint: "first".to_owned(),
+            quota: Err(QuotaFailure::new(QuotaFailureKind::Unavailable, "not told")),
+        }
+    }
+}
+
+/// A CLI's accounts without files, network or windows. An account is known by
+/// the name of its home folder, the default login as `default`.
+pub(crate) struct FakeAccountDriver {
+    runtime_id: String,
+    accounts: Mutex<HashMap<String, SimulatedAccount>>,
+    /// `(account, may_refresh)` of every quota read.
+    pub(crate) reads: Mutex<Vec<(String, bool)>>,
+    pub(crate) logins: Mutex<Vec<String>>,
+    pub(crate) removed: Mutex<Vec<String>>,
+}
+
+fn account_key(home: Option<&Path>) -> String {
+    home.and_then(Path::file_name).map_or_else(
+        || "default".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+impl FakeAccountDriver {
+    pub(crate) fn new(runtime_id: &str) -> Self {
+        Self {
+            runtime_id: runtime_id.to_owned(),
+            accounts: Mutex::default(),
+            reads: Mutex::default(),
+            logins: Mutex::default(),
+            removed: Mutex::default(),
+        }
+    }
+
+    /// Changes what the provider says of `account` (`default` or an account id).
+    pub(crate) fn tell(&self, account: &str, change: impl FnOnce(&mut SimulatedAccount)) {
+        change(
+            self.accounts
+                .lock()
+                .unwrap()
+                .entry(account.to_owned())
+                .or_default(),
+        );
+    }
+
+    fn of(&self, home: Option<&Path>) -> SimulatedAccount {
+        self.accounts
+            .lock()
+            .unwrap()
+            .get(&account_key(home))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+impl AccountDriver for FakeAccountDriver {
+    fn runtime_id(&self) -> &str {
+        &self.runtime_id
+    }
+
+    fn prepare_home(&self, _home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        Ok(())
+    }
+
+    fn launch_environment(&self, home: &Path) -> Vec<(String, String)> {
+        vec![("ACCOUNT_HOME".to_owned(), account_key(Some(home)))]
+    }
+
+    fn probe(&self, home: Option<&Path>, _now: Timestamp, _cid: &CorrelationId) -> AccountProbe {
+        let account = self.of(home);
+        AccountProbe {
+            fingerprint: Some(account.fingerprint),
+            email: Some(format!("{}@example.com", account_key(home))),
+            ..AccountProbe::of(account.auth)
+        }
+    }
+
+    fn quota(
+        &self,
+        home: Option<&Path>,
+        may_refresh: bool,
+        _now: Timestamp,
+        _cid: &CorrelationId,
+    ) -> Result<UsageReading, QuotaFailure> {
+        self.reads
+            .lock()
+            .unwrap()
+            .push((account_key(home), may_refresh));
+        self.of(home).quota
+    }
+
+    fn login(&self, home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        self.logins.lock().unwrap().push(account_key(Some(home)));
+        Ok(())
+    }
+
+    fn remove_home(&self, home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        self.removed.lock().unwrap().push(account_key(Some(home)));
+        Ok(())
+    }
+}
 
 /// How the MCP server of a fixture is set up.
 #[derive(Clone, Copy)]
@@ -480,6 +620,9 @@ pub(crate) struct Fixture {
     /// Ponytail and Obscura without files or processes (WIT-59).
     pub(crate) ponytail: Arc<FakePonytail>,
     pub(crate) browser: Arc<FakeBrowser>,
+    /// The accounts, simulated (WIT-60).
+    pub(crate) account_book: Arc<FakeAccountBook>,
+    pub(crate) account_driver: Arc<FakeAccountDriver>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -835,6 +978,8 @@ impl Fixture {
         let code_graph = Arc::new(cortex_domain::testing::FakeCodeGraph::default());
         let ponytail = Arc::new(FakePonytail::default());
         let browser = Arc::new(FakeBrowser::default());
+        let account_book = Arc::new(FakeAccountBook::default());
+        let account_driver = Arc::new(FakeAccountDriver::new(ACCOUNT_RUNTIME));
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
@@ -899,6 +1044,12 @@ impl Fixture {
             code_graph: code_graph.clone(),
             ponytail: ponytail.clone(),
             browser: browser.clone(),
+            accounts: crate::AccountsDeps {
+                repository: account_book.clone(),
+                drivers: vec![account_driver.clone()],
+                root: PathBuf::from("accounts"),
+                tick: None,
+            },
         });
         Self {
             api,
@@ -939,6 +1090,8 @@ impl Fixture {
             code_graph,
             ponytail,
             browser,
+            account_book,
+            account_driver,
         }
     }
 }

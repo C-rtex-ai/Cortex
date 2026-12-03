@@ -2,6 +2,7 @@
 //! types and the ports the Core requires from infrastructure. It depends on no
 //! other Cortex layer; infrastructure implements the ports defined here.
 
+pub mod accounts;
 pub mod agent;
 pub mod agent_manager;
 pub mod approval;
@@ -16,6 +17,7 @@ pub mod execution;
 pub mod feed;
 pub mod flow;
 pub mod github;
+pub mod group;
 pub mod handoff;
 pub mod hook;
 pub mod identity;
@@ -58,5 +60,6 @@ pub mod testing;
 pub mod time;
 pub mod usage;
 pub mod verification;
+pub mod voice;
 pub mod work;
 pub mod workspace;

@@ -14,6 +14,7 @@ use cortex_domain::ports::TranscriptStore;
 use cortex_domain::process::OutputStream;
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
+use cortex_domain::voice::VoiceClip;
 
 use crate::CortexApi;
 use crate::context::{CallContext, Caller};
@@ -70,6 +71,7 @@ impl CortexApi {
         session_id: &SessionId,
         from: FeedSender,
         text: &str,
+        voice: Option<VoiceClip>,
     ) {
         keep(
             &self.sessions,
@@ -80,6 +82,7 @@ impl CortexApi {
             FeedEntry::Message {
                 from,
                 text: text.to_owned(),
+                voice,
             },
         );
     }

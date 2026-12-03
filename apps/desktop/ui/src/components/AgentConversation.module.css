@@ -1,0 +1,158 @@
+/* The conversation between two agents: the same square bubbles as the group, one agent on each side. */
+.conversation {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.head {
+  min-height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.select {
+  min-width: 0;
+  max-width: 200px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.notices {
+  flex: none;
+  padding: 8px 16px 0;
+}
+
+.empty {
+  flex: 1;
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--text-disabled);
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
+
+.row {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.right {
+  flex-direction: row-reverse;
+}
+
+.face {
+  flex: none;
+  width: 28px;
+}
+
+/* WhatsApp widths: as wide as the text, at most about two thirds of the conversation; one agent on each side. */
+.bubble {
+  width: fit-content;
+  min-width: 64px;
+  max-width: min(65%, 620px);
+  padding: 6px 10px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  border-top-left-radius: 0;
+  background: var(--elevated);
+  overflow-wrap: anywhere;
+}
+
+.right .bubble {
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: 0;
+  background: color-mix(in srgb, var(--text) 6%, var(--elevated));
+}
+
+/* The orchestrator coordinates: its messages read apart from the workers'. */
+.orchestrator {
+  border-color: color-mix(in srgb, var(--healthy) 45%, var(--border));
+  background: color-mix(in srgb, var(--healthy) 8%, var(--surface));
+}
+
+.from {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+
+.author {
+  font-weight: 600;
+  color: var(--agent-tone, var(--text));
+}
+
+.to {
+  color: var(--text-secondary);
+}
+
+.badge {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-secondary);
+  text-transform: lowercase;
+}
+
+.task {
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* A long answer reads as a few short blocks, one after the other. */
+.block + .block {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.end {
+  height: 0;
+}

@@ -11,7 +11,14 @@ import {
   makeProject,
   makeVerification,
 } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, chatPane, openChat, openPage, renderApp } from "./renderApp";
+
+/** The window on Chats, whose main group shows the Objectives that run (WIT-47: the console is gone). */
+async function renderChats(core: FakeCore) {
+  const rendered = await renderApp(core);
+  await openPage(rendered.user, "Chats");
+  return rendered;
+}
 
 async function openTasks(core: FakeCore) {
   const rendered = await renderApp(core);
@@ -20,7 +27,7 @@ async function openTasks(core: FakeCore) {
   return rendered;
 }
 
-const orchestrator = () => within(screen.getByRole("complementary", { name: "Agent console" }));
+const orchestrator = () => within(screen.getByRole("region", { name: "Main group" }));
 const tasksStrip = () => orchestrator().getByRole("region", { name: "Tasks" });
 
 /** The buttons a task row offers besides opening its details. */
@@ -115,8 +122,8 @@ describe("Tasks screen", () => {
       "",
     ]);
     expect(screen.getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    // Right panel stays available beside the screen.
-    expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
+    // No panel beside the screen any more (WIT-47).
+    expect(screen.queryByRole("complementary")).toBeNull();
 
     // Tasks sit under their Objective, which says how many are done (WIT-58).
     expect(within(row("Parser")).getByText("0 of 2 done")).toBeInTheDocument();
@@ -436,22 +443,23 @@ describe("Tasks screen: New task", () => {
     expect(core.callsTo("createObjective")).toEqual([]);
   });
 
-  it("is reached from the console's New task button", async () => {
+  it("is reached from the New task button of a direct chat", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     const { user } = await renderApp(core);
+    await openChat(user, "alpha");
 
-    await user.click(orchestrator().getByRole("button", { name: "New task" }));
+    await user.click(within(chatPane()).getByRole("button", { name: "New task" }));
 
     expect(await screen.findByRole("heading", { name: "Tasks" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
   });
 });
 
-describe("Console: tasks strip", () => {
+describe("Chats: tasks strip", () => {
   it("lists only the Objectives that run or wait, and drops one once it ends", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     core.objectives = [makeObjective([{ title: "Summarise the repo", status: "RUNNING" }], { title: "Summarise" })];
-    await renderApp(core);
+    await renderChats(core);
     await within(tasksStrip()).findByRole("group", { name: "Objective Summarise" });
     const task = core.objectives[0].tasks[0];
 
@@ -469,7 +477,7 @@ describe("Console: tasks strip", () => {
   it("leads to the Tasks screen", async () => {
     const core = new FakeCore();
     core.objectives = [makeObjective([{ title: "Long job", status: "RUNNING" }], { title: "Jobs" })];
-    const { user } = await renderApp(core);
+    const { user } = await renderChats(core);
 
     await user.click(await within(tasksStrip()).findByRole("button", { name: "View all tasks" }));
 
@@ -481,7 +489,7 @@ describe("Console: tasks strip", () => {
     const running = makeObjective([{ title: "Long job", status: "RUNNING" }, { title: "Next job", status: "CREATED" }], { title: "Jobs" });
     const done = makeObjective([{ title: "Old job", status: "COMPLETED" }], { title: "Done" });
     core.objectives = [running, done];
-    const { user } = await renderApp(core);
+    const { user } = await renderChats(core);
 
     const cancel = await within(tasksStrip()).findByRole("button", { name: "Cancel objective Jobs" });
     expect(within(tasksStrip()).queryByRole("group", { name: "Objective Done" })).toBeNull();
@@ -497,7 +505,7 @@ describe("Console: tasks strip", () => {
     core.cancelObjective = async () => {
       throw errorDto("objective.not_found", "No such objective", { category: "internal" });
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderChats(core);
 
     await user.click(await within(tasksStrip()).findByRole("button", { name: "Cancel objective Jobs" }));
 
@@ -515,8 +523,8 @@ describe("BUSY Agent", () => {
     const inCard = within(card("alpha"));
     expect(inCard.getByRole("img", { name: "BUSY" })).toBeInTheDocument();
 
-    await user.click(card("alpha"));
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    await openChat(user, "alpha");
+    const panel = within(chatPane());
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
     expect(box).toBeDisabled();
     expect(box).toHaveAttribute("placeholder", "This agent is running a task. Cancel the task to send instructions.");
@@ -536,8 +544,8 @@ describe("BUSY Agent", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "BUSY", current_execution_id: "execution-1" });
     const core = new FakeCore({ agents: [alpha] });
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    await openChat(user, "alpha");
+    const panel = within(chatPane());
     expect(panel.getByRole("textbox", { name: "Instruction for alpha" })).toBeDisabled();
 
     act(() => core.transition(alpha.agent_id, "READY", { current_execution_id: null }));

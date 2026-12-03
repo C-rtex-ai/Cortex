@@ -15,6 +15,39 @@ use std::time::Duration;
 use cortex_application::UsageState;
 use cortex_bootstrap::{BootOptions, start_isolated};
 
+/// ADR 0053: starting Cortex asks the status lines of Claude Code and
+/// Antigravity for a snapshot when the one on disk is old. It starts the real
+/// CLIs hidden and spends a little quota. The Core runs on a data directory of
+/// its own: only the bridges and snapshots are the per-user ones of
+/// `%LOCALAPPDATA%\Cortex\usage`, which every workspace shares (QA B-01).
+#[test]
+#[ignore = "starts the real Claude Code and Antigravity and spends quota"]
+fn the_start_asks_the_status_lines_for_a_snapshot() {
+    let usage = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Cortex/usage");
+    let snapshots = ["claude-statusline.json", "antigravity-statusline.json"];
+    let before: Vec<_> = snapshots
+        .iter()
+        .map(|name| fs::read(usage.join(name)).ok())
+        .collect();
+    let data = tempfile::tempdir().unwrap();
+    let _core = cortex_bootstrap::start(BootOptions {
+        data_dir: Some(data.path().join("Cortex Data")),
+    })
+    .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    let mut updated = vec![false; snapshots.len()];
+    while std::time::Instant::now() < deadline && !updated.iter().all(|done| *done) {
+        std::thread::sleep(Duration::from_secs(2));
+        for (index, name) in snapshots.iter().enumerate() {
+            let now = fs::read(usage.join(name)).ok();
+            updated[index] = now.is_some() && now != before[index];
+        }
+    }
+    println!("updated: {:?}", snapshots.iter().zip(&updated).collect::<Vec<_>>());
+    assert!(updated.iter().all(|done| *done), "not updated: {updated:?}");
+}
+
 #[test]
 #[ignore = "reads the real CLIs of this machine"]
 fn every_installed_cli_reports_a_limit() {

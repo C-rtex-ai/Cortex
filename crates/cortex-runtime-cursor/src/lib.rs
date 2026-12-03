@@ -238,14 +238,14 @@ impl AgentRuntime for CursorRuntime {
 
     fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError> {
         let install = self.resolve(correlation_id)?;
-        let version = install
-            .node
-            .parent()
-            .unwrap_or(&install.node)
-            .display()
-            .to_string();
+        let folder = install.node.parent().unwrap_or(&install.node);
+        // The folder of a version is named as `--version` prints it: until a
+        // start asked, that is the version shown (QA B-09).
+        if let Some(name) = folder.file_name().and_then(|name| name.to_str()) {
+            lock(&self.cli_version).get_or_insert_with(|| name.to_owned());
+        }
         Ok(HealthReport {
-            detail: format!("Cursor Agent found in {version}"),
+            detail: format!("Cursor Agent found in {}", folder.display()),
             executable: Some(install.node),
         })
     }
@@ -577,9 +577,15 @@ fn newest_version(versions: &Path) -> Option<Install> {
         .map(|(_, _, install)| install)
 }
 
-/// The date of a version folder's name, `YYYY.MM.DD-commit`, as numbers.
+/// The date of a version folder's name, `YYYY.MM.DD-commit`, as numbers. The
+/// updater keeps the version it replaced as `<name>.previous`: not a version,
+/// though its name sorts after the current one's (found 2026-11-28).
 fn version_date(name: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = name.split('-').next()?.split('.');
+    let (date, commit) = name.split_once('-')?;
+    if commit.is_empty() || !commit.chars().all(|character| character.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut parts = date.split('.');
     let year = parts.next()?.parse().ok()?;
     let month = parts.next()?.parse().ok()?;
     let day = parts.next()?.parse().ok()?;

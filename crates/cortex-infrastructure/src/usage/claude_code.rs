@@ -1,24 +1,22 @@
-//! Claude Code's usage, from the snapshot its status line leaves.
+//! Claude Code's usage: the plan limits of the default login (the 5-hour and
+//! the weekly window).
 //!
-//! Claude Code hands its plan limits (`rate_limits`: the 5-hour and the weekly
-//! window) to the command of its `statusLine` setting, after each message of an
-//! interactive session, and offers them nowhere else: a read through the
-//! stream of a model request would spend the quota it measures, and the OAuth
-//! usage endpoint is not Cortex's to call with Claude Code's token. So Cortex
-//! installs a bridge script and connects it to the status line, then reads the
-//! file the script keeps.
-//!
-//! The snapshot is true of the moment it was written: it is shown with that
-//! time, marked stale when it is old, and a window of it that started over is
-//! dropped. Without a snapshot the usage is unavailable and the reason
-//! carries the command that connects the bridge. Cortex installs the bridge in
-//! Claude Code's status-line setting and preserves any command it replaces.
+//! They are asked of Anthropic with the access token Claude Code keeps, the
+//! same read as the accounts' quota (ADR 0059), which never renews that
+//! sign-in. Without that reader, or while it gives nothing, what counts is the
+//! snapshot Claude Code's status line leaves: Claude Code hands `rate_limits`
+//! to the command of its `statusLine` setting after each message of an
+//! interactive session, so Cortex installs a bridge script, connects it to the
+//! status line, preserving any command it replaces, and reads the file the
+//! script keeps. A snapshot is true only of the moment it was written: beside
+//! the live read, an old one is never shown in its place.
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use cortex_domain::accounts::AccountDriver;
 use cortex_domain::error::CortexError;
 use cortex_domain::ids::CorrelationId;
 use cortex_domain::ports::FilesystemPort;
@@ -37,12 +35,21 @@ const SESSION_MINUTES: u32 = 300;
 const WEEK_MINUTES: u32 = 10_080;
 /// A snapshot dated further ahead than this is not from this machine's clock.
 const MAX_CLOCK_SKEW_MS: i64 = 60_000;
+/// How often Anthropic is asked while a page shows the usage.
+const LIVE_EVERY: Duration = Duration::from_secs(120);
+/// A snapshot older than this is not shown for current.
+const SNAPSHOT_FRESH: Duration = Duration::from_secs(600);
 
 pub struct ClaudeCodeUsage {
     runtime_id: String,
     filesystem: Arc<dyn FilesystemPort>,
     /// The folder of the bridge script and of the snapshot.
     dir: PathBuf,
+    /// Reads the default login's quota from Anthropic; `None` where there is
+    /// no login of the machine to read.
+    live: Option<Arc<dyn AccountDriver>>,
+    /// When `live` last answered.
+    answered_at: Mutex<Option<Timestamp>>,
 }
 
 impl ClaudeCodeUsage {
@@ -53,7 +60,39 @@ impl ClaudeCodeUsage {
             runtime_id: runtime_id.to_owned(),
             filesystem,
             dir,
+            live: None,
+            answered_at: Mutex::new(None),
         }
+    }
+
+    /// Asks `live` for the default login's quota before looking at the
+    /// snapshot.
+    pub fn with_live(mut self, live: Arc<dyn AccountDriver>) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    fn snapshot(
+        &self,
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<UsageReading, UsageUnavailable> {
+        let bytes = self
+            .filesystem
+            .read_file(&self.dir.join(SNAPSHOT_FILE), correlation_id)
+            .map_err(|_| {
+                UsageUnavailable::new(
+                    "usage.snapshot_unreadable",
+                    "The snapshot of Claude Code's limits could not be read",
+                )
+            })?
+            .ok_or_else(|| self.not_connected())?;
+        parse_snapshot(&bytes, now).map_err(|problem| match problem.code {
+            "usage.no_limits" | "usage.windows_over" => problem
+                .with_hint("Claude Code writes them again after its next message in an interactive session.")
+                .with_command(self.bridge_command()),
+            _ => problem,
+        })
     }
 
     /// Writes the bridge script, unless the file already holds it, so the
@@ -94,13 +133,28 @@ impl ClaudeCodeUsage {
         &self,
         settings_path: &Path,
         correlation_id: &CorrelationId,
-    ) -> Result<(), CortexError> {
+    ) -> Result<super::Attachment, CortexError> {
         super::statusline_settings::configure(
             self.filesystem.as_ref(),
             settings_path,
             &self.bridge_command(),
             &self.dir.join("claude-statusline-original.json"),
             None,
+            correlation_id,
+        )
+    }
+
+    /// Gives Claude Code back its own status line (the uninstall, QA B-01).
+    pub fn release_status_line(
+        &self,
+        settings_path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        super::statusline_settings::release(
+            self.filesystem.as_ref(),
+            settings_path,
+            &self.bridge_command(),
+            &self.dir.join("claude-statusline-original.json"),
             correlation_id,
         )
     }
@@ -123,14 +177,17 @@ impl UsageSource for ClaudeCodeUsage {
         "Claude Code"
     }
 
-    /// Reading the file is cheap.
     fn refresh_every(&self) -> Duration {
-        Duration::from_secs(10)
+        if self.live.is_some() {
+            LIVE_EVERY
+        } else {
+            // Reading the file is cheap.
+            Duration::from_secs(10)
+        }
     }
 
-    /// The snapshot moves only while an interactive session runs.
     fn fresh_for(&self) -> Duration {
-        Duration::from_secs(600)
+        SNAPSHOT_FRESH
     }
 
     fn read(
@@ -138,22 +195,32 @@ impl UsageSource for ClaudeCodeUsage {
         now: Timestamp,
         correlation_id: &CorrelationId,
     ) -> Result<UsageReading, UsageUnavailable> {
-        let bytes = self
-            .filesystem
-            .read_file(&self.dir.join(SNAPSHOT_FILE), correlation_id)
-            .map_err(|_| {
-                UsageUnavailable::new(
-                    "usage.snapshot_unreadable",
-                    "The snapshot of Claude Code's limits could not be read",
-                )
-            })?
-            .ok_or_else(|| self.not_connected())?;
-        parse_snapshot(&bytes, now).map_err(|problem| match problem.code {
-            "usage.no_limits" | "usage.windows_over" => problem
-                .with_hint("Claude Code writes them again after its next message in an interactive session.")
-                .with_command(self.bridge_command()),
-            _ => problem,
-        })
+        let Some(live) = &self.live else {
+            return self.snapshot(now, correlation_id);
+        };
+        let answered_at = || {
+            self.answered_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        // Never renews: the default login is Claude Code's.
+        match live.quota(None, false, now, correlation_id) {
+            Ok(reading) => {
+                *answered_at() = Some(now);
+                Ok(reading)
+            }
+            Err(failure) => {
+                let answered = *answered_at();
+                // The status line stands in only while it is recent and newer
+                // than the last answer: failing keeps the better number.
+                let recent = self.snapshot(now, correlation_id).ok().filter(|reading| {
+                    let age = now.as_unix_millis() - reading.observed_at.as_unix_millis();
+                    age <= SNAPSHOT_FRESH.as_millis() as i64
+                        && answered.is_none_or(|at| reading.observed_at > at)
+                });
+                recent.ok_or_else(|| UsageUnavailable::new("usage.live_unread", failure.message))
+            }
+        }
     }
 }
 
@@ -212,6 +279,7 @@ fn window(value: &Value, minutes: u32) -> Option<UsageWindow> {
 
 #[cfg(test)]
 mod tests {
+    use cortex_domain::accounts::{AccountProbe, QuotaFailure, QuotaFailureKind};
     use cortex_domain::testing::{FakeFilesystem, SequentialIds};
 
     use super::*;
@@ -340,6 +408,119 @@ mod tests {
         let reading = source(filesystem).read(now(), &cid()).unwrap();
 
         assert_eq!(reading.windows.len(), 2);
+    }
+
+    /// A login whose quota answers what it was last told to.
+    #[derive(Default)]
+    struct Login(Mutex<Option<Result<UsageReading, QuotaFailure>>>);
+
+    impl Login {
+        fn answers(&self, answer: Result<UsageReading, QuotaFailure>) {
+            *self.0.lock().unwrap() = Some(answer);
+        }
+    }
+
+    impl AccountDriver for Login {
+        fn runtime_id(&self) -> &str {
+            "claude-code"
+        }
+        fn prepare_home(&self, _: &Path, _: &CorrelationId) -> Result<(), CortexError> {
+            unreachable!("reading the usage prepares no home")
+        }
+        fn launch_environment(&self, _: &Path) -> Vec<(String, String)> {
+            unreachable!("reading the usage starts no session")
+        }
+        fn probe(&self, _: Option<&Path>, _: Timestamp, _: &CorrelationId) -> AccountProbe {
+            unreachable!("reading the usage needs no probe")
+        }
+        fn quota(
+            &self,
+            home: Option<&Path>,
+            may_refresh: bool,
+            _: Timestamp,
+            _: &CorrelationId,
+        ) -> Result<UsageReading, QuotaFailure> {
+            assert!(
+                home.is_none() && !may_refresh,
+                "the default login is never renewed"
+            );
+            self.0.lock().unwrap().clone().expect("an answer")
+        }
+        fn login(&self, _: &Path, _: &CorrelationId) -> Result<(), CortexError> {
+            unreachable!("reading the usage signs nobody in")
+        }
+        fn remove_home(&self, _: &Path, _: &CorrelationId) -> Result<(), CortexError> {
+            unreachable!("reading the usage removes nothing")
+        }
+    }
+
+    fn live(snapshot_at: Option<i64>) -> (ClaudeCodeUsage, Arc<Login>, Arc<FakeFilesystem>) {
+        let filesystem = Arc::new(FakeFilesystem::default());
+        if let Some(at) = snapshot_at {
+            put_snapshot(&filesystem, at);
+        }
+        let login = Arc::new(Login::default());
+        (
+            source(filesystem.clone()).with_live(login.clone()),
+            login,
+            filesystem,
+        )
+    }
+
+    fn put_snapshot(filesystem: &FakeFilesystem, at: i64) {
+        filesystem.put(
+            PathBuf::from("C:/cortex/usage").join(SNAPSHOT_FILE),
+            SNAPSHOT.replace("1794935126", &at.to_string()).as_bytes(),
+        );
+    }
+
+    fn answer() -> UsageReading {
+        let mut reading = parse(SNAPSHOT).unwrap();
+        reading.windows.truncate(1);
+        reading.observed_at = now();
+        reading
+    }
+
+    fn refused() -> QuotaFailure {
+        QuotaFailure::new(QuotaFailureKind::Expired, "The access token ran out")
+    }
+
+    #[test]
+    fn the_live_quota_is_the_reading_whatever_the_snapshot_says() {
+        let (source, login, _) = live(Some(NOW_S - 86_400));
+        login.answers(Ok(answer()));
+
+        assert_eq!(source.read(now(), &cid()).unwrap(), answer());
+    }
+
+    #[test]
+    fn a_day_old_snapshot_never_stands_in_for_a_failed_live_read() {
+        let (source, login, _) = live(Some(NOW_S - 86_400));
+        login.answers(Err(refused()));
+
+        let error = source.read(now(), &cid()).unwrap_err();
+
+        assert_eq!(error.code, "usage.live_unread");
+        assert_eq!(error.reason, "The access token ran out");
+    }
+
+    #[test]
+    fn a_recent_snapshot_stands_in_only_when_newer_than_the_last_answer() {
+        let (source, login, filesystem) = live(Some(NOW_S - 74));
+        login.answers(Err(refused()));
+        assert_eq!(source.read(now(), &cid()).unwrap().windows.len(), 2);
+
+        login.answers(Ok(answer()));
+        source.read(now(), &cid()).unwrap();
+        login.answers(Err(refused()));
+        assert_eq!(
+            source.read(now(), &cid()).unwrap_err().code,
+            "usage.live_unread"
+        );
+
+        put_snapshot(&filesystem, NOW_S + 30);
+        let later = Timestamp::from_unix_millis((NOW_S + 40) * 1000);
+        assert_eq!(source.read(later, &cid()).unwrap().windows.len(), 2);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::output::TRUNCATION_MARKER;
 use crate::redaction::Redactor;
 use crate::runtime::TurnOutcome;
 use crate::time::Timestamp;
+use crate::voice::VoiceClip;
 use crate::work::{RuntimeActivity, StepProgress, ToolKind};
 
 /// The most a serialized entry may take. The output buffer cuts a line at
@@ -34,6 +35,9 @@ pub enum FeedEntry {
     Message {
         from: FeedSender,
         text: String,
+        /// The clip the person recorded the input from (WIT-48).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<VoiceClip>,
     },
     /// The runtime started a tool call.
     Tool {
@@ -232,7 +236,7 @@ impl FeedEntry {
     fn map_text(self, change: impl Fn(String, Field) -> String) -> Self {
         let optional = |text: Option<String>, kind: Field| text.map(|text| change(text, kind));
         match self {
-            Self::Message { from, text } => Self::Message {
+            Self::Message { from, text, voice } => Self::Message {
                 from: match from {
                     FeedSender::User => FeedSender::User,
                     FeedSender::Agent { agent_id, name } => FeedSender::Agent {
@@ -248,6 +252,7 @@ impl FeedEntry {
                     },
                 },
                 text: change(text, Field::Body),
+                voice,
             },
             Self::Tool {
                 call_id,
@@ -484,6 +489,7 @@ mod tests {
         let message = |from| FeedEntry::Message {
             from,
             text: "hi".to_owned(),
+            voice: None,
         };
         let delegation = FeedEntry::Delegation {
             phase: "created",
@@ -581,6 +587,7 @@ mod tests {
                     name: nasty(character),
                 },
                 text: nasty(character),
+                voice: None,
             };
 
             let written = entry.to_line(at());

@@ -38,14 +38,14 @@ describe("MCP screen", () => {
     await openMcp(core);
 
     expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-current", "true");
     expect(screen.getByRole("button", { name: "Workspace" })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
     for (const section of ["Server", "Authorization requests", "Connected clients"]) {
       expect(screen.getByRole("heading", { name: section })).toBeInTheDocument();
     }
-    expect(screen.getByRole("complementary", { name: "Agent console" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary")).toBeNull();
   });
 
   it("counts the requests and the clients in the header", async () => {
@@ -804,8 +804,8 @@ describe("MCP screen", () => {
       const core = new FakeCore();
       core.pending = [makePending({ client_name: "ChatGPT" })];
       const { user } = await openMcp(core);
-      // On the area and on the MCP page item.
-      expect(await screen.findAllByRole("img", { name: "1 pending authorization request" })).toHaveLength(2);
+      // The group is open, so the count is on the MCP page, once.
+      expect(await screen.findAllByRole("img", { name: "1 pending authorization request" })).toHaveLength(1);
 
       await user.click(within(await screen.findByRole("group", { name: "Authorization request from ChatGPT" })).getByRole("button", { name: "Deny" }));
 
@@ -829,7 +829,7 @@ describe("MCP screen", () => {
       core.pending = [makePending()];
       await openMcp(core);
 
-      const nav = within(screen.getByRole("navigation", { name: "Extensions pages" }));
+      const nav = within(screen.getByRole("group", { name: "Extensions pages" }));
       expect(await nav.findByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
     });
   });

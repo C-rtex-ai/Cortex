@@ -135,6 +135,10 @@ const PLAIN: Record<string, PlainError> = {
     title: "Cortex's settings file has a mistake.",
     next: "Fix the file, or reset it to start with the defaults. The old file is kept.",
   },
+  "storage.corrupt_record": {
+    title: "A Cortex data file is damaged.",
+    next: "Move it aside to start without what it held, or restore it from a backup. The damaged file is kept.",
+  },
   "instance.already_running": {
     title: "Cortex is already running.",
     next: "Close the other Cortex window, then open Cortex again.",

@@ -3,9 +3,9 @@ import type { PageId } from "../navigation";
 
 /*
  * The steps of the tour, apart from the window, in their fixed order: the pages of the core loop, where they live in
- * the five areas (ADR 0044), then the Extensions, then the first agent. Each step opens the real page and points at the
- * real element (`data-tour="<target>"`: an area of the main sidebar, or a page of the area's sidebar). The questions of
- * the interview are asked by the CLI tour (`cliTour.ts`).
+ * the sidebar's groups (ADR 0054), then the Extensions, then the first agent. Each step opens the real page and points
+ * at the real element (`data-tour="<target>"`: a group of the sidebar, or a page inside one). The questions of the
+ * interview are asked by the CLI tour (`cliTour.ts`).
  */
 
 export interface TourStep {
@@ -35,7 +35,7 @@ export const TOUR_STEPS: TourStep[] = [
     target: "workspace/tasks",
     icon: "tabler:list-check",
     title: "Tasks",
-    text: "The goals handed over from the Console, split into tasks, with the agent that ran each one and what it left behind.",
+    text: "The goals handed over from Chats, split into tasks, with the agent that ran each one and what it left behind.",
   },
   {
     id: "approvals",

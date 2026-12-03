@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use cortex_bootstrap::{BootOptions, RunningCore, WindowStep, start};
+use cortex_bootstrap::{BootOptions, RunningCore, WindowStep, start_isolated};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::lifecycle::CorePhase;
 use serde_json::Value;
@@ -28,7 +28,7 @@ fn boot(data_dir: &Path) -> Result<RunningCore, CortexError> {
         )
         .unwrap();
     }
-    start(BootOptions {
+    start_isolated(BootOptions {
         data_dir: Some(data_dir.to_path_buf()),
     })
 }
@@ -254,4 +254,32 @@ fn a_config_set_aside_keeps_what_the_user_wrote_and_frees_its_place() {
     assert!(!data_dir.join("config.json").exists());
     let core = boot(&data_dir).expect("starts with the defaults");
     core.shutdown().unwrap();
+}
+
+/// QA B-06: one damaged record stopped the whole Core with no way out but a
+/// hand edit. It can be moved aside, as `<name>.json.corrupt`, like the config.
+#[test]
+fn a_damaged_record_set_aside_lets_the_core_start_without_it() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = data_dir(&root);
+    boot(&data_dir).unwrap().shutdown().unwrap();
+    let damaged = r#"{"schema_version": 1, "agents": [ {"id": broken"#;
+    fs::write(data_dir.join("agents.json"), damaged).unwrap();
+    assert_eq!(boot(&data_dir).err().unwrap().code(), "storage.corrupt_record");
+
+    let moved = cortex_bootstrap::set_aside_corrupt_records(&BootOptions {
+        data_dir: Some(data_dir.clone()),
+    })
+    .unwrap();
+
+    assert_eq!(moved, [data_dir.join("agents.json.corrupt")]);
+    assert_eq!(fs::read_to_string(&moved[0]).unwrap(), damaged);
+    assert!(data_dir.join("config.json").exists(), "the valid config stays");
+    let core = boot(&data_dir).expect("starts without the damaged record");
+    assert!(core.api().list_agents().unwrap().is_empty());
+    core.shutdown().unwrap();
+    let nothing = cortex_bootstrap::set_aside_corrupt_records(&BootOptions {
+        data_dir: Some(data_dir.clone()),
+    });
+    assert_eq!(nothing.unwrap_err().code(), "storage.nothing_to_set_aside");
 }

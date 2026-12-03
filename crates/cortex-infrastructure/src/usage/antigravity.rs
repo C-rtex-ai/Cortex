@@ -75,13 +75,28 @@ impl AntigravityUsage {
         &self,
         settings_path: &Path,
         correlation_id: &CorrelationId,
-    ) -> Result<(), CortexError> {
+    ) -> Result<super::Attachment, CortexError> {
         super::statusline_settings::configure(
             self.filesystem.as_ref(),
             settings_path,
             &self.bridge_command(),
             &self.dir.join("antigravity-statusline-original.json"),
             Some(true),
+            correlation_id,
+        )
+    }
+
+    /// Gives Antigravity back its own status line (the uninstall, QA B-01).
+    pub fn release_status_line(
+        &self,
+        settings_path: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        super::statusline_settings::release(
+            self.filesystem.as_ref(),
+            settings_path,
+            &self.bridge_command(),
+            &self.dir.join("antigravity-statusline-original.json"),
             correlation_id,
         )
     }

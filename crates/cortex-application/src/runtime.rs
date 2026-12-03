@@ -8,6 +8,7 @@
 //! transition (ADR 0002 §7).
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -30,6 +31,7 @@ use cortex_domain::runtime::{
 };
 use cortex_domain::session::{CloseTicket, SessionRegistry};
 use cortex_domain::terminal::TerminalSize;
+use cortex_domain::voice::{VoiceClip, checked_voice};
 use cortex_domain::work::AgentWork;
 
 use cortex_domain::permission::Action;
@@ -51,7 +53,7 @@ const MODULE: &str = "application.runtime";
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The shutdown's global deadline: how long, in all, it waits for the runtime
 /// stops and for the sessions to end.
-const SESSIONS_END_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const SESSIONS_END_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_INPUT_CHARS: usize = 100_000;
 
 impl CortexApi {
@@ -160,6 +162,18 @@ impl CortexApi {
         agent_id: &AgentId,
         input: &str,
     ) -> Result<(), CortexError> {
+        self.send_input_as(context, agent_id, input, None)
+    }
+
+    /// `send_to_agent_as` with the clip the input was recorded from, which
+    /// only the console feed keeps (WIT-48).
+    pub(crate) fn send_input_as(
+        &self,
+        context: &CallContext,
+        agent_id: &AgentId,
+        input: &str,
+        voice: Option<VoiceClip>,
+    ) -> Result<(), CortexError> {
         self.run_use_case_as(context, Action::SendToAgent, |correlation_id| {
             if input.trim().is_empty() || input.chars().count() > MAX_INPUT_CHARS {
                 return Err(CortexError::new(
@@ -171,7 +185,10 @@ impl CortexApi {
                 .with_remediation("Write a non-empty message within the limit."));
             }
             let from = self.feed_sender(context, correlation_id);
-            self.deliver_input(agent_id, input, true, Some(from), correlation_id)
+            let voice = voice
+                .map(|clip| checked_voice(clip, correlation_id))
+                .transpose()?;
+            self.deliver_input_with(agent_id, input, true, Some(from), voice, correlation_id)
         })
     }
 
@@ -185,6 +202,19 @@ impl CortexApi {
         input: &str,
         with_inbox_notice: bool,
         from: Option<FeedSender>,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.deliver_input_with(agent_id, input, with_inbox_notice, from, None, correlation_id)
+    }
+
+    /// `deliver_input` with the clip the input was recorded from, for the feed.
+    fn deliver_input_with(
+        &self,
+        agent_id: &AgentId,
+        input: &str,
+        with_inbox_notice: bool,
+        from: Option<FeedSender>,
+        voice: Option<VoiceClip>,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
         let agent = self.agents.get(agent_id, correlation_id)?;
@@ -216,7 +246,7 @@ impl CortexApi {
         let turn = self.sessions.begin_turn(agent_id, None, correlation_id)?;
         // Before the send, so the feed shows the input ahead of what it causes.
         if let Some(from) = from {
-            self.feed_input(agent_id, &turn.session_id, from, input);
+            self.feed_input(agent_id, &turn.session_id, from, input, voice);
         }
         let input = if with_inbox_notice {
             self.notifier.notify(agent_id, input, correlation_id)
@@ -459,11 +489,13 @@ impl CortexApi {
             let stop_correlation_id = correlation_id.clone();
             let stopping = agent_id.clone();
             let stop = move || {
-                let outcome = if aborting {
-                    runtime.abort(&stop_correlation_id)
-                } else {
-                    runtime.stop(&stop_correlation_id)
-                };
+                let outcome = guarded("stopping the session", &stop_correlation_id, || {
+                    if aborting {
+                        runtime.abort(&stop_correlation_id)
+                    } else {
+                        runtime.stop(&stop_correlation_id)
+                    }
+                });
                 if let Some(session_id) = session_id {
                     sessions.finish(&agent_id, &session_id, &stop_correlation_id);
                 }
@@ -540,7 +572,7 @@ impl CortexApi {
         }
     }
 
-    fn start_session(
+    pub(crate) fn start_session(
         &self,
         agent_id: &AgentId,
         reason: &str,
@@ -579,6 +611,15 @@ impl CortexApi {
         {
             return Err(root_gone(project.root_path(), correlation_id));
         }
+        // The account the session runs on (ADR 0059), chosen before admission:
+        // with none free the start is refused and nothing changes.
+        let account = self.accounts.choose(
+            &agent,
+            &self.agents.list(correlation_id)?,
+            self.clock.now(),
+            self.log.as_ref(),
+            correlation_id,
+        )?;
         // Before the first session of the Project: its folder, compressed (ADR 0043).
         self.snapshot_before_session(&agent, &project, correlation_id);
         // An Orchestrator has no tool to read a skill's files, so it gets none.
@@ -627,6 +668,12 @@ impl CortexApi {
         }
         let session_id = opened.expect("an admitted start opened its session");
         let mut environment = self.session_environment(agent_id, &session_id);
+        if let Some(account) = account {
+            if let Err(error) = self.accounts.started(agent_id, &account, correlation_id) {
+                self.log_runtime_problem("accounts.assignment_not_stored", agent_id, &error);
+            }
+            environment.extend(account.environment);
+        }
         // YOLO reaches a terminal-mode Agent as its CLI's own flag (ADR 0043):
         // Cortex cannot answer the questions that CLI asks in its terminal.
         if agent.interaction() == InteractionMode::Terminal && self.approvals.yolo() {
@@ -656,7 +703,7 @@ impl CortexApi {
             usage: Arc::clone(&self.usage),
         });
         let mut started: Option<Arc<dyn RuntimeSession>> = None;
-        let opened = (|| {
+        let opened = guarded("starting the session", correlation_id, || {
             let session: Arc<dyn RuntimeSession> = runtime
                 .start(
                     RuntimeStartRequest {
@@ -681,7 +728,7 @@ impl CortexApi {
             session.wait_ready(READY_TIMEOUT, correlation_id)?;
             self.sessions
                 .activate(agent_id, &session_id, correlation_id)
-        })();
+        });
         // Facts of this start apply only while its session is still the
         // Agent's: a stop may end it and a new start may open another one
         // (restart) before this thread gets here.
@@ -726,10 +773,14 @@ impl CortexApi {
                 // after the transition: while it is registered no other start
                 // can open one, so FAILED cannot hit a newer start.
                 // A failed or stopped start has no use for its CLI: no grace (QA-005).
+                let mut unended = None;
                 if let Some(session) = started
-                    && let Err(stop_error) = session.abort(correlation_id)
+                    && let Err(stop_error) = guarded("ending the session", correlation_id, || {
+                        session.abort(correlation_id)
+                    })
                 {
                     self.log_runtime_problem("runtime.start_cleanup_failed", agent_id, &stop_error);
+                    unended = Some(AgentFailure::from_error(&stop_error));
                 }
                 let failed = self.agents.transition_if(
                     agent_id,
@@ -739,6 +790,24 @@ impl CortexApi {
                     Some(AgentFailure::from_error(&error)),
                     correlation_id,
                 );
+                // A stop that cut this start short waits for the session to
+                // finish and would then say STOPPED, with a process that may
+                // still run.
+                if let Some(failure) = unended
+                    && let Err(error) = self.agents.transition_if(
+                        agent_id,
+                        |agent| {
+                            agent.state() == AgentState::Stopping
+                                && self.sessions.is_current(agent_id, &session_id)
+                        },
+                        AgentState::Crashed,
+                        "process could not be ended",
+                        Some(failure),
+                        correlation_id,
+                    )
+                {
+                    self.log_runtime_problem("runtime.stop_not_recorded", agent_id, &error);
+                }
                 self.sessions.finish(agent_id, &session_id, correlation_id);
                 let failed = failed?;
                 Err(match failed {
@@ -750,15 +819,34 @@ impl CortexApi {
     }
 
     /// Ends the session of an Agent the caller moved to `STOPPING`, then
-    /// moves it to `STOPPED`; `CRASHED` if its process could not be ended.
+    /// moves it to `STOPPED`; `CRASHED` if its process could not be ended, or
+    /// if whoever else owns the session does not finish it in time
+    /// (`runtime.stop_timed_out`).
     pub(crate) fn close_session(
         &self,
         agent_id: &AgentId,
         correlation_id: &CorrelationId,
     ) -> Result<Agent, CortexError> {
-        let (finishing, stop_failure) = self.end_session(agent_id, correlation_id);
+        let (finishing, mut stop_failure) = self.end_session(agent_id, correlation_id);
         if let Some(session_id) = finishing {
-            self.sessions.wait_until_finished(agent_id, &session_id);
+            // A failed abort counts only if the owner cannot finish either:
+            // its own end of the process may still succeed.
+            let aborted = stop_failure.take();
+            let wait = *self
+                .stop_wait
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !self
+                .sessions
+                .wait_until_finished(agent_id, &session_id, wait)
+            {
+                let error = stop_timed_out(agent_id, wait, correlation_id);
+                self.log_runtime_problem("runtime.stop_failed", agent_id, &error);
+                stop_failure = Some(match aborted {
+                    Some(cause) => error.with_cause(cause),
+                    None => error,
+                });
+            }
         }
         self.finish_stop(agent_id, stop_failure, correlation_id)
     }
@@ -779,7 +867,9 @@ impl CortexApi {
                 session_id,
                 runtime,
             } => {
-                let stopped = runtime.stop(correlation_id);
+                let stopped = guarded("stopping the session", correlation_id, || {
+                    runtime.stop(correlation_id)
+                });
                 self.sessions.finish(agent_id, &session_id, correlation_id);
                 (None, stopped.err())
             }
@@ -788,12 +878,16 @@ impl CortexApi {
                 runtime,
             } => {
                 // Cutting a start short; the start reports its own outcome.
-                if let Some(runtime) = runtime
-                    && let Err(error) = runtime.abort(correlation_id)
-                {
-                    self.log_runtime_problem("runtime.stop_failed", agent_id, &error);
+                let aborted = runtime.and_then(|runtime| {
+                    guarded("stopping the session", correlation_id, || {
+                        runtime.abort(correlation_id)
+                    })
+                    .err()
+                });
+                if let Some(error) = &aborted {
+                    self.log_runtime_problem("runtime.stop_failed", agent_id, error);
                 }
-                (Some(session_id), None)
+                (Some(session_id), aborted)
             }
         }
     }
@@ -827,6 +921,14 @@ impl CortexApi {
             (None, Some(agent)) => Ok(agent),
             (None, None) => self.agents.get(agent_id, correlation_id),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stop_wait(&self, wait: Duration) {
+        *self
+            .stop_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = wait;
     }
 
     fn log_runtime_problem(&self, event: &'static str, agent_id: &AgentId, error: &CortexError) {
@@ -1065,6 +1167,44 @@ impl SessionEvents {
             }
         }
     }
+}
+
+/// Runs a call into a runtime adapter that opens or ends a session: one that
+/// panics fails like one that errs, so its session is still finished and never
+/// holds the Agent and its process slot for good.
+fn guarded<T>(
+    doing: &str,
+    correlation_id: &CorrelationId,
+    call: impl FnOnce() -> Result<T, CortexError>,
+) -> Result<T, CortexError> {
+    panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+        Err(CortexError::new(
+            "runtime.adapter_panicked",
+            ErrorCategory::Internal,
+            format!("The runtime adapter failed unexpectedly while {doing}"),
+            correlation_id,
+        )
+        .with_remediation("Start the agent again; if it repeats, report it with Cortex's log."))
+    })
+}
+
+fn stop_timed_out(
+    agent_id: &AgentId,
+    wait: Duration,
+    correlation_id: &CorrelationId,
+) -> CortexError {
+    CortexError::new(
+        "runtime.stop_timed_out",
+        ErrorCategory::Integration,
+        format!(
+            "The session of agent {agent_id} did not end within {} s of the stop",
+            wait.as_secs()
+        ),
+        correlation_id,
+    )
+    .with_remediation(
+        "Its process may still be running: check the Processes view, and restart Cortex if it stays.",
+    )
 }
 
 /// An Orchestrator reaches Cortex only through the MCP server: without it, it

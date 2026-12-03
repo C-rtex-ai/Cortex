@@ -385,7 +385,7 @@ fn error(code: &'static str, correlation_id: &CorrelationId) -> CortexError {
 }
 
 /// The body of `response`, read up to the cap; `None` when it is longer or not text.
-fn read_body(response: ureq::Response) -> Option<String> {
+pub(crate) fn read_body(response: ureq::Response) -> Option<String> {
     let mut text = String::new();
     response
         .into_reader()
@@ -444,7 +444,7 @@ fn token_claims_match(access_token: &str, issuer: &str, user_id: &str) -> bool {
 }
 
 /// Unpadded base64url, as JWTs use it.
-fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut bits, mut count) = (0_u32, 0_u32);
     for byte in text.bytes() {

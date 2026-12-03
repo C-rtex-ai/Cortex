@@ -9,7 +9,9 @@ import { useSettings } from "../state/SettingsProvider";
 import { shortId } from "./AgentCard";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
+import { Markdown } from "./Markdown";
 import { StateIndicator } from "./StateIndicator";
+import { VoicePlayer } from "./VoicePlayer";
 import styles from "./Feed.module.css";
 
 /** How close to the end counts as "following" the feed. */
@@ -30,7 +32,7 @@ function Time({ at }: { at: string | null }) {
   );
 }
 
-/** Text as lines, and fenced code as a preformatted block; never markup. */
+/** Text as written (the person's own, and diagnostics): lines, and fenced code as a preformatted block. */
 function RichText({ text }: { text: string }) {
   return (
     <>
@@ -233,7 +235,7 @@ function Event({ item }: { item: Extract<FeedItem, { type: "event" }> }) {
           mark={<span className={styles.mark}>reported by the model</span>}
           at={item.at}
         >
-          <RichText text={entry.text} />
+          <Markdown text={entry.text} />
         </Expandable>
       );
     case "denied":
@@ -253,7 +255,7 @@ function Event({ item }: { item: Extract<FeedItem, { type: "event" }> }) {
           <Time at={item.at} />
           {entry.message ? (
             <div className={`${styles.block} ${styles.text}`}>
-              <RichText text={entry.message} />
+              {entry.outcome === "failed" ? <RichText text={entry.message} /> : <Markdown text={entry.message} />}
             </div>
           ) : null}
         </div>
@@ -299,6 +301,11 @@ function Item({ item, agentId }: { item: FeedItem; agentId: string }) {
           <div className={styles.userRow}>
             <div className={styles.bubble}>
               <RichText text={item.text} />
+              {item.voice ? (
+                <div className={styles.voice}>
+                  <VoicePlayer clip={item.voice} />
+                </div>
+              ) : null}
             </div>
             <Time at={item.at} />
           </div>
@@ -314,14 +321,14 @@ function Item({ item, agentId }: { item: FeedItem; agentId: string }) {
             )}
             <Time at={item.at} />
           </div>
-          <RichText text={item.text} />
+          <Markdown text={item.text} />
         </div>
       );
     }
     case "response":
       return (
         <div className={`${styles.response} ${accentClass(agentId)}`}>
-          <RichText text={item.text} />
+          <Markdown text={item.text} />
           <Time at={item.at} />
         </div>
       );
@@ -373,6 +380,29 @@ interface FeedProps {
  * The chronological feed of one Agent. It follows the end only while the reader is there; scrolled up, it stays put
  * and counts what came since. Long sessions draw the last items only.
  */
+/** Rows of process (commands, tool calls, thinking) drawn as the feed draws them, for the `working…` popover. */
+export function ProcessList({ items, agentId }: { items: FeedItem[]; agentId: string }) {
+  return (
+    <div className={styles.process}>
+      {items.map((item) => (
+        <div key={item.key} className={styles.item} data-type={item.type}>
+          {/* Here the thinking is what is looked for: it shows open. */}
+          {item.type === "event" && item.entry.kind === "reasoning" ? (
+            <div className={styles.note}>
+              <span className={styles.verb}>Thinking</span>
+              <div className={styles.block}>
+                <Markdown text={item.entry.text} />
+              </div>
+            </div>
+          ) : (
+            <Item item={item} agentId={agentId} />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Feed({ items, agentId, dropped, emptyText }: FeedProps) {
   const container = useRef<HTMLDivElement>(null);
   const following = useRef(true);

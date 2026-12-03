@@ -302,6 +302,7 @@ impl CortexApi {
         let posted = posted?;
         if let Posted::Sent(message) = &posted {
             self.publish_sent(message, sender_value(context.caller()));
+            self.mirror_direct_message(message, correlation_id);
         }
         Ok(posted)
     }

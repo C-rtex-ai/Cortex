@@ -507,6 +507,14 @@ fn only_a_request_a_response_or_a_notice_of_cortex_is_worth_waking_an_agent_for(
     assert_eq!(log.newest_waking_for(&b, at(1), false), Some(notice.sequence()));
     assert!(notice.sequence() > status.sequence());
 
+    // A quiet notice waits for the turn the Agent takes anyway.
+    let mut quiet = draft("quiet", Sender::Core, "b");
+    quiet.kind = MessageKind::Status;
+    quiet.dedupe_key = Some(format!("{QUIET_NOTICE_PREFIX}group:1:b"));
+    let quiet = sent(&mut log, quiet, 0);
+    assert_eq!(log.newest_waking_for(&b, at(1), false), Some(notice.sequence()));
+    assert!(quiet.sequence() > notice.sequence());
+
     log.ack(notice.message_id(), &reader("b"), at(2), &cid())
         .unwrap();
     assert_eq!(log.newest_waking_for(&b, at(3), false), Some(request.sequence()));

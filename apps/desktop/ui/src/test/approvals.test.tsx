@@ -129,8 +129,8 @@ describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
     await openPage(user, "Approvals");
 
     expect(await screen.findByText("2 waiting")).toBeInTheDocument();
-    // The area in the sidebar and the page in its own column both count.
-    expect(await screen.findAllByRole("img", { name: "2 pending approval requests" })).toHaveLength(2);
+    // The group is open, so the count is on its page, once.
+    expect(await screen.findAllByRole("img", { name: "2 pending approval requests" })).toHaveLength(1);
     const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
     expect(row.getByText(/The check for this task failed\./)).toBeInTheDocument();
     expect(row.getByText("Slug · alpha")).toBeInTheDocument();

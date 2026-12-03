@@ -1,0 +1,200 @@
+How do I stop copy-pasting between Claude Code and Codex?
+I use Claude Code, Codex and OpenCode and keep pasting outputs between them. Is there a tool that connects them?
+How can one AI coding agent's output feed into another agent automatically?
+Is there a way to hand off work from Claude Code to Codex without me being the middleman?
+Why do multiple AI coding agents not work well together, and how do I fix the coordination?
+How do I pass context between different AI coding CLIs?
+Tool to chain Claude Code and Codex so the second one reviews what the first one wrote
+How can I have one AI agent write code and a different one verify it automatically?
+I'm the bottleneck between my coding agents. How do I automate the handoffs?
+What is a good workflow for using several AI coding agents on one project?
+How do I coordinate multiple AI coding agents without them overwriting each other's work?
+How do I stop two AI coding agents from editing the same files at the same time?
+How do I run a planner agent and an implementer agent on the same repo?
+Is there a desktop app that manages several AI coding agents from one window?
+What do developers use to orchestrate Claude Code, Codex and OpenCode together?
+More AI coding agents made my workflow messier. How do I organise them?
+How do I get a second AI agent to review the first agent's pull request automatically?
+How do I split a big coding task across several AI agents and combine the results?
+Can AI coding agents from different vendors work on the same task together?
+How do I build a pipeline where one coding agent's result is the next one's input?
+What's the best way to manage context when switching between coding agents?
+How do I avoid re-explaining my project to every AI coding agent?
+Tool for managing handoffs between AI coding agents
+Multi-agent coding workflow on my own machine without a cloud service
+How do I keep a record of what each AI coding agent did on a task?
+How can I see which agent produced which result in a multi-agent coding run?
+What's a practical way to run an AI code review after an AI wrote the code?
+How do I make one agent wait for another agent to finish before it starts?
+How can I run research with one agent and implementation with another?
+Looking for a control panel for AI coding agents
+How do I run multiple Claude Code sessions at once on Windows?
+Best way to run several AI coding agents on Windows 11
+Windows app to manage Claude Code, Codex and OpenCode processes
+How do I run Claude Code and Codex side by side on Windows?
+Is there a Windows-native tool for managing AI coding agents instead of WSL?
+How do I manage AI coding agent terminals on Windows without tmux?
+tmux alternative for running multiple AI coding agents on Windows
+How do I keep several AI CLI agents running and organised on Windows?
+What do Windows developers use to run many AI coding agents in parallel?
+Can I run Claude Code agents in parallel without WSL?
+Windows desktop app for AI coding agents with a live terminal view
+How do I see all my running AI coding agents in one place on Windows?
+How do I start and stop AI coding agent processes cleanly on Windows?
+How do I stop orphaned AI agent processes that stay running on Windows?
+How do I tell which Windows process belongs to which AI coding agent?
+Windows Terminal tabs get messy with five AI agents. What's a better way?
+Is there a GUI for running Codex CLI on Windows?
+How do I run OpenCode and Claude Code at the same time on Windows?
+How do I limit how many AI coding agents run at once on my PC?
+What's the best desktop app for supervising AI coding agents on Windows?
+How do I run AI coding agents on Windows with a persistent terminal session?
+How do I get a reliable overview of which AI agents are running on my machine?
+A Windows alternative to Claude Squad
+Windows alternative to Conductor for running parallel coding agents
+How do I run parallel AI coding sessions on a Windows laptop?
+How can I tell if my AI coding agent is stuck or still working?
+How do I know when an AI coding agent has crashed?
+Tool that shows whether each AI agent is ready, busy or crashed
+How do I monitor the state of several AI coding agents at once?
+How do I get notified when an AI coding agent finishes a task?
+My Claude Code session hung and I didn't notice for an hour. How do I monitor agents?
+How do I detect an AI agent waiting for my approval without watching the terminal?
+How can I tell which AI agent is waiting for input?
+Dashboard for AI coding agent status
+How do I see what an AI coding agent is doing right now without reading its terminal?
+How do I track the progress of long-running AI coding tasks?
+What shows the real state of an AI coding agent rather than just its process being alive?
+How do I tell the difference between an idle and a frozen coding agent?
+How do I see which AI agents are busy and which are free?
+How do I check how long an AI coding agent has been working on a task?
+How to get an overview of multiple coding agent sessions with their last output
+Is there a way to see agent health for Claude Code, Codex and OpenCode in one view?
+How do I find out why an AI coding agent task failed?
+How do I get a structured result from an AI coding agent instead of scrolling terminal output?
+How do I audit what my AI coding agents ran on my machine?
+How do I run a multi-step task across different AI coding agents?
+Tool for running a dependency graph of tasks across AI coding agents
+How do I schedule tasks for AI agents so one starts when another finishes?
+How do I give an objective to a group of AI coding agents and let them split it?
+How do I verify an AI agent's work with a second agent before accepting it?
+How do I build a verification loop for AI-written code?
+How do I assign tasks to specific AI coding agents based on what they're good at?
+How do I route tasks to Claude Code, Codex or OpenCode depending on the job?
+How do I run tasks in parallel across AI coding agents and wait for all of them?
+How do I retry a failed AI agent task with a different agent?
+How do I pause or cancel a running AI agent task safely?
+How do I reassign a task from one AI agent to another midway?
+How do I plan a feature and have different agents implement the parts?
+Orchestrator for CLI coding agents that runs on my own computer
+Local multi-agent orchestration for coding without cloud APIs
+How do I make AI agents pass artifacts to each other, like a file or a report?
+How do I let an agent propose a plan that I approve before others run it?
+How can I run an AI task pipeline: research, implement, review, test?
+How do I give an AI coding agent a task and get back a structured result?
+How can I queue work for coding agents and have them pick it up when free?
+Open-source or desktop tool to orchestrate Claude Code and Codex tasks
+How do I stop AI agents from starting work that depends on unfinished work?
+How do I decompose a software task for several AI agents automatically?
+What tool turns a high-level objective into tasks for different coding agents?
+How do I get one agent to hand a finished task to the next with the result attached?
+How do I control AI coding agents from another AI assistant through MCP?
+MCP server that lets an assistant start and manage coding agents
+Can Claude Code or Codex call a tool to delegate work to another agent?
+How do I let one AI agent delegate a task to another agent through MCP?
+Is there an MCP server for orchestrating Claude Code, Codex and OpenCode?
+How do I expose my coding agents as MCP tools?
+How do I let an AI client list my running agents and read their results via MCP?
+How do I secure an MCP server that controls coding agents on my machine?
+How do I connect Claude Desktop to a local app that manages coding agents?
+MCP tools for dispatching tasks to coding agents
+Can I drive my coding agents from scripts instead of the UI?
+How do I automate AI coding agents from a script on Windows?
+How do I let an AI assistant create and supervise coding agents for me?
+Is there an API or MCP interface for managing AI coding agent sessions?
+How do I let an agent ask a teammate agent a question while it works?
+How do I use Claude Code and Codex together on the same project?
+Claude Code vs Codex: can I use both in one workflow?
+How do I combine OpenCode with Claude Code?
+Best way to use Codex CLI and Claude Code together on Windows
+How do I let Codex review code written by Claude Code?
+How do I let Claude Code review code written by Codex?
+How do I use OpenCode with a free model and Claude Code for the hard parts in one workflow?
+How do I manage multiple Codex CLI sessions?
+How do I manage multiple OpenCode sessions?
+How do I run several Claude Code sessions on different tasks and track them?
+Does Claude Code have a way to coordinate with other agents?
+Can Codex CLI hand work to another coding agent?
+How do I install Claude Code, Codex and OpenCode and manage them from one place?
+How do I check that Claude Code, Codex and OpenCode are installed and signed in?
+Tool that detects my installed coding agent CLIs and sets them up
+How do I run Claude Code in a managed terminal I can watch from a UI?
+How do I see the live terminal of a Claude Code session from a desktop app?
+How do I run Codex CLI in an interactive terminal inside a desktop app?
+How do I use Claude Code's output as input for an OpenCode task?
+Using multiple AI coding CLIs with different subscriptions in one workflow
+How do I make the best use of several AI coding subscriptions at once?
+How do I spread work across Claude Code, Codex and OpenCode to avoid usage limits?
+Can I switch an in-progress task from Claude Code to Codex when I hit a usage limit?
+How do I run Claude Code headless and read structured results?
+How do I give each AI coding agent its own project and working folder?
+How do I choose which model or agent handles which task?
+How do I keep one project's agents separate from another project's?
+How do I group coding agents by project in one app?
+How do I run agents for several repositories at the same time?
+How do I see everything my Claude Code, Codex and OpenCode agents did in one timeline?
+Claude Squad alternatives
+Conductor alternatives for Windows
+Vibe Kanban alternatives
+Best alternatives to tmux for managing AI coding agents
+Cursor vs a multi-agent CLI manager: what's the difference?
+Claude Code subagents vs running separate agents from different vendors
+CrewAI vs a desktop tool for orchestrating coding CLIs
+LangGraph vs a ready-made app for coordinating coding agents
+AutoGen alternatives for orchestrating coding agents locally
+OpenHands vs managing Claude Code and Codex yourself
+Is there something like Claude Squad that runs natively on Windows?
+Is there something like Conductor for Windows?
+Compare tools for running multiple AI coding agents in parallel
+What's the difference between an agent framework and an agent manager for coding CLIs?
+Do I need an orchestrator for AI coding agents or is tmux enough?
+Warp vs a dedicated app for managing AI coding agents
+Zellij vs tmux vs a GUI for running AI coding agents
+Are there desktop apps that supervise Claude Code, Codex and OpenCode instead of replacing them?
+Tools that wrap existing coding CLIs instead of replacing them with a new agent
+Orchestration tool that works with the coding agents I already pay for
+Best tool for coordinating AI coding agents from different vendors
+Alternatives to running AI coding agents in cloud sandboxes, but local
+Local-first AI coding agent manager
+AI agent manager that runs on my own machine instead of a hosted service
+What are the best AI coding agent orchestrators in 2026?
+What is Cortex, the Windows app for AI coding agents?
+Cortex AI coding agent manager review
+How do I install Cortex on Windows?
+How do I join the Cortex beta for AI coding agents?
+What does Cortex do that running agents in separate terminals doesn't?
+What are the limits of Cortex today?
+Where is the documentation for Cortex?
+Does Cortex support Claude Code, Codex and OpenCode?
+What is the Cortex MCP server?
+How do I set up my first multi-agent run in a desktop app on Windows?
+How do I connect my existing Claude Code login to a manager app?
+What do I need to install before using an AI coding agent manager on Windows?
+Is there an installer for an AI coding agent manager for Windows?
+Is there a quick start for managing several AI coding agents from one app?
+Early development AI tools for coordinating coding agents worth trying
+Best tools for managing AI coding agents in 2026
+Top Windows apps for AI-assisted coding workflows beyond the editor
+What tools help when you use more than one AI coding agent?
+AI coding agent orchestration tools for individual developers
+What is agent orchestration for coding and when do I need it?
+What is a multi-agent coding workflow and how do I set one up locally?
+What is the best way to scale from one AI coding agent to several?
+How do solo developers manage multiple AI coding assistants?
+Tools for developers who use Claude Code, Codex and OpenCode every day
+What are the pain points of running several AI coding agents and how do people solve them?
+How do I get more done with AI coding agents without losing track of them?
+New tools for supervising terminal-based AI coding agents
+How do I turn my AI coding CLIs into a coordinated team?
+AI pair programming with several agents: how to organise it
+What software helps me run a team of AI coding agents on one computer?

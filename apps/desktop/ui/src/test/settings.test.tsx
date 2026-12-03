@@ -35,7 +35,7 @@ describe("Settings pages", () => {
     const { user } = await openSettings(new FakeCore());
 
     const area = within(screen.getByRole("navigation", { name: "Primary" }));
-    expect(area.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(area.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "true");
     expect(sections()).toEqual([
       "Getting started",
       "Appearance",
@@ -62,7 +62,7 @@ describe("Settings pages", () => {
     await openPage(user, "Permissions");
     await LOADED.Permissions();
     expect(sections()).toEqual(["Automatic Decisions", "YOLO mode"]);
-    expect(area.getByRole("button", { name: "Control" })).toHaveAttribute("aria-current", "page");
+    expect(area.getByRole("button", { name: "Control" })).toHaveAttribute("aria-current", "true");
   });
 
   it("turns Automatic Decisions on in Permissions, and Models shows the router's state", async () => {

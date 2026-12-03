@@ -12,7 +12,7 @@ use cortex_application::{
     AgentState, CortexError, CreateAgentRequest, Event, InteractionMode, Project, Subscription,
     UpdateAgentRequest,
 };
-use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
+use cortex_bootstrap::{BootOptions, RunningCore, start_isolated, start_with};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::runtime::AgentRuntime;
 use cortex_domain::testing::FakeRuntime;
@@ -346,7 +346,7 @@ fn production_start_registers_only_claude_code() {
     let root = tempfile::tempdir().unwrap();
     let project_dir = project_dir(&root);
     without_mcp(&data_dir(&root));
-    let core = start(BootOptions {
+    let core = start_isolated(BootOptions {
         data_dir: Some(data_dir(&root)),
     })
     .expect("core starts");

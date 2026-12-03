@@ -547,7 +547,7 @@ describe("account menu", () => {
 
     expect(await screen.findByRole("region", { name: "My Account" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Account" })).toHaveFocus());
-    const pages = within(screen.getByRole("navigation", { name: "Settings pages" }));
+    const pages = within(screen.getByRole("group", { name: "Settings pages" }));
     expect(pages.getByRole("button", { name: "Account" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("group", { name: "Account" })).toBeNull();
   });

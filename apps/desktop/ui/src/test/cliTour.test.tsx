@@ -6,6 +6,7 @@ import { App } from "../App";
 import type { OnboardingDto, RuntimeSetupDto } from "../api/types";
 import { allInPlace, tourScreens } from "../onboarding/cliTour";
 import { FakeCore, errorDto, makeAgent, makeSetupItem } from "./fakeCore";
+import { openPage } from "./renderApp";
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -181,7 +182,7 @@ describe("The steps of the tour", () => {
     await heading("Bring an agent CLI");
     await press(user, "Open Runtimes");
     await screen.findByRole("heading", { name: "Set up agent CLIs" });
-    await user.click(screen.getByRole("button", { name: /^Workspace/ }));
+    await openPage(user, "Agents");
 
     // Nothing was saved, yet the tour was begun: Resume guide takes the person straight back to it.
     await user.click(await screen.findByRole("button", { name: "Resume guide" }));
@@ -343,7 +344,7 @@ describe("The questions of the tour", () => {
   });
 });
 
-describe("Open Console", () => {
+describe("Open Chats", () => {
   it("leads into the guided tour", async () => {
     const core = firstLaunch();
     core.agents = [makeAgent({ display_name: "alpha" })];
@@ -356,7 +357,7 @@ describe("Open Console", () => {
     await press(user, "Next");
     await heading("Put it to work");
 
-    await press(user, "Open Console");
+    await press(user, "Open Chats");
 
     expect(await screen.findByRole("dialog", { name: "Agents" })).toBeInTheDocument();
   });

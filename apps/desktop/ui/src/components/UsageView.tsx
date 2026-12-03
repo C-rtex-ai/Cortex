@@ -1,22 +1,19 @@
 import { useState } from "react";
 
+import type { CortexClient } from "../api/client";
 import type { RuntimeUsageDto } from "../api/types";
-import antigravityLogo from "../assets/brand/antigravity.svg";
-import claudeLogo from "../assets/brand/claude.svg";
-import cursorLogo from "../assets/brand/cursor.svg";
-import kiloLogo from "../assets/brand/kilo.svg";
-import openaiLogo from "../assets/brand/openai.svg";
-import opencodeLogo from "../assets/brand/opencode.svg";
+import { RUNTIME_LOGOS } from "../runtimeLogos";
 import { useOptionalUsage } from "../state/UsageProvider";
 import { formatAge, formatAgents, formatCost, formatRemaining, formatReset, formatTokens } from "../usageFormat";
 import { Button } from "./Button";
+import { CliAccounts } from "./CliAccounts";
 import styles from "./UsageView.module.css";
 
 /**
  * Every CLI's usage on one page (ADR 0042): the CLIs with a reading first, from the most spent window, each window
  * with what is left and when it starts over. A window marked `(est.)` is Cortex's estimate, said so with its basis.
  */
-export function UsageView() {
+export function UsageView({ client }: { client: CortexClient }) {
   const monitor = useOptionalUsage();
   if (!monitor) return null;
 
@@ -24,13 +21,16 @@ export function UsageView() {
     (a, b) => (highestUse(b) ?? -1) - (highestUse(a) ?? -1),
   );
   let rank = 0;
+  // The Core answers a refresh at once and reads in the background: the click is over when the reads are.
+  const refreshing = monitor.refreshing || runtimes.some((runtime) => runtime.refreshing);
 
   return (
     <div className={styles.area}>
+      <CliAccounts client={client} />
       <div className={styles.toolbar}>
         <p className={styles.intro}>As each CLI reports it. A window marked (est.) is Cortex's estimate.</p>
-        <Button size="sm" disabled={monitor.refreshing} onClick={() => void monitor.refresh()}>
-          {monitor.refreshing ? "Refreshing…" : "Refresh"}
+        <Button size="sm" disabled={refreshing} onClick={() => void monitor.refresh()}>
+          {refreshing ? "Refreshing…" : "Refresh"}
         </Button>
       </div>
       {monitor.error ? <p className={styles.error}>The usage could not be read: {monitor.error.message}</p> : null}
@@ -50,19 +50,6 @@ export function UsageView() {
   );
 }
 
-/**
- * Each CLI's logo, its vendor's own icon, by runtime id. OpenCode's is a light mark, so it follows the theme's
- * `--logo-filter` like Cortex's own logo; the others carry their own colors.
- */
-const LOGOS: Record<string, { src: string; mark?: boolean }> = {
-  "claude-code": { src: claudeLogo },
-  codex: { src: openaiLogo },
-  opencode: { src: opencodeLogo, mark: true },
-  kilo: { src: kiloLogo },
-  cursor: { src: cursorLogo },
-  antigravity: { src: antigravityLogo },
-};
-
 /** The most spent window of a CLI with a reading; `null` without windows. */
 function highestUse(runtime: RuntimeUsageDto): number | null {
   if (runtime.status !== "available" || runtime.windows.length === 0) return null;
@@ -73,7 +60,7 @@ function RuntimeCard({ runtime, rank }: { runtime: RuntimeUsageDto; rank: number
   const [copied, setCopied] = useState(false);
   const now = Date.now();
   const age = formatAge(runtime.observed_at, now);
-  const logo = LOGOS[runtime.runtime_id];
+  const logo = RUNTIME_LOGOS[runtime.runtime_id];
   const copy = async () => {
     if (!runtime.command) return;
     try {

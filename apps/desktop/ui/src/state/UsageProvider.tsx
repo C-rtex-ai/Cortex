@@ -50,7 +50,8 @@ export function UsageProvider({ client, children }: { client: CortexClient; chil
 
   const read = useCallback(
     async (force: boolean) => {
-      if (reading.current) return;
+      // A click is never dropped because a poll is on its way.
+      if (reading.current && !force) return;
       reading.current = true;
       if (force) setRefreshing(true);
       try {

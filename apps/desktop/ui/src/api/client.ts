@@ -1,11 +1,19 @@
 import type {
   AccountDto,
   BrowserViewDto,
+  CliAccountSettingsDto,
+  CliAccountsDto,
   PonytailViewDto,
   AgentDto,
   AgentMessageDto,
   AgentPairDto,
   CodeGraphDto,
+  GroupPostDto,
+  SpeechStatusDto,
+  VoiceClipDto,
+  FileMatchDto,
+  ReferenceInput,
+  GroupReadDto,
   ApprovalDto,
   BehavioursDto,
   BranchListDto,
@@ -161,7 +169,8 @@ export interface CortexClient {
    * Agent). `executionId` is the attempt they looked at, as for `approveTask`.
    */
   reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string): Promise<TaskDto>;
-  sendToAgent(agentId: string, input: string): Promise<void>;
+  /** With `references`, the Core checks each one and tells the agent where the files are and what the tasks are. */
+  sendToAgent(agentId: string, input: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<void>;
   agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>;
   /** The Agent's `ACTIVE` terminal session, or `null` (structured Agent, or no live session). */
   agentTerminal(agentId: string): Promise<TerminalInfoDto | null>;
@@ -208,6 +217,31 @@ export interface CortexClient {
    * when it cannot be turned on. Agents already running join after a restart.
    */
   setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto>;
+  /** The main group's posts after `after`, oldest first; without it, the newest ones (WIT-47). */
+  readGroup(after?: number): Promise<GroupReadDto>;
+  /**
+   * Posts in the main group as the person: every running agent is told, or only those mentioned as `@Name`. Rejects
+   * with `group.empty` or `group.payload_too_large`; a file or task in `references` that is not there rejects it with
+   * `reference.*`.
+   */
+  postToGroup(text: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<GroupPostDto>;
+  /** How dictation works now (WIT-48). */
+  speechStatus(): Promise<SpeechStatusDto>;
+  /** Starts installing local Whisper in the background; `speechStatus` follows it. */
+  installWhisper(): Promise<void>;
+  /** The text local Whisper hears in `wav` (16 kHz mono PCM), helped by `vocabulary` (names to spell as Cortex does). */
+  transcribeVoice(wav: Uint8Array, vocabulary: string[]): Promise<string>;
+  /** Starts Windows speech recognition on the default microphone (the fallback without Whisper). */
+  startDictation(): Promise<void>;
+  /** Stops the Windows dictation and returns what it heard. */
+  stopDictation(): Promise<string>;
+  cancelDictation(): Promise<void>;
+  /** Keeps a recorded clip (WebM or Ogg audio) in the workspace; resolves to its id. */
+  saveVoiceClip(audio: Uint8Array): Promise<string>;
+  /** The bytes of a kept clip; rejects with `voice.clip_not_found` once it is no longer kept. */
+  readVoiceClip(id: string): Promise<ArrayBuffer>;
+  /** The files of the projects whose path holds `query`, best matches first (at most 50). */
+  searchProjectFiles(query: string): Promise<FileMatchDto[]>;
   /** The hooks read from `hooks.json` at boot, valid or not, and their latest runs (newest first). */
   listHooks(): Promise<HooksDto>;
   /**
@@ -226,6 +260,21 @@ export interface CortexClient {
   usageSnapshot(): Promise<UsageDto>;
   /** Like `usageSnapshot`, but every CLI is read again now (the Refresh button). */
   refreshUsage(): Promise<UsageDto>;
+  /** The accounts of the CLIs (ADR 0059), with their quotas as Cortex last read them. */
+  listCliAccounts(): Promise<CliAccountsDto>;
+  /** Adds an account and opens the CLI's own sign-in window for it. `accounts.invalid_label`. */
+  addCliAccount(runtimeId: string, label: string): Promise<CliAccountsDto>;
+  signInCliAccount(accountId: string): Promise<CliAccountsDto>;
+  /** Removes the account and its sign-in. `accounts.in_use` while an agent runs on it. */
+  removeCliAccount(accountId: string): Promise<CliAccountsDto>;
+  setCliAccountEnabled(accountId: string, enabled: boolean): Promise<CliAccountsDto>;
+  /** New sessions of its runtime start on it while it has room. */
+  selectCliAccount(accountId: string): Promise<CliAccountsDto>;
+  /** Ties an agent to one account; `null` leaves the choice to Cortex. */
+  pinCliAccount(agentId: string, accountId: string | null): Promise<CliAccountsDto>;
+  /** Asks the providers for the quota now: of one account, or of all with `null`. */
+  refreshCliAccounts(accountId: string | null): Promise<CliAccountsDto>;
+  setCliAccountSettings(settings: CliAccountSettingsDto): Promise<CliAccountsDto>;
   /**
    * Starts a background job that runs the official installer of each CLI. Rejects with `setup.busy` while a job runs,
    * `setup.unknown_runtime` or `setup.nothing_selected`.

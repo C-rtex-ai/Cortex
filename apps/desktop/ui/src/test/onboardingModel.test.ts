@@ -212,8 +212,8 @@ describe("the steps of the guide", () => {
         agents: [makeAgent({ state: "STOPPED" })],
       })[2];
 
-    expect(withStyle("console").action).toEqual({ kind: "open-console", label: "Open Console" });
-    expect(withStyle("orchestrator").action).toEqual({ kind: "open-console", label: "Open Console" });
+    expect(withStyle("console").action).toEqual({ kind: "open-chats", label: "Open Chats" });
+    expect(withStyle("orchestrator").action).toEqual({ kind: "open-chats", label: "Open Chats" });
     expect(withStyle("terminal")).toMatchObject({ action: null });
     expect(withStyle("terminal").text).toContain("terminal");
     expect(withStyle(null)).toMatchObject({ state: "todo", action: null });

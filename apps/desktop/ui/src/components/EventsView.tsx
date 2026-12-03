@@ -60,6 +60,7 @@ const RECOVERY: Record<string, string> = {
   retry: "retried under the task's policy",
   switch_model: "retried on another model",
   other_runtime: "moved to another runtime",
+  switch_account: "moved to another account",
   none: "not retried",
 };
 

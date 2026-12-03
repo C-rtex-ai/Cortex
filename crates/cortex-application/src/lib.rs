@@ -52,6 +52,7 @@ use crate::supervisor::Supervisor;
 use crate::threads::{Spawn, os_thread};
 use crate::verification::Verifications;
 
+mod accounts;
 mod agent;
 mod approvals;
 mod behaviors;
@@ -67,6 +68,8 @@ mod feed;
 mod fixture;
 mod flow;
 mod github;
+mod group;
+mod references;
 mod hooks;
 mod identity;
 mod idle;
@@ -93,10 +96,14 @@ mod threads;
 mod usage;
 mod verification;
 
+pub use accounts::{ACCOUNT_TICK, AccountsDeps, CliAccountView, CliAccountsView};
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
 pub use behaviors::{AgentBehaviors, BehaviorsView};
 pub use code_graph::CodeGraphView;
+pub use cortex_domain::accounts::{
+    Account, AccountDriver, AccountProbe, AccountRepository, AccountSettings, AuthState, Strategy,
+};
 pub use collaboration::{
     CollaborationView, DelegateRequest, DelegationView, Participant, Peers, Standing,
 };
@@ -195,6 +202,11 @@ pub use github::{
 pub use cortex_domain::identity::{LinkedIdentity, Profile, Provider};
 pub use hooks::{HookOutcome, HookRun, HooksView};
 pub use identity::{AccountState, AccountView, IdentityDeps, IdentityService};
+pub use group::{GroupEntry, GroupRead};
+pub use references::{FileMatch, ReferenceEntry};
+pub use cortex_domain::group::Reference;
+pub use cortex_domain::group::Author as GroupAuthor;
+pub use cortex_domain::voice::VoiceClip;
 pub use messages::{PostMessageRequest, ReadMessagesRequest};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
@@ -330,6 +342,8 @@ pub struct ApiDependencies {
     pub ponytail: Arc<dyn cortex_domain::ponytail::PonytailPort>,
     /// The Obscura browser and its sessions (WIT-59, ADR 0058).
     pub browser: Arc<dyn cortex_domain::browser::BrowserPort>,
+    /// The accounts of Claude Code and Codex (WIT-60, ADR 0059).
+    pub accounts: AccountsDeps,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -366,6 +380,9 @@ pub struct CortexApi {
     /// Starts the threads of the shutdown's runtime stops; tests replace it
     /// with one the OS refuses.
     stop_spawn: Mutex<Spawn>,
+    /// How long a stop waits for the owner of a session to finish it; tests
+    /// shorten it.
+    stop_wait: Mutex<Duration>,
     /// Owner of the Task Lifecycle (ADR 0011) and of the ceilings of running
     /// Tasks (ADR 0024).
     orchestrator: Arc<Orchestrator>,
@@ -441,6 +458,12 @@ pub struct CortexApi {
     ponytails: ponytail::Ponytails,
     /// Obscura's install and sessions (WIT-59).
     browsers: browser::Browsers,
+    /// The accounts and which one each session runs on (WIT-60).
+    accounts: Arc<accounts::Accounts>,
+    /// Keeps the account thread woken when an Agent becomes `READY`.
+    _account_wake: Subscription,
+    /// Reads quotas and moves idle Agents while the Core is `READY`.
+    account_monitor: accounts::AccountMonitor,
 }
 
 impl CortexApi {
@@ -512,7 +535,16 @@ impl CortexApi {
             deps.clock.clone(),
             deps.log.clone(),
         ));
+        let accounts = Arc::new(accounts::Accounts::new(
+            deps.accounts.repository,
+            deps.accounts.drivers,
+            deps.accounts.root,
+        ));
+        let account_monitor =
+            accounts::AccountMonitor::start(deps.accounts.tick, me.clone(), deps.log.clone());
+        let account_wake = deps.events.subscribe(Arc::new(account_monitor.waker()));
         let orchestration = Arc::new(Orchestration {
+            accounts: Arc::clone(&accounts),
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
             sessions: Arc::clone(&deps.sessions),
@@ -597,6 +629,7 @@ impl CortexApi {
             _delegation_feed: delegation_feed,
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
+            stop_wait: Mutex::new(runtime::SESSIONS_END_TIMEOUT),
             orchestrator,
             conversations: deps.conversations,
             conversation_writer: Mutex::new(()),
@@ -641,6 +674,9 @@ impl CortexApi {
             _graph_trigger: graph_trigger,
             ponytails: ponytail::Ponytails::new(deps.ponytail),
             browsers: browser::Browsers::new(deps.browser),
+            accounts,
+            _account_wake: account_wake,
+            account_monitor,
         }
     }
 
@@ -678,6 +714,7 @@ impl CortexApi {
             self.idle_monitor.stop();
             self.supervisor.stop();
             self.collaborators.stop();
+            self.account_monitor.stop();
             self.code_graphs.stop(self);
         }
         let mut admission = self.admission();
@@ -711,6 +748,7 @@ impl CortexApi {
                 self.idle_monitor.resume();
                 self.supervisor.resume();
                 self.collaborators.resume();
+                self.account_monitor.resume();
                 self.code_graphs.resume();
             }
             CorePhase::Draining => {
@@ -720,6 +758,7 @@ impl CortexApi {
                 self.idle_monitor.pause();
                 self.supervisor.pause();
                 self.collaborators.pause();
+                self.account_monitor.pause();
                 // A Graphify process must not outlive the Core.
                 self.code_graphs.pause();
                 // An installer must not outlive the Core.

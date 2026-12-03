@@ -343,6 +343,21 @@ pub trait ProjectScannerPort: Send + Sync {
         project: &Project,
         correlation_id: &CorrelationId,
     ) -> Vec<InstructionFile>;
+
+    /// The files of the project a person can point at in a message, relative
+    /// and `/`-separated, in name order: a bounded walk that enters no folder
+    /// a scan skips and follows no link. Never fails: what cannot be read is
+    /// left out.
+    fn files(&self, project: &Project, correlation_id: &CorrelationId) -> Vec<String>;
+
+    /// Where `relative` is when it names a file that resolves, once canonical,
+    /// under the project's canonical root; `None` otherwise.
+    fn file(
+        &self,
+        project: &Project,
+        relative: &str,
+        correlation_id: &CorrelationId,
+    ) -> Option<PathBuf>;
 }
 
 /// Durable store of what Cortex keeps per Project besides the Project: the

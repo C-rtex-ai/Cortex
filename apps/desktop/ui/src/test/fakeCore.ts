@@ -9,6 +9,13 @@ import type {
   AgentPairDto,
   CodeGraphDto,
   AgentBehavioursDto,
+  GroupPostDto,
+  SpeechStatusDto,
+  VoiceClipDto,
+  FileMatchDto,
+  ReferenceDto,
+  ReferenceInput,
+  GroupReadDto,
   AgentRole,
   ApprovalDto,
   BranchListDto,
@@ -73,6 +80,9 @@ import type {
   TerminalSliceDto,
   UpdateAgentRequest,
   UsageDto,
+  CliAccountDto,
+  CliAccountSettingsDto,
+  CliAccountsDto,
   WorkspaceSwitchDto,
   WorkspacesDto,
 } from "../api/types";
@@ -82,6 +92,35 @@ let clock = 0;
 export function tick(): string {
   clock += 1;
   return new Date(Date.UTC(2026, 9, 4, 12, 0, 0) + clock * 1000).toISOString();
+}
+
+/** A signed-in account of a CLI, with nothing read of its quota yet. */
+export function fakeCliAccount(
+  accountId: string,
+  runtimeId: string,
+  label: string,
+  overrides: Partial<CliAccountDto> = {},
+): CliAccountDto {
+  return {
+    account_id: accountId,
+    runtime_id: runtimeId,
+    label,
+    default_login: false,
+    enabled: true,
+    auth_state: "signed_in",
+    email: null,
+    plan: null,
+    windows: [],
+    resets_at: null,
+    checked_at: null,
+    quota_error: null,
+    unavailable_reason: null,
+    selected: false,
+    next: false,
+    agent_ids: [],
+    pinned_agent_ids: [],
+    ...overrides,
+  };
 }
 
 export function errorDto(code: string, message: string, extra: Partial<ErrorDto> = {}): ErrorDto {
@@ -705,6 +744,12 @@ export class FakeCore implements CortexClient {
   effectiveBehaviours = new Map<string, AgentBehavioursDto>();
   /** What `usageSnapshot` and `refreshUsage` answer; no CLI unless a test says so. */
   usage: UsageDto = { runtimes: [] };
+  /** The accounts of the CLIs; no runtime supports them unless a test says so. */
+  cliAccounts: CliAccountsDto = {
+    settings: { auto_switch: true, threshold_pct: 90, hysteresis_pct: 10, cooldown_seconds: 300, strategy: "best" },
+    runtimes: [],
+    accounts: [],
+  };
   /** While set, the usage commands reject with it, like a Core that has none. */
   usageProblem: { code: string; message: string } | null = null;
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
@@ -1646,6 +1691,127 @@ export class FakeCore implements CortexClient {
     };
   }
 
+  /** The main group's history, oldest first (WIT-47). */
+  groupPosts: GroupPostDto[] = [];
+
+  async readGroup(after?: number): Promise<GroupReadDto> {
+    this.record("readGroup", after);
+    const posts = after === undefined ? this.groupPosts.slice(-50) : this.groupPosts.filter((post) => post.sequence > after);
+    return structuredClone({ posts: posts.slice(0, 50), more: posts.length > 50 });
+  }
+
+  async postToGroup(text: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<GroupPostDto> {
+    this.record("postToGroup", text, ...(references?.length || voice ? [references ?? []] : []), ...(voice ? [voice] : []));
+    if (text.trim() === "") throw errorDto("group.empty", "The post is blank");
+    const shown = (references ?? []).map((reference): ReferenceDto => {
+      if (reference.kind === "file") {
+        const file = this.projectFiles.find(
+          (candidate) => candidate.project_id === reference.project_id && candidate.path === reference.path,
+        );
+        if (!file) throw errorDto("reference.file_not_found", `\`${reference.path}\` is not a file of the project`);
+        return { ...reference, label: file.path, detail: file.project_name, missing: false };
+      }
+      const task = this.objectives.flatMap((objective) => objective.tasks).find((t) => t.task_id === reference.task_id);
+      if (!task) throw errorDto("task.not_found", "No such task");
+      return { ...reference, label: task.title, detail: task.status, missing: false };
+    });
+    return this.addGroupPost({
+      author_kind: "user",
+      author_agent_id: null,
+      author_name: "User",
+      text,
+      references: shown,
+      ...(voice ? { voice } : {}),
+    });
+  }
+
+  /** How dictation works (WIT-48); tests set it. */
+  speech: SpeechStatusDto = { engine: "whisper", installing: false, install_done: 0, install_total: 0, install_error: null };
+  /** What a transcription or a Windows dictation returns; an `ErrorDto` rejects. */
+  heard: string | ReturnType<typeof errorDto> = "";
+  /** What `startDictation` rejects with, if anything. */
+  dictationRefusal: ReturnType<typeof errorDto> | null = null;
+  /** The kept clips, by id. */
+  voiceClips = new Map<string, Uint8Array>();
+
+  async speechStatus(): Promise<SpeechStatusDto> {
+    this.record("speechStatus");
+    return structuredClone(this.speech);
+  }
+
+  async installWhisper() {
+    this.record("installWhisper");
+    this.speech = { ...this.speech, installing: true, install_error: null };
+  }
+
+  private hear(): string {
+    if (typeof this.heard !== "string") throw this.heard;
+    return this.heard;
+  }
+
+  async transcribeVoice(wav: Uint8Array, vocabulary: string[]): Promise<string> {
+    this.record("transcribeVoice", wav.byteLength, vocabulary);
+    return this.hear();
+  }
+
+  async startDictation() {
+    this.record("startDictation");
+    if (this.dictationRefusal) throw this.dictationRefusal;
+  }
+
+  async stopDictation(): Promise<string> {
+    this.record("stopDictation");
+    return this.hear();
+  }
+
+  async cancelDictation() {
+    this.record("cancelDictation");
+  }
+
+  async saveVoiceClip(audio: Uint8Array): Promise<string> {
+    this.record("saveVoiceClip", audio.byteLength);
+    const id = (this.voiceClips.size + 1).toString(16).padStart(32, "0");
+    this.voiceClips.set(id, audio);
+    return id;
+  }
+
+  async readVoiceClip(id: string): Promise<ArrayBuffer> {
+    this.record("readVoiceClip", id);
+    const clip = this.voiceClips.get(id);
+    if (!clip) throw errorDto("voice.clip_not_found", "This voice clip is no longer kept");
+    return clip.slice().buffer;
+  }
+
+  /** The files `searchProjectFiles` looks through. */
+  projectFiles: FileMatchDto[] = [];
+
+  async searchProjectFiles(query: string): Promise<FileMatchDto[]> {
+    this.record("searchProjectFiles", query);
+    const wanted = query.toLowerCase();
+    return structuredClone(this.projectFiles.filter((file) => file.path.toLowerCase().includes(wanted)).slice(0, 50));
+  }
+
+  /** A post as the Core stores it, mentions found like the Core does; tests use it to make an agent speak. */
+  addGroupPost(post: Pick<GroupPostDto, "author_kind" | "author_agent_id" | "author_name" | "text"> & Partial<GroupPostDto>) {
+    const lower = post.text.toLowerCase();
+    const stored: GroupPostDto = {
+      sequence: (this.groupPosts.at(-1)?.sequence ?? 0) + 1,
+      to_agent_id: null,
+      to_name: null,
+      mentions: this.agents
+        .filter((agent) =>
+          new RegExp(`@${agent.display_name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(lower),
+        )
+        .map((agent) => agent.agent_id),
+      references: [],
+      at: new Date(0).toISOString(),
+      ...post,
+    };
+    this.groupPosts.push(stored);
+    this.emit("group.posted", { sequence: stored.sequence });
+    return structuredClone(stored);
+  }
+
   async getCollaboration(projectId: string): Promise<CollaborationDto> {
     this.record("getCollaboration", projectId);
     return structuredClone(this.collaborationOf(projectId));
@@ -1666,6 +1832,75 @@ export class FakeCore implements CortexClient {
   async runtimeSetup(): Promise<RuntimeSetupDto> {
     this.record("runtimeSetup");
     return structuredClone(this.setup);
+  }
+
+  async listCliAccounts() {
+    this.record("listCliAccounts");
+    return structuredClone(this.cliAccounts);
+  }
+
+  /** Like the Core: a name of its own, and the first one lists the default login beside it. */
+  async addCliAccount(runtimeId: string, label: string) {
+    this.record("addCliAccount", runtimeId, label);
+    const of = this.cliAccounts.accounts.filter((account) => account.runtime_id === runtimeId);
+    if (of.some((account) => account.label.toLowerCase() === label.toLowerCase())) {
+      throw errorDto("accounts.invalid_label", "An account needs a name of its own");
+    }
+    if (of.length === 0) {
+      this.cliAccounts.accounts.push(
+        fakeCliAccount(`default-${runtimeId}`, runtimeId, "Default login", { default_login: true }),
+      );
+    }
+    this.cliAccounts.accounts.push(
+      fakeCliAccount(`account-${label}`, runtimeId, label, { auth_state: "signed_out" }),
+    );
+    return structuredClone(this.cliAccounts);
+  }
+
+  async signInCliAccount(accountId: string) {
+    this.record("signInCliAccount", accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async removeCliAccount(accountId: string) {
+    this.record("removeCliAccount", accountId);
+    this.cliAccounts.accounts = this.cliAccounts.accounts.filter((account) => account.account_id !== accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async setCliAccountEnabled(accountId: string, enabled: boolean) {
+    this.record("setCliAccountEnabled", accountId, enabled);
+    for (const account of this.cliAccounts.accounts) if (account.account_id === accountId) account.enabled = enabled;
+    return structuredClone(this.cliAccounts);
+  }
+
+  async selectCliAccount(accountId: string) {
+    this.record("selectCliAccount", accountId);
+    const runtimeId = this.cliAccounts.accounts.find((account) => account.account_id === accountId)?.runtime_id;
+    for (const account of this.cliAccounts.accounts) {
+      if (account.runtime_id === runtimeId) account.selected = account.account_id === accountId;
+    }
+    return structuredClone(this.cliAccounts);
+  }
+
+  async pinCliAccount(agentId: string, accountId: string | null) {
+    this.record("pinCliAccount", agentId, accountId);
+    for (const account of this.cliAccounts.accounts) {
+      account.pinned_agent_ids = account.pinned_agent_ids.filter((id) => id !== agentId);
+      if (account.account_id === accountId) account.pinned_agent_ids.push(agentId);
+    }
+    return structuredClone(this.cliAccounts);
+  }
+
+  async refreshCliAccounts(accountId: string | null) {
+    this.record("refreshCliAccounts", accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async setCliAccountSettings(settings: CliAccountSettingsDto) {
+    this.record("setCliAccountSettings", settings);
+    this.cliAccounts.settings = { ...settings };
+    return structuredClone(this.cliAccounts);
   }
 
   async usageSnapshot(): Promise<UsageDto> {
@@ -1766,8 +2001,14 @@ export class FakeCore implements CortexClient {
     }
   }
 
-  async sendToAgent(agentId: string, input: string) {
-    this.record("sendToAgent", agentId, input);
+  async sendToAgent(agentId: string, input: string, references?: ReferenceInput[], voice?: VoiceClipDto) {
+    this.record(
+      "sendToAgent",
+      agentId,
+      input,
+      ...(references?.length || voice ? [references ?? []] : []),
+      ...(voice ? [voice] : []),
+    );
   }
 
   async agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto> {

@@ -53,7 +53,7 @@ export function AgentGrid({ query, onAdd }: { query: string; onAdd: () => void }
       </div>
     );
   } else if (!state.loaded) {
-    content = <p className={styles.empty}>Loading agents…</p>;
+    content = <p className={styles.empty} data-loading>Loading agents…</p>;
   } else if (state.agents.length === 0) {
     content = <FirstRunChecklist onAdd={onAdd} />;
   } else if (visible.length === 0) {

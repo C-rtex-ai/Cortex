@@ -243,7 +243,11 @@ export function HooksView({ dataDir }: { dataDir: string | null }) {
             <HookRow key={hook.name} hook={hook} projects={state.projects} agents={state.agents} />
           ))}
         </div>
-        {empty ? <p className={styles.empty}>{empty}</p> : null}
+        {empty ? (
+          <p className={styles.empty} data-loading={hooks === null || undefined}>
+            {empty}
+          </p>
+        ) : null}
       </section>
 
       {hooks ? <InvalidEntries invalid={hooks.invalid} file="hooks.json" label="Hooks that are not valid" /> : null}

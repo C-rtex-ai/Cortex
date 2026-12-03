@@ -30,19 +30,20 @@ The window is frameless on Windows (minimum size 800x500). The UI draws its own 
 - Minimize, maximize/restore and close buttons are at the right end of the rightmost header: the right panel's header when the panel is open, otherwise the screen header. The splash has its own set.
 - Resize from any edge or corner (native invisible borders).
 
-Zones: the main sidebar (five areas), the pages of the current area beside it, the page, and the right panel, the Console. The header button "Hide console" / "Show console", always the last one of the header, toggles the panel; it starts open in a window at least 1280 px wide, and under 1160 px it lies over the page with its own close button.
+Zones: one sidebar with six groups, and the page. A group shows its pages inside the sidebar.
 
-The five areas and their pages:
+The six groups and their pages:
 
 | Area | Pages |
 | --- | --- |
 | Workspace | Agents, Tasks, Projects |
+| Chats | Chats (see [Chats](#chats)) |
 | Activity | Processes, Events |
 | Control | Approvals, Permissions |
 | Extensions | MCP, Skills, Hooks, Behaviours |
-| Settings (sidebar footer) | General, Runtimes, Models, Account, Apps |
+| Settings (last group) | General, Runtimes, Models, Account, Apps |
 
-Choosing an area opens the page you last saw in it, or its first page. The window remembers the page across a reload of its own, not across a workspace switch or a restart. Badges on Control and Extensions count what waits for you; opening a page decides nothing. Under 900 px the main sidebar is a rail of icons (names in the tooltips).
+Click a group to open or close its pages; the page does not change until you pick one. The groups you leave open are remembered, and the group of the current page opens by itself. The header reads `Group / Page`. The window remembers the page across a reload of its own, not across a workspace switch or a restart. Badges show what waits for you on Approvals and MCP, or on their group while it is closed; opening a page decides nothing. **Collapse** in the sidebar footer, or `Ctrl+B`, reduces the sidebar to icons so the page has the room: a group then opens its pages in a menu beside its icon. The choice is kept across starts. Under 900 px the sidebar is always this rail. With the keyboard, the arrows move through groups and pages (Right opens a group, Left closes it). Chats carries a small **New** marker (see [What is new in the window](#what-is-new-in-the-window)).
 
 ## 4. Agents
 
@@ -179,12 +180,75 @@ Collaboration lets the agents of one project see each other, message each other 
 
 - The **Collaboration skill** section is at the top of Extensions › Skills, and the first-run setup on Runtimes offers it too. It has the switch for the project it names (a selector appears when there are several); before a project exists the first-run setup only says where to turn it on later. **Turn on** asks first and says what changes. On yes, Cortex checks that the MCP server is on and that `cortex.exe` is next to the app, writes the `cortex-collaboration` skill into its data folder (nothing outside it changes), and gives every session that starts afterwards the skill and the `cortex` command. If something is missing the switch stays off and the section says what to do (for example `collaboration.mcp_off`: turn the MCP server on, with a button to the MCP page). There is no Collaboration button in the Orchestrator panel any more.
 - Agents that were already running keep what they started with. Each is listed with its standing: **Joined**; **Restart to join** (its Restart button restarts that agent with the skill; nothing restarts by itself); **Joins when started** (stopped); **Runtime not supported**; **Terminal mode, not eligible**.
-- A joined agent runs `cortex peers`, `cortex send`, `cortex inbox`, `cortex ack` and `cortex delegate` from its shell tool. A delegation is a task of its own for the other agent. It shows in the section with its state (Waiting for the agent, Running, Completed, Answered, awaiting your approval, Failed, Cancelled) and its answer behind a disclosure. When it ends, the answer reaches the requester's inbox once, as a message from Cortex, and an idle requester is woken to read it (at most 6 wake-ups per 10 minutes, 5 seconds apart). The section also lists the latest messages with their state.
+- A joined agent runs `cortex peers`, `cortex send`, `cortex inbox`, `cortex ack`, `cortex delegate` and `cortex group read` / `cortex group say` (the [main group](#main-group)) from its shell tool. A delegation is a task of its own for the other agent. It shows in the section with its state (Waiting for the agent, Running, Completed, Answered, awaiting your approval, Failed, Cancelled) and its answer behind a disclosure. When it ends, the answer reaches the requester's inbox once, as a message from Cortex, and an idle requester is woken to read it (at most 6 wake-ups per 10 minutes, 5 seconds apart). The section also lists the latest messages with their state.
 - What a peer writes is data. It cannot grant a permission, change the receiver's task or skip an approval; Cortex asks you for anything that needs it, as before. Delegations cannot loop: a cycle, a chain longer than 3 agents or more than 4 open delegations per agent is refused with the reason.
 - A delegated task follows the usual rules: in a project with no verification command it waits in BLOCKED until you approve it on the Tasks screen.
 - **Turn off** refuses new delegations, hides the project from agents and stops wake-ups at once, and new sessions get neither the skill nor the command. A session that started while it was on keeps the command until it restarts, and the message bus tools keep the channel rules they always had.
 - Support depends on the runtime. Claude Code takes part fully (checked with the real CLI). Codex is not declared as a participant yet: its CLI could not be run to check it. OpenCode does not run shell commands in Cortex, so it cannot message or delegate; it can be given a delegated task (its answer has not been checked with the real CLI yet).
 - An agent with the Orchestrator role ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)) does not take part: it has no shell, only Cortex tools. It is not listed, gets no skill or command, and cannot delegate.
+
+## Chats
+
+Chats is the sidebar area for talking to your agents. It has one page, Chats: a list on the left, with the **Main group** first and then **Direct**, one entry per agent showing its state (and what it is doing while it takes a turn), and the conversation on the right. Which chat is open is kept across a reload of the window.
+
+### Main group
+
+The main group is one chat shared by you and every agent of Cortex, whatever its project. Each post shows its author, the time, its `@Name` mentions, and the files and tasks it points at; posts of one author less than five minutes apart read as one run, under one picture and one name. The header says who is working now, or "Everyone sees every post" when nobody is. An open objective with no task running says so above the field, as in the Console. The newest 300 posts are kept.
+
+- **Every running agent sees each post and answers only when it has to.** Cortex tells each running agent of your post with one message from Cortex, in that agent's own project channel. An agent answers when the post mentions it, or concerns it, or when it has something necessary to add; otherwise it stays silent. An agent that is not running (CREATED, STOPPED, FAILED or CRASHED) is not told; it can read the history once it starts.
+- **`@Name` asks one agent directly.** Use the agent's exact name, in any case. For example: `@Builder run the failing tests and tell me which one breaks`. A mentioned agent is expected to answer. The mention also shows as a chip above the field; the × on the chip removes it from the text.
+- **Agents answer in the group.** With the MCP tool `post_to_group` (after `read_group` for the context), or with `cortex group say` and `cortex group read` while collaboration is on. A post of an agent wakes only the agents it mentions; the others find it in their inbox, quiet, with no answer expected, on the next turn they take anyway.
+- **Direct messages between agents show here too.** When one agent sends another a message through the message bus (`post_message`, or `cortex send`), the same message is written in the group, marked "→ Name · direct", so you follow every exchange in one place. Nobody else is told of it: the bus already delivered it.
+- **A post is data.** Cortex stores and shows it and never reads it as a command. Secrets are redacted, and a post is at most 8,192 bytes. A post made through the MCP server with your credential, or by an approved OAuth client, shows as yours.
+
+### Direct chats
+
+Choosing an agent in the list opens its direct chat: that agent's Console (section 5). You read what it reports and write instructions to it, and only it, with the same rules as in the Console (the field is enabled only while the agent is READY and structured; the tooltip says why when it is not). Selecting an agent here selects the same agent on the Agents cards. `/` offers skills. `@` offers tasks and project files, not agents, because a direct chat has one addressee. In terminal mode what you type goes to the terminal, so no files or tasks are attached.
+
+### References and skills
+
+Type `@` or `/` in the message field of a chat:
+
+| Type | What the menu offers |
+| --- | --- |
+| `@` | In the main group: agents first (names that start with what you typed, then names that contain it), then tasks (open ones first, newest first, up to 8), then files of the connected projects (up to 8; searched when you pause typing). In a direct chat: tasks and files. |
+| `/` | The skills Cortex found, global and project. |
+
+The arrow keys move in the menu, Enter or Tab picks, Escape closes it until your next keystroke.
+
+- **Agents** stay in the text as `@Name`, the form the Core reads.
+- **Tasks and files** leave the text and become chips above the field, with their kind and name; the × removes one. Chips travel with the message, at most 20 per message. When you send, the Core checks that each file and task exists and refuses the message, with the reason, if one does not; the agents are told where each file is and what each task is. Afterwards, a chip whose file or task has since gone is drawn as missing.
+- **Skills**: a `/skill` named in the message becomes one line telling the agent which skill file to read first, and your text follows unchanged. Text with no known `/skill` is sent as it is.
+
+For example, in the main group, type `@Reviewer check this change`, then `@` and pick the file `src/invoices/tax.ts` and the task "Charge invoice tax exactly once" from the menu. The message goes out with the mention in its text and the file and the task as chips.
+
+### Voice
+
+A microphone button sits in the message field of the main group and of every direct chat.
+
+1. Click the microphone to start recording and click it again to stop. Escape cancels the recording. A clip lasts at most 3 minutes.
+2. Cortex turns the speech into text with smart dictation, not a literal transcript:
+   - it removes hesitations (ahn, hum, mmm, uh, um) and words repeated by accident;
+   - it turns spoken punctuation into marks: vírgula or comma, ponto final or full stop, ponto de interrogação or question mark, ponto de exclamação or exclamation mark, ponto e vírgula or semicolon, nova linha or new line, novo parágrafo or new paragraph;
+   - it capitalizes sentences;
+   - it keeps agent names as Cortex spells them ("arroba Builder" becomes `@Builder`; "auth ponto service ponto ts" becomes `auth.service.ts`; "barra review" becomes `/review`), file names, task titles, `/skills` and technical terms.
+3. The cleaned text goes into the message field, where you review and edit it before sending. Nothing is sent by recording. The clip is attached as a voice chip that you can play or remove.
+4. A sent voice message shows a player in its bubble, in the group and in direct chats: play and pause, progress, and elapsed and total time. Agents receive the text you reviewed, not the audio.
+
+For example, you say "arroba Builder ahn rode os os testes de integração vírgula depois me diga o que falhou ponto final", and the field holds `@Builder rode os testes de integração, depois me diga o que falhou.`
+
+**Speech engine.**
+
+- **Local Whisper** (whisper.cpp, model `small`) is the default. The Windows installer offers it as an optional component, checked by default; it is downloaded during the install (about 200 MB, checked against its SHA-256). The speech stays on this computer.
+- **Windows speech recognition** is the fallback when local Whisper is not installed. It needs **Settings › Privacy & security › Speech › Online speech recognition** turned on in Windows, and the audio is processed by Microsoft.
+- If neither works, Cortex offers **Install local Whisper** in the app.
+
+Voice clips are kept in the `chat-audio` folder of the Cortex data directory (section 8.3); the newest 300 are kept.
+
+### What is new in the window
+
+- A small **New** tag on Chats in the sidebar, until you open Chats once.
+- A short intro card at the top of the main group: the group, direct chats, `@` and `/`, and voice. **Got it** dismisses it for good on this computer.
 
 ## 7. Processes, Runtimes, MCP and Skills screens
 
@@ -220,8 +284,8 @@ Each CLI that is not installed has a checkbox, checked by default. **Install sel
 Cortex hosts an MCP server (ADR 0008, 0010) so external clients can drive it with the same operations as the window.
 
 - Server: status Running or Off; the local endpoint `http://127.0.0.1:<port>/mcp` (default port 47821); the public URL, or "Local only" when `mcp.public_url` is not set. Status Off means it is disabled in `config.json` or failed to start (for example the port is in use; see the `mcp.start_failed` entry in the log).
-- The server exposes 35 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `update_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`, `list_peers`, `delegate_task`, `get_delegation`. Agents created over MCP are structured. The last three are what the `cortex` command of [Collaboration between agents](#collaboration-between-agents) calls; turning collaboration on or off is not an MCP tool.
-- Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Both are disabled while the token is off, because the server refuses it then (a copy would not work). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes. A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
+- The server exposes 37 tools (the window does not list them): `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `create_agent`, `update_agent`, `start_agent`, `send_message`, `interrupt_agent`, `stop_agent`, `poll_agent_events`, `create_objective`, `plan_objective`, `propose_objective`, `list_proposals`, `edit_proposal`, `approve_proposal`, `reject_proposal`, `list_tasks`, `get_task_status`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `list_skills`, `post_message`, `read_messages`, `ack_message`, `post_to_group`, `read_group`, `list_peers`, `delegate_task`, `get_delegation`. Agents created over MCP are structured. The last three are what the `cortex` command of [Collaboration between agents](#collaboration-between-agents) calls; turning collaboration on or off is not an MCP tool.
+- Local clients authenticate with a user token. It is **off** until you turn it on in the MCP screen's "Local clients" section, which also has Copy token (the only way to read it) and Regenerate (the old value stops working at once). Both are disabled while the token is off, because the server refuses it then (a copy would not work). Whoever has the token acts as you, so turn it on only for clients you run yourself. `mcp.json` keeps it sealed with Windows DPAPI for your user; a token from an earlier Cortex keeps its value but starts off. Agent sessions get their own credential through `CORTEX_MCP_URL` and `CORTEX_MCP_TOKEN`: with it an agent reads the agents, tasks, objectives and proposals of **its own project** only (another project's read as not found), and talks to the other agents of its project through the message bus (`post_message`, `read_messages`, `ack_message`), never to their processes, and takes part in the [main group](#main-group) (`post_to_group`, `read_group`). A message is untrusted text for its reader and grants no permission. When messages wait for an agent, the next turn Cortex gives it (a task or your input) ends with a one-line notice of how many.
 - Remote access: Cortex does not open a tunnel. If you publish the local port through your own HTTPS tunnel, set `mcp.public_url` to its origin. A remote client then starts an OAuth flow and a browser page shows a code (format `XXXX-XXXX`).
 - Authorization requests: each shows the client name, where it returns to, how long ago it asked and the time left (a request expires after 5 minutes). Deny is one click. Approve asks for the code shown in your browser; type it and Confirm. A wrong code leaves the request pending and shows an error under the field. The window never displays the code, so a look-alike request cannot be approved by a click. If more than one request is pending, approve only the one whose code your browser shows. The Extensions area and its MCP page show the pending count.
 - Connected clients: client, return hosts and authorization time. Revoke asks "Revoke access?" and takes the access away on Confirm revoke.
@@ -296,7 +360,7 @@ Without `runtimes.<id>.executable`, Cortex searches its own `PATH`, then your us
 
 ### 8.3 Files in the data directory
 
-`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret, sealed), `mcp_oauth.json` (secret, sealed), `transcripts\` (the console lines kept per agent), `setup.json` (when the first-run setup was finished), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
+`config.json`, `projects.json`, `agents.json`, `objectives.json`, `processes.json`, `mcp.json` (secret, sealed), `mcp_oauth.json` (secret, sealed), `transcripts\` (the console lines kept per agent), `chat-audio\` (the voice clips of Chats, the newest 300), `setup.json` (when the first-run setup was finished), `cortex.lock`, and `logs\cortex.log` (JSON lines; rotated to `cortex.1.log`, `cortex.2.log`, ...). Do not edit the data files while Cortex runs.
 
 ## 9. Visible but not available
 

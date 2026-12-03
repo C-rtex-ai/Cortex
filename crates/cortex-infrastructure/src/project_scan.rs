@@ -104,6 +104,71 @@ impl ProjectScannerPort for FsProjectScanner {
     ) -> Vec<InstructionFile> {
         walk_files(project.root_path(), false).instructions
     }
+
+    fn files(&self, project: &Project, _correlation_id: &CorrelationId) -> Vec<String> {
+        list_files(project.root_path())
+    }
+
+    fn file(
+        &self,
+        project: &Project,
+        relative: &str,
+        _correlation_id: &CorrelationId,
+    ) -> Option<PathBuf> {
+        if !is_plain_relative_path(relative) {
+            return None;
+        }
+        let root = fs::canonicalize(project.root_path()).ok()?;
+        let real = fs::canonicalize(root.join(relative)).ok()?;
+        (real.starts_with(&root) && real.is_file()).then_some(real)
+    }
+}
+
+// ------------------------------------------------------------------- files --
+
+/// Deepest folder `list_files` enters, below the root.
+const MAX_FILES_DEPTH: usize = 12;
+/// Most folders `list_files` reads.
+const MAX_FILES_FOLDERS: usize = 4_000;
+/// Most files `list_files` returns.
+const MAX_FILES_LISTED: usize = 20_000;
+
+/// The files under `root` a message may point at, breadth first and bounded
+/// by the limits above: no excluded folder, no link, no name a plain relative
+/// path cannot hold.
+fn list_files(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = VecDeque::from([(root.to_path_buf(), String::new(), 0usize)]);
+    let mut read = 0;
+    while let Some((dir, prefix, depth)) = folders.pop_front() {
+        if read == MAX_FILES_FOLDERS {
+            break;
+        }
+        read += 1;
+        let Ok((entries, _)) = read_entries(&dir) else {
+            continue;
+        };
+        for (name, kind) in entries {
+            let relative = format!("{prefix}{name}");
+            if !is_plain_relative_path(&relative) {
+                continue;
+            }
+            match kind {
+                Kind::File => {
+                    if files.len() == MAX_FILES_LISTED {
+                        break;
+                    }
+                    files.push(relative);
+                }
+                Kind::Dir if depth < MAX_FILES_DEPTH && !is_excluded_folder(&name) => {
+                    folders.push_back((dir.join(&name), format!("{relative}/"), depth + 1));
+                }
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 // ------------------------------------------------------------------ access --
@@ -2016,5 +2081,32 @@ mod tests {
             status.head(),
             Some((None, true, Some("0123456789ab".to_owned())))
         );
+    }
+
+    #[test]
+    fn files_lists_what_a_message_may_point_at_and_file_stays_inside_the_root() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        write(&root.join("README.md"), "r");
+        write(&root.join("src/main.rs"), "m");
+        write(&root.join("node_modules/x/index.js"), "x");
+        write(&root.join(".git/config"), "c");
+        write(&dir.path().join("outside.txt"), "o");
+        let project = project(&root);
+        let scanner = scanner();
+        assert_eq!(
+            scanner.files(&project, &correlation()),
+            vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+        );
+        let found = scanner
+            .file(&project, "src/main.rs", &correlation())
+            .unwrap();
+        assert!(found.ends_with("main.rs") && found.is_file());
+        assert_eq!(
+            scanner.file(&project, "../outside.txt", &correlation()),
+            None
+        );
+        assert_eq!(scanner.file(&project, "src", &correlation()), None);
+        assert_eq!(scanner.file(&project, "missing.rs", &correlation()), None);
     }
 }

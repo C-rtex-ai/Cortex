@@ -23,12 +23,15 @@ use cortex_domain::task::{AttemptEnd, AttemptOutcome, Cause, FailureClass};
 use crate::orchestration::Orchestration;
 
 const SOURCE: &str = "application.runtime_errors";
+/// The recovery of a failure another account of the runtime takes over.
+const SWITCH_ACCOUNT: &str = "switch_account";
 
 /// How a failed turn ends its attempt, and what the Core does next.
 pub(crate) struct FailedTurn {
     pub(crate) end: AttemptEnd,
     pub(crate) fallback: Option<Fallback>,
-    /// `retry`, `switch_model`, `other_runtime` or `none`.
+    /// `retry`, `switch_model`, `switch_account`, `other_runtime`,
+    /// `await_runtime` or `none`.
     pub(crate) recovery: &'static str,
     pub(crate) next_model: Option<String>,
     /// Why nothing can take the Task, when nothing can.
@@ -68,6 +71,40 @@ fn models_of(orchestration: &Orchestration, runtime_id: &RuntimeId) -> Vec<&'sta
 }
 
 impl Orchestration {
+    /// Tells the accounts a turn of `agent_id` failed with `kind`; what happens
+    /// next, in words, when another account takes the Agent.
+    fn account_failed(
+        &self,
+        agent_id: &AgentId,
+        runtime_id: &RuntimeId,
+        kind: RuntimeErrorKind,
+        correlation_id: &CorrelationId,
+    ) -> Option<String> {
+        let agents = self.agents.list(correlation_id).ok()?;
+        self.accounts
+            .failed(
+                agent_id,
+                runtime_id,
+                kind,
+                &agents,
+                self.clock.now(),
+                correlation_id,
+            )
+            .unwrap_or_else(|error| {
+                self.log.log(
+                    LogRecord::new(
+                        LogLevel::Warn,
+                        SOURCE,
+                        "runtime_error.account_not_recorded",
+                        correlation_id,
+                    )
+                    .field("agent_id", agent_id.as_str())
+                    .field("code", error.code()),
+                );
+                None
+            })
+    }
+
     /// How the attempt `execution_id`, whose turn failed with `kind` and
     /// `message`, ends.
     pub(crate) fn failed_turn(
@@ -137,6 +174,18 @@ impl Orchestration {
         let Some(task) = objective.task(execution.task_id()) else {
             return turn;
         };
+        // With another account of the same runtime free, the Task stays where
+        // it is and the Agent moves to that account (ADR 0059).
+        if let Some(note) = self.account_failed(
+            execution.agent_id(),
+            execution.runtime_id(),
+            kind,
+            correlation_id,
+        ) {
+            turn.recovery = SWITCH_ACCOUNT;
+            turn.note = Some(note);
+            return turn;
+        }
         // The runtimes the project can run the Task on now: its live Workers
         // (only the assigned one for an assigned Task) and the failed one.
         let agents = self.agents.list(correlation_id).unwrap_or_default();
@@ -265,6 +314,13 @@ impl Orchestration {
                     .map(|agent| agent.project_id().clone())
             });
         let runtime_id = text("runtime_id").unwrap_or_default();
+        // A turn outside any Task moves its Agent off a spent account too.
+        let moved = match turn {
+            Some(_) => None,
+            None => RuntimeId::parse(runtime_id, correlation_id)
+                .ok()
+                .and_then(|runtime| self.account_failed(&agent_id, &runtime, kind, correlation_id)),
+        };
         let mut payload = json!({
             "agent_id": agent_id.as_str(),
             "runtime_id": runtime_id,
@@ -275,6 +331,10 @@ impl Orchestration {
             "occurred_at": event.timestamp.to_rfc3339(),
             "recovery": turn.map_or("none", |turn| turn.recovery),
         });
+        if let Some(note) = moved {
+            payload["recovery"] = json!(SWITCH_ACCOUNT);
+            payload["note"] = json!(note);
+        }
         if let Some(provider) = provider_of(runtime_id) {
             payload["provider"] = json!(provider);
         }
@@ -383,6 +443,10 @@ fn notice(payload: &serde_json::Value) -> String {
         (Some("switch_model"), Some(model)) => {
             format!(". Cortex retries it on model {model} of the same agent.")
         }
+        (Some(SWITCH_ACCOUNT), _) => format!(
+            ". Cortex retries it: {}.",
+            field("note").unwrap_or("the agent moves to another account")
+        ),
         (Some("other_runtime"), _) => {
             ". Cortex moves the task to an agent of another runtime.".to_owned()
         }

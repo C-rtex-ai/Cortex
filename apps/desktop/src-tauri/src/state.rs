@@ -14,8 +14,8 @@ use cortex_bootstrap::{
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
-    AccountDto, BranchListDto, ConnectPromptDto, CoreStatusDto, ErrorDto, GitHubDto, McpStatusDto,
-    PreferencesDto, ProjectGitHubDto, RepositoryListDto, UsageDto, WorkspaceDto,
+    AccountDto, BranchListDto, ConnectPromptDto, CoreStatusDto, ErrorDto, GitHubDto, McpNoticeDto,
+    McpStatusDto, PreferencesDto, ProjectGitHubDto, RepositoryListDto, UsageDto, WorkspaceDto,
     WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::events;
@@ -72,10 +72,13 @@ impl CoreState {
         Self::new(Ok(core), history, startup)
     }
 
-    pub fn unavailable(startup_error: &CortexError) -> Self {
+    /// The stores beside `history` (preferences, the beta activation, the
+    /// account) do not depend on the Core: a start that failed keeps them, so
+    /// a reset of the configuration finds them (QA B-05).
+    pub fn unavailable(startup_error: &CortexError, history: Option<WorkspaceHistory>) -> Self {
         Self::new(
             Err(ErrorDto::from(startup_error)),
-            None,
+            history,
             LaunchAtSignIn::for_user(),
         )
     }
@@ -113,6 +116,11 @@ impl CoreState {
             .clone()
     }
 
+    /// The data directory of the Core that runs now (WIT-48: its voice clips).
+    pub fn data_dir(&self) -> Result<std::path::PathBuf, ErrorDto> {
+        Ok(self.current()?.data_dir().to_path_buf())
+    }
+
     /// Whether a Core runs (or ran, once shut down): `false` when it did not
     /// start or a switch left none.
     pub fn has_core(&self) -> bool {
@@ -139,6 +147,11 @@ impl CoreState {
                         endpoint: endpoint.to_owned(),
                         public_url: core.mcp_public_url().map(str::to_owned),
                     }),
+                    mcp_notice: core.mcp_notice().map(|notice| McpNoticeDto {
+                        code: notice.code,
+                        message: notice.message.clone(),
+                        remediation: notice.remediation.clone(),
+                    }),
                 }
             }
             Err(startup_error) => CoreStatusDto {
@@ -148,6 +161,7 @@ impl CoreState {
                 data_dir: None,
                 data_dir_display: None,
                 mcp: None,
+                mcp_notice: None,
             },
         }
     }
@@ -383,6 +397,20 @@ impl CoreState {
         }
     }
 
+    /// Keeps the activation code once `verify` (the beta service) accepted it: the host checks it itself, so the
+    /// activation screen is not the only gate (QA S-01). Without a data directory there is nowhere to keep it, and
+    /// the service is not asked.
+    pub fn activate_beta(
+        &self,
+        token: &str,
+        verify: impl FnOnce(&str) -> Result<(), CortexError>,
+    ) -> Result<(), ErrorDto> {
+        if self.shared.beta_access.is_some() {
+            verify(token).map_err(|error| ErrorDto::from(&error))?;
+        }
+        self.store_beta_access_token(token)
+    }
+
     /// Keeps the activation code, sealed. Without a data directory there is nowhere to keep it.
     pub fn store_beta_access_token(&self, token: &str) -> Result<(), ErrorDto> {
         match &self.shared.beta_access {
@@ -569,7 +597,15 @@ impl CoreState {
             return Err(ErrorDto::closing());
         }
         match self.current() {
-            Err(error) if error.code == "config.invalid" => {}
+            Err(error) if error.code == "config.invalid" => {
+                cortex_bootstrap::set_aside_config(&options)
+                    .map_err(|error| ErrorDto::from(&error))?;
+            }
+            // A damaged record moves aside the same way (QA B-06).
+            Err(error) if error.code == "storage.corrupt_record" => {
+                cortex_bootstrap::set_aside_corrupt_records(&options)
+                    .map_err(|error| ErrorDto::from(&error))?;
+            }
             _ => {
                 return Err(ErrorDto::system(
                     "config.reset_refused",
@@ -578,8 +614,12 @@ impl CoreState {
                 ));
             }
         }
-        cortex_bootstrap::set_aside_config(&options).map_err(|error| ErrorDto::from(&error))?;
-        let core = cortex_bootstrap::start(options)
+        // A test never touches the home folder of the machine (QA B-01).
+        #[cfg(not(test))]
+        let start = cortex_bootstrap::start;
+        #[cfg(test)]
+        let start = cortex_bootstrap::start_isolated;
+        let core = start(options)
             .map(Arc::new)
             .map_err(|error| ErrorDto::from(&error));
         *self

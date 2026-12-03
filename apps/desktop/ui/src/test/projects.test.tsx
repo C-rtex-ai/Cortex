@@ -43,17 +43,15 @@ const file = (path: string) => screen.getByRole("listitem", { name: path });
 const buttonsOf = (row: HTMLElement) => within(row).getAllByRole("button").map((button) => button.textContent);
 
 describe("Projects screen", () => {
-  it("opens from Workspace, beside Agents and Tasks, and not from the main sidebar", async () => {
+  it("opens from the Workspace group, beside Agents and Tasks", async () => {
     const { user } = await renderApp(seed());
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    expect(primary.queryByRole("button", { name: "Projects" })).toBeNull();
-
     await openPage(user, "Projects");
 
     expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
-    const pages = within(screen.getByRole("navigation", { name: "Workspace pages" }));
+    const pages = within(screen.getByRole("group", { name: "Workspace pages" }));
     expect(pages.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-current", "page");
-    expect(primary.getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-current", "page");
+    expect(primary.getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-current", "true");
     expect(screen.getByText("1 project")).toBeInTheDocument();
   });
 

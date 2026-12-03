@@ -23,9 +23,10 @@ use serde_json::{Value, json};
 const RUNTIME: &str = "test-runtime";
 /// A runtime that reports turn ends and can interrupt them.
 const TURN_RUNTIME: &str = "turn-runtime";
-const TOOLS: [&str; 46] = [
+const TOOLS: [&str; 49] = [
     "list_projects",
     "list_runtimes",
+    "list_accounts",
     "list_agents",
     "get_agent_status",
     "create_agent",
@@ -58,6 +59,8 @@ const TOOLS: [&str; 46] = [
     "post_message",
     "read_messages",
     "ack_message",
+    "post_to_group",
+    "read_group",
     "list_peers",
     "delegate_task",
     "get_delegation",
@@ -570,8 +573,10 @@ fn serves_the_mcp_lifecycle_and_stops_with_the_core() {
     );
 }
 
+/// QA B-04: another program held the default port and MCP silently stopped.
+/// The server takes the next free port instead and says so.
 #[test]
-fn a_port_in_use_leaves_the_core_running_without_mcp() {
+fn a_port_in_use_moves_the_server_to_the_next_free_one() {
     let setup = Setup::new();
     let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = occupied.local_addr().unwrap().port();
@@ -581,7 +586,37 @@ fn a_port_in_use_leaves_the_core_running_without_mcp() {
     let core = setup.boot(&fake);
 
     assert_eq!(core.api().phase(), CorePhase::Ready);
+    let endpoint = core.mcp_endpoint().expect("the server runs").to_owned();
+    assert_ne!(endpoint, format!("http://127.0.0.1:{port}/mcp"));
+    let notice = core.mcp_notice().expect("the move is reported");
+    assert_eq!(notice.code, "mcp.port_fallback");
+    assert!(notice.message.contains(&port.to_string()), "{}", notice.message);
+    let moved = setup.logged("mcp.port_fallback");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["fields"]["configured_port"], port);
+    assert!(setup.logged("mcp.start_failed").is_empty());
+    core.shutdown().unwrap();
+    drop(occupied);
+}
+
+#[test]
+fn a_port_in_use_with_no_free_one_after_it_leaves_the_core_running_without_mcp() {
+    let setup = Setup::new();
+    let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    // The fallbacks too: those another program holds already are just as taken.
+    let fallbacks: Vec<_> = (1..=9)
+        .filter_map(|step| port.checked_add(step))
+        .filter_map(|next| TcpListener::bind(("127.0.0.1", next)).ok())
+        .collect();
+    setup.configure(json!({"port": port}));
+    let fake = Arc::new(FakeRuntime::new(RUNTIME));
+
+    let core = setup.boot(&fake);
+
+    assert_eq!(core.api().phase(), CorePhase::Ready);
     assert_eq!(core.mcp_endpoint(), None);
+    assert_eq!(core.mcp_notice().map(|notice| notice.code), Some("mcp.bind_failed"));
     assert!(core.api().list_agents().unwrap().is_empty());
     let failed = setup.logged("mcp.start_failed");
     assert_eq!(failed.len(), 1);
@@ -615,6 +650,7 @@ fn a_port_in_use_leaves_the_core_running_without_mcp() {
 
     core.shutdown().unwrap();
     assert!(setup.logged("mcp.stopped").is_empty());
+    drop(fallbacks);
     drop(occupied);
 }
 
@@ -2000,6 +2036,16 @@ fn interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it(
     assert_eq!(turn_ends.len(), 1, "{polled}");
     assert_eq!(turn_ends[0]["cause"], "interrupted");
     assert!(server.turns.running() == 1, "the session is still up");
+}
+
+#[test]
+fn list_accounts_is_empty_until_the_user_adds_one() {
+    let server = Server::start();
+
+    let listed = server.ok("list_accounts", json!({}));
+
+    assert_eq!(listed["accounts"], json!([]));
+    assert_eq!(listed["auto_switch"], true);
 }
 
 #[test]

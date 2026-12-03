@@ -10,6 +10,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { inDesktopApp, tauriClient, tauriDesktopWindow } from "./api/tauriClient";
 import { storedTheme } from "./theme";
 
@@ -22,6 +23,8 @@ if (!root) throw new Error("index.html has no #root element");
 createRoot(root).render(
   <StrictMode>
     {/* In a plain browser there is no host window to read or control (QUAL-009). */}
-    <App client={tauriClient} desktopWindow={inDesktopApp() ? tauriDesktopWindow : undefined} />
+    <ErrorBoundary>
+      <App client={tauriClient} desktopWindow={inDesktopApp() ? tauriDesktopWindow : undefined} />
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -437,7 +437,7 @@ export function ProjectsView() {
   } else if (!state.loaded) {
     content = (
       <div className={styles.section}>
-        <p className={styles.line}>Loading projects…</p>
+        <p className={styles.line} data-loading>Loading projects…</p>
       </div>
     );
   } else if (project === undefined) {

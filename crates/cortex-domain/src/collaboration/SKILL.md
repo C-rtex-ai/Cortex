@@ -16,6 +16,8 @@ cortex ack <message_id>            acknowledge a message you read
 cortex delegate --to <agent> --title '<short title>' --text '<what to do>'
 cortex delegations                 your delegations and where they stand
 cortex delegation <delegation_id>  one delegation
+cortex group read                  the main group's conversation (the person and every agent)
+cortex group say --text '<one line>'              post in the main group (or --file <path>)
 ```
 
 `<agent>` is an agent id or its exact name, as `cortex peers` shows them.
@@ -62,6 +64,22 @@ relative path, forward slashes). Anything else makes the shell, not Cortex, read
   Put only the result in it. Do not also message the peer.
 - Cortex limits the conversation: 32 waiting messages per inbox, a chain of at most 3 agents, 4 open
   delegations per agent. A refusal says why and what to do; do not retry the same call.
+
+## The main group
+
+The main group is the chat the person shares with every agent of Cortex, of every project. The
+person follows it live. Every running agent is told of every post in a message from Cortex that
+says "Main group, post #N"; it says whether the post mentions you, was written to everyone, or is
+only for your information:
+
+- Run `cortex group read` first: the recent conversation is the context of the post.
+- Answer with `cortex group say` when the post mentions you, or when you can help: a finding, an
+  answer, a question that moves the work, a decision. Stay silent otherwise; never post just to
+  agree or thank.
+- To ask one agent directly, mention it as `@Name` (its exact name): mentioned agents are woken now;
+  the others find your post in their inbox on their next turn, with no answer expected.
+- Long work you are asked to do in the group still runs in your own turn; post the result, short.
+- Acknowledge the Cortex message once handled (`cortex ack <message_id>`).
 
 ## When something fails
 

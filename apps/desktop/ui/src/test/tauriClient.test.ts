@@ -47,6 +47,14 @@ describe("tauriClient", () => {
     ["switch_workspace", { path: "D:\\Cortex\\client-a" }, () => tauriClient.switchWorkspace("D:\\Cortex\\client-a")],
     ["list_projects", undefined, () => tauriClient.listProjects()],
     ["list_runtimes", undefined, () => tauriClient.listRuntimes()],
+    ["list_cli_accounts", undefined, () => tauriClient.listCliAccounts()],
+    ["add_cli_account", { runtimeId: "codex", label: "Work" }, () => tauriClient.addCliAccount("codex", "Work")],
+    ["sign_in_cli_account", { accountId: "a" }, () => tauriClient.signInCliAccount("a")],
+    ["remove_cli_account", { accountId: "a" }, () => tauriClient.removeCliAccount("a")],
+    ["set_cli_account_enabled", { accountId: "a", enabled: false }, () => tauriClient.setCliAccountEnabled("a", false)],
+    ["select_cli_account", { accountId: "a" }, () => tauriClient.selectCliAccount("a")],
+    ["pin_cli_account", { agentId: "g", accountId: null }, () => tauriClient.pinCliAccount("g", null)],
+    ["refresh_cli_accounts", { accountId: null }, () => tauriClient.refreshCliAccounts(null)],
     ["list_agents", undefined, () => tauriClient.listAgents()],
     ["get_agent", { agentId: "a1" }, () => tauriClient.getAgent("a1")],
     ["start_agent", { agentId: "a1" }, () => tauriClient.startAgent("a1")],
@@ -357,5 +365,45 @@ describe("tauriDesktopWindow", () => {
     await expect(tauriDesktopWindow.onResized(handler)).resolves.toBe(unlisten);
     host.onResized.mock.calls[0][0]({ event: "tauri://resize", id: 1, payload: { width: 1, height: 1 } });
     expect(handler).toHaveBeenCalledOnce();
+  });
+});
+
+// WIT-48: voice messages. Audio crosses as raw bytes; the vocabulary rides percent-encoded in a header.
+describe("voice", () => {
+  const clip = { id: "0123456789abcdef0123456789abcdef", duration_ms: 1200 };
+
+  it("sends the clip a message was dictated from with the message", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await tauriClient.sendToAgent("a1", "hi", [], clip);
+    expect(invokeMock).toHaveBeenCalledWith("send_to_agent", { agentId: "a1", input: "hi", references: [], voice: clip });
+    await tauriClient.postToGroup("hi", undefined, clip);
+    expect(invokeMock).toHaveBeenCalledWith("post_to_group", { text: "hi", references: undefined, voice: clip });
+  });
+
+  it("sends audio as raw bytes and reads a clip back as bytes", async () => {
+    const wav = new Uint8Array([1, 2, 3]);
+    invokeMock.mockResolvedValue("heard");
+    await expect(tauriClient.transcribeVoice(wav, ["Builder", "João"])).resolves.toBe("heard");
+    expect(invokeMock).toHaveBeenCalledWith("transcribe_voice", wav, {
+      headers: { "cortex-vocabulary": "%5B%22Builder%22%2C%22Jo%C3%A3o%22%5D" },
+    });
+    await tauriClient.saveVoiceClip(wav);
+    expect(invokeMock).toHaveBeenLastCalledWith("save_voice_clip", wav);
+    await tauriClient.readVoiceClip(clip.id);
+    expect(invokeMock).toHaveBeenLastCalledWith("read_voice_clip", { id: clip.id });
+  });
+
+  it("names the dictation and install commands", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    for (const [command, run] of [
+      ["speech_status", () => tauriClient.speechStatus()],
+      ["install_whisper", () => tauriClient.installWhisper()],
+      ["start_dictation", () => tauriClient.startDictation()],
+      ["stop_dictation", () => tauriClient.stopDictation()],
+      ["cancel_dictation", () => tauriClient.cancelDictation()],
+    ] as const) {
+      await run();
+      expect(invokeMock).toHaveBeenLastCalledWith(command, undefined);
+    }
   });
 });

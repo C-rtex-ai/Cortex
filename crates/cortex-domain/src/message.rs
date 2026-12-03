@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory};
+use crate::group::GroupChat;
 use crate::ids::{
     AgentId, CorrelationId, ExecutionId, MessageId, ObjectiveId, ProjectId, SessionId, TaskId,
 };
@@ -128,6 +129,11 @@ impl Reader {
         }
     }
 }
+
+/// The dedupe key of a status notice from Cortex that waits in its reader's
+/// inbox without waking it: a main-group post the reader was not asked about,
+/// read on the turn it takes anyway.
+pub const QUIET_NOTICE_PREFIX: &str = "quiet:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -359,6 +365,13 @@ impl Message {
     fn is_waiting(&self, now: Timestamp) -> bool {
         self.state == MessageState::Pending && now < self.expires_at
     }
+
+    /// A quiet notice from Cortex: it waits for its reader's next turn.
+    fn is_quiet(&self) -> bool {
+        self.dedupe_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with(QUIET_NOTICE_PREFIX))
+    }
 }
 
 /// A message as a sender asks for it, once the Application resolved the
@@ -412,6 +425,9 @@ pub struct Inbox {
 pub struct MessageLog {
     next_sequence: u64,
     messages: Vec<Message>,
+    /// The main group's history (WIT-47), written under the same lock.
+    #[serde(default)]
+    group: GroupChat,
 }
 
 impl Default for MessageLog {
@@ -419,6 +435,7 @@ impl Default for MessageLog {
         Self {
             next_sequence: 1,
             messages: Vec::new(),
+            group: GroupChat::default(),
         }
     }
 }
@@ -426,6 +443,14 @@ impl Default for MessageLog {
 impl MessageLog {
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    pub fn group(&self) -> &GroupChat {
+        &self.group
+    }
+
+    pub fn group_mut(&mut self) -> &mut GroupChat {
+        &mut self.group
     }
 
     /// Whether a stored log holds together: ids unique, sequences unique,
@@ -448,7 +473,7 @@ impl MessageLog {
             }
             last = message.sequence;
         }
-        Ok(())
+        self.group.check()
     }
 
     /// Stores `draft` for its reader, or returns the sender's earlier message
@@ -699,7 +724,8 @@ impl MessageLog {
 
     /// The sequence of the newest message that waits for `agent_id` at `now`
     /// and is worth waking an idle Agent for: a request or a response from
-    /// another Agent, or a notice from Cortex. A status from an Agent asks
+    /// another Agent, or a notice from Cortex that is not a quiet one
+    /// ([`QUIET_NOTICE_PREFIX`]). A status from an Agent asks
     /// nothing, so it waits for the turn the Agent takes anyway (WIT-22),
     /// unless `statuses_wake`: an Orchestrator exists to follow the statuses of
     /// its Workers, and no turn of its own would come to read them.
@@ -717,7 +743,7 @@ impl MessageLog {
                     && message.is_waiting(now)
                     && (statuses_wake
                         || message.kind != MessageKind::Status
-                        || message.sender == Sender::Core)
+                        || (message.sender == Sender::Core && !message.is_quiet()))
             })
             .map(|message| message.sequence)
     }

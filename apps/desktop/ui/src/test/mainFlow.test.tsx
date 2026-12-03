@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FakeCore, makeAgent, makeAttempt, makeObjective, makeProject } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp } from "./renderApp";
 
 // S14 Day 5: the main flow from the project to the review, with the gaps a real run showed (WIT-39).
 
@@ -144,12 +144,13 @@ describe("Main flow: following a task that waits", () => {
     expect(screen.queryByRole("button", { name: "Start alpha" })).toBeNull();
   });
 
-  it("says in the console when an open objective has no task running", async () => {
+  it("says in Chats when an open objective has no task running", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
     core.objectives = [
       makeObjective([{ title: "Index", status: "READY" }, { title: "Check", status: "BLOCKED" }], { title: "Docs" }),
     ];
-    await renderApp(core);
+    const { user } = await renderApp(core);
+    await openPage(user, "Chats");
 
     const strip = within(await screen.findByRole("group", { name: "Objective Docs" }));
     expect(strip.getByText("No task is running: 1 waiting to start, 1 waiting for your decision.")).toBeInTheDocument();

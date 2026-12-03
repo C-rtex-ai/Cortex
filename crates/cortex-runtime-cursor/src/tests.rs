@@ -820,6 +820,8 @@ fn the_newest_version_is_found_behind_a_launcher_in_path_or_in_the_install_folde
     fs::write(in_path.path().join("agent.cmd"), b"").unwrap();
     install(in_path.path(), "2026.9.30-aaaaaaa");
     let newest = install(in_path.path(), "2026.10.22-bbbbbbb");
+    // What the updater left of the version it replaced.
+    install(in_path.path(), "2026.10.22-bbbbbbb.previous");
     fs::write(
         in_path.path().join("versions").join("promote-staged.cmd"),
         b"",

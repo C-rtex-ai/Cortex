@@ -222,7 +222,7 @@ export function SettingsView({
             {problem}
           </>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -301,7 +301,7 @@ export function SettingsView({
             {problem}
           </>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -337,7 +337,7 @@ export function SettingsView({
             <p className={styles.hint}>No registered runtime can switch models, so there is nothing to choose.</p>
           )
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -406,7 +406,7 @@ export function SettingsView({
             </p>
           </>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -435,7 +435,7 @@ export function SettingsView({
             <p className={styles.hint}>Notices show inside the Cortex window only, never as Windows notifications.</p>
           </>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -455,7 +455,7 @@ export function SettingsView({
             <span>Launch Cortex when I sign in to Windows</span>
           </label>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 
@@ -503,7 +503,7 @@ export function SettingsView({
             )}
           </>
         ) : (
-          <p className={styles.hint}>Loading…</p>
+          <p className={styles.hint} data-loading>Loading…</p>
         )}
       </Section>
 

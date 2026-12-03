@@ -61,7 +61,7 @@ describe("When the app opens on the guide", () => {
     expect(screen.queryByRole("heading", { name: "Welcome to Cortex" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resume guide" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openPage(user, "General");
     const section = (await screen.findByRole("heading", { name: "Getting started" })).closest("section")!;
     expect(within(section).getByText("Not started.")).toBeInTheDocument();
     await user.click(within(section).getByRole("button", { name: "Start the guide" }));
@@ -326,7 +326,7 @@ describe("When keeping the progress fails", () => {
     const { user } = open(core);
     await screen.findByRole("heading", { level: 1, name: "Agents" });
 
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openPage(user, "General");
     const section = (await screen.findByRole("heading", { name: "Getting started" })).closest("section")!;
     expect(within(section).getByText("Its progress could not be read.")).toBeInTheDocument();
     await user.click(within(section).getByRole("button", { name: "Start the guide" }));
@@ -420,7 +420,7 @@ describe("The whole guide", () => {
     await save(user);
     await user.click(await screen.findByRole("radio", { name: "A project I already have" }));
     await save(user);
-    await user.click(await screen.findByRole("radio", { name: /From a console/ }));
+    await user.click(await screen.findByRole("radio", { name: /From a chat/ }));
     await save(user);
     await user.click(await screen.findByRole("button", { name: "Finish interview" }));
 

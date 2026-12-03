@@ -25,9 +25,12 @@ mod antigravity;
 mod claude_code;
 mod codex;
 mod cursor;
+mod probe;
 mod statusline_settings;
 
 pub use antigravity::AntigravityUsage;
+pub use probe::{PROBE_CANCELLED, ProbeOutcome, ProbeSessions, StatusLineProbe};
 pub use claude_code::ClaudeCodeUsage;
+pub use statusline_settings::Attachment;
 pub use codex::CodexUsage;
 pub use cursor::CursorUsage;

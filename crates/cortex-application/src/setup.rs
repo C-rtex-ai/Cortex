@@ -375,8 +375,19 @@ impl RuntimeSetupBoard {
                 });
             }
         };
-        let (Some(setup), Some(executable)) = (runtime.setup(), report.executable) else {
-            // Nothing to ask: what health says is all that is known.
+        let Some(setup) = runtime.setup() else {
+            // Nothing to ask: what health and the adapter know is all there
+            // is, and it is shown (QA B-09: Cursor showed no executable).
+            return Some(Check {
+                at,
+                found: Found::Answering {
+                    executable: report.executable,
+                    version: runtime.identity().cli_version,
+                    sign_in: SignIn::Unknown,
+                },
+            });
+        };
+        let Some(executable) = report.executable else {
             return Some(Check {
                 at,
                 found: Found::Answering {

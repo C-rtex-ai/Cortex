@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
+use cortex_application::{
+    ACCOUNT_TICK, AccountDriver, AccountsDeps, ApiDependencies, CortexApi, McpAccess,
+    OrchestrationConfig,
+};
 use cortex_application::{GitHubDeps, GitHubService, IdentityDeps, IdentityService, UsageMonitor};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::{CortexError, ErrorCategory};
@@ -28,6 +31,10 @@ use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
 use cortex_domain::usage::UsageSource;
+use cortex_infrastructure::accounts::{
+    AccountMachine, ClaudeAccounts, CodexAccounts, ConsoleWindow, FileAccountRepository,
+    HttpsAccounts,
+};
 use cortex_infrastructure::artifacts::FsOutputSealer;
 use cortex_infrastructure::browser::SystemBrowser;
 use cortex_infrastructure::clock::SystemClock;
@@ -35,7 +42,7 @@ use cortex_infrastructure::collaboration::CollaborationFiles;
 use cortex_infrastructure::commands::SystemCommands;
 use cortex_infrastructure::config::LoggingConfig;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
-use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
+use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV, DataDirSource};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
 use cortex_infrastructure::github_api::GitHubHttp;
@@ -54,7 +61,10 @@ pub use cortex_infrastructure::onboarding::{
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
-pub use cortex_infrastructure::beta_access::BetaAccessStore;
+pub use cortex_infrastructure::beta_access::{
+    BetaAccessStore, verify_with_service as verify_beta_access_token,
+};
+pub use cortex_infrastructure::speech;
 use cortex_infrastructure::processes::{self, LocalProcesses};
 use cortex_infrastructure::project_scan::FsProjectScanner;
 use cortex_infrastructure::repositories::{
@@ -72,7 +82,10 @@ use cortex_infrastructure::storage::FileStorage;
 use cortex_infrastructure::avatar::HttpAvatars;
 use cortex_infrastructure::supabase_auth::SupabaseAuth;
 use cortex_infrastructure::transcripts::FileTranscripts;
-use cortex_infrastructure::usage::{AntigravityUsage, ClaudeCodeUsage, CodexUsage, CursorUsage};
+use cortex_infrastructure::usage::{
+    AntigravityUsage, Attachment, ClaudeCodeUsage, CodexUsage, CursorUsage, PROBE_CANCELLED,
+    ProbeOutcome, ProbeSessions, StatusLineProbe,
+};
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
@@ -153,6 +166,56 @@ pub fn set_aside_config(options: &BootOptions) -> Result<PathBuf, CortexError> {
         .with_cause(error)
     })?;
     Ok(aside)
+}
+
+/// Moves aside, as `<name>.json.corrupt` (over an older one), every record of
+/// the data directory `options` names that is not a JSON object, so the next
+/// start goes on without what it held and the user keeps the file (QA B-06).
+/// `config.json` has its own reset ([`set_aside_config`]). Returns where they
+/// went; finding none is an error, so the start would fail the same way.
+pub fn set_aside_corrupt_records(options: &BootOptions) -> Result<Vec<PathBuf>, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let dirs = CortexDirs::discover(options.data_dir.clone(), &correlation_id)?;
+    let failed = |path: &Path, error: std::io::Error| {
+        CortexError::new(
+            "storage.set_aside_failed",
+            ErrorCategory::Integration,
+            format!("{} could not be moved aside", path.display()),
+            &correlation_id,
+        )
+        .with_remediation("Close any program that has the file open, or rename it yourself.")
+        .with_cause(error)
+    };
+    let config = format!("{CONFIG_RECORD}.json");
+    let mut moved = Vec::new();
+    let entries = fs::read_dir(dirs.data_dir()).map_err(|error| failed(dirs.data_dir(), error))?;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let is_record = path.is_file()
+            && path.extension().is_some_and(|extension| extension == "json")
+            && path.file_name().is_some_and(|name| *name != *config);
+        if !is_record {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if cortex_infrastructure::storage::is_json_object(&bytes) {
+            continue;
+        }
+        let aside = path.with_extension("json.corrupt");
+        fs::rename(&path, &aside).map_err(|error| failed(&path, error))?;
+        moved.push(aside);
+    }
+    if moved.is_empty() {
+        return Err(CortexError::new(
+            "storage.nothing_to_set_aside",
+            ErrorCategory::Internal,
+            format!("No damaged record was found in {}", dirs.data_dir().display()),
+            &correlation_id,
+        )
+        .with_remediation("Fix the record named in the error by hand, or restore it from a backup."));
+    }
+    Ok(moved)
 }
 
 /// The adapters production registers. A runtime that is not installed is
@@ -362,7 +425,7 @@ fn boot(
     }
 
     let secrets = Arc::new(RandomSecrets);
-    let mcp = prepare_mcp(
+    let (mcp, mut mcp_notice) = prepare_mcp(
         &loaded.config.mcp,
         &storage,
         secrets.as_ref(),
@@ -484,18 +547,44 @@ fn boot(
     };
     let collaboration_files =
         CollaborationFiles::new(Arc::clone(&filesystem), dirs.data_dir(), command_dir());
+    // Accounts of Claude Code and Codex (WIT-60, ADR 0059): the person's own,
+    // one set for every workspace, unless the data directory was pinned.
+    // shortcut: two Cortex on two workspaces write the same record, the last
+    // change winning; a lock of its own when people run that way.
+    let accounts_dir = match dirs.source() {
+        DataDirSource::Explicit | DataDirSource::Environment => dirs.data_dir().to_path_buf(),
+        DataDirSource::Remembered | DataDirSource::Default => {
+            CortexDirs::default_data_dir(&correlation_id)
+                .unwrap_or_else(|_| dirs.data_dir().to_path_buf())
+        }
+    };
+    let accounts = account_deps(
+        accounts_dir,
+        user_home.as_deref(),
+        &usage_runtimes,
+        &commands,
+        &filesystem,
+    );
     // The Usage Monitor (ADR 0042) is no use case of the Core: it reads the
     // CLIs of the registered runtimes and knows no Agent or Session. The Core
     // hands it what each turn used (ADR 0047).
+    let probes = Arc::new(ProbeSessions::default());
     let usage = usage_monitor(
         &usage_runtimes,
         &commands,
         &filesystem,
-        dirs.data_dir().join(USAGE_DIR),
+        usage_dir(&dirs, user_home.as_deref()),
         user_home.as_deref(),
+        &probes,
+        accounts
+            .drivers
+            .iter()
+            .find(|driver| driver.runtime_id() == cortex_runtime_claude_code::RUNTIME_ID)
+            .cloned(),
         (&clock, &ids, &log),
     );
     let api = CortexApi::new(ApiDependencies {
+        accounts,
         log: log.clone(),
         ids: ids.clone(),
         clock,
@@ -514,7 +603,7 @@ fn boot(
                     .map(|n| n as usize),
             },
         },
-        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir()).with_user_home(user_home)),
+        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir()).with_user_home(user_home.clone())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
         commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
@@ -608,6 +697,11 @@ fn boot(
                     &cause,
                     None,
                 );
+                mcp_notice = Some(McpNotice {
+                    code: "mcp.accept_thread_failed",
+                    message: format!("The MCP server could not start serving on port {port}: {cause}"),
+                    remediation: Some("Restart Cortex.".to_owned()),
+                });
                 None
             }
         }
@@ -621,12 +715,134 @@ fn boot(
         log,
         router,
         usage,
+        probes,
+        user_home,
+        mcp_notice,
     })
 }
 
 /// Where the Claude Code bridge and its snapshot live, under the data
 /// directory.
 const USAGE_DIR: &str = "usage";
+
+/// Where the status-line bridges and their snapshots live. The CLIs' settings
+/// name one bridge path for the whole user, so it must not follow the workspace
+/// the Core opened (its `.cortex` folder, remembered or chosen in Settings):
+/// the per-user data directory keeps it. A Core without the user's home (a
+/// test) or pinned by `CORTEX_DATA_DIR` shares nothing: it keeps its own, and
+/// leaves the CLIs' settings to the bridge already there (QA B-01).
+fn usage_dir(dirs: &CortexDirs, user_home: Option<&Path>) -> PathBuf {
+    let shared = user_home.is_some() && dirs.source() != DataDirSource::Environment;
+    let per_user = || {
+        let correlation_id = CorrelationId::generate(&UuidV7Ids);
+        CortexDirs::default_data_dir(&correlation_id).ok()
+    };
+    shared
+        .then(per_user)
+        .flatten()
+        .unwrap_or_else(|| dirs.data_dir().to_path_buf())
+        .join(USAGE_DIR)
+}
+
+/// Whether the status line of a CLI now runs this Core's bridge; why not
+/// reaches the log.
+fn status_line_attached(
+    attached: Result<Attachment, CortexError>,
+    log: &Arc<dyn LogPort>,
+    correlation_id: &CorrelationId,
+) -> bool {
+    let record = match attached {
+        Ok(Attachment::Attached) => return true,
+        Ok(Attachment::Elsewhere(script)) => LogRecord::new(
+            LogLevel::Warn,
+            MODULE,
+            "usage.bridge_owned_elsewhere",
+            correlation_id,
+        )
+        .field("bridge", script),
+        Err(error) => LogRecord::new(
+            LogLevel::Warn,
+            MODULE,
+            "usage.bridge_settings_not_written",
+            correlation_id,
+        )
+        .field("message", error.message()),
+    };
+    log.log(record);
+    false
+}
+
+/// Gives Claude Code and Antigravity back the status lines they had before
+/// Cortex attached its bridges: the uninstaller runs this (QA B-01). A status
+/// line that runs anything else is left as it is.
+pub fn release_status_lines() -> Result<(), CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let Some(home) = user_home() else {
+        return Ok(());
+    };
+    let dir = CortexDirs::default_data_dir(&correlation_id)?.join(USAGE_DIR);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    ClaudeCodeUsage::new(
+        cortex_runtime_claude_code::RUNTIME_ID,
+        Arc::clone(&filesystem),
+        dir.clone(),
+    )
+    .release_status_line(&home.join(".claude/settings.json"), &correlation_id)?;
+    AntigravityUsage::new(cortex_runtime_antigravity::RUNTIME_ID, filesystem, dir)
+        .release_status_line(
+            &home.join(".gemini/antigravity-cli/settings.json"),
+            &correlation_id,
+        )?;
+    Ok(())
+}
+
+/// The accounts kept in `dir`, over the CLIs registered in `runtimes` that
+/// have them. Like the skills and the Usage Monitor, only the real start (with
+/// a `user_home`) reaches the logins of the machine.
+fn account_deps(
+    dir: PathBuf,
+    user_home: Option<&Path>,
+    runtimes: &[Arc<dyn AgentRuntime>],
+    commands: &Arc<dyn CommandPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+) -> AccountsDeps {
+    let root = dir.join("accounts");
+    let mut drivers: Vec<Arc<dyn AccountDriver>> = Vec::new();
+    if let Some(user_home) = user_home {
+        let machine = AccountMachine {
+            root: root.clone(),
+            user_home: user_home.to_path_buf(),
+            variables: Arc::new(|name: &str| std::env::var(name).ok()),
+            filesystem: Arc::clone(filesystem),
+            window: Arc::new(ConsoleWindow),
+        };
+        for runtime in runtimes {
+            match runtime.runtime_id().as_str() {
+                cortex_runtime_claude_code::RUNTIME_ID => {
+                    drivers.push(Arc::new(ClaudeAccounts::new(
+                        Arc::clone(runtime),
+                        machine.clone(),
+                        Arc::new(HttpsAccounts::default()),
+                    )));
+                }
+                cortex_runtime_codex::RUNTIME_ID => {
+                    drivers.push(Arc::new(CodexAccounts::new(
+                        Arc::clone(runtime),
+                        Arc::clone(commands),
+                        machine.clone(),
+                    )));
+                }
+                _ => {}
+            }
+        }
+    }
+    AccountsDeps {
+        repository: Arc::new(FileAccountRepository::new(dir, Arc::clone(filesystem))),
+        tick: (!drivers.is_empty()).then_some(ACCOUNT_TICK),
+        drivers,
+        root,
+    }
+}
 
 /// The Usage Monitor over the CLIs registered in `runtimes`. A runtime that
 /// is not registered has no entry. Status-line bridges are installed here;
@@ -637,6 +853,8 @@ fn usage_monitor(
     filesystem: &Arc<dyn FilesystemPort>,
     dir: PathBuf,
     user_home: Option<&Path>,
+    probes: &Arc<ProbeSessions>,
+    claude_login: Option<Arc<dyn AccountDriver>>,
     (clock, ids, log): (&Arc<dyn ClockPort>, &Arc<dyn IdPort>, &Arc<dyn LogPort>),
 ) -> Arc<UsageMonitor> {
     let runtime = |runtime_id: &str| {
@@ -647,7 +865,7 @@ fn usage_monitor(
     };
     let mut sources: Vec<Arc<dyn UsageSource>> = Vec::new();
     let claude_id = cortex_runtime_claude_code::RUNTIME_ID;
-    if runtime(claude_id).is_some() {
+    if let Some(claude_runtime) = runtime(claude_id) {
         let claude = ClaudeCodeUsage::new(claude_id, Arc::clone(filesystem), dir.clone());
         let correlation_id = CorrelationId::generate(ids.as_ref());
         if let Err(error) = claude.install_bridge(&correlation_id) {
@@ -661,22 +879,31 @@ fn usage_monitor(
                 .field("message", error.message()),
             );
         }
-        if let Some(home) = user_home {
-            if let Err(error) =
-                claude.configure_status_line(&home.join(".claude/settings.json"), &correlation_id)
-            {
-                log.log(
-                    LogRecord::new(
-                        LogLevel::Warn,
-                        MODULE,
-                        "usage.bridge_settings_not_written",
-                        &correlation_id,
-                    )
-                    .field("message", error.message()),
-                );
-            }
+        if let Some(home) = user_home
+            && status_line_attached(
+                claude.configure_status_line(&home.join(".claude/settings.json"), &correlation_id),
+                log,
+                &correlation_id,
+            )
+        {
+            probe_status_line(
+                StatusLineProbe {
+                    runtime: claude_runtime,
+                    snapshot: dir.join("claude-statusline.json"),
+                    work_dir: dir.join("probe"),
+                    model: Some("haiku"),
+                    message: "Reply with the single word ok.",
+                    trust_keys: &[&[0x1b, b'[', b'B'], b"\r"],
+                    fresh_for: claude.fresh_for(),
+                    sessions: Arc::clone(probes),
+                },
+                (filesystem, clock, ids, log),
+            );
         }
-        sources.push(Arc::new(claude));
+        sources.push(Arc::new(match claude_login {
+            Some(login) => claude.with_live(login),
+            None => claude,
+        }));
     }
     if let Some(codex) = runtime(cortex_runtime_codex::RUNTIME_ID) {
         sources.push(Arc::new(CodexUsage::new(codex, Arc::clone(commands))));
@@ -687,11 +914,11 @@ fn usage_monitor(
     if let Some(kilo) = runtime(cortex_runtime_kilo::RUNTIME_ID) {
         sources.push(Arc::new(KiloUsage::new(kilo, Arc::clone(commands))));
     }
-    if runtime(cortex_runtime_antigravity::RUNTIME_ID).is_some() {
+    if let Some(antigravity_runtime) = runtime(cortex_runtime_antigravity::RUNTIME_ID) {
         let antigravity = AntigravityUsage::new(
             cortex_runtime_antigravity::RUNTIME_ID,
             Arc::clone(filesystem),
-            dir,
+            dir.clone(),
         );
         let correlation_id = CorrelationId::generate(ids.as_ref());
         if let Err(error) = antigravity.install_bridge(&correlation_id) {
@@ -705,21 +932,29 @@ fn usage_monitor(
                 .field("message", error.message()),
             );
         }
-        if let Some(home) = user_home {
-            if let Err(error) = antigravity.configure_status_line(
-                &home.join(".gemini/antigravity-cli/settings.json"),
+        if let Some(home) = user_home
+            && status_line_attached(
+                antigravity.configure_status_line(
+                    &home.join(".gemini/antigravity-cli/settings.json"),
+                    &correlation_id,
+                ),
+                log,
                 &correlation_id,
-            ) {
-                log.log(
-                    LogRecord::new(
-                        LogLevel::Warn,
-                        MODULE,
-                        "usage.bridge_settings_not_written",
-                        &correlation_id,
-                    )
-                    .field("message", error.message()),
-                );
-            }
+            )
+        {
+            probe_status_line(
+                StatusLineProbe {
+                    runtime: antigravity_runtime,
+                    snapshot: dir.join("antigravity-statusline.json"),
+                    work_dir: dir.join("probe"),
+                    model: None,
+                    message: "Reply with the single word ok.",
+                    trust_keys: &[b"\r"],
+                    fresh_for: antigravity.fresh_for(),
+                    sessions: Arc::clone(probes),
+                },
+                (filesystem, clock, ids, log),
+            );
         }
         sources.push(Arc::new(antigravity));
     }
@@ -732,6 +967,57 @@ fn usage_monitor(
         )));
     }
     UsageMonitor::new(sources, Arc::clone(clock), Arc::clone(ids), Arc::clone(log))
+}
+
+/// Asks the status line of a CLI for a snapshot, on a thread of its own, when
+/// the one on disk is old (ADR 0053). The result only reaches the log: the
+/// monitor reads the new snapshot like any other.
+fn probe_status_line(
+    probe: StatusLineProbe,
+    (filesystem, clock, ids, log): (
+        &Arc<dyn FilesystemPort>,
+        &Arc<dyn ClockPort>,
+        &Arc<dyn IdPort>,
+        &Arc<dyn LogPort>,
+    ),
+) {
+    let (filesystem, clock, ids, log) = (
+        Arc::clone(filesystem),
+        Arc::clone(clock),
+        Arc::clone(ids),
+        Arc::clone(log),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("usage-statusline-probe".to_owned())
+        .spawn(move || {
+            let correlation_id = CorrelationId::generate(ids.as_ref());
+            let runtime_id = probe.runtime.runtime_id().as_str().to_owned();
+            let record = |level, event| {
+                LogRecord::new(level, MODULE, event, &correlation_id)
+                    .field("runtime_id", runtime_id.as_str())
+            };
+            match probe.run(filesystem.as_ref(), clock.as_ref(), ids.as_ref(), &correlation_id) {
+                Ok(ProbeOutcome::Fresh) => {}
+                Ok(ProbeOutcome::Updated) => {
+                    log.log(record(LogLevel::Info, "usage.probe_updated"));
+                }
+                Err(error) if error.code() == PROBE_CANCELLED => {}
+                Err(error) => {
+                    log.log(
+                        record(LogLevel::Warn, "usage.probe_failed")
+                            .field("code", error.code())
+                            .field("message", error.message()),
+                    )
+                }
+            }
+        });
+    // No thread, no probe: the passive bridge still works.
+    drop(spawned);
+}
+
+/// A new correlation id, for a desktop call that runs no use case (WIT-48).
+pub fn new_correlation_id() -> CorrelationId {
+    CorrelationId::generate(&UuidV7Ids)
 }
 
 /// Where the desktop remembers the workspaces the user opened (ADR 0017):
@@ -993,11 +1279,12 @@ pub fn switch_workspace_with(
         return WorkspaceSwitch::NotStopped(error);
     }
     let boot = |data_dir: &Path| {
-        start_with(
+        crate::boot(
             BootOptions {
                 data_dir: Some(data_dir.to_path_buf()),
             },
             &runtimes,
+            current.user_home.clone(),
         )
     };
     let error = match boot(&target) {
@@ -1066,23 +1353,54 @@ fn prepare_mcp(
     secrets: &RandomSecrets,
     log: &dyn LogPort,
     correlation_id: &CorrelationId,
-) -> Option<(McpListener, McpAccess)> {
+) -> (Option<(McpListener, McpAccess)>, Option<McpNotice>) {
     if !config.enabled {
-        return None;
+        return (None, None);
     }
-    let listener = match McpListener::bind(config.port) {
-        Ok(listener) => listener,
+    let (listener, notice) = match bind_mcp(config.port) {
+        Ok((listener, None)) => (listener, None),
+        Ok((listener, Some(taken))) => {
+            log.log(
+                LogRecord::new(LogLevel::Warn, MODULE, "mcp.port_fallback", correlation_id)
+                    .field("configured_port", u32::from(config.port))
+                    .field("port", u32::from(listener.port()))
+                    .field("cause", taken.to_string()),
+            );
+            let notice = McpNotice {
+                code: "mcp.port_fallback",
+                message: format!(
+                    "Port {} is in use by another program, so the MCP server runs on port {}",
+                    config.port,
+                    listener.port()
+                ),
+                remediation: Some(format!(
+                    "Agents started by Cortex get the new address. Point other MCP clients at it, \
+                     or free port {} and restart Cortex.",
+                    config.port
+                )),
+            };
+            (listener, Some(notice))
+        }
         Err(error) => {
             let cause = error.to_string();
+            let remediation = "Free the port or choose another one in `mcp.port` of config.json, then restart Cortex.";
             log_mcp_start_failed(
                 log,
                 correlation_id,
                 config.port,
                 "mcp.bind_failed",
                 &cause,
-                Some("Free the port or choose another one in `mcp.port` of config.json."),
+                Some(remediation),
             );
-            return None;
+            let notice = McpNotice {
+                code: "mcp.bind_failed",
+                message: format!(
+                    "The MCP server could not listen on port {} or the {MCP_PORT_FALLBACKS} after it: {cause}",
+                    config.port
+                ),
+                remediation: Some(remediation.to_owned()),
+            };
+            return (None, Some(notice));
         }
     };
     let user_token = match secrets::load_or_create_user_token(
@@ -1101,7 +1419,12 @@ fn prepare_mcp(
                 error.message(),
                 error.remediation(),
             );
-            return None;
+            let notice = McpNotice {
+                code: "mcp.token_unavailable",
+                message: format!("The MCP server did not start: {}", error.message()),
+                remediation: error.remediation().map(str::to_owned),
+            };
+            return (None, Some(notice));
         }
     };
     let access = McpAccess::new(
@@ -1110,7 +1433,45 @@ fn prepare_mcp(
         Arc::new(FileUserTokenStore::new(Arc::clone(storage))),
         config.public_url.clone(),
     );
-    Some((listener, access))
+    (Some((listener, access)), notice)
+}
+
+/// How many ports after `mcp.port` the server may take when that one is held
+/// by another program (QA B-04: one held 47821, and MCP silently stopped).
+/// Agents get the address in `CORTEX_MCP_URL`, so they follow it.
+const MCP_PORT_FALLBACKS: u16 = 9;
+
+/// Binds `port`, or the first free one of the next `MCP_PORT_FALLBACKS`, with
+/// why `port` itself could not be taken when another one was.
+fn bind_mcp(port: u16) -> std::io::Result<(McpListener, Option<std::io::Error>)> {
+    use std::io::ErrorKind;
+    let taken = match McpListener::bind(port) {
+        Ok(listener) => return Ok((listener, None)),
+        // In use, or in a range Windows reserves (Hyper-V, WSL): os error 10013.
+        Err(error)
+            if port != 0
+                && matches!(error.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) =>
+        {
+            error
+        }
+        Err(error) => return Err(error),
+    };
+    let last = port.saturating_add(MCP_PORT_FALLBACKS);
+    for next in (port.saturating_add(1)..=last).filter(|next| *next != port) {
+        if let Ok(listener) = McpListener::bind(next) {
+            return Ok((listener, Some(taken)));
+        }
+    }
+    Err(taken)
+}
+
+/// Why the MCP server of an enabled configuration runs elsewhere or not at
+/// all, for the MCP page (QA B-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpNotice {
+    pub code: &'static str,
+    pub message: String,
+    pub remediation: Option<String>,
 }
 
 /// What the removal of the partial writes of an earlier run did. A failure
@@ -1204,6 +1565,13 @@ pub struct RunningCore {
     router: Arc<dyn ModelRouterPort>,
     /// What each CLI reports about its plan limits (ADR 0042).
     usage: Arc<UsageMonitor>,
+    /// The start-up status-line probes still running (ADR 0053).
+    probes: Arc<ProbeSessions>,
+    /// The home folder this Core was started with: a workspace switch keeps
+    /// it, so the next Core reads the same skills and status lines.
+    user_home: Option<PathBuf>,
+    /// Why the enabled MCP server runs on another port or not at all.
+    mcp_notice: Option<McpNotice>,
 }
 
 impl RunningCore {
@@ -1227,6 +1595,12 @@ impl RunningCore {
     /// when the MCP server is off or did not start.
     pub fn mcp_endpoint(&self) -> Option<&str> {
         self.mcp.as_ref().map(McpServer::endpoint)
+    }
+
+    /// Why the MCP server runs on another port than `mcp.port`, or does not
+    /// run although it is enabled; `None` when it runs as configured or is off.
+    pub fn mcp_notice(&self) -> Option<&McpNotice> {
+        self.mcp_notice.as_ref()
     }
 
     /// The public HTTPS origin of the MCP server (`mcp.public_url`, ADR 0010),
@@ -1308,6 +1682,8 @@ impl RunningCore {
         self.api
             .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
         self.api.stop_running_agents(&correlation_id);
+        // No CLI of a probe outlives the Core either (QA B-02).
+        self.probes.stop_all(&correlation_id);
         self.router.stop();
         self.api
             .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;

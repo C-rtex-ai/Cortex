@@ -108,3 +108,73 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* An agent's logo beside its name in the `@` menu. */
+.optionName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* What the message mentions and points at, above the field. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 2px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.agentChip {
+  border-color: color-mix(in srgb, var(--primary) 60%, var(--border));
+}
+
+.chipKind {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.chipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chipRemove {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chipRemove:hover {
+  color: var(--text);
+}
+
+/* The voice clip the message carries (WIT-48): its player stands in for a label. */
+.voiceChip {
+  height: 30px;
+  padding: 0 2px 0 4px;
+}

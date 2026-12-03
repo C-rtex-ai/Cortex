@@ -65,7 +65,7 @@ export const QUESTIONS: QuestionSpec[] = [
     multiple: false,
     options: [
       { id: "terminal", label: "In the agent's terminal", hint: "I type to the CLI myself." },
-      { id: "console", label: "From a console", hint: "I send instructions and read the structured output." },
+      { id: "console", label: "From a chat", hint: "I send instructions and read the structured output." },
       { id: "orchestrator", label: "By handing over tasks", hint: "I create a task on the Tasks screen and review the result." },
     ],
   },
@@ -152,7 +152,7 @@ export function shouldAutoOpen(onboarding: OnboardingDto, firstRun: boolean): bo
   return onboarding.remembered && !onboarding.finished && (onboarding.started || firstRun);
 }
 
-export type GuideActionKind = "open-runtimes" | "new-agent" | "open-console";
+export type GuideActionKind = "open-runtimes" | "new-agent" | "open-chats";
 export type StepState = "checking" | "todo" | "done";
 
 export interface GuideStep {
@@ -242,8 +242,8 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
     return {
       ...base,
       state: "todo",
-      text: "Press Start on the card, then send instructions from the Console in the right panel.",
-      action: { kind: "open-console", label: "Open Console" },
+      text: "Press Start on the card, then send instructions from its chat in Chats.",
+      action: { kind: "open-chats", label: "Open Chats" },
     };
   }
   if (style === "orchestrator") {
@@ -251,7 +251,7 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
       ...base,
       state: "todo",
       text: "Press Start on the card, then create a task on the Tasks screen. Cortex hands it to an agent that is ready.",
-      action: { kind: "open-console", label: "Open Console" },
+      action: { kind: "open-chats", label: "Open Chats" },
     };
   }
   return {
@@ -260,7 +260,7 @@ function startStep(onboarding: OnboardingDto | null, agents: AgentDto[] | null):
     text:
       style === "terminal"
         ? "Press Start on the card. The CLI's own terminal opens there and you type to it directly."
-        : "Press Start on the card. The Console in the right panel takes instructions; tasks are made on the Tasks screen.",
+        : "Press Start on the card. Its chat in Chats takes instructions; tasks are made on the Tasks screen.",
     action: null,
   };
 }

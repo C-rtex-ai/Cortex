@@ -70,7 +70,7 @@ function Effective({ agents }: { agents: AgentDto[] }) {
       </p>
     );
   } else if (effective === null) {
-    content = error ? null : <p className={styles.empty}>Loading the effective values…</p>;
+    content = error ? null : <p className={styles.empty} data-loading>Loading the effective values…</p>;
   } else {
     content = (
       <>
@@ -190,7 +190,11 @@ export function BehavioursView({ dataDir }: { dataDir: string | null }) {
             <BehaviourRow key={behaviour.name} behaviour={behaviour} projects={state.projects} agents={state.agents} />
           ))}
         </div>
-        {empty ? <p className={styles.empty}>{empty}</p> : null}
+        {empty ? (
+          <p className={styles.empty} data-loading={behaviours === null || undefined}>
+            {empty}
+          </p>
+        ) : null}
       </section>
 
       {behaviours ? (

@@ -23,6 +23,15 @@ export interface CoreStatusDto {
   data_dir_display: string | null;
   /** The MCP server (docs/adr/0009-mcp-acesso-remoto-oauth.md); `null` when it is off or the Core did not start. */
   mcp: McpStatusDto | null;
+  /** Why the enabled MCP server runs on another port than `mcp.port`, or not at all (QA B-04). */
+  mcp_notice?: McpNoticeDto | null;
+}
+
+export interface McpNoticeDto {
+  /** `mcp.port_fallback`, `mcp.bind_failed`, `mcp.token_unavailable` or `mcp.accept_thread_failed`. */
+  code: string;
+  message: string;
+  remediation: string | null;
 }
 
 /** The workspaces a switch can go back to (docs/adr/0017-troca-de-workspace.md). */
@@ -978,6 +987,51 @@ export interface UsageAmountDto {
   resets_at: string | null;
 }
 
+/** How Cortex chooses among accounts (ADR 0059): the most quota left, or the weekly window that resets soonest. */
+export type AccountStrategy = "best" | "consume-first";
+
+export interface CliAccountSettingsDto {
+  auto_switch: boolean;
+  /** A window this spent, in %, makes Cortex look for another account. From 50 to 100. */
+  threshold_pct: number;
+  hysteresis_pct: number;
+  cooldown_seconds: number;
+  strategy: AccountStrategy;
+}
+
+/** One account of a CLI. Never a credential: the CLI keeps those in the account's own folder. */
+export interface CliAccountDto {
+  account_id: string;
+  runtime_id: string;
+  label: string;
+  /** The login the CLI already had, which Cortex neither signs in nor removes. */
+  default_login: boolean;
+  enabled: boolean;
+  auth_state: "signed_in" | "expired" | "signed_out" | "login_required" | "api_key" | "unknown";
+  email: string | null;
+  plan: string | null;
+  windows: UsageWindowDto[];
+  /** RFC 3339: when a spent account is back, else the next reset. */
+  resets_at: string | null;
+  checked_at: string | null;
+  quota_error: string | null;
+  /** `null` while the account can take work. */
+  unavailable_reason: string | null;
+  /** The account new sessions of its runtime start on while it has room. */
+  selected: boolean;
+  /** The account a session of its runtime would start on now. */
+  next: boolean;
+  agent_ids: string[];
+  pinned_agent_ids: string[];
+}
+
+export interface CliAccountsDto {
+  settings: CliAccountSettingsDto;
+  /** The runtimes accounts can be added to. */
+  runtimes: string[];
+  accounts: CliAccountDto[];
+}
+
 /** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */
 export interface PolicyScopeDto {
   kind: "global" | "project" | "agent";
@@ -1293,6 +1347,71 @@ export interface CollaborationDto {
   delegations: DelegationDto[];
   /** Newest first. */
   messages: CollaborationMessageDto[];
+}
+
+/**
+ * A post of the main group (WIT-47): the chat the person shares with every agent. A mirrored direct message between
+ * two agents has `to_agent_id` set.
+ */
+export interface GroupPostDto {
+  sequence: number;
+  author_kind: "user" | "agent";
+  author_agent_id: string | null;
+  author_name: string;
+  to_agent_id: string | null;
+  to_name: string | null;
+  text: string;
+  /** Agent ids the text mentions as `@Name`. */
+  mentions: string[];
+  /** The files and tasks it points at. */
+  references: ReferenceDto[];
+  /** The clip the person recorded it from (WIT-48); absent for a typed post. */
+  voice?: VoiceClipDto;
+  at: string;
+}
+
+/** A voice clip kept with a message (WIT-48): it plays back in the chat; the agents get the text only. */
+export interface VoiceClipDto {
+  id: string;
+  duration_ms: number;
+}
+
+/** How dictation works now (WIT-48): local Whisper, Windows speech recognition (its fallback) or none. */
+export interface SpeechStatusDto {
+  engine: "whisper" | "windows" | "none";
+  installing: boolean;
+  install_done: number;
+  install_total: number;
+  /** Why the last install of Whisper failed, until the next one starts. */
+  install_error: ErrorDto | null;
+}
+
+/** A file of a project or a task a message points at, as it is sent: the Core checks it exists. */
+export type ReferenceInput = { kind: "file"; project_id: string; path: string } | { kind: "task"; task_id: string };
+
+/** A reference as the Core shows it now. */
+export type ReferenceDto = ReferenceInput & {
+  /** A file's path, or a task's title. */
+  label: string;
+  /** A file's project, or a task's status. */
+  detail: string;
+  /** The file's project or the task is gone. */
+  missing: boolean;
+};
+
+/** A file of a project a message can point at (`@`). */
+export interface FileMatchDto {
+  project_id: string;
+  project_name: string;
+  /** Relative to the project's root, `/`-separated. */
+  path: string;
+}
+
+/** One read of the main group, oldest first. */
+export interface GroupReadDto {
+  posts: GroupPostDto[];
+  /** More posts follow the last one returned. */
+  more: boolean;
 }
 
 /** A provider a person can sign in with (Session 02, WIT-32). */

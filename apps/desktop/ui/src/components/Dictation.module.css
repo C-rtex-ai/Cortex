@@ -1,0 +1,111 @@
+.dictation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mic {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mic:hover:not(:disabled) {
+  border-color: var(--primary-hover);
+  color: var(--text);
+}
+
+.mic:focus-visible {
+  outline: 1px solid var(--primary-hover);
+  outline-offset: 1px;
+}
+
+.mic:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.status,
+.hint {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.hint {
+  color: var(--text-disabled);
+}
+
+/* A recording is live: a steady dot, the colour the system uses for "running". */
+.recording {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--healthy);
+}
+
+.problem {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.problem > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remedy {
+  overflow: hidden;
+  color: var(--text-disabled);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dismiss {
+  flex: none;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--text-disabled);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dismiss:hover {
+  color: var(--text);
+}
+
+/* Recording: the microphone became its stop. */
+.live {
+  border-color: var(--primary-hover);
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+.live:hover:not(:disabled) {
+  background: var(--primary-hover);
+  color: var(--primary-text);
+}

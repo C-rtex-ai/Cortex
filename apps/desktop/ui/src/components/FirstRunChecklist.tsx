@@ -155,7 +155,7 @@ export function FirstRunChecklist({ onAdd }: { onAdd: () => void }) {
           </div>
         </Step>
         <Step title="Start it and give it a task" state="To do">
-          <p className={styles.text}>Press Start on the agent, then describe the task in the Console.</p>
+          <p className={styles.text}>Press Start on the agent, then describe the task in its chat in Chats.</p>
         </Step>
       </ol>
     </section>

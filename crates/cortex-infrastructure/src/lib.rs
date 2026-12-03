@@ -2,6 +2,7 @@
 //! and the OS-facing pieces of startup (directories, instance lock,
 //! configuration). It depends only on the Domain.
 
+pub mod accounts;
 pub mod artifacts;
 pub mod avatar;
 pub mod beta_access;
@@ -41,6 +42,7 @@ pub mod router;
 pub mod runtimes;
 pub mod secrets;
 pub mod skills;
+pub mod speech;
 pub mod snapshots;
 pub mod startup;
 pub mod storage;

@@ -1,0 +1,66 @@
+# Runs the tests on every pull request and push to main (QA R-02: they ran
+# only on a version tag). The same steps as the installer job, without the
+# installer: the UI's type check, tests and build (the host embeds it), then
+# `cargo test --workspace`. The real-CLI tests stay #[ignore]d: a runner has no
+# signed-in CLIs. No secret is used.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: UI dependencies
+        working-directory: apps/desktop/ui
+        run: npm ci
+
+      - name: UI type check and tests
+        working-directory: apps/desktop/ui
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: UI build (embedded in the host)
+        working-directory: apps/desktop/ui
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --workspace --locked

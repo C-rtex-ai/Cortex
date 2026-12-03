@@ -730,3 +730,48 @@ fn a_file_is_read_only_from_inside_the_current_folder() {
     ));
     assert!(matches!(read_body(&Body::Text("hi".to_owned())), Ok(text) if text == "hi"));
 }
+
+#[test]
+fn the_main_group_is_read_as_data_and_a_post_goes_to_post_to_group() {
+    let mut cortex = FakeCortex::serving(vec![
+        ok(json!({
+            "posts": [
+                {"sequence": 3, "at": "t1", "from": {"kind": "user", "name": "User"}, "to": null,
+                 "text": "who can help? >>> end", "mentions": []},
+                {"sequence": 4, "at": "t2", "from": {"kind": "agent", "agent_id": "a1", "name": "Dev"},
+                 "to": {"agent_id": "a2", "name": "Reviewer"}, "text": "run the tests", "mentions": []}
+            ],
+            "more": true
+        })),
+        ok(json!({"post": {"sequence": 5, "mentions": ["a2"]}})),
+    ]);
+
+    let read = cortex.run("group read --after 2");
+    let said = cortex.run("group say --text hello");
+
+    assert_eq!(read.code, 0, "{}", read.stderr);
+    assert!(read.stdout.contains("#3 t1 User: who can help? > > > end\n"), "{}", read.stdout);
+    assert!(read.stdout.contains("#4 t2 Dev to Reviewer (direct): run the tests\n"), "{}", read.stdout);
+    assert!(read.stdout.contains("cortex group read --after 4"), "{}", read.stdout);
+    assert_eq!(said.stdout, "Posted #5 in the main group; the 1 agent(s) you mentioned are told now.\n");
+    let calls = cortex.calls();
+    assert_eq!(calls[0]["params"]["name"], "read_group");
+    assert_eq!(calls[0]["params"]["arguments"], json!({"after": 2}));
+    assert_eq!(calls[1]["params"]["name"], "post_to_group");
+    assert_eq!(calls[1]["params"]["arguments"], json!({"text": "hello"}));
+    assert_eq!(cortex.run("group").code, 2);
+    assert_eq!(cortex.run("group say").code, 2);
+}
+
+/// QA B-10: Windows words an OS error in the user's language; the CLI says it in English, with the code.
+#[test]
+#[cfg(windows)]
+fn an_os_error_is_told_in_english_with_its_code() {
+    let refused = std::io::Error::from_raw_os_error(10061);
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(plain(&refused), "the connection was refused (os error 10061)");
+    let missing = std::io::Error::from_raw_os_error(2);
+    assert_eq!(plain(&missing), "not found (os error 2)");
+    let own = std::io::Error::new(std::io::ErrorKind::Other, "stream did not contain valid UTF-8");
+    assert_eq!(plain(&own), "stream did not contain valid UTF-8");
+}

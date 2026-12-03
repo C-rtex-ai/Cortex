@@ -6,7 +6,11 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+use cortex_application::{AccountSettings, CliAccountView, CliAccountsView};
 use cortex_application::{AccountState, AccountView};
+use cortex_application::{
+    FileMatch, GroupAuthor, GroupEntry, GroupRead, Reference, ReferenceEntry, VoiceClip,
+};
 use cortex_application::{RestoredProject, SnapshotView};
 use cortex_application::{
     Agent, AgentFailure, AgentSkills, AgentWork, ApprovedProposal, AttemptOutcome, Cause,
@@ -142,6 +146,16 @@ pub struct CoreStatusDto {
     /// The MCP server (ADR 0008/0009); `None` when it is off or the Core did
     /// not start.
     pub mcp: Option<McpStatusDto>,
+    /// Why the enabled MCP server runs on another port than `mcp.port`, or
+    /// not at all (QA B-04); `None` when it runs as configured or is off.
+    pub mcp_notice: Option<McpNoticeDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpNoticeDto {
+    pub code: &'static str,
+    pub message: String,
+    pub remediation: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2846,6 +2860,82 @@ impl From<&UsageWindow> for UsageWindowDto {
     }
 }
 
+/// The accounts of the CLIs (ADR 0059). Holds no credential.
+#[derive(Debug, Serialize)]
+pub struct CliAccountsDto {
+    pub settings: AccountSettings,
+    /// The runtimes accounts can be added to.
+    pub runtimes: Vec<String>,
+    pub accounts: Vec<CliAccountDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CliAccountDto {
+    pub account_id: String,
+    pub runtime_id: String,
+    pub label: String,
+    /// The CLI's own login, which Cortex neither signs in nor removes.
+    pub default_login: bool,
+    pub enabled: bool,
+    /// `signed_in`, `expired`, `signed_out`, `login_required`, `api_key` or
+    /// `unknown`.
+    pub auth_state: &'static str,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindowDto>,
+    pub resets_at: Option<String>,
+    pub checked_at: Option<String>,
+    pub quota_error: Option<String>,
+    /// `null` while the account can take work.
+    pub unavailable_reason: Option<String>,
+    pub selected: bool,
+    pub next: bool,
+    pub agent_ids: Vec<String>,
+    pub pinned_agent_ids: Vec<String>,
+}
+
+impl From<&CliAccountsView> for CliAccountsDto {
+    fn from(view: &CliAccountsView) -> Self {
+        Self {
+            settings: view.settings,
+            runtimes: view.runtimes.clone(),
+            accounts: view.accounts.iter().map(CliAccountDto::from).collect(),
+        }
+    }
+}
+
+impl From<&CliAccountView> for CliAccountDto {
+    fn from(view: &CliAccountView) -> Self {
+        let ids = |ids: &[cortex_application::AgentId]| {
+            ids.iter().map(|id| id.as_str().to_owned()).collect()
+        };
+        Self {
+            account_id: view.account.account_id.clone(),
+            runtime_id: view.account.runtime_id.clone(),
+            label: view.account.label.clone(),
+            default_login: view.account.is_default(),
+            enabled: view.account.enabled,
+            auth_state: view.probe.auth.as_str(),
+            email: view.probe.email.clone(),
+            plan: view.probe.plan.clone(),
+            windows: view
+                .reading
+                .iter()
+                .flat_map(|reading| &reading.windows)
+                .map(UsageWindowDto::from)
+                .collect(),
+            resets_at: view.resets_at.map(Timestamp::to_rfc3339),
+            checked_at: view.checked_at.map(Timestamp::to_rfc3339),
+            quota_error: view.quota_error.clone(),
+            unavailable_reason: view.unavailable_reason.clone(),
+            selected: view.selected,
+            next: view.next,
+            agent_ids: ids(&view.agents),
+            pinned_agent_ids: ids(&view.pinned),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct UsageConsumptionDto {
     pub period_days: u32,
@@ -3552,5 +3642,140 @@ mod usage_tests {
         assert_eq!(claude["command"], "powershell -File x.ps1");
         assert_eq!(claude["windows"], json!([]), "no numbers without a reading");
         assert_eq!(value["runtimes"][2]["status"], "checking");
+    }
+}
+
+/// A post of the main group (WIT-47), with the names Cortex knows now.
+#[derive(Debug, Serialize)]
+pub struct GroupPostDto {
+    pub sequence: u64,
+    /// `user` or the agent's id.
+    pub author_kind: &'static str,
+    pub author_agent_id: Option<String>,
+    pub author_name: String,
+    /// A direct message between agents, mirrored: the agent it went to.
+    pub to_agent_id: Option<String>,
+    pub to_name: Option<String>,
+    pub text: String,
+    pub mentions: Vec<String>,
+    /// The files and tasks it points at.
+    pub references: Vec<ReferenceDto>,
+    /// The clip the person recorded it from (WIT-48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceClip>,
+    pub at: String,
+}
+
+/// A file or task a message points at (`kind` `file` with `project_id` and
+/// `path`, or `task` with `task_id`), with what Cortex knows of it now.
+#[derive(Debug, Serialize)]
+pub struct ReferenceDto {
+    #[serde(flatten)]
+    pub reference: Reference,
+    /// A file's path, or a task's title.
+    pub label: String,
+    /// A file's project, or a task's status.
+    pub detail: String,
+    pub missing: bool,
+}
+
+impl From<&ReferenceEntry> for ReferenceDto {
+    fn from(entry: &ReferenceEntry) -> Self {
+        Self {
+            reference: entry.reference.clone(),
+            label: entry.label.clone(),
+            detail: entry.detail.clone(),
+            missing: entry.missing,
+        }
+    }
+}
+
+/// A file of a project a message can point at.
+#[derive(Debug, Serialize)]
+pub struct FileMatchDto {
+    pub project_id: String,
+    pub project_name: String,
+    pub path: String,
+}
+
+impl From<&FileMatch> for FileMatchDto {
+    fn from(file: &FileMatch) -> Self {
+        Self {
+            project_id: file.project_id.as_str().to_owned(),
+            project_name: file.project_name.clone(),
+            path: file.path.clone(),
+        }
+    }
+}
+
+impl From<&GroupEntry> for GroupPostDto {
+    fn from(post: &GroupEntry) -> Self {
+        let (author_kind, author_agent_id) = match &post.author {
+            GroupAuthor::User => ("user", None),
+            GroupAuthor::Agent { agent_id } => ("agent", Some(agent_id.as_str().to_owned())),
+        };
+        Self {
+            sequence: post.sequence,
+            author_kind,
+            author_agent_id,
+            author_name: post.author_name.clone(),
+            to_agent_id: post.to.as_ref().map(|to| to.as_str().to_owned()),
+            to_name: post.to_name.clone(),
+            text: post.text.clone(),
+            mentions: post.mentions.iter().map(|id| id.as_str().to_owned()).collect(),
+            references: post.references.iter().map(ReferenceDto::from).collect(),
+            voice: post.voice.clone(),
+            at: post.at.to_rfc3339(),
+        }
+    }
+}
+
+/// One read of the main group.
+#[derive(Debug, Serialize)]
+pub struct GroupReadDto {
+    pub posts: Vec<GroupPostDto>,
+    pub more: bool,
+}
+
+impl From<&GroupRead> for GroupReadDto {
+    fn from(read: &GroupRead) -> Self {
+        Self {
+            posts: read.posts.iter().map(GroupPostDto::from).collect(),
+            more: read.more,
+        }
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use cortex_application::{ProjectId, TaskId};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_reference_reads_and_shows_as_the_window_writes_it() {
+        let file: Reference =
+            serde_json::from_value(json!({"kind": "file", "project_id": "p1", "path": "src/a.rs"}))
+                .unwrap();
+        assert_eq!(
+            file,
+            Reference::File {
+                project_id: ProjectId::from_string("p1"),
+                path: "src/a.rs".to_owned()
+            }
+        );
+        let task = ReferenceEntry {
+            reference: Reference::Task {
+                task_id: TaskId::from_string("t1"),
+            },
+            label: "Fix it".to_owned(),
+            detail: "RUNNING".to_owned(),
+            missing: false,
+        };
+        assert_eq!(
+            serde_json::to_value(ReferenceDto::from(&task)).unwrap(),
+            json!({"kind": "task", "task_id": "t1", "label": "Fix it", "detail": "RUNNING", "missing": false})
+        );
     }
 }

@@ -15,6 +15,10 @@ serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The desktop's own instance handling (src/instance.rs); the infrastructure has it already.
+windows-sys.workspace = true
+
 [build-dependencies]
 tauri-build.workspace = true
 

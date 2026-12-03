@@ -1,11 +1,9 @@
 {
   "mcpServers": {
-    "graft": {
-      "command": "npx",
+    "graphify": {
+      "command": "graphify-mcp",
       "args": [
-        "-y",
-        "@nanonets/graft",
-        "mcp"
+        "graphify-out/graph.json"
       ]
     }
   }

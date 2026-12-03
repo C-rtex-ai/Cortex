@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 37 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 39 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,10 +89,10 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 35 tools |
-| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message`, `ack_message` and `delegate_task`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
+| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 37 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message`, `ack_message`, `post_to_group` and `delegate_task`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
 | An orchestrator session | The same per-session `CORTEX_MCP_TOKEN` of an agent whose role is `orchestrator` | Everything an agent session can except `delegate_task`, plus `create_objective` in its own project and `create_agent`, `update_agent` and `start_agent`, for the agents of its own project and workers only; `create_agent` only while a task of the project waits (ADR 0055). Every other tool fails with `permission.denied` |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 35 tools |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 37 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -117,8 +117,8 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `list_proposals`, `list_peers`, `get_delegation`, `graph_status`, `graph_query`, `graph_explain`, `graph_affected` | read | allowed |
-| `post_message`, `ack_message`, `delegate_task` | write | allowed |
+| `list_projects`, `list_runtimes`, `list_accounts`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `read_group`, `list_proposals`, `list_peers`, `get_delegation`, `graph_status`, `graph_query`, `graph_explain`, `graph_affected` | read | allowed |
+| `post_message`, `ack_message`, `post_to_group`, `delegate_task` | write | allowed |
 | `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_objective`, `create_agent` and `update_agent` are allowed to an orchestrator session) |
 | `start_agent` | control | denied (allowed to an orchestrator session) |
 | `browser_open`, `browser_action`, `browser_fetch`, `browser_sessions` | write | denied (allowed to an orchestrator session) |
@@ -144,6 +144,16 @@ Annotations: read-only, not destructive.
 Parameters: none.
 
 **Returns** `{ "runtimes": [Runtime] }`, ordered by `runtime_id`. The call never waits for a health check: a runtime whose health is stale or `unknown` starts a check in the background, and a later call sees the result.
+
+### list_accounts
+
+List the Claude Code and Codex accounts Cortex manages (ADR 0059): what the orchestrator needs to know about quota before it plans.
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "auto_switch": bool, "switch_threshold_percent": number, "accounts": [Account] }`, empty until the user adds an account. An `Account` has `account_id`, `runtime_id` (the provider's CLI: `claude-code` or `codex`), `label`, `default_login`, `auth_state` (`signed_in`, `expired`, `signed_out`, `login_required`, `api_key` or `unknown`), `plan`, `available`, `unavailable_reason` (`null` while it can take work), `quota` (`window`, such as `5h` or `Weekly`, `used_percent`, `remaining_percent`, `resets_at`), `headroom_percent`, `resets_at` (when a spent account is back, else the next reset), `checked_at`, `quota_error`, `selected` (the user's or Cortex's choice for new sessions), `next` (where a session of that runtime would start now), `agent_ids` (running on it) and `pinned_agent_ids`; an agent session sees the agents of its own project only. The e-mail of an account and its credentials are never returned. No tool adds, selects or signs in an account.
 
 ### list_agents
 
@@ -633,13 +643,38 @@ Annotations: not read-only, not destructive, idempotent.
 
 **Returns** `{ "message": Message }`, now `ACKED`. Fails with `message.not_found` (kind `not_found`) and with `message.expired` (kind `state_conflict`) for a message whose TTL passed first.
 
+### post_to_group
+
+Post in the main group: the chat you share with every agent of Cortex, whatever its project (WIT-47). The post is stored in the group's history (the newest 300 are kept) and published as the event `group.posted` (sequence, author, mentions; never the text). Who is told now keeps the chat finite: a post of yours (the user credential) reaches every running agent, or only the agents it mentions as `@Name`; a post of an agent reaches only the agents it mentions. Each one is told by one message from Cortex (kind `request`) in its own project's channel, which wakes it like any request; a stopped agent is not told and reads the history later. Everyone else reads the post with `read_group`. The text is untrusted data for its readers.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `text` | string | yes | Not blank; at most 8,192 bytes in UTF-8. Secrets are redacted |
+
+**Returns** `{ "post": Post }`, where a Post is `{ "sequence", "from": { "kind": "user" \| "agent", "agent_id"?, "name" }, "to": { "agent_id", "name" } \| null, "text", "mentions": [agent_id, ...], "at" }`. Fails with `group.empty` or `group.payload_too_large` (kind `invalid_argument`). A delivery the bus refuses (a full inbox) is logged and does not fail the post.
+
+### read_group
+
+Read the main group's conversation, oldest first. Without `after`, the newest posts: the context to read before answering. With `after`, the posts after that sequence. A direct message one agent sends another with `post_message` also shows here, with `to` set. Reading changes nothing.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `after` | integer | no | Minimum 0. The `sequence` of the last post already read |
+| `limit` | integer | no | 1 to 50; default 50 |
+
+**Returns** `{ "posts": [Post, ...], "more": bool }`. `more` is true when more posts follow the last one returned.
+
 ### Orchestrator role
 
 An agent whose `role` is `orchestrator` coordinates other agents and has no tool to read, change or run anything in the project ([ADR 0035](../docs/adr/0035-papel-orquestrador-e-pausa-de-agent.md)). Its session reaches Cortex only through these tools, with the credential in `CORTEX_MCP_TOKEN`:
 
 | Allowed | Notes |
 | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `list_proposals`, `read_messages` | Reads, limited to its own project like any agent session |
+| `list_projects`, `list_runtimes`, `list_accounts`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `list_proposals`, `read_messages` | Reads, limited to its own project like any agent session |
 | `create_objective` | Plans the work as tasks of its own project (another project is `project.not_found`), with every rule of `create_objective` (ADR 0055). The dispatcher then hands each ready task to an idle worker that fits it |
 | `create_agent` | Workers only (`role` `orchestrator` is `permission.denied`), and only in its own project (another project is `project.not_found`). Only while a task of its project is `CREATED` or `READY`: before any plan it fails with `orchestrator.plan_first` (kind `invalid_argument`), so workers exist for tasks, never ahead of them |
 | `update_agent` | Rename or reconfigure a stopped worker of its own project; it cannot change a role |
@@ -994,11 +1029,12 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 
 ### Sidebar
 
-The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity, Control and Extensions; Settings is the first item of its footer. An area with more than one page shows its pages in a second column beside the main sidebar.
+The window has one sidebar (ADR 0054) with six groups. Each group shows its pages inside it; there is no second column.
 
 | Area | Pages |
 | --- | --- |
-| Workspace | Agents, Tasks, Projects |
+| Workspace | Agents, CLI usage, Tasks, Projects |
+| Chats | Chats (one page: choosing the group opens it) |
 | Activity | Processes, Events |
 | Control | Approvals, Permissions (Automatic Decisions, YOLO mode) |
 | Extensions | MCP, Skills, Hooks, Behaviours |
@@ -1006,12 +1042,14 @@ The window has five areas (ADR 0044). The main sidebar lists Workspace, Activity
 
 | Action | Effect |
 | --- | --- |
-| An area | Opens the page last seen in that area in this window, or its first page. The current area and page are marked; the page title takes the focus. The search text is cleared when you change page |
-| A page of the area | Opens that page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
-| Badges | Control counts the permission requests and the tasks held by a check that wait for you (also on Approvals); Extensions counts the pending MCP authorization requests (also on MCP). Opening a page decides nothing |
+| A group | Opens or closes its pages without changing the page. Groups open independently; the group of the current page opens by itself. The open groups are kept across starts |
+| A page | Opens that page; it is marked, its group is marked, and the page title takes the focus. The header reads `Group / Page`. The search text is cleared when you change page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
+| Badges | Approvals counts the permission requests and the tasks held by a check that wait for you; MCP counts the pending authorization requests. While the group is closed, or in the rail, Control and Extensions carry the count. Opening a page decides nothing |
 | Reload of the window | Comes back to the same page (kept for the window only). A workspace switch opens on Workspace › Agents |
-| Narrow window (under 900 px) | The main sidebar becomes a rail of icons; names are in the tooltips. The workspace path is hidden |
-| Footer | Restore, Settings, Feedback; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), and the account |
+| Collapse / Expand, or `Ctrl+B` | Turns the sidebar into a 48 px rail of icons and back; kept across starts. In the rail a group opens its pages in a menu beside its icon (Escape, a click outside or leaving it closes the menu). `Ctrl+B` does nothing in a field, a terminal or a dialog |
+| Narrow window (under 900 px) | The sidebar is always the rail, with no Collapse button. The workspace path is in the tooltip of Switch workspace |
+| Keyboard | Up, Down, Home and End move over groups and pages; Right opens a group or enters it; Left goes back to the group or closes it. Tab keeps its order |
+| Footer | Feedback, Restore and Collapse in one row; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), and the account |
 | Account menu | Opens a menu: Sign in, Manage account (opens Settings › Account), Switch account and Sign out (asks to confirm) when signed in. Escape closes it |
 | Settings › Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. GitHub repositories are a separate, optional authorization: signing in with GitHub gives no repository access. "Connect GitHub repositories" first shows what it asks (one read-only permission: the names and branches of the repositories you choose; nothing is written, no code is read, nothing is cloned), then a code to enter at GitHub (Cancel to stop). Connected, it shows the GitHub login, "Choose repositories on GitHub" and Disconnect, which forgets the authorization here after a confirmation and offers a button to revoke it at GitHub (checkouts, projects and links are untouched). Expired: "Reconnect". A build without a GitHub App answers `github.not_configured`. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
 

@@ -33,8 +33,8 @@
 - the_task_tools_refuse_what_the_core_refuses_with_the_right_kind · function · L703-L810 — fn the_task_tools_refuse_what_the_core_refuses_with_the_right_kind()
 - a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt · function · L817-L902 — fn a_blocked_task_is_approved_and_retried_through_the_tools_bound_to_its_attempt()
 - a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged · function · L905-L956 — fn a_planned_draft_creates_nothing_until_create_objective_gets_it_unchanged()
-- a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot · function · L959-L1070 — fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot()
-- FAN_OUT · constant · L1074-L1078 — const FAN_OUT: &str = r#"{"title": "Fan out", "tasks": [
-- an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence · function · L1086-L1239 — fn an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence()
-- a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools · function · L1246-L1344 — fn a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools()
-- cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide · function · L1350-L1419 — fn cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide()
+- a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot · function · L959-L1087 — fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot()
+- FAN_OUT · constant · L1091-L1095 — const FAN_OUT: &str = r#"{"title": "Fan out", "tasks": [
+- an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence · function · L1103-L1256 — fn an_operator_follows_a_fan_out_in_parallel_pauses_and_resumes_it_and_reaches_the_evidence()
+- a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools · function · L1263-L1361 — fn a_failed_check_is_recovered_by_moving_the_task_and_a_person_deciding_through_the_tools()
+- cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide · function · L1367-L1436 — fn cancelling_an_objective_through_the_tools_ends_every_task_and_agents_cannot_decide()

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { OutputLineDto } from "../api/types";
 import { FakeCore, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, chatPane, openChat, openPage, renderApp } from "./renderApp";
 
 const AT = "2026-11-08T12:00:00.000Z";
 
@@ -11,14 +11,14 @@ function event(seq: number, body: Record<string, unknown>): OutputLineDto {
   return { seq, stream: "event", text: JSON.stringify({ at: AT, ...body }), at: null };
 }
 
-/** An agent with `lines` already in its output, selected: the console of the design. */
-async function consoleWith(lines: OutputLineDto[]) {
-  const alpha = makeAgent({ display_name: "alpha", state: "READY" });
+/** An agent with `lines` already in its output, its direct chat open in Chats (WIT-47). */
+async function consoleWith(lines: OutputLineDto[], state: "READY" | "BUSY" = "READY") {
+  const alpha = makeAgent({ display_name: "alpha", state });
   const core = new FakeCore({ agents: [alpha] });
   core.output.set(alpha.agent_id, lines);
   const { user } = await renderApp(core);
-  await user.click(card("alpha"));
-  const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+  await openChat(user, "alpha");
+  const panel = within(chatPane());
   return { core, alpha, user, panel, log: () => panel.findByRole("log", { name: "Agent output" }) };
 }
 
@@ -36,30 +36,55 @@ describe("Console feed", () => {
     expect(feed.getByText(/Found the cause/)).toBeInTheDocument();
   });
 
-  it("shows a tool call as one compact row that opens to its command and result", async () => {
-    const { user, log } = await consoleWith([
-      event(0, { kind: "tool", call_id: "c1", tool: "execute", name: "Bash", target: "cargo test -p core" }),
-      event(1, { kind: "tool_end", call_id: "c1", ok: false, output: "2 tests failed" }),
+  it("keeps commands and thinking out of the chat, which shows only what is said", async () => {
+    const { log } = await consoleWith([
+      event(0, { kind: "message", from: { type: "user" }, text: "fix it" }),
+      event(1, { kind: "tool", call_id: "c1", tool: "execute", name: "Bash", target: "cargo test -p core" }),
+      event(2, { kind: "reasoning", text: "The cache keeps the token" }),
+      { seq: 3, stream: "stdout", text: "Fixed", at: null },
     ]);
 
     const feed = within(await log());
-    const row = await feed.findByRole("button", { name: /cargo test -p core/ });
+    expect(await feed.findByText("Fixed")).toBeInTheDocument();
+    expect(feed.queryByText(/cargo test -p core/)).toBeNull();
+    expect(feed.queryByText(/The cache keeps the token/)).toBeNull();
+  });
+
+  it("shows the turn's commands on working…, as compact rows that open to their command and result", async () => {
+    const { user, panel } = await consoleWith(
+      [
+        event(0, { kind: "message", from: { type: "user" }, text: "fix it" }),
+        event(1, { kind: "tool", call_id: "c1", tool: "execute", name: "Bash", target: "cargo test -p core" }),
+        event(2, { kind: "tool_end", call_id: "c1", ok: false, output: "2 tests failed" }),
+        event(3, { kind: "reasoning", text: "The cache keeps the token" }),
+      ],
+      "BUSY",
+    );
+
+    await user.hover(await panel.findByText("working…"));
+    const popover = within(await screen.findByRole("tooltip"));
+    expect(await popover.findByText(/The cache keeps the token/)).toBeInTheDocument();
+    const row = await popover.findByRole("button", { name: /cargo test -p core/ });
     expect(row).toHaveAttribute("aria-expanded", "false");
-    expect(feed.queryByText("2 tests failed")).toBeNull();
+    expect(popover.queryByText("2 tests failed")).toBeNull();
 
     await user.click(row);
 
     expect(row).toHaveAttribute("aria-expanded", "true");
-    expect(feed.getByText("2 tests failed")).toBeInTheDocument();
+    expect(popover.getByText("2 tests failed")).toBeInTheDocument();
   });
 
   it("names the file an edit changed", async () => {
-    const { log } = await consoleWith([
-      event(0, { kind: "tool", call_id: "e1", tool: "edit", name: "Edit", target: "C:\\work\\src\\lib.rs" }),
-      event(1, { kind: "tool_end", call_id: "e1", ok: true }),
-    ]);
+    const { user, panel } = await consoleWith(
+      [
+        event(0, { kind: "tool", call_id: "e1", tool: "edit", name: "Edit", target: "C:\\work\\src\\lib.rs" }),
+        event(1, { kind: "tool_end", call_id: "e1", ok: true }),
+      ],
+      "BUSY",
+    );
 
-    expect(await within(await log()).findByText(/lib\.rs/)).toBeInTheDocument();
+    await user.hover(await panel.findByText("working…"));
+    expect(await within(await screen.findByRole("tooltip")).findByText(/lib\.rs/)).toBeInTheDocument();
   });
 
   it("asks for a permission in the feed and answers it through the Core", async () => {
@@ -92,11 +117,12 @@ describe("Console feed", () => {
   });
 
   it("keeps the card's mini terminal free of the feed's entries", async () => {
-    const { alpha } = await consoleWith([
+    const { alpha, user } = await consoleWith([
       event(0, { kind: "tool", call_id: "c1", tool: "read", target: "src/lib.rs" }),
       { seq: 1, stream: "stdout", text: "plain line", at: null },
     ]);
 
+    await openPage(user, "Agents");
     const mini = within(card("alpha")).getByRole("log", { name: `${alpha.display_name} output` });
     expect(await within(mini).findByText("plain line")).toBeInTheDocument();
     expect(mini).not.toHaveTextContent('"kind"');

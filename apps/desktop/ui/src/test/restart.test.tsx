@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentDto, AgentState } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent } from "./fakeCore";
-import { card, renderApp, showDetails } from "./renderApp";
+import { card, chatPane, openChat, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -12,13 +12,14 @@ const LIMIT = errorDto("resource.limit_reached", "6 of 6 process slots are in us
   correlation_id: "corr-limit",
 });
 
+/** The direct chat with the selected agent, in Chats (WIT-47). */
 function consolePanel() {
-  return within(screen.getByRole("complementary", { name: "Agent console" }));
+  return within(chatPane());
 }
 
 /** The console's header: the agent's name and its state (the feed also notes each change). */
 function consoleHeader(name: string) {
-  const heading = within(screen.getByRole("complementary", { name: "Agent console" })).getByRole("heading", { name });
+  const heading = within(chatPane()).getByRole("heading", { name });
   return within(heading.parentElement as HTMLElement);
 }
 
@@ -42,7 +43,7 @@ describe("Restart from the console", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
@@ -57,7 +58,7 @@ describe("Restart from the console", () => {
     const alpha = makeAgent({ display_name: "alpha", state: "STOPPED" });
     const core = new FakeCore({ agents: [alpha] });
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
@@ -68,7 +69,7 @@ describe("Restart from the console", () => {
   it("explains why Restart is unavailable and does not call the Core", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "CREATED" })] });
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     const restart = consolePanel().getByRole("button", { name: "Restart" });
     expect(restart).toBeDisabled();
@@ -87,7 +88,7 @@ describe("Restart from the console", () => {
       return core.snapshot(agentId);
     };
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
     const restart = consolePanel().getByRole("button", { name: "Restart" });
@@ -108,7 +109,7 @@ describe("Restart from the console", () => {
     const core = new FakeCore({ agents: [alpha] });
     refuseRestart(core, alpha);
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
@@ -133,7 +134,7 @@ describe("Restart from the console", () => {
       throw errorDto("agent.state_conflict", "The agent is stopping", { remediation: "Try again when it is stopped." });
     };
     const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    await openChat(user, "alpha");
 
     await user.click(consolePanel().getByRole("button", { name: "Restart" }));
 
@@ -188,7 +189,6 @@ describe("Actions on the back of the card", () => {
 
     expect(core.callsTo("restartAgent")).toEqual([[alpha.agent_id]]);
     expect(screen.getByRole("group", { name: "alpha details" })).not.toHaveAttribute("aria-current");
-    expect(consolePanel().getByText("Select an agent.")).toBeInTheDocument();
     await waitFor(() => expect(back.getByText("state").nextSibling).toHaveTextContent("READY"));
   });
 

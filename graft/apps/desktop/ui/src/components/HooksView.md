@@ -9,4 +9,4 @@
 - InvalidEntries · function · L94-L136 — function InvalidEntries({ invalid, file, label }: { invalid: InvalidEntryDto[]; file: string; label: string })
 - policyFile · function · L139-L141 — function policyFile(dataDir: string | null, file: string): string
 - Runs · function · L143-L206 — function Runs({ runs }: { runs: HookRunDto[] })
-- HooksView · function · L212-L253 — function HooksView({ dataDir }: { dataDir: string | null })
+- HooksView · function · L212-L257 — function HooksView({ dataDir }: { dataDir: string | null })

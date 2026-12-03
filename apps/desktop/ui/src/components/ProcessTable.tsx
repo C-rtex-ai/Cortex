@@ -89,7 +89,11 @@ export function ProcessTable({ query }: { query: string }) {
           </div>
         ))}
       </div>
-      {empty ? <p className={styles.empty}>{empty}</p> : null}
+      {empty ? (
+          <p className={styles.empty} data-loading={processes === null || undefined}>
+            {empty}
+          </p>
+        ) : null}
       {/* A READY Codex agent with no row here is not lost: its runtime has no process between turns (QUAL-011). */}
       {processes !== null ? <p className={styles.empty}>{PER_TURN_NOTE}</p> : null}
     </div>

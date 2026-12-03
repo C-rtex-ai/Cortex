@@ -58,16 +58,14 @@
   background: var(--surface);
 }
 
-/* In the 56px rail of a narrow window: the photo shows, the popover keeps its own width. */
-@media (max-width: 899px) {
-  .trigger {
-    overflow: hidden;
-  }
+/* In the sidebar's rail: the photo shows, the popover keeps its own width. */
+:global([data-rail]) .trigger {
+  overflow: hidden;
+}
 
-  .menu {
-    right: auto;
-    width: 200px;
-  }
+:global([data-rail]) .menu {
+  right: auto;
+  width: 200px;
 }
 
 .avatar {

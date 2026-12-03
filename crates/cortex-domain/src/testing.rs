@@ -219,6 +219,7 @@ pub struct FakeProjectScanner {
     scans: Mutex<Vec<(PathBuf, ProjectScan)>>,
     denied: Mutex<Vec<(PathBuf, RootAccess)>>,
     asked: AtomicUsize,
+    files: Mutex<Vec<(PathBuf, Vec<String>)>>,
 }
 
 impl FakeProjectScanner {
@@ -234,6 +235,14 @@ impl FakeProjectScanner {
         let mut denied = lock(&self.denied);
         denied.retain(|(stored, _)| *stored != root);
         denied.push((root, access));
+    }
+
+    /// The files `files` lists, and `file` finds, under `root`.
+    pub fn set_files(&self, root: impl Into<PathBuf>, files: &[&str]) {
+        let root = root.into();
+        let mut held = lock(&self.files);
+        held.retain(|(stored, _)| *stored != root);
+        held.push((root, files.iter().map(|file| (*file).to_owned()).collect()));
     }
 
     /// How many scans were asked for.
@@ -269,6 +278,26 @@ impl ProjectScannerPort for FakeProjectScanner {
             .find(|(stored, _)| stored == project.root_path())
             .map(|(_, scan)| scan.instructions.clone())
             .unwrap_or_default()
+    }
+
+    fn files(&self, project: &Project, _correlation_id: &CorrelationId) -> Vec<String> {
+        lock(&self.files)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, files)| files.clone())
+            .unwrap_or_default()
+    }
+
+    fn file(
+        &self,
+        project: &Project,
+        relative: &str,
+        correlation_id: &CorrelationId,
+    ) -> Option<PathBuf> {
+        self.files(project, correlation_id)
+            .iter()
+            .any(|file| file == relative)
+            .then(|| project.root_path().join(relative))
     }
 }
 
@@ -1269,6 +1298,8 @@ pub enum FakeStart {
     /// The handshake never comes: `wait_ready` returns when the session is
     /// stopped or the timeout passes.
     Hang,
+    /// `wait_ready` panics, like an adapter with a bug, its process alive.
+    PanicDuringStartup,
 }
 
 /// How the turns of a fake that declares `turn_completion` end.
@@ -1698,6 +1729,13 @@ struct FakeProcess {
     size: TerminalSize,
     resizes: usize,
     stops: usize,
+    /// `stop` and `abort` fail and the session lives on, like a process the
+    /// OS does not end.
+    failing_stops: bool,
+    /// A `wait_ready` that hangs was entered.
+    awaiting_ready: bool,
+    /// `stop` and `abort` panic, like an adapter with a bug.
+    panicking_stops: bool,
     /// The stops that were `abort`s (counted in `stops` too).
     aborts: usize,
     /// The model the next turns run on, once `set_model` set one.
@@ -1741,6 +1779,23 @@ impl FakeRuntimeSession {
     /// How the next turns of this session end.
     pub fn set_turns(&self, turns: FakeTurns) {
         *lock(&self.turns) = turns;
+    }
+
+    /// While `true`, `stop` and `abort` fail with `process.kill_failed` and
+    /// the session lives on.
+    pub fn fail_stops(&self, fail: bool) {
+        lock(&self.state).failing_stops = fail;
+    }
+
+    /// Whether the Core is waiting for a hanging handshake: it holds the
+    /// session's runtime by then.
+    pub fn is_awaiting_ready(&self) -> bool {
+        lock(&self.state).awaiting_ready
+    }
+
+    /// While `true`, `stop` and `abort` panic.
+    pub fn panic_on_stop(&self, panic: bool) {
+        lock(&self.state).panicking_stops = panic;
     }
 
     /// From now on `send` blocks `delay` before it echoes.
@@ -2058,6 +2113,7 @@ impl RuntimeSession for FakeRuntimeSession {
             self.emit_terminal(TERMINAL_BANNER);
         }
         match self.start {
+            FakeStart::PanicDuringStartup => panic!("the fake runtime's startup panicked"),
             FakeStart::Ready | FakeStart::FailToLaunch => Ok(()),
             FakeStart::ExitAfterReady => {
                 self.end(crashed());
@@ -2070,7 +2126,8 @@ impl RuntimeSession for FakeRuntimeSession {
                 ))
             }
             FakeStart::Hang => {
-                let process = lock(&self.state);
+                let mut process = lock(&self.state);
+                process.awaiting_ready = true;
                 let (process, waited) = self
                     .changed
                     .wait_timeout_while(process, timeout, |process| process.ended.is_none())
@@ -2243,13 +2300,26 @@ impl RuntimeSession for FakeRuntimeSession {
     /// Ends the session: a persistent one's process exits with code 0; a
     /// per-turn one's running turn process is killed, and between turns there
     /// is nothing to end.
-    fn stop(&self, _correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
-        let turn_running = {
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        let (turn_running, failing, panicking) = {
             let mut process = lock(&self.state);
             process.stops += 1;
-            process.turn.is_some()
+            (
+                process.turn.is_some(),
+                process.failing_stops,
+                process.panicking_stops,
+            )
         };
         thread::sleep(self.stop_delay);
+        assert!(!panicking, "the fake runtime's stop panicked");
+        if failing {
+            return Err(CortexError::new(
+                "process.kill_failed",
+                ErrorCategory::Integration,
+                "The fake process could not be ended",
+                correlation_id,
+            ));
+        }
         let exit = if !self.per_turn() {
             Some(ProcessExit {
                 state: ProcessState::Exited,

@@ -367,3 +367,15 @@
 .text {
   color: var(--text);
 }
+
+/* The process of a turn, in the `working…` popover. */
+.process {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A dictated instruction's voice clip (WIT-48), under its text. */
+.voice {
+  margin-top: 6px;
+}

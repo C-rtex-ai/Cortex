@@ -7,7 +7,7 @@
 - Subscription · struct · L46-L48 — pub struct Subscription
 - new · function · L51-L55 — pub fn new(cancel: impl FnOnce() + Send + Sync + 'static) -> Self
 - drop · function · L59-L63 — fn drop(&mut self)
-- event_types · module · L70-L186 — pub mod event_types
+- event_types · module · L70-L189 — pub mod event_types
 - CORE_READY · constant · L71-L71 — pub const CORE_READY: &str = "core.ready";
 - CORE_SHUTDOWN_STARTED · constant · L72-L72 — pub const CORE_SHUTDOWN_STARTED: &str = "core.shutdown_started";
 - CORE_RECOVERY_COMPLETED · constant · L73-L73 — pub const CORE_RECOVERY_COMPLETED: &str = "core.recovery_completed";
@@ -62,27 +62,28 @@
 - MESSAGE_REJECTED · constant · L162-L162 — pub const MESSAGE_REJECTED: &str = "message.rejected";
 - MESSAGE_ACKED · constant · L163-L163 — pub const MESSAGE_ACKED: &str = "message.acked";
 - MESSAGE_EXPIRED · constant · L165-L165 — pub const MESSAGE_EXPIRED: &str = "message.expired";
-- PROPOSAL_CREATED · constant · L169-L169 — pub const PROPOSAL_CREATED: &str = "proposal.created";
-- PROPOSAL_EDITED · constant · L170-L170 — pub const PROPOSAL_EDITED: &str = "proposal.edited";
-- PROPOSAL_APPROVED · constant · L171-L171 — pub const PROPOSAL_APPROVED: &str = "proposal.approved";
-- PROPOSAL_REJECTED · constant · L172-L172 — pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
-- COLLABORATION_CHANGED · constant · L175-L175 — pub const COLLABORATION_CHANGED: &str = "collaboration.changed";
-- DELEGATION_CREATED · constant · L179-L179 — pub const DELEGATION_CREATED: &str = "delegation.created";
-- DELEGATION_FINISHED · constant · L180-L180 — pub const DELEGATION_FINISHED: &str = "delegation.finished";
-- COLLABORATION_WOKE · constant · L184-L184 — pub const COLLABORATION_WOKE: &str = "collaboration.woke";
-- COLLABORATION_WAKE_HELD · constant · L185-L185 — pub const COLLABORATION_WAKE_HELD: &str = "collaboration.wake_held";
-- Outbox · struct · L197-L197 — pub(crate) struct Outbox(Mutex<OutboxState>);
-- OutboxState · struct · L200-L204 — struct OutboxState
-- push · function · L207-L209 — pub(crate) fn push(&self, event: Event)
-- flush · function · L214-L221 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
-- Delivery · struct · L228-L231 — struct Delivery<'a>
-- start · function · L234-L244 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
-- next_event · function · L246-L254 — fn next_event(&mut self) -> Option<Event>
-- drop · function · L258-L262 — fn drop(&mut self)
-- lock · function · L265-L267 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- agent_state_event_type · function · L271-L283 — pub fn agent_state_event_type(state: AgentState) -> &'static str
-- tests · module · L286-L344 — mod tests
-- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L293-L304 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
-- a_subscription_can_be_shared_and_sent_between_threads · function · L309-L312 — fn a_subscription_can_be_shared_and_sent_between_threads()
-- assert_send_sync · function · L310-L310 — fn assert_send_sync<T: Send + Sync>() {}
-- each_state_has_its_own_event_type · function · L315-L343 — fn each_state_has_its_own_event_type()
+- GROUP_POSTED · constant · L168-L168 — pub const GROUP_POSTED: &str = "group.posted";
+- PROPOSAL_CREATED · constant · L172-L172 — pub const PROPOSAL_CREATED: &str = "proposal.created";
+- PROPOSAL_EDITED · constant · L173-L173 — pub const PROPOSAL_EDITED: &str = "proposal.edited";
+- PROPOSAL_APPROVED · constant · L174-L174 — pub const PROPOSAL_APPROVED: &str = "proposal.approved";
+- PROPOSAL_REJECTED · constant · L175-L175 — pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
+- COLLABORATION_CHANGED · constant · L178-L178 — pub const COLLABORATION_CHANGED: &str = "collaboration.changed";
+- DELEGATION_CREATED · constant · L182-L182 — pub const DELEGATION_CREATED: &str = "delegation.created";
+- DELEGATION_FINISHED · constant · L183-L183 — pub const DELEGATION_FINISHED: &str = "delegation.finished";
+- COLLABORATION_WOKE · constant · L187-L187 — pub const COLLABORATION_WOKE: &str = "collaboration.woke";
+- COLLABORATION_WAKE_HELD · constant · L188-L188 — pub const COLLABORATION_WAKE_HELD: &str = "collaboration.wake_held";
+- Outbox · struct · L200-L200 — pub(crate) struct Outbox(Mutex<OutboxState>);
+- OutboxState · struct · L203-L207 — struct OutboxState
+- push · function · L210-L212 — pub(crate) fn push(&self, event: Event)
+- flush · function · L217-L224 — pub(crate) fn flush(&self, bus: &dyn EventBusPort)
+- Delivery · struct · L231-L234 — struct Delivery<'a>
+- start · function · L237-L247 — fn start(state: &'a Mutex<OutboxState>) -> Option<Self>
+- next_event · function · L249-L257 — fn next_event(&mut self) -> Option<Event>
+- drop · function · L261-L265 — fn drop(&mut self)
+- lock · function · L268-L270 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- agent_state_event_type · function · L274-L286 — pub fn agent_state_event_type(state: AgentState) -> &'static str
+- tests · module · L289-L347 — mod tests
+- dropping_a_subscription_runs_the_cancel_action_exactly_once · function · L296-L307 — fn dropping_a_subscription_runs_the_cancel_action_exactly_once()
+- a_subscription_can_be_shared_and_sent_between_threads · function · L312-L315 — fn a_subscription_can_be_shared_and_sent_between_threads()
+- assert_send_sync · function · L313-L313 — fn assert_send_sync<T: Send + Sync>() {}
+- each_state_has_its_own_event_type · function · L318-L346 — fn each_state_has_its_own_event_type()
